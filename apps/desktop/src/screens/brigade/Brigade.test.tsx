@@ -12,9 +12,12 @@ import { appRoutes } from "../../app/routes.tsx";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
+const realMatchMedia = window.matchMedia;
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  window.matchMedia = realMatchMedia;
 });
 
 const enc = new TextEncoder();
@@ -30,6 +33,14 @@ const STATION: Obj = {
   provider: "claude",
   runtime: "host",
   tagline: "Writes the code",
+};
+
+const QA: Obj = {
+  ...STATION,
+  name: "qa",
+  role: "qa",
+  display_name: null,
+  tagline: "Tests the delivered work",
 };
 
 const DETAIL: Obj = {
@@ -50,9 +61,11 @@ const DETAIL: Obj = {
   recipe: "# Developer\nDo the work.",
   permissions: [
     { rule: "write: src/**", source: "role" },
+    { rule: "command: git", source: "role" },
     { rule: "command: cargo", source: "stack_commands" },
+    { rule: "network: false", source: "role" },
   ],
-  skills: [],
+  skills: ["tdd"],
   subagents: [],
   provider_config: { permissions: { allow: ["Read"] } },
 };
@@ -60,6 +73,18 @@ const DETAIL: Obj = {
 interface Setup {
   list?: () => Response;
   detail?: (agent: string) => Response;
+  kitchen?: () => Response;
+  health?: () => Response;
+}
+
+/** A window narrower than the rail breakpoint (the sidebar's media query). */
+function narrowWindow() {
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("max-width: 1099.98px"),
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  })) as unknown as typeof window.matchMedia;
 }
 
 function mount(path: string, setup: Setup = {}) {
@@ -67,9 +92,9 @@ function mount(path: string, setup: Setup = {}) {
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
   const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
-    calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+    calls.push(`${init?.method ?? "GET"} ${url.pathname}${url.search}`);
     if (url.pathname === "/v1/health") {
-      return Response.json({ contract_version: "1.4.0", setup_mode: false });
+      return setup.health?.() ?? Response.json({ contract_version: "1.4.0", setup_mode: false });
     }
     if (url.pathname === "/v1/events") {
       return new Response(
@@ -81,20 +106,18 @@ function mount(path: string, setup: Setup = {}) {
         { status: 200 },
       );
     }
+    if (url.pathname === "/v1/kitchen/state") {
+      return setup.kitchen?.() ?? error(404, "not_found");
+    }
     if (url.pathname === "/v1/brigade") {
-      return (
-        setup.list?.() ??
-        Response.json({
-          stations: [
-            STATION,
-            { ...STATION, name: "qa", role: "qa", display_name: null, tagline: null },
-          ],
-        })
-      );
+      return setup.list?.() ?? Response.json({ stations: [STATION, QA] });
     }
     const agent = /^\/v1\/brigade\/(.+)$/.exec(url.pathname)?.[1];
     if (agent !== undefined) {
-      return setup.detail?.(agent) ?? Response.json(DETAIL);
+      return (
+        setup.detail?.(agent) ??
+        Response.json(agent === "qa" ? { ...DETAIL, ...QA, recipe: "# QA\nTaste it." } : DETAIL)
+      );
     }
     return error(404, "not_found");
   });
@@ -134,41 +157,90 @@ function mount(path: string, setup: Setup = {}) {
   return { calls, push, router };
 }
 
-describe("Brigade list", () => {
-  it("shows every station with role, provider, runtime and tagline, each linking to its detail", async () => {
+const roster = () => screen.findByRole("list", { name: "Stations" });
+const rows = async () => within(await roster()).getAllByRole("link");
+const profileName = (name: string) => screen.findByRole("heading", { level: 2, name });
+const main = () => within(screen.getByRole("main"));
+
+describe("Brigade roster", () => {
+  it("lists every station with its character, name, role and provider, beside the first one's profile", async () => {
     mount("/brigade");
-    const list = await screen.findByRole("list", { name: "Stations" });
-    const rows = within(list).getAllByRole("listitem");
-    expect(rows).toHaveLength(2);
-    const dev = rows[0] as HTMLElement;
+    const links = await rows();
+    expect(links).toHaveLength(2);
+    const dev = links[0] as HTMLElement;
+    expect(dev.getAttribute("href")).toBe("/brigade/developer");
     expect(within(dev).getByText("Dev")).toBeTruthy();
     // The role reads as words, and only when the station's name does not already say it.
-    expect(within(dev).getByText("Developer")).toBeTruthy();
-    expect(within(dev).getByText("claude")).toBeTruthy();
-    expect(within(dev).getByText("host")).toBeTruthy();
-    expect(within(dev).getByText("Writes the code")).toBeTruthy();
-    expect(within(dev).getByRole("link").getAttribute("href")).toBe("/brigade/developer");
-    // A station without display name or tagline falls back to its name, in words, without repeating its role.
-    const qa = rows[1] as HTMLElement;
+    expect(dev.textContent).toContain("Developer · claude");
+    const qa = links[1] as HTMLElement;
+    expect(qa.getAttribute("href")).toBe("/brigade/qa");
     expect(within(qa).getByText("QA")).toBeTruthy();
-    expect(within(qa).queryByText("qa")).toBeNull();
+    expect(qa.textContent).not.toContain("QA ·");
+    expect(qa.querySelector("[data-station='qa']")).not.toBeNull();
+    // `/brigade` shows the first station: its row is the current one and its profile is open.
+    expect(dev.getAttribute("aria-current")).toBe("true");
+    expect(qa.getAttribute("aria-current")).toBeNull();
+    expect(await profileName("Dev")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Brigade" })).toBeTruthy();
+    expect(main().getByText(/2 stations/)).toBeTruthy();
   });
 
-  it("names the provider and the runtime of each row for a screen reader", async () => {
-    mount("/brigade");
-    const list = await screen.findByRole("list", { name: "Stations" });
-    const link = within(list).getAllByRole("link")[0] as HTMLElement;
-    expect(link.textContent).toContain("Provider claude");
-    expect(link.textContent).toContain("Runtime host");
+  it("opens a station from its row, keeps it in the address, and goes back with the browser", async () => {
+    const user = userEvent.setup();
+    const m = mount("/brigade/developer");
+    await profileName("Dev");
+    await user.click((await rows())[1] as HTMLElement);
+    expect(await profileName("QA")).toBeTruthy();
+    expect(m.router.state.location.pathname).toBe("/brigade/qa");
+    expect(((await rows())[1] as HTMLElement).getAttribute("aria-current")).toBe("true");
+    await act(async () => {
+      await m.router.navigate(-1);
+    });
+    expect(await profileName("Dev")).toBeTruthy();
   });
 
-  it("has no edit controls", async () => {
-    mount("/brigade");
-    await screen.findByRole("list", { name: "Stations" });
-    // The screen itself (the sidebar has the project actions).
-    const screenMain = within(screen.getByRole("main"));
-    expect(screenMain.queryAllByRole("button")).toHaveLength(0);
-    expect(screenMain.queryAllByRole("textbox")).toHaveLength(0);
+  it("deep-links a station", async () => {
+    mount("/brigade/qa");
+    expect(await profileName("QA")).toBeTruthy();
+    expect(((await rows())[1] as HTMLElement).getAttribute("aria-current")).toBe("true");
+  });
+
+  it("moves through the roster with the arrow keys and opens a station with Enter", async () => {
+    const user = userEvent.setup();
+    const m = mount("/brigade");
+    const [dev, qa] = (await rows()) as [HTMLElement, HTMLElement];
+    await profileName("Dev");
+    // The roster is one tab stop: the current station.
+    expect(dev.tabIndex).toBe(0);
+    expect(qa.tabIndex).toBe(-1);
+    dev.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(qa);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(m.router.state.location.pathname).toBe("/brigade/qa"));
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement?.getAttribute("href")).toBe("/brigade/developer");
+  });
+
+  it("says how many stations cook right now, and shows each one's state, from the kitchen's state", async () => {
+    mount("/brigade/developer", {
+      kitchen: () =>
+        Response.json({
+          agents_active: 1,
+          waiting_at_pass: false,
+          task_blocked: false,
+          stations: [
+            { agent: "developer", state: "cooking" },
+            { agent: "qa", state: "idle" },
+          ],
+        }),
+    });
+    const pill = await main().findByText("1 cooking");
+    expect(pill.closest("[data-status-pill]")?.getAttribute("data-status")).toBe("cooking");
+    const header = screen.getByRole("heading", { level: 2, name: "Dev" }).closest("header");
+    expect(within(header as HTMLElement).getByText("Cooking")).toBeTruthy();
+    // The cooking station's row says so to a screen reader too.
+    expect(((await rows())[0] as HTMLElement).textContent).toContain("Cooking");
   });
 
   it("refetches when a station changes", async () => {
@@ -176,15 +248,15 @@ describe("Brigade list", () => {
     const m = mount("/brigade", {
       list: () =>
         Response.json({
-          stations: [{ ...STATION, tagline: n++ === 0 ? "first tagline" : "second tagline" }],
+          stations: [{ ...STATION, display_name: n++ === 0 ? "First" : "Second" }],
         }),
     });
-    await screen.findByText("first tagline");
+    expect(within(await roster()).getByText("First")).toBeTruthy();
     await m.push("station.changed", { agent: "developer" });
-    await screen.findByText("second tagline");
+    expect(await within(await roster()).findByText("Second")).toBeTruthy();
   });
 
-  it("explains a failure and retries", async () => {
+  it("explains a failure of the list and retries", async () => {
     let fail = true;
     mount("/brigade", {
       list: () =>
@@ -193,96 +265,211 @@ describe("Brigade list", () => {
     expect(await screen.findByText("Multica did not answer")).toBeTruthy();
     fail = false;
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByText("Writes the code")).toBeTruthy();
+    expect(await profileName("Dev")).toBeTruthy();
   });
 
-  it("shows an empty state with no stations", async () => {
+  it("shows an empty brigade with the one thing to do", async () => {
     mount("/brigade", { list: () => Response.json({ stations: [] }) });
     expect(await screen.findByText("No stations yet")).toBeTruthy();
+    expect(screen.getByText("factory.yaml", { exact: false })).toBeTruthy();
+  });
+
+  it("says the kitchen is closed when fogond is not running, and points to the setup", async () => {
+    const m = mount("/brigade", { health: () => new Response("", { status: 500 }) });
+    expect(await screen.findByText("The kitchen is closed")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "How to open it" });
+    expect(link.getAttribute("href")).toBe("/welcome");
+    expect(m.calls.filter((c) => c.includes("/v1/brigade"))).toEqual([]);
+  });
+
+  it("makes no request for an invalid agent route", async () => {
+    const m = mount("/brigade/A");
+    expect(await screen.findByTestId("not-found")).toBeTruthy();
+    expect(m.calls.filter((c) => c.includes("/v1/brigade"))).toEqual([]);
   });
 });
 
-describe("Brigade detail", () => {
-  it("shows the setup, the personality (strictness by default) and the memory, in words", async () => {
-    mount("/brigade/developer");
-    expect(await screen.findByText("Writes the code")).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 1, name: "Dev" })).toBeTruthy();
-    const setup = screen.getByRole("region", { name: "Setup" });
-    expect(within(setup).getByText("Developer")).toBeTruthy();
-    expect(within(setup).getByText("claude")).toBeTruthy();
-    expect(within(setup).getByText("host")).toBeTruthy();
-    const personality = screen.getByRole("region", { name: "Personality" });
-    expect(within(personality).getByText("High")).toBeTruthy();
-    expect(within(personality).getByText("Low")).toBeTruthy();
-    expect(within(personality).getByText("Default")).toBeTruthy();
-    // Each knob says what it does.
-    expect(within(personality).getByText(/before asking the Chief of Staff/)).toBeTruthy();
-    const memory = screen.getByRole("region", { name: "Memory" });
-    expect(within(memory).getByText("Semantic")).toBeTruthy();
+describe("Brigade on a narrow window", () => {
+  it("is the roster alone at /brigade, each row opening its profile", async () => {
+    narrowWindow();
+    const m = mount("/brigade");
+    const links = await rows();
+    expect(screen.getByRole("heading", { level: 1, name: "Brigade" })).toBeTruthy();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    // Nothing is picked until a station is opened, and no profile is read for nothing.
+    expect((links[0] as HTMLElement).getAttribute("aria-current")).toBeNull();
+    expect(m.calls.filter((c) => c.startsWith("GET /v1/brigade/"))).toEqual([]);
   });
 
-  it("leaves out the role when it only repeats the station's name", async () => {
-    mount("/brigade/developer", {
-      detail: () => Response.json({ ...DETAIL, display_name: null }),
-    });
-    const setup = await screen.findByRole("region", { name: "Setup" });
-    expect(screen.getByRole("heading", { level: 1, name: "Developer" })).toBeTruthy();
-    expect(within(setup).queryByText("Role")).toBeNull();
-    expect(within(setup).getByText("Provider")).toBeTruthy();
-  });
-
-  it("goes back to the brigade from its breadcrumb", async () => {
+  it("shows a station's profile as its own page, with the way back to the roster", async () => {
+    narrowWindow();
     const m = mount("/brigade/developer");
-    await screen.findByText("Writes the code");
+    expect(await screen.findByRole("heading", { level: 1, name: "Dev" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Stations" })).toBeNull();
     const trail = screen.getByRole("navigation", { name: "Breadcrumb" });
     await userEvent.click(within(trail).getByRole("link", { name: "Brigade" }));
     await waitFor(() => expect(m.router.state.location.pathname).toBe("/brigade"));
+    expect(await roster()).toBeTruthy();
+  });
+});
+
+describe("Station profile", () => {
+  it("heads the profile with the character, the name, the role, the lede and the provider and runtime, read-only", async () => {
+    mount("/brigade/developer");
+    const header = (await profileName("Dev")).closest("header") as HTMLElement;
+    expect(header.querySelector("[data-station='developer']")).not.toBeNull();
+    expect(within(header).getByText("Developer")).toBeTruthy();
+    expect(within(header).getByText("Writes the code")).toBeTruthy();
+    const facts = within(header).getByRole("region", { name: "Setup" });
+    expect(within(facts).getByText("Provider")).toBeTruthy();
+    expect(within(facts).getByText("claude")).toBeTruthy();
+    expect(within(facts).getByText("Runtime")).toBeTruthy();
+    expect(within(facts).getByText("host")).toBeTruthy();
+    expect(facts.textContent).toContain("factory.yaml");
   });
 
-  it("keeps Advanced closed until it is opened, and closes it again", async () => {
+  it("leaves out the role line when the name already says it", async () => {
+    mount("/brigade/qa");
+    const header = (await profileName("QA")).closest("header") as HTMLElement;
+    expect(within(header).queryByText("QA", { selector: "p" })).toBeNull();
+  });
+
+  it("opens on the recipe: the role's ROLE.md, numbered, as text", async () => {
+    mount("/brigade/developer");
+    await profileName("Dev");
+    const tabs = screen.getByRole("tablist");
+    expect(
+      within(tabs)
+        .getAllByRole("tab")
+        .map((t) => t.textContent),
+    ).toEqual(["Recipe", "Permissions", "Personality", "Skills", "Memory"]);
+    expect(within(tabs).getByRole("tab", { name: "Recipe" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    const panel = await screen.findByRole("tabpanel");
+    expect(within(panel).getByText("Do the work.")).toBeTruthy();
+    expect(panel.querySelectorAll("[data-line-number]")).toHaveLength(2);
+  });
+
+  it("shows the permissions grouped by kind, each with where it comes from, and the generated settings", async () => {
     const user = userEvent.setup();
-    mount("/brigade/developer");
-    await screen.findByText("Writes the code");
-    const advanced = screen.getByRole("button", { name: /^Advanced/ });
-    expect(advanced.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("Do the work.", { exact: false })).toBeNull();
-
-    await user.click(advanced);
-    expect(advanced.getAttribute("aria-expanded")).toBe("true");
-    const main = within(screen.getByRole("main"));
-    expect(main.getByText("Do the work.", { exact: false })).toBeTruthy();
-    expect(main.getByText("write: src/**")).toBeTruthy();
-    expect(main.getByText("Stack commands")).toBeTruthy();
-    expect(main.getByText(/"allow"/)).toBeTruthy();
-    expect(main.getAllByText("None").length).toBe(2);
-
-    await user.click(advanced);
-    expect(advanced.getAttribute("aria-expanded")).toBe("false");
-    await waitFor(() => expect(screen.queryByText("Do the work.", { exact: false })).toBeNull());
-  });
-
-  it("is read-only: no buttons but Advanced, no fields or switches, and only GET requests", async () => {
     const m = mount("/brigade/developer");
-    await screen.findByText("Writes the code");
-    const main = within(screen.getByRole("main"));
-    expect(main.getAllByRole("button").map((b) => b.getAttribute("aria-expanded"))).toEqual([
-      "false",
-    ]);
-    for (const role of ["textbox", "switch", "checkbox", "combobox"]) {
-      expect(main.queryAllByRole(role), role).toHaveLength(0);
-    }
-    expect(m.calls.filter((c) => !c.startsWith("GET"))).toEqual([]);
+    await profileName("Dev");
+    await user.click(screen.getByRole("tab", { name: "Permissions" }));
+    expect(m.router.state.location.search).toBe("?tab=permissions");
+    const panel = screen.getByRole("tabpanel");
+    expect(within(panel).getByText(/Enforced by the provider/)).toBeTruthy();
+    const write = within(panel).getByRole("region", { name: /Can write/ });
+    expect(within(write).getByText("src/**")).toBeTruthy();
+    const commands = within(panel).getByRole("region", { name: /Commands allowed/ });
+    expect(within(commands).getByText("git")).toBeTruthy();
+    expect(within(commands).getByText("From stack commands")).toBeTruthy();
+    expect(within(commands).getByText("cargo")).toBeTruthy();
+    expect(within(panel).getByText("network: off")).toBeTruthy();
+    const settings = within(panel).getByRole("region", { name: /Generated for claude/ });
+    expect(within(settings).getByText(/"allow"/)).toBeTruthy();
   });
 
-  it("renders memory and agent text inert", async () => {
-    mount("/brigade/developer");
-    const memory = await screen.findByRole("region", { name: "Memory" });
-    expect(memory.querySelector("img")).toBeNull();
-    expect(within(memory).queryByRole("link", { name: /a link/ })).toBeNull();
-    expect(memory.textContent).toContain("[a link](javascript:alert(1))");
+  it("shows the personality as read-only meters, without strictness", async () => {
+    mount("/brigade/developer?tab=personality");
+    await profileName("Dev");
+    const panel = screen.getByRole("tabpanel");
+    const autonomy = within(panel).getByRole("meter", { name: "Autonomy" });
+    expect(autonomy.getAttribute("aria-valuenow")).toBe("3");
+    expect(autonomy.getAttribute("aria-valuetext")).toBe("High");
+    const verbosity = within(panel).getByRole("meter", { name: "Verbosity" });
+    expect(verbosity.getAttribute("aria-valuetext")).toBe("Low");
+    expect(within(panel).getByText(/before asking the Chief of Staff/)).toBeTruthy();
+    expect(within(panel).queryByText(/Strictness/)).toBeNull();
+  });
+
+  it("shows the skills and the subagents, and says when there are none", async () => {
+    mount("/brigade/developer?tab=skills");
+    await profileName("Dev");
+    const panel = screen.getByRole("tabpanel");
+    const skills = within(panel).getByRole("region", { name: /Skills/ });
+    expect(within(skills).getByText("tdd")).toBeTruthy();
+    const subagents = within(panel).getByRole("region", { name: /Subagents/ });
+    expect(within(subagents).getByText("No subagents")).toBeTruthy();
+  });
+
+  it("says once when a station has neither skills nor subagents", async () => {
+    mount("/brigade/developer?tab=skills", {
+      detail: () => Response.json({ ...DETAIL, skills: [], subagents: [] }),
+    });
+    expect(await screen.findByText("No skills or subagents")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: /Skills/ })).toBeNull();
+  });
+
+  it("shows each memory entry with what was learned, who learned it, on which task and when, as inert text", async () => {
+    mount("/brigade/developer?tab=memory");
+    await profileName("Dev");
+    const panel = screen.getByRole("tabpanel");
+    expect(within(panel).getByText("Semantic")).toBeTruthy();
+    expect(panel.textContent).toContain("[a link](javascript:alert(1))");
+    expect(panel.textContent).toContain("Learned by Developer");
+    expect(panel.textContent).toContain("FOGO-3");
+    expect(panel.querySelector("time")).not.toBeNull();
+    expect(panel.querySelector("img")).toBeNull();
+    expect(within(panel).queryByRole("link", { name: /a link/ })).toBeNull();
+  });
+
+  it("says when the memory database is missing or cannot be read", async () => {
+    mount("/brigade/developer?tab=memory", {
+      detail: () => Response.json({ ...DETAIL, memory: [], memory_status: "missing" }),
+    });
+    expect(await screen.findByText("No memory database yet")).toBeTruthy();
+    cleanup();
+    mount("/brigade/developer?tab=memory", {
+      detail: () => Response.json({ ...DETAIL, memory: [], memory_status: "unreadable" }),
+    });
+    expect(await screen.findByText("The memory database cannot be read")).toBeTruthy();
+  });
+
+  it("keeps the open tab when another station is picked", async () => {
+    const user = userEvent.setup();
+    const m = mount("/brigade/developer?tab=permissions");
+    await profileName("Dev");
+    expect(((await rows())[1] as HTMLElement).getAttribute("href")).toBe(
+      "/brigade/qa?tab=permissions",
+    );
+    await user.click((await rows())[1] as HTMLElement);
+    await profileName("QA");
+    expect(m.router.state.location.search).toBe("?tab=permissions");
+    expect(screen.getByRole("tab", { name: "Permissions" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  });
+
+  it("explains calmly why a role with two agents shows no profile, keeping the station's header", async () => {
+    mount("/brigade/developer", { detail: () => error(409, "refused") });
+    expect(await screen.findByText("Two agents share a role")).toBeTruthy();
+    const header = (await profileName("Dev")).closest("header") as HTMLElement;
+    expect(within(header).getByText("Writes the code")).toBeTruthy();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("explains an unknown station", async () => {
+    mount("/brigade/ghost", { detail: () => error(404, "not_found") });
+    expect(await screen.findByText("The brigade has no such station")).toBeTruthy();
+  });
+
+  it("explains a failed profile and retries it", async () => {
+    let fail = true;
+    mount("/brigade/developer", {
+      detail: () => (fail ? error(502, "orchestrator_unavailable") : Response.json(DETAIL)),
+    });
+    expect(await screen.findByText("Multica did not answer")).toBeTruthy();
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(
+      await within(await screen.findByRole("tabpanel")).findByText("Do the work."),
+    ).toBeTruthy();
   });
 
   it("cuts a recipe and a provider config over 64 KiB and says so", async () => {
+    const user = userEvent.setup();
     mount("/brigade/developer", {
       detail: () =>
         Response.json({
@@ -291,30 +478,28 @@ describe("Brigade detail", () => {
           provider_config: { big: "b".repeat(70_000) },
         }),
     });
-    await userEvent.click(await screen.findByRole("button", { name: /^Advanced/ }));
-    expect(screen.getAllByText("Truncated at 64 KiB")).toHaveLength(2);
-    const recipe = within(screen.getByRole("region", { name: "Recipe" })).getByText(/^a+$/);
+    await profileName("Dev");
+    const recipe = await within(await screen.findByRole("tabpanel")).findByText(/^a+$/);
     expect(recipe.textContent?.length).toBe(65_536);
+    expect(screen.getByText("Truncated at 64 KiB")).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "Permissions" }));
+    expect(screen.getByText("Truncated at 64 KiB")).toBeTruthy();
   });
 
-  it("says when memory is not available", async () => {
-    mount("/brigade/developer", {
-      detail: () => Response.json({ ...DETAIL, memory: [], memory_status: "missing" }),
-    });
-    expect(await screen.findByText("No memory database yet")).toBeTruthy();
-  });
-
-  it("explains not_found and a refused detail", async () => {
-    mount("/brigade/ghost", { detail: () => error(404, "not_found") });
-    expect(await screen.findByText("The brigade has no such station")).toBeTruthy();
-    cleanup();
-    mount("/brigade/developer", { detail: () => error(409, "refused") });
-    expect(await screen.findByText("This station cannot be shown")).toBeTruthy();
-  });
-
-  it("makes no request for an invalid agent route", async () => {
-    const m = mount("/brigade/A");
-    expect(await screen.findByTestId("not-found")).toBeTruthy();
-    expect(m.calls.filter((c) => c.includes("/v1/brigade"))).toEqual([]);
+  it("is read-only: no fields, switches or edit actions, and only GET requests", async () => {
+    const user = userEvent.setup();
+    const m = mount("/brigade/developer");
+    await profileName("Dev");
+    for (const tab of ["Recipe", "Permissions", "Personality", "Skills", "Memory"]) {
+      await user.click(screen.getByRole("tab", { name: tab }));
+      for (const role of ["textbox", "switch", "checkbox", "combobox", "slider"]) {
+        expect(main().queryAllByRole(role), `${tab}: ${role}`).toHaveLength(0);
+      }
+      // The only buttons are the copy buttons of the recipe and the settings.
+      for (const button of main().queryAllByRole("button")) {
+        expect(button.getAttribute("aria-label") ?? button.textContent).toMatch(/^Copy/);
+      }
+    }
+    expect(m.calls.filter((c) => !c.startsWith("GET"))).toEqual([]);
   });
 });

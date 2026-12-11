@@ -4,7 +4,7 @@ import { Kitchen } from "./harness.ts";
 // A11 and A12 against a real `fogond` on the seeded kitchen: the brigade the daemon reads from Multica and the
 // activity of its (still empty) history, in both themes (the declutter pass screenshots).
 
-test("the brigade lists the v1 stations and opens a read-only detail (AC46)", async ({ page }) => {
+test("the brigade lists the v1 stations beside a read-only profile (AC46)", async ({ page }) => {
   const kitchen = new Kitchen([]);
   try {
     await kitchen.start();
@@ -17,24 +17,38 @@ test("the brigade lists the v1 stations and opens a read-only detail (AC46)", as
       for (const name of ["chief-of-staff", "developer", "qa", "ci-gate"]) {
         await expect(list.locator(`a[href="/brigade/${name}"]`)).toBeVisible();
       }
+      // `/brigade` opens the first station's profile beside the roster.
+      await expect(page.getByRole("tabpanel")).toBeVisible();
       await page.screenshot({ path: `e2e/screenshots/brigade-${theme}.png` });
     }
-    await page.goto("/brigade/developer");
-    await expect(page.getByRole("region", { name: "Personality" })).toBeVisible();
-    // Read-only: the one button is the Advanced disclosure, closed until it is opened.
-    const advanced = page.getByRole("main").getByRole("button");
-    await expect(advanced).toHaveCount(1);
-    await expect(advanced).toHaveAccessibleName(/^Advanced/);
-    await expect(advanced).toHaveAttribute("aria-expanded", "false");
-    await advanced.click();
-    await expect(page.getByRole("region", { name: "Recipe" })).toBeVisible();
-    // The page scrolls inside the shell, so a tall window shows the whole open section.
-    await page.setViewportSize({ width: 1100, height: 2200 });
+    await page
+      .getByRole("list", { name: "Stations" })
+      .locator('a[href="/brigade/developer"]')
+      .click();
+    await expect(page).toHaveURL(/\/brigade\/developer$/);
+    await expect(page.getByRole("heading", { level: 2, name: "Developer" })).toBeVisible();
+    const main = page.getByRole("main");
+    for (const tab of ["Recipe", "Permissions", "Personality", "Skills", "Memory"]) {
+      await page.getByRole("tab", { name: tab }).click();
+      await expect(page.getByRole("tabpanel")).toBeVisible();
+      // Read-only: no fields, switches or selects; the only buttons copy the recipe and the settings.
+      for (const role of ["textbox", "switch", "checkbox", "combobox"] as const) {
+        await expect(main.getByRole(role)).toHaveCount(0);
+      }
+      for (const button of await main.getByRole("button").all()) {
+        await expect(button).toHaveAccessibleName(/^Copy/);
+      }
+    }
+    await page.getByRole("tab", { name: "Permissions" }).click();
+    await expect(page.getByRole("region", { name: /Can write/ })).toBeVisible();
+    await expect(page.getByRole("region", { name: /Generated for/ })).toBeVisible();
+    // The page scrolls inside the shell, so a tall window shows the whole tab.
+    await page.setViewportSize({ width: 1440, height: 2200 });
     for (const theme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: theme });
       // Let the theme's color transitions settle before the capture.
       await page.waitForTimeout(400);
-      await page.screenshot({ path: `e2e/screenshots/brigade-advanced-${theme}.png` });
+      await page.screenshot({ path: `e2e/screenshots/brigade-permissions-${theme}.png` });
     }
   } finally {
     kitchen.stop();
