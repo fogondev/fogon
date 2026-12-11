@@ -16,7 +16,7 @@ Fogón's brand, mascot and app UI direction, ready for the project agent to buil
 | `ux-guide.md` | UX rules adapted from Rakazo: conversation first, cards never block, progressive disclosure, approvals. |
 | `brand/logo/` | Mark (static and animated), one-color mark, wordmark (light and dark), 1024 px app icon. |
 | `brand/ember/` | Ember in 6 expressions, static and animated SVG, plus PNG avatars. |
-| `brand/brigade/` | Ember with each accessory (the agent's headset and the perspectives' gear), static and animated SVG plus PNG. |
+| `brand/brigade/` | Ember with each accessory (the agent's headset and the perspectives' gear), static SVG. |
 
 This folder is the part of the design kit the agent builds from. The PNG board renders, the canvas source
 (`.dc.html`) and the earlier explorations stay with Andrew and are not in the repository: where this kit and an
