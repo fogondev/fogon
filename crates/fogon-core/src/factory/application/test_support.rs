@@ -409,6 +409,7 @@ impl StateStore for FakeState {
             id: rows.id(),
             name: agent.name,
             role: agent.role,
+            project: agent.project,
             provider: agent.provider,
             runtime: agent.runtime,
             remote_id: agent.remote_id,

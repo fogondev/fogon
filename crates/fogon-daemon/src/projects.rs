@@ -104,23 +104,29 @@ impl App {
     }
 }
 
-/// Each project with the name of its Chief of Staff agent: the first of its team with that role.
+/// Each project with the name of the agent its chat talks to (D105): the project's own agent,
+/// which carries the project's name. A project still on the old brigade has its Chief of Staff
+/// (the first of its team with that role); E4 drops that.
 pub(crate) fn roster(factory: &Factory) -> Vec<(String, Option<String>)> {
     factory
         .projects()
         .iter()
         .map(|project| {
-            let cos = project
-                .team
-                .iter()
-                .find(|member| {
-                    factory
-                        .agents()
-                        .iter()
-                        .any(|agent| agent.name == **member && agent.role == Role::ChiefOfStaff)
-                })
-                .map(|member| member.as_str().to_owned());
-            (project.name.as_str().to_owned(), cos)
+            let agent = if factory.profile_of(project).is_some() {
+                Some(project.name.as_str().to_owned())
+            } else {
+                project
+                    .team
+                    .iter()
+                    .find(|member| {
+                        factory
+                            .agents()
+                            .iter()
+                            .any(|agent| agent.name == **member && agent.role == Role::ChiefOfStaff)
+                    })
+                    .map(|member| member.as_str().to_owned())
+            };
+            (project.name.as_str().to_owned(), agent)
         })
         .collect()
 }

@@ -3,8 +3,9 @@
 //! command line, its `MULTICA_*` variables and its stdin to the bridge; the bridge runs the real
 //! `fogon-mcp` on the host and streams its stdout back.
 //!
-//! Each role's sandbox holds a token of its own: the bridge runs a command only for the role the
-//! token belongs to, and always against the host's database.
+//! Each sandbox holds a token of its own: the bridge runs a command only for the role the token
+//! belongs to, always against the host's database, and always for the project the host bound to
+//! that role (D105): the sandbox cannot pick another project's memory.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -43,16 +44,25 @@ pub struct Bridge {
     pub db: PathBuf,
     /// Token → role.
     pub tokens: BTreeMap<String, String>,
+    /// Role → the project its memory is. A role with no project here runs nothing: the binding is
+    /// made by the host (`fogon sandbox up`), never by an argument the agent writes.
+    pub projects: BTreeMap<String, String>,
     /// Variables every command gets (for example `HOME` and `PATH`).
     pub base_env: BTreeMap<String, String>,
 }
 
-/// The arguments the host runs for `role`: `--role` must be the token's role, `--db` is always
-/// the host's database, and only `fogon-mcp`'s own flags pass.
+/// The arguments the host runs for `role`: `--role` must be the token's role, `--project` is the
+/// project bound to it (an argument naming another one is refused), `--db` is always the host's
+/// database, and only `fogon-mcp`'s own flags pass.
 ///
 /// # Errors
 /// A message naming the refused part.
-pub fn host_args(args: &[String], role: &str, db: &Path) -> Result<Vec<String>, String> {
+pub fn host_args(
+    args: &[String],
+    role: &str,
+    project: &str,
+    db: &Path,
+) -> Result<Vec<String>, String> {
     let (command, rest) = args.split_first().ok_or("no command")?;
     if !COMMANDS.contains(&command.as_str()) {
         return Err(format!(
@@ -66,6 +76,8 @@ pub fn host_args(args: &[String], role: &str, db: &Path) -> Result<Vec<String>, 
         role.to_owned(),
         "--db".to_owned(),
         db.display().to_string(),
+        "--project".to_owned(),
+        project.to_owned(),
     ];
     let mut iter = rest.iter();
     while let Some(flag) = iter.next() {
@@ -77,7 +89,12 @@ pub fn host_args(args: &[String], role: &str, db: &Path) -> Result<Vec<String>, 
             "--agent" | "--outside-role" if is_role_name(value) || is_agent_name(value) => {
                 out.extend([flag.clone(), value.clone()]);
             }
-            "--project" if is_agent_name(value) => out.extend([flag.clone(), value.clone()]),
+            "--project" if value == project => {}
+            "--project" => {
+                return Err(format!(
+                    "this sandbox serves the project {project}, not {value}"
+                ));
+            }
             "--budget" if !value.is_empty() && value.chars().all(|c| c.is_ascii_digit()) => {
                 out.extend([flag.clone(), value.clone()]);
             }
@@ -123,7 +140,13 @@ fn handle(stream: TcpStream, bridge: &Bridge) -> Result<(), String> {
     let header: Header = serde_json::from_str(&line).map_err(|_| "bad header".to_owned())?;
     let mut out = stream;
     let role = role_of_token(&bridge.tokens, &header.token).ok_or("unknown token")?;
-    let args = match host_args(&header.args, role, &bridge.db) {
+    let Some(project) = bridge.projects.get(role) else {
+        let _ = out.shutdown(Shutdown::Both);
+        return Err(format!(
+            "{role}: no project is bound to this sandbox; run `fogon sandbox up`"
+        ));
+    };
+    let args = match host_args(&header.args, role, project, &bridge.db) {
         Ok(args) => args,
         Err(error) => {
             let _ = out.shutdown(Shutdown::Both);

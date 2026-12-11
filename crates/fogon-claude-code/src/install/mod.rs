@@ -13,14 +13,14 @@ use std::path::{Path, PathBuf};
 
 use fogon_core::factory::application::{
     CiGateProject, CiGateSettings, Drift, InstallOptions, InstallReport, McpSettings,
-    PermissionsError, PermissionsInstaller, RenderedFile, RolePolicy,
+    PermissionsError, PermissionsInstaller, ProjectAgent, RenderedFile, RolePolicy,
 };
 use fogon_core::factory::domain::{AllowRule, StackCommands};
 use fogon_core::shared::domain::valid_branch;
 
 use self::render::{
     AllowRecord, CI_GATE_ROLE, CiGateRecord, MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks,
-    QA_ROLE, hook_command, mcp_json, policy_json, settings_json,
+    ProjectAgentRecord, hook_command, mcp_json, policy_json, runs_qa, settings_json,
 };
 
 /// Largest manifest or generated file read back, in bytes.
@@ -168,7 +168,7 @@ fn layout_with(
     }
     // QA's sandbox may bind sockets here and nowhere else (ADR 0016). The install makes it, outside
     // every sandbox, so the runner finds a private directory of this user and never has to create it.
-    if policies.iter().any(|policy| policy.role == QA_ROLE) {
+    if policies.iter().any(|policy| runs_qa(policy, options)) {
         dirs.push(dir.join("run"));
         dirs.push(dir.join("run").join("qa-sockets"));
     }
@@ -188,6 +188,7 @@ pub(crate) fn rendered_files(
     let root = Path::new(dir);
     // An eval image has no memory server and no project repositories to clone (yet).
     let options = InstallOptions {
+        project_agents: Vec::new(),
         os_sandbox: true,
         open_commands: false,
         dir: root.to_path_buf(),
@@ -472,7 +473,8 @@ impl PermissionsInstaller for FsPermissionsInstaller {
                 "guard path is not canonical: {guard_text}"
             )));
         }
-        for url in &options.repos {
+        let project_repos = options.project_agents.iter().flat_map(|a| &a.repos);
+        for url in options.repos.iter().chain(project_repos) {
             if !plain_repo_url(url) {
                 return Err(refused(format!(
                     "repository is not a plain https:// URL: {url}"
@@ -537,6 +539,14 @@ impl PermissionsInstaller for FsPermissionsInstaller {
     fn recorded_options(&self, dir: &Path) -> Result<InstallOptions, PermissionsError> {
         let manifest = read_manifest(dir)?;
         Ok(InstallOptions {
+            project_agents: manifest
+                .project_agents
+                .into_iter()
+                .map(|agent| ProjectAgent {
+                    station: agent.station,
+                    repos: agent.repos,
+                })
+                .collect(),
             os_sandbox: manifest.os_sandbox,
             open_commands: manifest.open_commands,
             dir: dir.to_path_buf(),
@@ -545,6 +555,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             allow_group_writable_guard: manifest.allow_group_writable_guard,
             attribution: manifest.attribution,
             mcp: manifest.mcp.map(|mcp| McpSettings {
+                projects: mcp.projects,
                 server: PathBuf::from(mcp.server),
                 memory: PathBuf::from(mcp.memory),
                 project: mcp.project,
@@ -680,12 +691,21 @@ fn manifest_of(
             memory: mcp.memory.display().to_string(),
             project: mcp.project.clone(),
             agents: mcp.agents.clone(),
+            projects: mcp.projects.clone(),
         }),
         orchestrator_host: options.orchestrator_host.clone(),
         repos: options.repos.clone(),
         ci_gate: options.ci_gate.as_ref().map(ci_gate_record),
         workflow: options.workflow.clone(),
         allow: allow_record(options),
+        project_agents: options
+            .project_agents
+            .iter()
+            .map(|agent| ProjectAgentRecord {
+                station: agent.station.clone(),
+                repos: agent.repos.clone(),
+            })
+            .collect(),
         os_sandbox: options.os_sandbox,
         open_commands: options.open_commands,
     }

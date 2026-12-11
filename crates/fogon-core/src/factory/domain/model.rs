@@ -12,6 +12,7 @@ pub struct Factory {
     pub(crate) pricing: Vec<(String, Price)>,
     pub(crate) runtimes: Vec<Runtime>,
     pub(crate) agents: Vec<Agent>,
+    pub(crate) agent_profiles: Vec<AgentProfile>,
     pub(crate) projects: Vec<Project>,
     pub(crate) human: Human,
     pub(crate) memory_repo: Option<String>,
@@ -57,10 +58,49 @@ impl Factory {
         &self.runtimes
     }
 
-    /// Agents, in file order.
+    /// The role agents of the old brigade, in file order. Harness v2 (D105) syncs one agent per
+    /// project instead; E4 deletes this list.
     #[must_use]
     pub fn agents(&self) -> &[Agent] {
         &self.agents
+    }
+
+    /// The agent profiles (D104), in file order.
+    #[must_use]
+    pub fn agent_profiles(&self) -> &[AgentProfile] {
+        &self.agent_profiles
+    }
+
+    /// The providers whose agents run on `runtime`: the legacy role agents' and the declared
+    /// agent profiles' (D105).
+    #[must_use]
+    pub fn providers_on(&self, runtime: &Name) -> Vec<Provider> {
+        let mut providers: Vec<Provider> = Vec::new();
+        let legacy = self
+            .agents
+            .iter()
+            .filter(|a| &a.runtime == runtime)
+            .map(|a| a.provider);
+        let profiles = self
+            .agent_profiles
+            .iter()
+            .filter(|p| &p.runtime == runtime)
+            .map(|p| p.provider);
+        for provider in legacy.chain(profiles) {
+            if !providers.contains(&provider) {
+                providers.push(provider);
+            }
+        }
+        providers
+    }
+
+    /// The profile a project's agent runs with; `None` when the project names none.
+    #[must_use]
+    pub fn profile_of(&self, project: &Project) -> Option<&AgentProfile> {
+        let wanted = project.agent_profile.as_ref()?;
+        self.agent_profiles
+            .iter()
+            .find(|profile| &profile.name == wanted)
     }
 
     /// Projects, in file order.
@@ -359,6 +399,55 @@ pub struct Agent {
     pub allow: Vec<AllowRule>,
 }
 
+/// How much structure the base prompt of an agent carries (D104).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HarnessProfile {
+    /// Goal, reasons and done criteria, no fixed process: for frontier models (the default).
+    #[default]
+    Lean,
+    /// A little more structure, for small models (a local Qwen, for example).
+    Guided,
+}
+
+impl HarnessProfile {
+    /// Parses `lean` or `guided`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "lean" => Some(Self::Lean),
+            "guided" => Some(Self::Guided),
+            _ => None,
+        }
+    }
+
+    /// The word used in `factory.yaml`.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Lean => "lean",
+            Self::Guided => "guided",
+        }
+    }
+}
+
+/// An agent profile (D104): what runs a project's agent. Declared once per machine or factory;
+/// each project picks one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentProfile {
+    /// Unique name.
+    pub name: Name,
+    /// Provider that runs it.
+    pub provider: Provider,
+    /// Name of the runtime it runs on.
+    pub runtime: Name,
+    /// Model id; the runtime's own default when absent.
+    pub model: Option<String>,
+    /// Reasoning effort; the provider's own default when absent.
+    pub effort: Option<Level>,
+    /// How much structure the base prompt carries.
+    pub harness: HarnessProfile,
+}
+
 /// A repository of a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repo {
@@ -375,7 +464,12 @@ pub struct Project {
     pub name: Name,
     /// Repositories; exactly one is the home repo.
     pub repos: Vec<Repo>,
-    /// Agents on the team, each one defined in `agents`.
+    /// The agent profile of the project's one agent (D105); `None` only for a project still on
+    /// the old brigade.
+    pub agent_profile: Option<Name>,
+    /// What "done" means for the project's tasks unless a task says otherwise (S5).
+    pub done_criteria: Vec<String>,
+    /// Old brigade: agents on the team, each one defined in `agents`. E4 deletes it.
     pub team: Vec<Name>,
     /// Who decides the `integration` step (D76).
     pub integration_gate: IntegrationGate,

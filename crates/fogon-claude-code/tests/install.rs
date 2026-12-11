@@ -60,6 +60,7 @@ fn setup() -> Option<Setup> {
 impl Setup {
     fn options(&self) -> InstallOptions {
         InstallOptions {
+            project_agents: Vec::new(),
             os_sandbox: true,
             open_commands: false,
             dir: self.dir.clone(),
@@ -79,7 +80,9 @@ impl Setup {
     /// The options with the memory server for the architect and the developer.
     fn with_mcp(&self) -> InstallOptions {
         InstallOptions {
+            project_agents: Vec::new(),
             mcp: Some(McpSettings {
+                projects: BTreeMap::new(),
                 server: self.guard.clone(),
                 memory: self.root.join("home/.fogon/brasa/memory.db"),
                 project: "fogon".to_owned(),
@@ -271,6 +274,7 @@ fn installing_twice_gives_identical_files() {
 fn install_refuses_unsuitable_paths_and_writes_nothing() {
     let Some(s) = setup() else { return };
     let with = |dir: &str, guard: &Path| InstallOptions {
+        project_agents: Vec::new(),
         dir: PathBuf::from(dir),
         guard: guard.to_path_buf(),
         ..s.options()
@@ -281,6 +285,7 @@ fn install_refuses_unsuitable_paths_and_writes_nothing() {
         (
             "relative guard",
             InstallOptions {
+                project_agents: Vec::new(),
                 guard: PathBuf::from("bin/ls"),
                 ..s.options()
             },
@@ -300,6 +305,7 @@ fn install_refuses_unsuitable_paths_and_writes_nothing() {
         (
             "guard with a semicolon",
             InstallOptions {
+                project_agents: Vec::new(),
                 guard: PathBuf::from("/bin/ls;id"),
                 ..s.options()
             },
@@ -308,6 +314,7 @@ fn install_refuses_unsuitable_paths_and_writes_nothing() {
         (
             "guard owned by the installing user",
             InstallOptions {
+                project_agents: Vec::new(),
                 guard: std::env::current_exe().unwrap().canonicalize().unwrap(),
                 ..s.options()
             },
@@ -502,6 +509,7 @@ fn check_reports_a_changed_role_list_and_an_unsafe_guard() {
 fn the_group_writable_flag_is_recorded_and_honored_by_check() {
     let Some(s) = setup() else { return };
     let options = InstallOptions {
+        project_agents: Vec::new(),
         allow_group_writable_guard: true,
         ..s.options()
     };
@@ -538,6 +546,7 @@ fn attribution_on_writes_the_fixed_fogon_texts_in_every_role() {
 fn attribution_off_leaves_no_fogon_attribution_and_check_honors_it() {
     let Some(s) = setup() else { return };
     let options = InstallOptions {
+        project_agents: Vec::new(),
         attribution: false,
         ..s.options()
     };
@@ -707,6 +716,7 @@ fn policy_has_the_multica_list_and_settings_pin_the_git_configuration() {
 fn every_role_runs_bash_in_the_os_sandbox() {
     let Some(setup) = setup() else { return };
     let options = InstallOptions {
+        project_agents: Vec::new(),
         orchestrator_host: Some("multica.example".to_owned()),
         ..setup.options()
     };
@@ -823,6 +833,7 @@ fn every_role_clones_the_project_repositories_before_each_turn() {
         "https://github.com/fogondev/fogon.dev".to_owned(),
     ];
     let options = InstallOptions {
+        project_agents: Vec::new(),
         repos: repos.clone(),
         ..setup.options()
     };
@@ -860,6 +871,7 @@ fn a_repository_that_is_not_a_plain_https_url_is_refused() {
         "https://github.com/o/r r",
     ] {
         let options = InstallOptions {
+            project_agents: Vec::new(),
             repos: vec![url.to_owned()],
             ..setup.options()
         };
@@ -876,6 +888,7 @@ fn a_repository_that_is_not_a_plain_https_url_is_refused() {
 fn every_role_with_an_agent_gets_its_context_pack_before_each_turn() {
     let Some(s) = setup() else { return };
     let options = InstallOptions {
+        project_agents: Vec::new(),
         repos: vec!["https://github.com/fogondev/fogon".to_owned()],
         ..s.with_mcp()
     };
@@ -1024,6 +1037,7 @@ fn render_returns_exactly_the_bytes_install_writes_for_every_role() {
 fn gate_options(s: &Setup) -> InstallOptions {
     use fogon_core::factory::application::{CiGateProject, CiGateSettings};
     InstallOptions {
+        project_agents: Vec::new(),
         ci_gate: Some(CiGateSettings {
             gh: s.guard.clone(),
             chief_of_staff: "11111111-2222-3333-4444-555555555555".to_owned(),
@@ -1106,6 +1120,7 @@ fn ci_gate_gets_no_mcp_json_and_no_memory_hooks() {
     let Some(s) = setup() else { return };
     let mut options = gate_options(&s);
     options.mcp = Some(McpSettings {
+        projects: BTreeMap::new(),
         agents: BTreeMap::from([("ci-gate".to_owned(), "gate".to_owned())]),
         ..options.mcp.unwrap()
     });

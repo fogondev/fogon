@@ -41,6 +41,7 @@ pub(crate) enum Agents {
     Provider,
     RuntimeId,
     RemoteId,
+    Project,
 }
 
 #[derive(Iden, Clone, Copy)]

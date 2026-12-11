@@ -208,6 +208,8 @@ Las primeras decisiones salen de la sesión de diseño inicial del 4 de diciembr
 | D103 | Señales de recursos y reporte de problemas: el turn meter muestra tokens y tiempo usados contra los límites reales, visibles para el agente y el humano, y la herramienta MCP `report_problem` (acuse fijo, guardado en SQLite, servido por `fogond`, visible en la app) permite avisar de credenciales rotas, archivos faltantes o tools que fallan en silencio | Un agente no puede planificar alrededor de un límite que no ve, y una corrida desatendida que falla en silencio no le sirve a nadie (artículo, D98) |
 | D104 | El perfil de agente es provider, modelo, runtime, esfuerzo y perfil de harness; el perfil de harness es `lean` (por defecto, modelos de frontera) o `guided` (modelos chicos como Qwen local) y se elige por perfil de agente, no es fijo | Con modelos más chicos un poco más de estructura puede ayudar y con los de frontera estorba; configurable permite medir cuál conviene |
 | D105 | Un agente de Multica por proyecto y una sesión de chat de Multica por cada chat de Fogón; Fogón usa solo los estados fijos de Multica, sin estados custom, workflows nativos, handoffs ni metadata de etapa | Sin roles ni compuertas no hay nada que mover entre agentes, y el orquestador queda lo más simple y reemplazable posible (D5) |
+| D106 | `fogon sync` crea un agente por proyecto (nombre del proyecto, prompt base, modelo del perfil), enlaza cada proyecto al workflow por defecto del workspace de Multica (estados fijos) y planifica como borrados confirmados con `--confirm-deletes` el archivado de los agentes y el olvido de los workflows del brigade anterior; la configuración MCP de memoria vive en el `mcp.json` de la instalación del agente (`fogon-mcp serve --project <proyecto>`), no en `mcp_config` de Multica | El contrato de Multica (1.1.0) prohíbe que sync envíe `mcp_config` y exige un `workflow_id` al crear proyectos; así no se cambia el contrato y archivar el brigade sigue pasando por la confirmación humana (D1) |
+| D107 | El proyecto de la memoria de un sandbox lo fija el host al hacer `fogon sandbox up` (`bridge-projects.json`, estación → proyecto) y el puente lo fuerza en cada comando: un `--project` distinto al atado se rechaza, y una estación sin proyecto atado no corre nada | El agente no puede elegir la memoria de otro proyecto con un argumento que él escribe (cierra lo que quedó abierto en E1) |
 
 ## Arquitectura general
 
@@ -322,8 +324,12 @@ projects:
       - url: github.com/me/my-saas-web
       - url: github.com/me/my-saas-infra
     base_branch: develop
-    agent_profile: default
+    agent_profile: default  # opcional si hay un solo perfil
+    done_criteria:          # qué es "terminado" aquí; entra al prompt base (hasta 20 líneas)
+      - CI en verde
 ```
+
+`runtime` de un perfil es un nombre declarado en `runtimes`. `fogon sync` crea un agente de Multica por proyecto, con el nombre del proyecto, el prompt base y el modelo del perfil (D106). Un nombre de proyecto no puede ser el de un rol viejo (`developer`, `qa`, ...) mientras E4 no los borre.
 
 **Repo hogar:** `.fogon/` (specs, contratos, ADRs) vive solo en el repo marcado como `home`. En un monorepo es ese mismo repo. Los demás repos leen el contrato desde el hogar; su CI valida contra la versión del contrato que corresponde a la rama. Si el proyecto crece, el hogar se puede mover a un repo dedicado cambiando solo la configuración.
 

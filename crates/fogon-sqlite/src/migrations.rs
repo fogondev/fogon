@@ -165,7 +165,19 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_run_message_tables(),
         add_run_recipe_columns(),
         add_approval_cards(),
+        add_agent_project(),
     ]
+}
+
+/// Migration 16: the project an agent works on (D105), nullable: the agents of the old brigade
+/// have none. Additive, so a state database written by an older build keeps working; `fogon sync`
+/// rebuilds the rest.
+fn add_agent_project() -> Migration {
+    Migration {
+        version: 16,
+        name: "add_agent_project",
+        statements: vec![add_to(Agents::Table, null_text_col(Agents::Project))],
+    }
 }
 
 /// Migration 15: the approval cards (D59, part AP1), so a card survives a restart of `fogond`: one

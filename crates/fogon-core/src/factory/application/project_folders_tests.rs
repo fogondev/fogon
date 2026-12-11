@@ -46,6 +46,8 @@ fn project(name: &str, url: &str, team: &[&str]) -> ProjectDraft {
             url: url.into(),
             home: Some(true),
         }],
+        agent_profile: None,
+        done_criteria: Vec::new(),
         team: team.iter().map(|t| (*t).to_owned()).collect(),
         integration_gate: None,
         base_branch: None,

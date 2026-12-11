@@ -1,8 +1,8 @@
 //! The shape of `factory.yaml`, as private serde types that map 1:1 into the core's draft.
 
 use fogon_core::factory::domain::{
-    AgentDraft, AllowDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft, ProjectDraft,
-    RepoDraft, RuntimeDraft,
+    AgentDraft, AgentProfileDraft, AllowDraft, FactoryDraft, HumanDraft, OrchestratorDraft,
+    PriceDraft, ProjectDraft, RepoDraft, RuntimeDraft,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -19,6 +19,8 @@ pub(crate) struct FileDto {
     runtimes: Vec<RuntimeDto>,
     #[serde(default)]
     agents: Vec<AgentDto>,
+    #[serde(default)]
+    agent_profiles: Vec<AgentProfileDto>,
     #[serde(default)]
     projects: Vec<ProjectDto>,
     human: Option<HumanDto>,
@@ -113,6 +115,18 @@ struct AgentDto {
     allow: Vec<AllowDto>,
 }
 
+/// An agent profile (D104): what runs a project's agent.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentProfileDto {
+    name: String,
+    provider: String,
+    runtime: String,
+    model: Option<String>,
+    effort: Option<String>,
+    harness: Option<String>,
+}
+
 /// One entry of an agent's `allow`: `{command: <program>}` or `{multica: <words>}`. The core says
 /// whether it has exactly one of them.
 #[derive(Deserialize)]
@@ -127,6 +141,9 @@ struct AllowDto {
 pub(crate) struct ProjectDto {
     name: String,
     repos: Vec<RepoDto>,
+    agent_profile: Option<String>,
+    #[serde(default)]
+    done_criteria: Vec<String>,
     #[serde(default)]
     team: Vec<String>,
     integration_gate: Option<String>,
@@ -170,6 +187,8 @@ impl ProjectDto {
                     home: repo.home,
                 })
                 .collect(),
+            agent_profile: self.agent_profile,
+            done_criteria: self.done_criteria,
             team: self.team,
             integration_gate: self.integration_gate,
             base_branch: self.base_branch,
@@ -184,6 +203,9 @@ pub(crate) struct ProjectFileDto {
     pub(crate) schema: u32,
     name: String,
     repos: Vec<RepoDto>,
+    agent_profile: Option<String>,
+    #[serde(default)]
+    done_criteria: Vec<String>,
     #[serde(default)]
     team: Vec<String>,
     integration_gate: Option<String>,
@@ -195,6 +217,8 @@ impl ProjectFileDto {
         ProjectDto {
             name: self.name,
             repos: self.repos,
+            agent_profile: self.agent_profile,
+            done_criteria: self.done_criteria,
             team: self.team,
             integration_gate: self.integration_gate,
             base_branch: self.base_branch,
@@ -289,6 +313,18 @@ impl FileDto {
                             multica: entry.multica,
                         })
                         .collect(),
+                })
+                .collect(),
+            agent_profiles: self
+                .agent_profiles
+                .into_iter()
+                .map(|profile| AgentProfileDraft {
+                    name: profile.name,
+                    provider: profile.provider,
+                    runtime: profile.runtime,
+                    model: profile.model,
+                    effort: profile.effort,
+                    harness: profile.harness,
                 })
                 .collect(),
             projects: self

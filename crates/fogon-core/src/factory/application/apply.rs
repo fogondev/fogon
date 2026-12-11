@@ -6,16 +6,13 @@ use std::fmt::Write as _;
 
 use super::plan::{
     AgentChange, ChangeData, PlanAction, PlannedChange, ProjectChange, SyncContext, SyncError,
-    WorkflowChange, plan_sync, safe,
+    plan_sync, safe,
 };
 use super::ports::OrchestratorError;
-use super::sync_port::{
-    Clock, OrchestratorSync, ProjectSpec, RegistryWrite, WorkflowSpec, WorkflowStep,
-};
+use super::sync_port::{Clock, OrchestratorSync, ProjectSpec, RegistryWrite};
 use crate::factory::domain::{
     AgentState, ChangeAction, EntityKind, FogonId, NewAgent, NewProject, NewRegistryRepo,
-    NewRuntime, NewSyncRun, NewWorkflow, ProjectState, RemoteId, RuntimeState, SyncChange,
-    SyncOutcome, WorkflowState,
+    NewRuntime, NewSyncRun, ProjectState, RemoteId, RuntimeState, SyncChange, SyncOutcome,
 };
 use crate::shared::domain::Name;
 
@@ -186,10 +183,6 @@ struct Applier<'a> {
     clock: &'a dyn Clock,
     /// Remote IDs of the agents, by Fogón name.
     agent_ids: HashMap<Name, RemoteId>,
-    /// Remote IDs of the workflows, by project name.
-    workflow_ids: HashMap<Name, RemoteId>,
-    /// Workflows created before their project has a state row.
-    pending_workflows: HashMap<Name, RemoteId>,
     registry_added: bool,
     registry_removed: bool,
     applied: Vec<SyncChange>,
@@ -204,44 +197,22 @@ impl<'a> Applier<'a> {
             .into_iter()
             .map(|row| (row.name, row.remote_id))
             .collect();
-        let projects = ctx.state.projects(ctx.scope).await?;
-        let workflow_ids = ctx
-            .state
-            .workflows(ctx.scope)
-            .await?
-            .into_iter()
-            .filter_map(|workflow| {
-                let project = projects.iter().find(|p| p.id == workflow.project)?;
-                Some((project.name.clone(), workflow.remote_id))
-            })
-            .collect();
         Ok(Self {
             ctx,
             clock,
             agent_ids,
-            workflow_ids,
-            pending_workflows: HashMap::new(),
             registry_added: false,
             registry_removed: false,
             applied: Vec::new(),
         })
     }
 
+    #[allow(clippy::too_many_lines)] // one arm per kind of change; splitting it hides the shape
     async fn run(&mut self, changes: &[PlannedChange]) -> Result<(), SyncError> {
         let orchestrator = self.ctx.orchestrator;
         for change in changes {
             let remote = change.remote_id.clone();
             match &change.data {
-                ChangeData::Status(status) => {
-                    orchestrator.create_status(status).await?;
-                    self.applied.push(sync_change(
-                        ChangeAction::Created,
-                        EntityKind::Status,
-                        &change.subject,
-                        None,
-                        None,
-                    ));
-                }
                 ChangeData::RegistryAdd { .. } if !self.registry_added => {
                     self.registry_added = true;
                     self.registry_add(changes).await?;
@@ -252,7 +223,19 @@ impl<'a> Applier<'a> {
                 }
                 ChangeData::RegistryAdd { .. } | ChangeData::RegistryRemove { .. } => {}
                 ChangeData::Agent(agent) => self.agent(change, agent).await?,
-                ChangeData::Workflow(workflow) => self.workflow(change, workflow).await?,
+                ChangeData::WorkflowForget { state_id, .. } => {
+                    self.ctx
+                        .state
+                        .remove_workflow(self.ctx.scope, state_id)
+                        .await?;
+                    self.applied.push(sync_change(
+                        ChangeAction::Deleted,
+                        EntityKind::Workflow,
+                        &change.subject,
+                        Some(state_id.clone()),
+                        remote,
+                    ));
+                }
                 ChangeData::Project(project) => self.project(change, project).await?,
                 ChangeData::DetachRepo {
                     project_remote_id,
@@ -406,7 +389,8 @@ impl<'a> Applier<'a> {
                 let row = AgentState {
                     id: id.clone(),
                     name: agent.name.clone(),
-                    role: agent.role,
+                    role: None,
+                    project: Some(agent.project.clone()),
                     provider: agent.provider,
                     runtime: runtime.id,
                     remote_id: remote.clone(),
@@ -418,7 +402,8 @@ impl<'a> Applier<'a> {
             None => {
                 let new = NewAgent {
                     name: agent.name.clone(),
-                    role: agent.role,
+                    role: None,
+                    project: Some(agent.project.clone()),
                     provider: agent.provider,
                     runtime: runtime.id,
                     remote_id: remote.clone(),
@@ -442,94 +427,6 @@ impl<'a> Applier<'a> {
         Ok(())
     }
 
-    fn workflow_spec(&self, workflow: &WorkflowChange) -> Result<WorkflowSpec, SyncError> {
-        let mut steps = Vec::new();
-        for step in &workflow.desired.steps {
-            let handler = match &step.handler {
-                Some(name) => Some(
-                    self.agent_ids
-                        .get(name)
-                        .cloned()
-                        .ok_or_else(|| internal("a handler that is not an agent in Multica"))?,
-                ),
-                None => None,
-            };
-            steps.push(WorkflowStep {
-                status_key: step.status_key.clone(),
-                handler,
-                instructions: step.instructions.clone(),
-                next_status_key: step.next_status_key.clone(),
-                back_status_key: step.back_status_key.clone(),
-            });
-        }
-        Ok(WorkflowSpec {
-            name: workflow.desired.name.clone(),
-            description: workflow.desired.description.clone(),
-            steps,
-        })
-    }
-
-    async fn workflow(
-        &mut self,
-        change: &PlannedChange,
-        workflow: &WorkflowChange,
-    ) -> Result<(), SyncError> {
-        let spec = self.workflow_spec(workflow)?;
-        let state = self.ctx.state;
-        let scope = self.ctx.scope;
-        if change.action != PlanAction::Create {
-            let id = change
-                .remote_id
-                .clone()
-                .ok_or_else(|| internal("an update without a remote ID"))?;
-            self.ctx.orchestrator.update_workflow(&id, &spec).await?;
-            self.applied.push(sync_change(
-                ChangeAction::Updated,
-                EntityKind::Workflow,
-                &change.subject,
-                workflow.state_id.clone(),
-                Some(id),
-            ));
-            return Ok(());
-        }
-        let remote = self.ctx.orchestrator.create_workflow(&spec).await?;
-        self.workflow_ids
-            .insert(workflow.project.clone(), remote.clone());
-        let project = state.project(scope, &workflow.project).await?;
-        let state_id = match (&workflow.state_id, project) {
-            (Some(id), Some(project)) => {
-                let row = WorkflowState {
-                    id: id.clone(),
-                    project: project.id,
-                    remote_id: remote.clone(),
-                };
-                state.update_workflow(scope, row).await?;
-                Some(id.clone())
-            }
-            (None, Some(project)) => {
-                let new = NewWorkflow {
-                    project: project.id,
-                    remote_id: remote.clone(),
-                };
-                Some(state.insert_workflow(scope, new).await?.id)
-            }
-            // The project has no row yet: its create inserts the workflow row right after its own.
-            _ => {
-                self.pending_workflows
-                    .insert(workflow.project.clone(), remote.clone());
-                None
-            }
-        };
-        self.applied.push(sync_change(
-            ChangeAction::Created,
-            EntityKind::Workflow,
-            &change.subject,
-            state_id,
-            Some(remote),
-        ));
-        Ok(())
-    }
-
     async fn team_ids(&self, project: &ProjectChange) -> Result<Vec<FogonId>, SyncError> {
         let mut ids = Vec::new();
         for name in &project.team {
@@ -547,16 +444,11 @@ impl<'a> Applier<'a> {
         change: &PlannedChange,
         project: &ProjectChange,
     ) -> Result<(), SyncError> {
-        let workflow = self
-            .workflow_ids
-            .get(&project.name)
-            .cloned()
-            .ok_or_else(|| internal("a project without a workflow"))?;
         let team = self.team_ids(project).await?;
         if change.action == PlanAction::Create {
-            self.create_project(change, project, workflow, team).await
+            self.create_project(change, project, team).await
         } else {
-            self.update_project(change, project, &workflow, team).await
+            self.update_project(change, project, team).await
         }
     }
 
@@ -564,20 +456,16 @@ impl<'a> Applier<'a> {
         &mut self,
         change: &PlannedChange,
         project: &ProjectChange,
-        workflow: RemoteId,
         team: Vec<FogonId>,
     ) -> Result<(), SyncError> {
         let state = self.ctx.state;
         let scope = self.ctx.scope;
         let spec = ProjectSpec {
             title: project.title.clone(),
-            workflow_id: workflow,
+            workflow_id: project.workflow.clone(),
             repos: project.repos.clone(),
         };
-        let remote = match self.ctx.orchestrator.create_project(&spec).await {
-            Ok(remote) => remote,
-            Err(error) => return Err(self.explain_orphan(&project.name, error)),
-        };
+        let remote = self.ctx.orchestrator.create_project(&spec).await?;
         let id = if let Some(id) = &project.state_id {
             let row = ProjectState {
                 id: id.clone(),
@@ -597,13 +485,6 @@ impl<'a> Applier<'a> {
             };
             state.insert_project(scope, new).await?.id
         };
-        if let Some(workflow) = self.pending_workflows.remove(&project.name) {
-            let new = NewWorkflow {
-                project: id.clone(),
-                remote_id: workflow,
-            };
-            state.insert_workflow(scope, new).await?;
-        }
         self.applied.push(sync_change(
             ChangeAction::Created,
             EntityKind::Project,
@@ -618,7 +499,6 @@ impl<'a> Applier<'a> {
         &mut self,
         change: &PlannedChange,
         project: &ProjectChange,
-        workflow: &RemoteId,
         team: Vec<FogonId>,
     ) -> Result<(), SyncError> {
         let state = self.ctx.state;
@@ -634,7 +514,9 @@ impl<'a> Applier<'a> {
                 .await?;
         }
         if project.bind_workflow {
-            orchestrator.set_project_workflow(&remote, workflow).await?;
+            orchestrator
+                .set_project_workflow(&remote, &project.workflow)
+                .await?;
         }
         for url in &project.repos_to_add {
             orchestrator.add_project_repo(&remote, url).await?;
@@ -658,17 +540,5 @@ impl<'a> Applier<'a> {
             Some(remote),
         ));
         Ok(())
-    }
-
-    /// A project create that failed after its workflow was created leaves that workflow in
-    /// Multica without a state row: say so, so the human can remove it.
-    fn explain_orphan(&self, project: &Name, error: OrchestratorError) -> SyncError {
-        match self.pending_workflows.get(project) {
-            Some(workflow) => SyncError::Config(format!(
-                "{error}; the workflow {} of project {project} was created and is not tracked: remove it in Multica before running 'fogon sync' again",
-                safe(workflow.as_str())
-            )),
-            None => error.into(),
-        }
     }
 }

@@ -350,7 +350,7 @@ fn the_bridge_forces_the_role_and_the_host_database() {
         "architect",
     ]);
     assert_eq!(
-        host_args(&args, "developer", db).unwrap(),
+        host_args(&args, "developer", "fogon", db).unwrap(),
         strings(&[
             "serve",
             "--role",
@@ -373,11 +373,14 @@ fn the_bridge_forces_the_role_and_the_host_database() {
         (strings(&["pack", "--exec", "sh"]), "--exec"),
         (strings(&["pack", "--budget", "1;rm"]), "--budget"),
         (strings(&["pack", "--agent"]), "needs a value"),
-        (strings(&["pack", "--project", "Bad Project"]), "--project"),
+        (
+            strings(&["pack", "--project", "Bad Project"]),
+            "not Bad Project",
+        ),
         (strings(&["pack", "--space", "fogon"]), "--space"),
         (strings(&[]), "no command"),
     ] {
-        let error = host_args(&bad, "developer", db).unwrap_err();
+        let error = host_args(&bad, "developer", "fogon", db).unwrap_err();
         assert!(error.contains(part), "{bad:?} gave {error}");
     }
 }
@@ -404,6 +407,7 @@ fn the_bridge_runs_the_host_command_and_streams_both_ways() {
         mcp,
         db: PathBuf::from("/host/memory.db"),
         tokens: BTreeMap::from([("tok-dev".to_owned(), "developer".to_owned())]),
+        projects: BTreeMap::from([("developer".to_owned(), "fogon".to_owned())]),
         base_env: BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]),
     });
     std::thread::spawn(move || bridge::serve(&listener, &served, &log));
@@ -507,4 +511,64 @@ fn a_value_with_a_line_break_is_refused_and_runs_get_separate_files() {
         ("MULTICA_TASK_ID", "t"),
     ]);
     assert_ne!(run(&ok, 1).unwrap().env_file, run(&ok, 2).unwrap().env_file);
+}
+
+/// E1's open item (D105): a sandbox cannot pick another project's memory. The project is bound to
+/// the token by the host, not read from an argument the agent writes.
+#[cfg(unix)]
+#[test]
+fn a_sandbox_cannot_read_the_memory_of_another_project() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mcp = dir.path().join("fogon-mcp");
+    std::fs::write(&mcp, "#!/bin/sh\necho \"args: $*\"\n").unwrap();
+    std::fs::set_permissions(&mcp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let logged = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&logged);
+    let log: Arc<dyn Fn(&str) + Send + Sync> =
+        Arc::new(move |line: &str| sink.lock().unwrap().push(line.to_owned()));
+    let served = Arc::new(Bridge {
+        mcp,
+        db: PathBuf::from("/host/memory.db"),
+        tokens: BTreeMap::from([("tok-shop".to_owned(), "shop".to_owned())]),
+        projects: BTreeMap::from([("shop".to_owned(), "shop".to_owned())]),
+        base_env: BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]),
+    });
+    std::thread::spawn(move || bridge::serve(&listener, &served, &log));
+
+    let ask = |args: &[&str]| {
+        let header = Header {
+            token: "tok-shop".to_owned(),
+            args: strings(args),
+            env: BTreeMap::new(),
+        };
+        let mut out = Vec::new();
+        bridge::relay(&address, &header, std::io::empty(), &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    // Its own project passes; leaving the flag out gets the bound project anyway.
+    assert_eq!(
+        ask(&["pack", "--project", "shop", "--agent", "shop"]),
+        "args: pack --role shop --db /host/memory.db --project shop --agent shop\n"
+    );
+    assert_eq!(
+        ask(&["pack", "--agent", "shop"]),
+        "args: pack --role shop --db /host/memory.db --project shop --agent shop\n"
+    );
+    // Another project's memory is refused: nothing runs, nothing comes back.
+    assert_eq!(ask(&["pack", "--project", "blog", "--agent", "shop"]), "");
+    assert_eq!(ask(&["serve", "--project", "default"]), "");
+    for _ in 0..50 {
+        if logged.lock().unwrap().len() >= 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let logged = logged.lock().unwrap().join("\n");
+    assert!(
+        logged.contains("shop: this sandbox serves the project shop, not blog"),
+        "{logged}"
+    );
 }

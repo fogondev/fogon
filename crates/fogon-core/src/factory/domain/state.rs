@@ -229,8 +229,10 @@ pub struct RuntimeState {
 pub struct NewAgent {
     /// Unique name in the scope.
     pub name: Name,
-    /// Role.
-    pub role: Role,
+    /// Role, for an agent of the old brigade; `None` for a project's agent (E4 drops it).
+    pub role: Option<Role>,
+    /// The project this agent works on (D105); `None` for an agent of the old brigade.
+    pub project: Option<Name>,
     /// Provider.
     pub provider: Provider,
     /// Runtime it runs on.
@@ -246,8 +248,10 @@ pub struct AgentState {
     pub id: FogonId,
     /// Unique name in the scope.
     pub name: Name,
-    /// Role.
-    pub role: Role,
+    /// Role, for an agent of the old brigade; `None` for a project's agent (E4 drops it).
+    pub role: Option<Role>,
+    /// The project this agent works on (D105); `None` for an agent of the old brigade.
+    pub project: Option<Name>,
     /// Provider.
     pub provider: Provider,
     /// Runtime it runs on.

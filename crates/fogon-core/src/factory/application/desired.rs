@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use super::pack::{BrigadePack, PackError, TemplateStep, WorkflowTemplate};
 use super::sync_port::NewStatus;
-use crate::factory::domain::{Agent, Factory, Level, Project, Provider, Role};
+use crate::factory::domain::{Agent, AgentProfile, Factory, Level, Project, Provider, Role};
 use crate::shared::domain::Name;
 
 /// What an agent of `factory.yaml` is in the orchestrator, before its runtime is resolved.
@@ -281,5 +281,48 @@ pub fn new_status(key: &str) -> NewStatus {
         name,
         category: "started".to_owned(),
         color: "#3b82f6".to_owned(),
+    }
+}
+
+/// What the one agent of a project is in the orchestrator, before its runtime is resolved (D105).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesiredProjectAgent {
+    /// Fogón name: the project's.
+    pub name: Name,
+    /// The project it works on.
+    pub project: Name,
+    /// Name in the orchestrator: the project's.
+    pub display_name: String,
+    /// Provider.
+    pub provider: Provider,
+    /// Runtime name in `factory.yaml`.
+    pub runtime: Name,
+    /// What the agent is.
+    pub description: String,
+    /// The base harness prompt.
+    pub instructions: String,
+    /// The model of the profile; none leaves the agent's own.
+    pub model: Option<String>,
+}
+
+/// The desired state of the agent of `project`, run by `profile`.
+#[must_use]
+pub fn desired_project_agent(
+    factory: &Factory,
+    project: &Project,
+    profile: &AgentProfile,
+) -> DesiredProjectAgent {
+    DesiredProjectAgent {
+        name: project.name.clone(),
+        project: project.name.clone(),
+        display_name: project.name.to_string(),
+        provider: profile.provider,
+        runtime: profile.runtime.clone(),
+        description: format!(
+            "Agent of project {}. Managed by fogon sync: edit factory.yaml, not this agent.",
+            project.name
+        ),
+        instructions: super::harness::base_prompt(project, profile, &factory.human().language),
+        model: profile.model.clone(),
     }
 }

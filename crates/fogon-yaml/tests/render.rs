@@ -67,6 +67,7 @@ fn draft(text: &str) -> FactoryDraft {
                 },
             ],
         }],
+        agent_profiles: Vec::new(),
         projects: vec![ProjectDraft {
             name: text.to_owned(),
             repos: vec![
@@ -79,6 +80,8 @@ fn draft(text: &str) -> FactoryDraft {
                     home: None,
                 },
             ],
+            agent_profile: None,
+            done_criteria: Vec::new(),
             team: vec![text.to_owned()],
             integration_gate: Some(text.to_owned()),
             base_branch: Some(text.to_owned()),

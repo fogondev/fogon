@@ -47,7 +47,7 @@ pub(crate) struct InitArgs {
     /// Read the token from one line of standard input.
     #[arg(long)]
     pub(crate) token_stdin: bool,
-    /// Provider of every agent of the brigade.
+    /// Provider of the default agent profile.
     /// Without it: the first agent CLI found (claude first) when asking, else `claude-code`.
     #[arg(long, value_name = "PROVIDER", value_parser = ["claude-code", "codex"])]
     pub(crate) provider: Option<String>,
@@ -207,7 +207,7 @@ impl Flow<'_, '_, '_> {
             self.args.workspace.clone(),
         )?;
         self.token_step(&target)?;
-        say(self.out, "3. factory.yaml: the default brigade");
+        say(self.out, "3. factory.yaml: one agent profile");
         let machine = self.machine_step(&target, exists)?;
         let memory_repo = self.projects_step()?;
         say(self.out, "5. Usage data");
@@ -743,7 +743,7 @@ fn plan_line(action: &FactoryFileAction, path: &Path, answers: &InitAnswers) -> 
     let path = path.display();
     match action {
         FactoryFileAction::Create => format!(
-            "  create   {path}   ({}, workspace {}; runtime {}; 4 agents; {} project{})",
+            "  create   {path}   ({}, workspace {}; runtime {}; 1 agent profile; {} project{})",
             destination_of(&answers.url),
             answers.workspace,
             answers.runtime,
@@ -1038,7 +1038,7 @@ mod tests {
         assert!(asked[6].starts_with("Repository of the factory memory"));
         assert_eq!(asked[7], TELEMETRY_QUESTION);
         assert!(shown.contains("  project web (https://github.com/acme/Web.git)"));
-        assert!(shown.contains("4 agents; 1 project)"), "{shown}");
+        assert!(shown.contains("1 agent profile; 1 project)"), "{shown}");
         let file = file.unwrap();
         assert!(file.contains("home: true"), "{file}");
         assert!(file.contains(memory), "{file}");

@@ -30,6 +30,8 @@ fn minimal() -> ProjectDraft {
             url: "https://github.com/acme/shop".into(),
             home: Some(true),
         }],
+        agent_profile: None,
+        done_criteria: Vec::new(),
         team: vec![],
         integration_gate: None,
         base_branch: None,

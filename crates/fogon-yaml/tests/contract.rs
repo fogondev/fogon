@@ -73,24 +73,28 @@ fn the_documented_example_loads_into_the_expected_factory() {
     assert_eq!(factory.orchestrator().workspace(), "fogondev");
     assert_eq!(factory.providers().len(), 1);
     assert_eq!(factory.runtimes().len(), 1);
-    let roles: Vec<&str> = factory.agents().iter().map(|a| a.role.id()).collect();
     assert_eq!(
-        roles,
-        [
-            "chief-of-staff",
-            "architect",
-            "developer",
-            "devops",
-            "ciso",
-            "qa",
-            "ci-gate"
-        ]
+        factory.agents().len(),
+        0,
+        "a project has one agent, not a role team"
     );
+    assert_eq!(factory.agent_profiles().len(), 1);
+    let profile = &factory.agent_profiles()[0];
+    assert_eq!(profile.name.as_str(), "default");
+    assert_eq!(profile.runtime.as_str(), "local");
     let project = &factory.projects()[0];
     assert_eq!(project.name.as_str(), "my-project");
     assert_eq!(project.repos.len(), 1);
     assert!(project.repos[0].home);
-    assert_eq!(project.team.len(), 7);
+    assert_eq!(
+        project
+            .agent_profile
+            .as_ref()
+            .map(fogon_core::shared::domain::Name::as_str),
+        Some("default")
+    );
+    assert_eq!(project.done_criteria.len(), 2);
+    assert_eq!(project.team.len(), 0);
     assert_eq!(project.base_branch, "develop");
     assert_eq!(factory.human().language.as_str(), "en");
     assert!(!format!("{factory:?}").contains(TOKEN));
@@ -544,4 +548,110 @@ fn ac21_bad_billing_and_prices_fail_with_the_field_path() {
     }
     let extra = "pricing:\n  m: { input: 1, output: 1, cache_read: 1, cache_write: 1, other: 1 }\n";
     assert!(load_all(&format!("{HEADER}{extra}")).is_err());
+}
+
+// ---- agent profiles (D105) ---------------------------------------------------------------------
+
+const PROFILES: &str = "providers:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n    model: opus\n    effort: high\n    harness: guided\n  - name: small\n    provider: claude-code\n    runtime: local\n";
+
+fn project_with(extra: &str) -> String {
+    format!(
+        "{HEADER}{PROFILES}projects:\n  - name: shop\n    repos:\n      - url: https://github.com/acme/shop\n        home: true\n{extra}"
+    )
+}
+
+#[test]
+fn agent_profiles_parse_and_a_project_picks_one_with_its_done_criteria() {
+    let factory = load_all(&project_with(
+        "    agent_profile: frontier\n    done_criteria:\n      - CI is green\n",
+    ))
+    .unwrap();
+    let profile = factory.profile_of(&factory.projects()[0]).unwrap();
+    assert_eq!(profile.name.as_str(), "frontier");
+    assert_eq!(profile.model.as_deref(), Some("opus"));
+    assert_eq!(
+        profile.effort.map(fogon_core::factory::domain::Level::id),
+        Some("high")
+    );
+    assert_eq!(profile.harness.id(), "guided");
+    assert_eq!(factory.projects()[0].done_criteria, ["CI is green"]);
+    assert_eq!(factory.agent_profiles().len(), 2);
+}
+
+#[test]
+fn several_projects_share_a_factory_and_each_picks_its_profile() {
+    let text = format!(
+        "{}  - name: api\n    agent_profile: small\n    repos:\n      - url: https://github.com/acme/api\n        home: true\n",
+        project_with("    agent_profile: frontier\n")
+    );
+    let factory = load_all(&text).unwrap();
+    let names: Vec<&str> = factory
+        .projects()
+        .iter()
+        .map(|p| factory.profile_of(p).unwrap().name.as_str())
+        .collect();
+    assert_eq!(names, ["frontier", "small"]);
+}
+
+#[test]
+fn a_project_whose_profile_does_not_exist_is_rejected_naming_the_declared_ones() {
+    let Err(LoadFactoryError::Invalid(issues)) =
+        load_all(&project_with("    agent_profile: missing\n"))
+    else {
+        panic!("a project with an unknown profile must not load");
+    };
+    let text = format!("{issues:?}");
+    assert!(text.contains("projects[0].agent_profile"), "{text}");
+    assert!(text.contains("unknown agent profile"), "{text}");
+    assert!(text.contains("frontier, small"), "{text}");
+}
+
+#[test]
+fn a_project_without_a_profile_is_rejected_when_there_are_several() {
+    // With two profiles and no choice, the load does not guess: the project stays on the old
+    // brigade path and fails its checks.
+    assert!(load_all(&project_with("")).is_err());
+}
+
+#[test]
+fn a_profile_with_a_bad_model_or_effort_or_harness_is_rejected() {
+    for (field, bad) in [
+        ("model", "opus; rm -rf"),
+        ("effort", "extreme"),
+        ("harness", "wild"),
+    ] {
+        let bad_text = project_with("    agent_profile: frontier\n")
+            .replacen(
+                "model: opus",
+                &format!("model: {}", if field == "model" { bad } else { "opus" }),
+                1,
+            )
+            .replacen(
+                "effort: high",
+                &format!("effort: {}", if field == "effort" { bad } else { "high" }),
+                1,
+            )
+            .replacen(
+                "harness: guided",
+                &format!(
+                    "harness: {}",
+                    if field == "harness" { bad } else { "guided" }
+                ),
+                1,
+            );
+        assert!(load_all(&bad_text).is_err(), "{field}: {bad}");
+    }
+}
+
+#[test]
+fn a_team_next_to_an_agent_profile_is_rejected() {
+    let text = project_with("    agent_profile: frontier\n    team: [dev]\n");
+    assert!(load_all(&text).is_err());
+}
+
+#[test]
+fn a_project_named_like_an_old_role_is_rejected_when_it_has_a_profile() {
+    let text =
+        project_with("    agent_profile: frontier\n").replace("name: shop", "name: developer");
+    assert!(load_all(&text).is_err());
 }

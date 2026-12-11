@@ -23,14 +23,6 @@ const TOKEN: &str = "mul_s3cr3t_t0k3n";
 const WORKSPACE: &str = "fogondev";
 const RUNTIME: &str = "00000000-0000-4000-8000-0000000000a1";
 const DAEMON: &str = "00000000-0000-4000-8000-0000000000d1";
-const ROLES: [&str; 6] = [
-    "chief-of-staff",
-    "architect",
-    "developer",
-    "devops",
-    "ciso",
-    "qa",
-];
 
 fn uuid(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012x}")
@@ -51,6 +43,9 @@ fn empty_multica() -> Emulator {
         "runtimes": [{
             "id": RUNTIME, "daemon_id": DAEMON, "name": "Claude (m1)", "custom_name": null,
             "provider": "claude", "runtime_mode": "local", "status": "online"
+        }],
+        "workflows": [{
+            "id": uuid(2), "name": "Default", "description": "", "is_default": true, "steps": []
         }]
     });
     let seed = Seed::from_json(&seed.to_string()).expect("the seed is valid");
@@ -80,25 +75,26 @@ impl World {
     }
 
     fn config(other_repo: bool, memory: bool) -> String {
+        Self::config_of(&["fogon"], other_repo, memory)
+    }
+
+    /// A factory with one profile and one project per name (D105).
+    fn config_of(projects: &[&str], other_repo: bool, memory: bool) -> String {
         let mut text = String::from(
             "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\n",
         );
         if memory {
             text.push_str("memory:\n  repo: https://github.com/fogondev/brigade-memory\n");
         }
-        text.push_str("agents:\n");
-        for role in ROLES {
+        text.push_str("agent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n    model: opus\n    effort: high\n");
+        text.push_str("projects:\n");
+        for project in projects {
             text.push_str(&format!(
-                "  - name: {role}\n    role: {role}\n    provider: claude-code\n    runtime: local\n"
+                "  - name: {project}\n    agent_profile: frontier\n    done_criteria:\n      - CI is green\n    repos:\n      - url: https://github.com/fogondev/{project}\n        home: true\n"
             ));
-        }
-        text.push_str("projects:\n  - name: fogon\n    integration_gate: devops\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\n");
-        if other_repo {
-            text.push_str("      - url: https://github.com/fogondev/other\n");
-        }
-        text.push_str("    team:\n");
-        for role in ROLES {
-            text.push_str(&format!("      - {role}\n"));
+            if other_repo {
+                text.push_str("      - url: https://github.com/fogondev/other\n");
+            }
         }
         text.push_str("human:\n  language: es\n");
         text
@@ -233,11 +229,8 @@ fn the_plan_names_the_destination_changes_nothing_and_ends_with_a_fingerprint() 
         "{}",
         run.stdout
     );
-    assert!(
-        run.stdout.contains("+ create chief-of-staff"),
-        "{}",
-        run.stdout
-    );
+    assert!(run.stdout.contains("+ create fogon"), "{}", run.stdout);
+    assert!(!run.stdout.contains("chief-of-staff"), "{}", run.stdout);
     assert_eq!(
         world.writes(),
         Vec::<String>::new(),
@@ -245,60 +238,33 @@ fn the_plan_names_the_destination_changes_nothing_and_ends_with_a_fingerprint() 
     );
 }
 
-/// AC17: a team without a `qa` agent is a blocker with the D53 hint, and nothing is applied for
-/// that workflow; with one, the plan has the `QA` status, the agent and the workflow.
 #[test]
-fn ac17_a_team_without_qa_blocks_with_a_hint_and_a_team_with_qa_plans_it() {
+fn a_factory_with_two_projects_gets_two_agents_and_no_role_agent_against_the_emulator() {
     let world = World::new();
-    let without = World::config(true, true)
-        .replace(
-            "  - name: qa\n    role: qa\n    provider: claude-code\n    runtime: local\n",
-            "",
-        )
-        .replace("      - qa\n", "");
-    assert_ne!(
-        without,
-        World::config(true, true),
-        "the replace removed nothing"
-    );
-    assert!(!without.contains("role: qa"), "{without}");
-    world.write_config(&without);
-    let (blocked, _) = world.plan();
-    let output = format!("{}{}", blocked.stdout, blocked.stderr);
-    assert!(
-        output.contains(
-            "project fogon: the workflow needs exactly one qa in the team (found 0); add an agent with role: qa to agents and to this project's team (D53)"
-        ),
-        "{output}"
-    );
-    assert!(!output.contains("+ create workflow"), "{output}");
-    assert_eq!(world.writes(), Vec::<String>::new());
-
-    world.write_config(&World::config(true, true));
-    let (plan, fingerprint) = world.plan();
-    assert_eq!(plan.code, Some(0), "{}{}", plan.stdout, plan.stderr);
-    // D77: the `qa` status is gone; the `qa_review` status is the one created for the QA step.
-    let status_line = format!(
-        "+ create {:<31}missing from the workspace catalog",
-        "qa_review"
-    );
-    assert!(plan.stdout.contains(&status_line), "{}", plan.stdout);
-    assert!(
-        !plan
-            .stdout
-            .contains(&format!("+ create {:<31}missing from", "qa")),
-        "{}",
-        plan.stdout
-    );
-    assert!(
-        plan.stdout
-            .contains("+ create qa                             new in factory.yaml"),
-        "{}",
-        plan.stdout
-    );
-    assert!(plan.stdout.contains("+ create fogon"), "{}", plan.stdout);
+    world.write_config(&World::config_of(&["fogon", "web"], false, true));
+    let (_, fingerprint) = world.plan();
     let run = world.apply(&fingerprint, false);
     assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+
+    let state = world.multica_state();
+    let agents = list(&state, "agents");
+    let mut names: Vec<&str> = agents.iter().map(|a| a["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["fogon", "web"]);
+    for agent in agents {
+        // The base prompt, the profile's model and nothing of the old roles.
+        let instructions = agent["instructions"].as_str().unwrap();
+        assert!(instructions.contains("CI is green"), "{instructions}");
+        assert!(instructions.contains("Spanish"), "{instructions}");
+        assert_eq!(agent["model"], "opus");
+        assert!(!instructions.contains("chief-of-staff"));
+    }
+    // Multica's own workflow and statuses: sync creates neither.
+    assert_eq!(list(&state, "workflows").len(), 1);
+    assert_eq!(list(&state, "statuses").len(), 5);
+    let projects = list(&state, "projects");
+    assert_eq!(projects.len(), 2);
+    assert!(projects.iter().all(|p| p["workflow_id"] == uuid(2)));
     let (again, _) = world.plan();
     assert!(
         again
@@ -315,27 +281,12 @@ fn ac14_apply_creates_everything_and_the_next_sync_is_empty() {
     let (_, fingerprint) = world.plan();
     let run = world.apply(&fingerprint, false);
     assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
-    assert!(
-        run.stdout.contains("created agent architect"),
-        "{}",
-        run.stdout
-    );
+    assert!(run.stdout.contains("created agent fogon"), "{}", run.stdout);
     assert!(run.stdout.contains("(succeeded)"), "{}", run.stdout);
 
     let state = world.multica_state();
-    assert_eq!(list(&state, "agents").len(), 6);
+    assert_eq!(list(&state, "agents").len(), 1);
     assert_eq!(list(&state, "workflows").len(), 1);
-    // D77: the `qa` status is gone; `qa_review` is created with its template name.
-    let statuses = list(&state, "statuses");
-    assert!(
-        statuses.iter().all(|status| status["key"] != "qa"),
-        "{statuses:?}"
-    );
-    let suite = statuses
-        .iter()
-        .find(|status| status["key"] == "qa_review")
-        .expect("sync created the qa_review status");
-    assert_eq!(suite["name"], "QA review");
     assert_eq!(list(&state, "projects").len(), 1);
     assert_eq!(state["workspace"]["repos"].as_array().unwrap().len(), 3);
     assert_eq!(state["agents"][0]["visibility"], "workspace");
@@ -434,7 +385,7 @@ fn ac16_deletes_need_the_flag_and_archive_never_delete() {
         "the repo sync added is removed"
     );
 
-    // Removing the project and the agents archives them: nothing is ever deleted.
+    // Removing the project archives it and its agent: nothing is ever deleted.
     let without_projects = "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/fogondev/brigade-memory\n";
     world.write_config(without_projects);
     let (_, fingerprint) = world.plan();
@@ -461,42 +412,17 @@ fn ac16_deletes_need_the_flag_and_archive_never_delete() {
 }
 
 #[test]
-fn ac18_adopting_the_handmade_brigade_writes_nothing_and_keeps_unowned_fields() {
+fn ac18_adopting_the_handmade_agent_writes_nothing_and_keeps_unowned_fields() {
     let world = World::new();
     world.multica.with_state(|state| {
-        let statuses = state["statuses"].as_array_mut().unwrap();
-        for key in [
-            "spec_ready",
-            "design_review",
-            "in_dev",
-            "infra",
-            "test_suite",
-            "integration",
-            "qa",
-            "security_review",
-            "ready_for_human",
-        ] {
-            statuses.push(json!({"key": key, "name": key, "category": "started"}));
-        }
-        let agents: Vec<Value> = ROLES
-            .iter()
-            .enumerate()
-            .map(|(i, role)| {
-                json!({
-                    "id": uuid(10 + i as u32), "name": format!("Hand {role}"),
-                    "description": "by hand", "instructions": "by hand", "runtime_id": RUNTIME,
-                    "archived_at": null, "model": "opus",
-                    "custom_env": {"CLAUDE_CODE_OAUTH_TOKEN": "keep-me"}
-                })
-            })
-            .collect();
-        state["agents"] = json!(agents);
-        state["workflows"] = json!([{
-            "id": uuid(20), "name": "Fogón brigade (fogon)", "description": "by hand",
-            "is_default": false, "steps": []
+        state["agents"] = json!([{
+            "id": uuid(10), "name": "Hand fogon", "description": "by hand",
+            "instructions": "by hand", "runtime_id": RUNTIME,
+            "archived_at": null, "model": "sonnet",
+            "custom_env": {"CLAUDE_CODE_OAUTH_TOKEN": "keep-me"}
         }]);
         state["projects"] = json!([{
-            "id": uuid(30), "title": "fogon", "workflow_id": uuid(20), "archived_at": null
+            "id": uuid(30), "title": "fogon", "workflow_id": uuid(2), "archived_at": null
         }]);
         state["workspace"]["repos"] = json!([
             {"url": "https://github.com/fogondev/fogon", "extra": 1},
@@ -517,16 +443,23 @@ fn ac18_adopting_the_handmade_brigade_writes_nothing_and_keeps_unowned_fields() 
     });
 
     // Arguments are validated before anything is read or contacted.
-    let invalid = world.fogon(&["adopt", "agent", "architect", "not-a-uuid"]);
+    let invalid = world.fogon(&["adopt", "agent", "fogon", "not-a-uuid"]);
     assert_eq!(invalid.code, Some(1));
     assert!(invalid.stderr.contains("error:"), "{}", invalid.stderr);
     assert_eq!(world.requests(), 0);
     assert!(!world.state_path().exists());
 
-    for (i, role) in ROLES.iter().enumerate() {
-        let run = world.fogon(&["adopt", "agent", role, &uuid(10 + i as u32)]);
-        assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
-    }
+    // A project's agent has the project's name.
+    let wrong = world.fogon(&["adopt", "agent", "chief-of-staff", &uuid(10)]);
+    assert_eq!(wrong.code, Some(1), "{}{}", wrong.stdout, wrong.stderr);
+    assert!(
+        wrong.stderr.contains("not the agent of a project"),
+        "{}",
+        wrong.stderr
+    );
+
+    let agent = world.fogon(&["adopt", "agent", "fogon", &uuid(10)]);
+    assert_eq!(agent.code, Some(0), "{}{}", agent.stdout, agent.stderr);
     let project = world.fogon(&["adopt", "project", "fogon", &uuid(30)]);
     assert_eq!(
         project.code,
@@ -534,11 +467,6 @@ fn ac18_adopting_the_handmade_brigade_writes_nothing_and_keeps_unowned_fields() 
         "{}{}",
         project.stdout,
         project.stderr
-    );
-    assert!(
-        project.stdout.contains("and its workflow"),
-        "{}",
-        project.stdout
     );
     assert_eq!(
         world.writes(),
@@ -548,35 +476,17 @@ fn ac18_adopting_the_handmade_brigade_writes_nothing_and_keeps_unowned_fields() 
 
     let (plan, fingerprint) = world.plan();
     assert_eq!(plan.code, Some(0), "{}{}", plan.stdout, plan.stderr);
-    // The hand-made catalog lacks only the status the v1 brigade added (D91).
-    let creates: Vec<&str> = plan
-        .stdout
-        .lines()
-        .filter(|l| l.contains("+ create"))
-        .collect();
-    assert_eq!(creates.len(), 1, "{creates:?}");
-    assert!(creates[0].contains("qa_review"), "{creates:?}");
+    assert!(!plan.stdout.contains("+ create"), "{}", plan.stdout);
     assert!(!plan.stdout.contains("DELETES"), "{}", plan.stdout);
-    assert!(
-        plan.stdout.contains("~ update chief-of-staff"),
-        "{}",
-        plan.stdout
-    );
+    assert!(plan.stdout.contains("~ update fogon"), "{}", plan.stdout);
 
     let run = world.apply(&fingerprint, false);
     assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
     let state = world.multica_state();
-    for agent in list(&state, "agents") {
-        // The model is owned by the role since D89 (`defaults.model`); the other fields survive.
-        let model = if ["architect", "ciso"].contains(&agent["name"].as_str().unwrap_or_default()) {
-            "opus"
-        } else {
-            "sonnet"
-        };
-        assert_eq!(agent["model"], model, "{agent}");
-        assert_eq!(agent["custom_env"]["CLAUDE_CODE_OAUTH_TOKEN"], "keep-me");
-        assert_ne!(agent["instructions"], "by hand");
-    }
+    let agent = &list(&state, "agents")[0];
+    assert_eq!(agent["model"], "opus");
+    assert_eq!(agent["custom_env"]["CLAUDE_CODE_OAUTH_TOKEN"], "keep-me");
+    assert_ne!(agent["instructions"], "by hand");
     assert_eq!(
         state["workspace"]["repos"][0]["extra"], 1,
         "registry entries come back as received"
@@ -597,11 +507,11 @@ fn ac18_adopting_the_handmade_brigade_writes_nothing_and_keeps_unowned_fields() 
 #[test]
 fn blockers_print_the_plan_and_exit_one_and_apply_refuses_it() {
     let world = World::new();
-    world.write_config(&World::config(true, false));
+    world.write_config(&World::config(true, true).replace("    machine: m1\n", ""));
     let (run, _) = world.plan();
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.contains("Blocked:"), "{}", run.stdout);
-    assert!(run.stdout.contains("memory.repo"), "{}", run.stdout);
+    assert!(run.stdout.contains("needs 'machine'"), "{}", run.stdout);
     let refused = world.apply("0123456789abcdef", false);
     assert_eq!(refused.code, Some(1));
     assert!(

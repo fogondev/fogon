@@ -1010,7 +1010,8 @@ fn sync_state_with(home: &Home, url: &str, extra: &[(&'static str, Role, u32)]) 
                     &scope,
                     NewAgent {
                         name: name(agent),
-                        role,
+                        role: Some(role),
+                        project: None,
                         provider: Provider::ClaudeCode,
                         runtime: local.id.clone(),
                         remote_id: remote(uid(id)),
@@ -8070,15 +8071,6 @@ fn pj1_remove_reload_failure_keeps_list_and_memory_equal() {
 // The daemon runs the sync use case `fogon sync` runs, against the Multica emulator, which keeps its
 // own state: what a test asserts about Multica is what the emulator holds.
 
-const SYNC_ROLES: [&str; 6] = [
-    "chief-of-staff",
-    "architect",
-    "developer",
-    "devops",
-    "ciso",
-    "qa",
-];
-
 /// A Multica with one workspace, the fixed statuses and one online runtime, nothing else.
 fn empty_workspace() -> Emulator {
     let seed = json!({
@@ -8095,28 +8087,17 @@ fn empty_workspace() -> Emulator {
             "id": uid(0xa1), "daemon_id": uid(0xd1), "name": "Claude (m1)", "custom_name": null,
             "provider": "claude", "runtime_mode": "local", "status": "online",
             "owner_id": OTHER_OWNER
-        }]
+        }],
+        "workflows": [{"id": uid(0x14), "name": "Default", "is_default": true, "steps": []}]
     });
     Emulator::start(Seed::from_json(&seed.to_string()).unwrap()).unwrap()
 }
 
-/// The factory of the sync tests: the six roles and one project, `fogon`.
+/// The factory of the sync tests: one agent profile and one project, `fogon`.
 fn sync_factory(url: &str) -> String {
-    let mut text = format!(
-        "orchestrator:\n  type: multica\n  url: {url}\n  token: ${{MULTICA_API_TOKEN}}\n  workspace: fogondev\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/fogondev/brigade-memory\nagents:\n"
-    );
-    for role in SYNC_ROLES {
-        let _ = write!(
-            text,
-            "  - name: {role}\n    role: {role}\n    provider: claude-code\n    runtime: local\n"
-        );
-    }
-    text.push_str("projects:\n  - name: fogon\n    integration_gate: devops\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\n    team:\n");
-    for role in SYNC_ROLES {
-        let _ = writeln!(text, "      - {role}");
-    }
-    text.push_str("human:\n  language: es\n");
-    text
+    format!(
+        "orchestrator:\n  type: multica\n  url: {url}\n  token: ${{MULTICA_API_TOKEN}}\n  workspace: fogondev\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/fogondev/brigade-memory\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n    model: opus\nprojects:\n  - name: fogon\n    agent_profile: frontier\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\nhuman:\n  language: es\n"
+    )
 }
 
 /// A home whose factory is `sync_factory` for `emulator`, and its canonical root.
@@ -8127,12 +8108,12 @@ fn sync_home(emulator: &Emulator) -> (Home, PathBuf) {
     (home, root)
 }
 
-/// A clone with a project file for `shop` whose integration gate is the factory's `devops`.
+/// A clone with a project file for `shop`; its agent uses the factory's only profile.
 fn shop_clone(root: &Path) -> PathBuf {
     let shop = project_clone(root, "shop", "https://github.com/acme/shop");
     fs::write(
         shop.join(".fogon/project.yaml"),
-        "schema: 1\nname: shop\nrepos: [{url: 'https://github.com/acme/shop', home: true}]\nintegration_gate: devops\n",
+        "schema: 1\nname: shop\nrepos: [{url: 'https://github.com/acme/shop', home: true}]\n",
     )
     .unwrap();
     shop
@@ -8212,7 +8193,6 @@ fn core_plan(home: &Home, emulator: &Emulator) -> fogon_core::factory::applicati
             .unwrap();
         let ctx = SyncContext {
             factory: &loaded.factory,
-            pack: &fogon_yaml::EmbeddedBrigadePack,
             state: &store,
             orchestrator: &orchestrator,
             destination: &destination,
@@ -8232,7 +8212,7 @@ fn sy1_the_plan_lists_the_creates_and_has_the_fingerprint_fogon_sync_has() {
     let plan = reply.json();
     assert_eq!(plan["empty"], false);
     assert_eq!(plan["blockers"], json!([]));
-    assert!(has_change(&plan, "create", "agent", "architect"), "{plan}");
+    assert!(has_change(&plan, "create", "agent", "fogon"), "{plan}");
     assert!(has_change(&plan, "create", "project", "fogon"), "{plan}");
     assert!(
         plan["changes"]
@@ -8273,9 +8253,13 @@ fn sy1_applying_the_plan_creates_what_it_said_and_the_next_plan_is_empty() {
         });
         assert!(applied, "{change} is not in {done}");
     }
-    assert_eq!(state_list(&emulator, "agents").len(), 6);
+    assert_eq!(state_list(&emulator, "agents").len(), 1);
     assert_eq!(state_list(&emulator, "projects").len(), 1);
-    assert_eq!(state_list(&emulator, "workflows").len(), 1);
+    assert_eq!(
+        state_list(&emulator, "workflows").len(),
+        1,
+        "sync creates no workflow: projects use Multica's default"
+    );
     let again = daemon.sync_plan().json();
     assert_eq!(again["empty"], true, "{again}");
     assert_eq!(again["changes"], json!([]));
@@ -8436,12 +8420,13 @@ fn sy1_a_plan_with_blockers_is_refused() {
     let emulator = empty_workspace();
     let (home, root) = sync_home(&emulator);
     let shop = shop_clone(&root);
-    // A team without a qa: the workflow needs one.
-    fs::write(
-        shop.join(".fogon/project.yaml"),
-        "schema: 1\nname: shop\nrepos: [{url: 'https://github.com/acme/shop', home: true}]\nintegration_gate: devops\nteam: [chief-of-staff, architect, developer, devops, ciso]\n",
-    )
-    .unwrap();
+    // A hand-made agent already has the name the project's agent would get.
+    emulator.with_state(|state| {
+        state["agents"] = json!([{
+            "id": uid(0x77), "name": "shop", "description": "", "instructions": "",
+            "runtime_id": uid(0xa1), "archived_at": null
+        }]);
+    });
     let daemon = home.start(&["--poll-interval", "5"]);
     assert_eq!(daemon.open_folder(&shop, None).status, 200);
     let plan = daemon.sync_plan();
@@ -8483,7 +8468,7 @@ fn sy1_two_applies_at_once_run_one_and_the_other_gets_the_new_plan() {
         2,
         "{statuses:?}"
     );
-    assert_eq!(state_list(&emulator, "agents").len(), 6, "no duplicates");
+    assert_eq!(state_list(&emulator, "agents").len(), 1, "no duplicates");
     assert_eq!(state_list(&emulator, "projects").len(), 1);
 }
 
@@ -8534,4 +8519,143 @@ fn the_routes_of_part_sy1_are_the_contracts() {
         .into_iter()
         .collect();
     assert_eq!(contract_operations("SY1"), sy1);
+}
+
+// ---- harness v2 (D105): the chat of a project talks to the project's own agent ----
+
+const TWO_PROJECTS: &str = "orchestrator:
+  type: multica
+  url: https://multica.example.invalid
+  token: ${MULTICA_API_TOKEN}
+  workspace: fogondev
+providers: [claude-code]
+runtimes:
+  - name: local
+    type: host
+    machine: mac-mini
+agent_profiles:
+  - name: frontier
+    provider: claude-code
+    runtime: local
+projects:
+  - name: demo
+    agent_profile: frontier
+    repos:
+      - url: https://github.com/example/demo
+        home: true
+  - name: other
+    agent_profile: frontier
+    repos:
+      - url: https://github.com/example/other
+        home: true
+";
+
+/// Each project has its own agent and its own project in Multica and in fogond's state.
+fn two_project_world() -> (Emulator, Home) {
+    let mut seed = board_seed(now_millis());
+    seed["runtimes"][0]["owner_id"] = json!(OTHER_OWNER);
+    seed["agents"] = json!([
+        {"id": uid(0xa), "name": "demo", "runtime_id": uid(0xa1)},
+        {"id": uid(0xb7), "name": "other", "runtime_id": uid(0xa1)},
+    ]);
+    seed["workflows"] =
+        json!([{"id": uid(0x14), "name": "Default", "is_default": true, "steps": []}]);
+    seed["projects"] = json!([
+        {"id": uid(0x1e), "title": "demo", "workflow_id": uid(0x14)},
+        {"id": uid(0x1f), "title": "other", "workflow_id": uid(0x14)},
+    ]);
+    let emulator = Emulator::start(Seed::from_json(&seed.to_string()).unwrap()).unwrap();
+    let home = Home::new();
+    fs::write(
+        home.factory(),
+        TWO_PROJECTS.replace("https://multica.example.invalid", emulator.url()),
+    )
+    .unwrap();
+    let path = home.dir.path().join(".fogon/state.db");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let store = SqliteStateStore::open(&path).await.unwrap();
+        let scope = sync_scope(emulator.url().trim_start_matches("http://"), "fogondev").unwrap();
+        let remote = |text: String| RemoteId::new(text).unwrap();
+        let name = |text: &str| text.parse::<Name>().unwrap();
+        let local = store
+            .insert_runtime(
+                &scope,
+                NewRuntime {
+                    name: name("local"),
+                    kind: RuntimeKind::Host,
+                    remote_id: remote(uid(0xa1)),
+                },
+            )
+            .await
+            .unwrap();
+        for (project, agent, project_id) in [("demo", 0xa, 0x1e), ("other", 0xb7, 0x1f)] {
+            store
+                .insert_agent(
+                    &scope,
+                    NewAgent {
+                        name: name(project),
+                        role: None,
+                        project: Some(name(project)),
+                        provider: Provider::ClaudeCode,
+                        runtime: local.id.clone(),
+                        remote_id: remote(uid(agent)),
+                    },
+                )
+                .await
+                .unwrap();
+            store
+                .insert_project(
+                    &scope,
+                    NewProject {
+                        name: name(project),
+                        home_repo: format!("https://github.com/example/{project}"),
+                        team: vec![],
+                        remote_id: remote(uid(project_id)),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    });
+    (emulator, home)
+}
+
+#[test]
+fn the_chat_of_each_project_goes_to_that_projects_own_agent() {
+    let (emulator, home) = two_project_world();
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+
+    let demo = daemon.get("/v1/chat/demo", &[]).json();
+    assert_eq!(demo["cos_agent"], "demo", "{demo}");
+    let other = daemon.get("/v1/chat/other", &[]).json();
+    assert_eq!(other["cos_agent"], "other", "{other}");
+    for project in ["demo", "other"] {
+        let created = daemon.post(&format!("/v1/chat/{project}/session"), "{}");
+        assert_eq!(created.status, 200, "{}", created.body);
+    }
+    let bodies: Vec<String> = requests(&emulator)
+        .into_iter()
+        .filter(|r| r["method"] == "POST" && r["path"] == "/api/chat/sessions")
+        .map(|r| r["body"].to_string())
+        .collect();
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    let for_demo = bodies.iter().find(|b| b.contains("demo")).unwrap();
+    assert!(
+        for_demo.contains(&uid(0xa))
+            && for_demo.contains(&uid(0x1e))
+            && !for_demo.contains(&uid(0xb7)),
+        "{for_demo}"
+    );
+    let for_other = bodies.iter().find(|b| b.contains("other")).unwrap();
+    assert!(
+        for_other.contains(&uid(0xb7))
+            && for_other.contains(&uid(0x1f))
+            && !for_other.contains(&uid(0xa)),
+        "{for_other}"
+    );
 }

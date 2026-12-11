@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::factory::domain::{
-    Agent, AgentState, AllowRule, Factory, IntegrationGate, ProjectState, Role, StackCommands,
+    Agent, AgentState, AllowRule, Factory, IntegrationGate, Project, ProjectState, Role,
+    StackCommands,
 };
 
 use crate::workflow::domain::ci_gate::REJECT_LIMIT;
@@ -14,7 +15,7 @@ use crate::workflow::domain::transitions::{ProjectSteps, Step, WorkflowPolicy};
 use super::pack::{BrigadePack, WorkflowTemplate};
 use super::permissions::{
     CiGateProject, CiGateSettings, InstallOptions, McpSettings, PermissionsError,
-    PermissionsInstaller, check_allow, policies, role_agents,
+    PermissionsInstaller, ProjectAgent, check_allow, policies, role_agents,
 };
 use super::role_policy::RolePolicy;
 
@@ -60,7 +61,27 @@ pub fn install_inputs(
     stack_override: Option<StackCommands>,
 ) -> Result<InstallOptions, PermissionsError> {
     check_allow(factory.agents())?;
+    // A project with an agent profile has its own agent, station and memory space (D105).
+    let project_agents: Vec<ProjectAgent> = factory
+        .projects()
+        .iter()
+        .filter(|project| factory.profile_of(project).is_some())
+        .map(|project| ProjectAgent {
+            station: project.name.as_str().to_owned(),
+            repos: home_repos(std::slice::from_ref(project)),
+        })
+        .collect();
+    let station_projects: BTreeMap<String, String> = project_agents
+        .iter()
+        .map(|agent| (agent.station.clone(), agent.station.clone()))
+        .collect();
+    let (project, agents) = if project_agents.is_empty() {
+        (memory_project(factory)?, role_agents(factory.agents())?)
+    } else {
+        (DEFAULT_MEMORY_PROJECT.to_owned(), station_projects.clone())
+    };
     Ok(InstallOptions {
+        project_agents,
         os_sandbox: true,
         open_commands: false,
         dir: machine.dir,
@@ -69,22 +90,27 @@ pub fn install_inputs(
         allow_group_writable_guard: machine.allow_group_writable_guard,
         attribution: factory.attribution(),
         mcp: Some(McpSettings {
+            projects: station_projects,
             server: machine.mcp_server,
             memory: machine.memory,
-            project: memory_project(factory)?,
-            agents: role_agents(factory.agents())?,
+            project,
+            agents,
         }),
         orchestrator_host: host_of(factory.orchestrator().url()),
-        repos: factory
-            .projects()
-            .iter()
-            .flat_map(|project| project.repos.iter().filter(|repo| repo.home))
-            .map(|repo| repo.url.clone())
-            .collect(),
+        repos: home_repos(factory.projects()),
         ci_gate: None,
         workflow: None,
         allow: allow_by_role(factory.agents()),
     })
+}
+
+/// The home repositories of `projects`.
+fn home_repos(projects: &[Project]) -> Vec<String> {
+    projects
+        .iter()
+        .flat_map(|project| project.repos.iter().filter(|repo| repo.home))
+        .map(|repo| repo.url.clone())
+        .collect()
 }
 
 /// The memory space of a factory that names no project.
@@ -533,6 +559,7 @@ mod tests {
             }
         }
         let options = InstallOptions {
+            project_agents: Vec::new(),
             os_sandbox: true,
             open_commands: false,
             dir: PathBuf::from("/d"),

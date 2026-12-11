@@ -174,7 +174,8 @@ async fn world() -> (FakeState, StateScope) {
             &scope,
             NewAgent {
                 name: Name::from_str("dev").expect("name"),
-                role: Role::Developer,
+                role: Some(Role::Developer),
+                project: None,
                 provider: Provider::ClaudeCode,
                 runtime: runtime.id,
                 remote_id: remote("agent-dev"),

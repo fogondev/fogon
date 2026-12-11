@@ -519,7 +519,8 @@ impl Fixture {
                 &scope,
                 NewAgent {
                     name: Name::from_str("dev").unwrap(),
-                    role: Role::Developer,
+                    role: Some(Role::Developer),
+                    project: None,
                     provider: Provider::ClaudeCode,
                     runtime: runtime.id,
                     remote_id: remote("agent-dev"),
@@ -647,7 +648,8 @@ async fn ac2_adopting_an_agent_later_fixes_the_role_of_old_runs() {
             &f.scope,
             NewAgent {
                 name: Name::from_str("arch").unwrap(),
-                role: Role::Architect,
+                role: Some(Role::Architect),
+                project: None,
                 provider: Provider::ClaudeCode,
                 runtime: runtime.id,
                 remote_id: remote("agent-unknown"),

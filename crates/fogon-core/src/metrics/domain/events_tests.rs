@@ -31,7 +31,8 @@ fn agent(name: &str) -> AgentState {
     AgentState {
         id: fogon_id(2),
         name: Name::from_str(name).expect("name"),
-        role: Role::Developer,
+        role: Some(Role::Developer),
+        project: None,
         provider: Provider::ClaudeCode,
         runtime: fogon_id(3),
         remote_id: remote(name),

@@ -9,8 +9,8 @@ use std::process::ExitCode;
 
 use fogon_claude_code::{FsPermissionsInstaller, FsSkillInstaller};
 use fogon_core::factory::application::{
-    CiGateSettings, InstallOptions, MachinePaths, McpSettings, SkillError, check_role_permissions,
-    install_inputs, install_role_permissions, install_skills,
+    CiGateSettings, InstallOptions, MachinePaths, McpSettings, ProjectAgent, SkillError,
+    check_role_permissions, install_inputs, install_role_permissions, install_skills,
 };
 use fogon_core::factory::domain::{AgentState, Factory, ProjectState, Role, StackCommands};
 use fogon_core::workflow::domain::transitions::WorkflowPolicy;
@@ -152,20 +152,25 @@ fn install_options(
         Some(factory) => {
             let mut options =
                 install_inputs(factory, machine, stack).map_err(|error| error.to_string())?;
-            let mut synced = || synced(factory, state.clone());
-            options.ci_gate = ci_gate_inputs(factory, &mut synced)?;
-            options.workflow = workflow_inputs(err, factory, &mut synced);
+            // The agent of a project has no CI gate role and no workflow rules (D105).
+            if options.project_agents.is_empty() {
+                let mut synced = || synced(factory, state.clone());
+                options.ci_gate = ci_gate_inputs(factory, &mut synced)?;
+                options.workflow = workflow_inputs(err, factory, &mut synced);
+            }
             options.os_sandbox = os_sandbox;
             options.open_commands = open_commands;
             Ok(options)
         }
         None => Ok(InstallOptions {
+            project_agents: Vec::new(),
             dir: machine.dir,
             guard: machine.guard,
             stack_commands: stack.unwrap_or_default(),
             allow_group_writable_guard: machine.allow_group_writable_guard,
             attribution: true,
             mcp: Some(McpSettings {
+                projects: BTreeMap::new(),
                 server: machine.mcp_server,
                 memory: machine.memory,
                 project: String::new(),
@@ -275,13 +280,26 @@ fn workflow_inputs(
     })
 }
 
-/// Installs the skill pack (D99) into the Claude Code configuration directory of every role that
-/// runs a model: the mechanical CI gate has none to load a skill.
-fn install_role_skills(out: &mut dyn Write, dir: &Path) -> Result<(), SkillError> {
-    let config_dirs: Vec<PathBuf> = Role::ALL
-        .into_iter()
-        .filter(|role| *role != Role::CiGate)
-        .map(|role| dir.join("roles").join(role.id()).join("claude"))
+/// Installs the skill pack (D99) into the Claude Code configuration directory of every project's
+/// agent (D105), or of every role that runs a model on the old brigade path: the mechanical CI
+/// gate has none to load a skill.
+fn install_role_skills(
+    out: &mut dyn Write,
+    dir: &Path,
+    project_agents: &[ProjectAgent],
+) -> Result<(), SkillError> {
+    let stations: Vec<String> = if project_agents.is_empty() {
+        Role::ALL
+            .into_iter()
+            .filter(|role| *role != Role::CiGate)
+            .map(|role| role.id().to_owned())
+            .collect()
+    } else {
+        project_agents.iter().map(|a| a.station.clone()).collect()
+    };
+    let config_dirs: Vec<PathBuf> = stations
+        .iter()
+        .map(|station| dir.join("roles").join(station).join("claude"))
         .collect();
     for report in install_skills(&EmbeddedSkillPack, &FsSkillInstaller, &config_dirs)? {
         for path in &report.written {
@@ -322,7 +340,7 @@ pub(crate) fn install(
                 say(out, &format!("wrote {}", path.display()));
             }
             say(out, &format!("hook: {}", report.hook_command));
-            if let Err(error) = install_role_skills(out, &options.dir) {
+            if let Err(error) = install_role_skills(out, &options.dir, &options.project_agents) {
                 say(err, &format!("error: {error}"));
                 return ExitCode::FAILURE;
             }

@@ -332,7 +332,8 @@ impl World {
                     &scope,
                     NewAgent {
                         name: name("developer"),
-                        role: Role::Developer,
+                        role: Some(Role::Developer),
+                        project: None,
                         provider: Provider::ClaudeCode,
                         runtime: rt.id,
                         remote_id: RemoteId::new(DEV_AGENT).unwrap(),

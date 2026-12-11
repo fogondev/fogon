@@ -70,12 +70,8 @@ run() {
 }
 
 run doctor
-run adopt agent chief-of-staff 00000000-0000-4000-8000-00000000000a
-run adopt agent architect 00000000-0000-4000-8000-00000000000b
-run adopt agent developer 00000000-0000-4000-8000-00000000000c
-run adopt agent devops 00000000-0000-4000-8000-00000000000d
-run adopt agent ciso 00000000-0000-4000-8000-00000000000e
-run adopt agent qa 00000000-0000-4000-8000-00000000000f
+# The project's agent has the project's name: adopt the hand-made one that does that job.
+run adopt agent fogon 00000000-0000-4000-8000-00000000000a
 run adopt project fogon 00000000-0000-4000-8000-00000000001e
 run sync
 
@@ -88,6 +84,6 @@ fi
 run sync --apply "$fingerprint"
 run sync
 
-# What the brigade cost and where the work waited. A fixed period keeps the output reproducible.
+# What the work cost and where the work waited. A fixed period keeps the output reproducible.
 run stats --since 2026-01-01 --until 2026-02-01
 run stats --since 2026-01-01 --until 2026-02-01 --json

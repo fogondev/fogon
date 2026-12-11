@@ -167,10 +167,20 @@ pub(super) const CI_GATE_ROLE: &str = "ci-gate";
 /// connect Unix sockets besides the two above, and write there. No TCP, loopback or LAN opening.
 const QA_SOCKETS: &str = "~/.fogon/run/qa-sockets";
 
+/// Whether this policy starts the emulators: the QA role, or a project agent.
+pub(super) fn runs_qa(policy: &RolePolicy, options: &InstallOptions) -> bool {
+    policy.role == QA_ROLE
+        || options
+            .project_agents
+            .iter()
+            .any(|agent| agent.station == policy.role)
+}
+
 /// `os_sandbox` is false only for the eval container (D75): Claude Code's OS sandbox needs user
 /// namespaces, which that container forbids on purpose, and the container itself is the boundary.
 /// Only `enabled` and `failIfUnavailable` change; every other field stays as D68 renders it.
-fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>, os_sandbox: bool) -> Sandbox {
+fn sandbox(policy: &RolePolicy, options: &InstallOptions, os_sandbox: bool) -> Sandbox {
+    let orchestrator_host = options.orchestrator_host.as_deref();
     let mut allowed_domains: Vec<String> = ALLOWED_DOMAINS.map(str::to_owned).into();
     allowed_domains.extend(orchestrator_host.map(str::to_owned));
     let mut allow_unix_sockets = vec![SCCACHE_SOCKET];
@@ -179,7 +189,8 @@ fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>, os_sandbox: boo
         allow_unix_sockets.push(DOCKER_SOCKET);
     }
     let mut allow_write = vec!["~/.cargo/registry", "~/.cargo/git", "~/.npm"];
-    if policy.role == QA_ROLE {
+    // The project agent also runs the QA tests of its project, so it gets the same sockets.
+    if runs_qa(policy, options) {
         allow_unix_sockets.push(QA_SOCKETS);
         allow_write.push(QA_SOCKETS);
     }
@@ -340,7 +351,7 @@ pub(super) fn settings_json(
     if policy.role == CI_GATE_ROLE {
         return ci_gate_settings_json(policy, guard, (dir, os_sandbox), options);
     }
-    let repos = options.repos.as_slice();
+    let repos = options.repos_of(&policy.role);
     let mut deny: Vec<String> = ALWAYS_DENIED
         .iter()
         .map(|rule| (*rule).to_owned())
@@ -378,7 +389,7 @@ pub(super) fn settings_json(
                 }]
             }),
         },
-        sandbox: sandbox(policy, options.orchestrator_host.as_deref(), os_sandbox),
+        sandbox: sandbox(policy, options, os_sandbox),
         env: GIT_ENV.into_iter().collect(),
         attribution: options.attribution.then_some(FOGON_ATTRIBUTION),
     })
@@ -459,7 +470,7 @@ fn ci_gate_settings_json(
             user_prompt_submit,
             stop: Vec::new(),
         },
-        sandbox: sandbox(policy, options.orchestrator_host.as_deref(), os_sandbox),
+        sandbox: sandbox(policy, options, os_sandbox),
         env: GIT_ENV.into_iter().collect(),
         attribution: None,
     })
@@ -482,7 +493,7 @@ pub(super) fn pack_budget(role: &str) -> u32 {
 fn memory_args(role: &str, agent: &str, mcp: &McpSettings, outside: &[&str]) -> Vec<String> {
     let mut args = vec![
         "--project".to_owned(),
-        mcp.project.clone(),
+        mcp.project_of(role).to_owned(),
         "--role".to_owned(),
         role.to_owned(),
         "--agent".to_owned(),
@@ -543,6 +554,19 @@ pub(super) struct McpRecord {
     #[serde(default)]
     pub(super) project: String,
     pub(super) agents: BTreeMap<String, String>,
+    /// The project of each station that has its own (D105); absent in the older manifests.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) projects: BTreeMap<String, String>,
+}
+
+/// One project's agent as the manifest records it (D105): its station and the repositories its
+/// hook clones.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProjectAgentRecord {
+    pub(super) station: String,
+    #[serde(default)]
+    pub(super) repos: Vec<String>,
 }
 
 /// `permissions.json`: the inputs of an install, so `check` can regenerate the same files.
@@ -587,6 +611,9 @@ pub(super) struct Manifest {
     /// Written only when some agent was allowed something from an approval card (D59), by role.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) allow: BTreeMap<String, Vec<AllowRecord>>,
+    /// Written only when the install is of project agents (D105), not of the old roles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) project_agents: Vec<ProjectAgentRecord>,
 }
 
 /// One allowed rule as the manifest records it: exactly one of the two keys.
@@ -685,6 +712,7 @@ mod tests {
         let mut policy = policy(None, None);
         policy.turn_meter = turn_meter;
         let options = InstallOptions {
+            project_agents: Vec::new(),
             os_sandbox: true,
             open_commands: false,
             dir: "/home/x/.fogon".into(),

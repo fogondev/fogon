@@ -239,7 +239,7 @@ async fn ac8_a_newer_fogon_file_with_an_unknown_table_is_newer_schema() -> TestR
     plant(
         &path,
         &[
-            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (16, 'future', 0)",
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (17, 'future', 0)",
             "CREATE TABLE future_things (id TEXT)",
         ],
     )
@@ -252,8 +252,8 @@ async fn ac8_a_newer_fogon_file_with_an_unknown_table_is_newer_schema() -> TestR
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 16,
-            supported: 15
+            found: 17,
+            supported: 16
         }
     );
     assert_eq!(std::fs::read(&path)?, before);
@@ -306,7 +306,8 @@ async fn ac9_metacharacters_round_trip_exactly() -> TestResult {
                 &scope,
                 NewAgent {
                     name: Name::from_str(&n)?,
-                    role: Role::Developer,
+                    role: Some(Role::Developer),
+                    project: None,
                     provider: Provider::ClaudeCode,
                     runtime: runtime.id.clone(),
                     remote_id: RemoteId::new(format!("ag-{value}"))?,

@@ -1,11 +1,13 @@
 //! Use cases of the factory context and the ports they need.
 
 mod adopt;
+mod agent_policy;
 mod apply;
 mod brigade;
 mod desired;
 mod doctor;
 mod doctor_host;
+mod harness;
 mod init;
 mod init_project;
 mod init_projects;
@@ -40,6 +42,7 @@ mod state_store_tests;
 pub(crate) mod test_support;
 
 pub use adopt::{AdoptTarget, ForgetTarget, adopt, forget};
+pub use agent_policy::agent_policy;
 pub use apply::{ApplyReport, apply_sync};
 pub use brigade::{
     DEFAULT_MEMORY_PROJECT, MEMORY_PROFILE, MachinePaths, PermissionRule, RenderedFile, RuleSource,
@@ -47,14 +50,16 @@ pub use brigade::{
     workflow_policy,
 };
 pub use desired::{
-    DesiredAgent, DesiredStep, DesiredWorkflow, desired_agent, desired_workflow, new_status,
-    personality_block, placeholders, render_preamble,
+    DesiredAgent, DesiredProjectAgent, DesiredStep, DesiredWorkflow, desired_agent,
+    desired_project_agent, desired_workflow, new_status, personality_block, placeholders,
+    render_preamble,
 };
 pub use doctor::{Check, CheckStatus, DoctorReport, DoctorState, OrchestratorAccess, run_doctor};
 pub use doctor_host::HostTarget;
+pub use harness::base_prompt;
 pub use init::{
-    FactoryFileAction, InitAnswers, MachineChoice, TELEMETRY_QUESTION, default_draft, host_match,
-    machine_choices, plan_factory_file, telemetry_answer, utc_stamp,
+    DEFAULT_PROFILE, FactoryFileAction, InitAnswers, MachineChoice, TELEMETRY_QUESTION,
+    default_draft, host_match, machine_choices, plan_factory_file, telemetry_answer, utc_stamp,
 };
 pub use init_project::{
     FileAction, Files, InitProjectError, InitProjectPlan, PlannedFile, ProjectTemplates,
@@ -68,12 +73,12 @@ pub use load::{ConfigIssue, LoadFactoryError, load_factory};
 pub use pack::{BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate};
 pub use permissions::{
     CiGateProject, CiGateSettings, Drift, InstallOptions, InstallReport, McpSettings,
-    PermissionsError, PermissionsInstaller, check_role_permissions, install_role_permissions,
-    role_agents,
+    PermissionsError, PermissionsInstaller, ProjectAgent, check_role_permissions,
+    install_role_permissions, role_agents,
 };
 pub use plan::{
     AgentChange, ChangeData, FieldChange, PlanAction, PlannedChange, ProjectChange, SyncContext,
-    SyncError, SyncPlan, WorkflowChange, plan_sync, sync_scope,
+    SyncError, SyncPlan, plan_sync, sync_scope,
 };
 pub use ports::{Environment, FactorySource, FactorySourceError, Orchestrator, OrchestratorError};
 pub use project_folders::{

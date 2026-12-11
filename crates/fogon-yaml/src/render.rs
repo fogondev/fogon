@@ -103,6 +103,27 @@ pub fn render_factory(draft: &FactoryDraft) -> String {
             }
         }
     }
+    if !draft.agent_profiles.is_empty() {
+        list_header(&mut out, "agent_profiles", draft.agent_profiles.len());
+        for profile in &draft.agent_profiles {
+            let fields = [
+                ("name", Some(profile.name.as_str())),
+                ("provider", Some(profile.provider.as_str())),
+                ("runtime", Some(profile.runtime.as_str())),
+                ("model", profile.model.as_deref()),
+                ("effort", profile.effort.as_deref()),
+                ("harness", profile.harness.as_deref()),
+            ];
+            let mut first = true;
+            for (key, value) in fields {
+                if let Some(value) = value {
+                    let lead = if first { "  - " } else { "    " };
+                    first = false;
+                    let _ = writeln!(out, "{lead}{key}: {}", quoted(value));
+                }
+            }
+        }
+    }
     list_header(&mut out, "projects", draft.projects.len());
     for project in &draft.projects {
         project_entry(&mut out, project);
@@ -184,9 +205,20 @@ fn project_entry(out: &mut String, project: &ProjectDraft) {
             let _ = writeln!(out, "        home: {home}");
         }
     }
-    list_header(out, "    team", project.team.len());
-    for member in &project.team {
-        let _ = writeln!(out, "      - {}", quoted(member));
+    if let Some(profile) = &project.agent_profile {
+        let _ = writeln!(out, "    agent_profile: {}", quoted(profile));
+    }
+    if !project.done_criteria.is_empty() {
+        out.push_str("    done_criteria:\n");
+        for criterion in &project.done_criteria {
+            let _ = writeln!(out, "      - {}", quoted(criterion));
+        }
+    }
+    if !project.team.is_empty() {
+        list_header(out, "    team", project.team.len());
+        for member in &project.team {
+            let _ = writeln!(out, "      - {}", quoted(member));
+        }
     }
     if let Some(gate) = &project.integration_gate {
         let _ = writeln!(out, "    integration_gate: {}", quoted(gate));

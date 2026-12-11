@@ -17,6 +17,8 @@ pub struct FactoryDraft {
     pub runtimes: Vec<RuntimeDraft>,
     /// The `agents` list.
     pub agents: Vec<AgentDraft>,
+    /// The `agent_profiles` list.
+    pub agent_profiles: Vec<AgentProfileDraft>,
     /// The `projects` list.
     pub projects: Vec<ProjectDraft>,
     /// The `human` section, when present.
@@ -84,6 +86,23 @@ pub struct AgentDraft {
     pub allow: Vec<AllowDraft>,
 }
 
+/// One entry of `agent_profiles`, unvalidated.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentProfileDraft {
+    /// Profile name.
+    pub name: String,
+    /// Provider id.
+    pub provider: String,
+    /// Name of a runtime.
+    pub runtime: String,
+    /// Model id.
+    pub model: Option<String>,
+    /// `low`, `medium` or `high`.
+    pub effort: Option<String>,
+    /// `lean` (the default) or `guided`.
+    pub harness: Option<String>,
+}
+
 /// One entry of an agent's `allow`, unvalidated: `{command: <program>}` or `{multica: <words>}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AllowDraft {
@@ -100,7 +119,11 @@ pub struct ProjectDraft {
     pub name: String,
     /// Repositories of the project.
     pub repos: Vec<RepoDraft>,
-    /// Names of the agents on the team.
+    /// Name of the agent profile of the project's agent.
+    pub agent_profile: Option<String>,
+    /// Default done criteria of the project's tasks.
+    pub done_criteria: Vec<String>,
+    /// Names of the agents on the team (old brigade).
     pub team: Vec<String>,
     /// `ci` or `devops`; `ci` when absent.
     pub integration_gate: Option<String>,
