@@ -15,7 +15,6 @@ mod memory;
 mod permissions;
 mod prepare_run;
 mod project;
-mod qa;
 mod sandbox;
 mod stats;
 mod store;
@@ -106,9 +105,6 @@ enum Command {
         #[arg(long, value_name = "URL")]
         url: Option<String>,
     },
-    /// The QA runner (D53): scenarios run against binaries built from the reviewed commit.
-    #[command(subcommand)]
-    Qa(qa::QaCommand),
     /// Set up Fogón on this machine: log in to Multica, write `~/.fogon/factory.yaml` and run the
     /// doctor.
     ///
@@ -460,7 +456,6 @@ fn main() -> ExitCode {
                 host,
             );
         }
-        Some(Command::Qa(c)) => return qa::run(&mut out, &mut err, c, (&cli.config, &cli.state)),
         Some(Command::Init(init)) => {
             let streams = (&mut out as &mut dyn Write, &mut err as &mut dyn Write);
             let paths = (cli.config, cli.state);

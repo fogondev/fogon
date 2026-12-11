@@ -10,14 +10,12 @@ mod chat;
 mod dto;
 mod errors;
 mod folders;
-mod qa;
 mod render;
 mod skills;
 mod templates;
 
 pub use chat::{MAX_BLOCK_BYTES, Unreadable, read_header};
 pub use folders::{DiskFiles, DiskFolders, DiskProbe, FolderEntry, parse_project, render_project};
-pub use qa::YamlScenarioParser;
 pub use render::render_factory;
 pub use skills::EmbeddedSkillPack;
 pub use templates::PROJECT_TEMPLATES;

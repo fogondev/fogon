@@ -880,7 +880,6 @@ dependencies = [
  "fogon-keyring",
  "fogon-multica",
  "fogon-multica-emulator",
- "fogon-qa-runner",
  "fogon-sandbox",
  "fogon-sqlite",
  "fogon-yaml",
@@ -1012,15 +1011,6 @@ name = "fogon-provider-emulator"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "fogon-qa-runner"
-version = "0.1.0"
-dependencies = [
- "fogon-core",
  "serde_json",
  "tempfile",
 ]

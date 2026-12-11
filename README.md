@@ -36,7 +36,7 @@ rules (`scripts/check_architecture.py`).
 
 | Crate | Kind | What it does |
 | --- | --- | --- |
-| `fogon-core` | core | Domain and use cases: `factory` (config as code, sync, doctor), `chat`, `check`, `problem`, `pass`, `perspective`, `evals`, `metrics`, `qa`, `shared` |
+| `fogon-core` | core | Domain and use cases: `factory` (config as code, sync, doctor), `chat`, `check`, `problem`, `pass`, `perspective`, `metrics`, `shared` |
 | `fogon-multica` | driven adapter | `Orchestrator` port against the Multica REST API |
 | `fogon-yaml` | driven adapter | Reads and parses `factory.yaml` (`FactorySource` port) |
 | `fogon-sqlite` | driven adapter | State: mapping between Fogón entities and orchestrator IDs |

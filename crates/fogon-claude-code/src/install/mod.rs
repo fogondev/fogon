@@ -158,11 +158,9 @@ fn layout_with(
         dirs.push(station_dir);
         dirs.push(claude);
     }
-    // QA's sandbox may bind sockets here and nowhere else (ADR 0016). The install makes it, outside
-    // every sandbox, so the runner finds a private directory of this user and never has to create it.
+    // The directory of the sockets agents may reach (`sccache`), made outside every sandbox.
     if !policies.is_empty() {
         dirs.push(dir.join("run"));
-        dirs.push(dir.join("run").join("qa-sockets"));
     }
     Layout { dirs, files }
 }

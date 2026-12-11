@@ -1,6 +1,6 @@
 //! Parity with the retired Python guard's test suite: the same cases, the same decisions and
 //! reasons, now over the project agent's policy (`agent_policy`): it writes anywhere except the
-//! gate files, runs `multica`, `git`, `gh`, `docker`, `make`, `fogon qa run` and the stack.
+//! gate files, runs `multica`, `git`, `gh`, `docker`, `make` and the stack.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
 

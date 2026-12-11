@@ -157,9 +157,7 @@ fn install_writes_exactly_the_files_of_the_layout_with_private_modes() {
     assert_eq!(mode(&s.dir), 0o700);
     assert_eq!(mode(&s.file("stations")), 0o700);
     assert_eq!(mode(&s.file("permissions.json")), 0o600);
-    // QA's socket directory exists, private to the installing user, before any run (ADR 0016).
     assert_eq!(mode(&s.file("run")), 0o700);
-    assert_eq!(mode(&s.file("run/qa-sockets")), 0o700);
     for station in STATIONS {
         assert_eq!(mode(&s.file(&format!("stations/{station}"))), 0o700);
         assert_eq!(mode(&s.file(&format!("stations/{station}/claude"))), 0o700);
@@ -724,13 +722,13 @@ fn every_agent_runs_bash_in_the_os_sandbox() {
             assert!(deny_read.contains(&Value::from(path)), "{station}: {path}");
         }
         let write = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
-        // An agent writes under `~/.fogon` only in the QA socket directory (ADR 0016).
+        // An agent writes nothing under `~/.fogon`.
         let under_fogon: Vec<&str> = write
             .iter()
             .map(|p| p.as_str().unwrap())
             .filter(|p| p.starts_with("~/.fogon"))
             .collect();
-        assert_eq!(under_fogon, ["~/.fogon/run/qa-sockets"], "{station}");
+        assert!(under_fogon.is_empty(), "{station}: {under_fogon:?}");
         let network = &sandbox["network"];
         assert_eq!(network["strictAllowlist"], true, "{station}");
         let domains = network["allowedDomains"].as_array().unwrap();
@@ -748,12 +746,9 @@ fn every_agent_runs_bash_in_the_os_sandbox() {
         );
         let lookups = network["allowMachLookup"].as_array().unwrap();
         assert!(lookups.contains(&Value::from("com.apple.trustd.agent")));
-        // The project agent runs docker and the QA emulators: both sockets, and no other.
-        let sockets = serde_json::json!([
-            "~/.fogon/run/sccache.sock",
-            "~/.colima/default/docker.sock",
-            "~/.fogon/run/qa-sockets"
-        ]);
+        // The project agent runs docker: both sockets, and no other.
+        let sockets =
+            serde_json::json!(["~/.fogon/run/sccache.sock", "~/.colima/default/docker.sock"]);
         assert_eq!(network["allowUnixSockets"], sockets, "{station}");
     }
     assert_eq!(setup.check(), Vec::<String>::new());

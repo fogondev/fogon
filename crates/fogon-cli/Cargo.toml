@@ -22,7 +22,6 @@ fogon-github = { path = "../fogon-github" }
 fogon-host-runtime = { path = "../fogon-host-runtime" }
 fogon-keyring = { path = "../fogon-keyring" }
 fogon-multica = { path = "../fogon-multica" }
-fogon-qa-runner = { path = "../fogon-qa-runner" }
 fogon-sandbox = { path = "../fogon-sandbox" }
 fogon-sqlite = { path = "../fogon-sqlite" }
 fogon-yaml = { path = "../fogon-yaml" }
@@ -36,17 +35,6 @@ uuid.workspace = true
 # A directory-backed keychain for the tests of the binary. Compiled in only together with
 # `debug_assertions`, so a release binary never has it (ADR 0006).
 test-credential-store = []
-# `FOGON_TEST_QA_SOURCE=<bare repository>` for the tests of `fogon qa run`: the runner fetches
-# from a local repository. Compiled in only together with `debug_assertions`.
-test-qa-source = []
-
-[[test]]
-name = "qa_run"
-required-features = ["test-qa-source"]
-
-[[test]]
-name = "qa_scenarios"
-required-features = ["test-qa-source"]
 
 [[test]]
 name = "login"
