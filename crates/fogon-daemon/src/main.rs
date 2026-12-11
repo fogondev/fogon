@@ -10,16 +10,21 @@ mod connection;
 mod engine;
 mod events;
 mod factory_file;
+#[cfg(test)]
+mod flow_tests;
 mod pass;
 mod problems;
 mod projects;
 mod query;
-mod runs;
 mod setup;
 mod sse;
 mod store;
 mod swap;
 mod sync;
+#[cfg(test)]
+mod testing;
+mod tickets;
+mod work;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -28,6 +33,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
+use fogon_app::{
+    ClaudeCodeSetup, LauncherKind, LocalNode, RuntimeSettings, SystemClock, build_local_over,
+    claude_code_parts,
+};
+use fogon_claude_code::ClaudeCodeConfig;
+use fogon_core::chat::control::ControlApi;
 use fogon_core::factory::application::{
     CredentialKey, Environment, FactorySourceError, LoadFactoryError, LoadedFactory,
     load_factory_with_folders, resolve_token, sync_scope,
@@ -35,8 +46,10 @@ use fogon_core::factory::application::{
 use fogon_core::factory::domain::Factory;
 use fogon_core::metrics::domain::CostRules;
 use fogon_core::shared::domain::Secret;
+use fogon_launcher::HostLauncher;
 use fogon_multica::{MulticaOrchestrator, destination_of, normalize_base_url};
-use fogon_sqlite::{SqliteStateStore, resolve_state_path};
+use fogon_orchestrator_client::{RemoteControl, UserClient};
+use fogon_sqlite::{SqliteStateStore, SqliteWorkStore, resolve_state_path};
 use fogon_yaml::{DiskFolders, YamlFactoryFile};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -46,7 +59,7 @@ use tokio::sync::{Mutex, Notify, watch};
 use crate::app::{App, CONTRACT_VERSION, router};
 use crate::approvals::AgentsSetup;
 use crate::connection::{Connection, remove};
-use crate::engine::{Engine, FactorySource};
+use crate::engine::{Engine, FactorySource, LegacySync};
 use crate::events::EventLog;
 use crate::projects::{Loaded, pass_setup, roster};
 use crate::swap::Swap;
@@ -55,7 +68,7 @@ use crate::swap::Swap;
 const STOP_BACKSTOP: Duration = Duration::from_secs(5);
 
 /// Fogón daemon: the local API the CLI and the desktop app will use.
-#[derive(Debug, Parser)]
+#[derive(Debug, Clone, Parser)]
 #[command(name = "fogond", version, about)]
 struct Cli {
     /// The factory file (default `./factory.yaml`, then `~/.fogon/factory.yaml`).
@@ -67,9 +80,21 @@ struct Cli {
     /// The port to listen on; `0` lets the system pick one.
     #[arg(long, default_value_t = 0)]
     port: u16,
-    /// Seconds between collector cycles, 5 to 600.
-    #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u32).range(5..=600))]
-    poll_interval: u32,
+    /// The URL of a deployed orchestrator. Without it the daemon is the orchestrator: it hosts
+    /// the control plane and a local runtime in its own process (S5a). The user token comes from
+    /// `FOGON_ORCHESTRATOR_TOKEN`, else from the keychain.
+    #[arg(long)]
+    orchestrator: Option<String>,
+    /// Where the local runtime runs the agent: `host` (a plain process) or `none` (the daemon
+    /// hosts no runtime: runs wait for one that connects).
+    #[arg(long, default_value = "host", value_parser = ["host", "none"])]
+    launcher: String,
+    /// The `claude` program the local runtime runs.
+    #[arg(long, default_value = "claude")]
+    claude: String,
+    /// The local runtime's root: workspaces live in `<root>/work/<project>/<KEY>/`.
+    #[arg(long)]
+    runtime_root: Option<PathBuf>,
     /// The agents' install directory (`<agents-home>/.fogon`): where their `policy.json` files are.
     /// The approval cards match the guard's error text, which names it.
     #[arg(long, value_parser = parse_absolute)]
@@ -178,25 +203,25 @@ fn locate(explicit: Option<PathBuf>, home: &Path) -> PathBuf {
     }
 }
 
-/// Loads the factory with the projects of the opened folders and reads its Multica token; `None`
-/// when there is no file (setup mode).
-fn load(config: &Path, folders: &DiskFolders) -> Result<Option<(LoadedFactory, Secret)>, String> {
-    let loaded = match load_factory_with_folders(
-        &YamlFactoryFile::new(config),
-        folders,
-        &ProcessEnvironment,
-    ) {
-        Ok(loaded) => loaded,
-        Err(LoadFactoryError::Source(FactorySourceError::NotFound { .. })) => return Ok(None),
-        Err(LoadFactoryError::Source(error)) => return Err(error.to_string()),
+/// Loads the factory with the projects of the opened folders; `None` when there is no file (setup
+/// mode).
+fn load(config: &Path, folders: &DiskFolders) -> Result<Option<LoadedFactory>, String> {
+    match load_factory_with_folders(&YamlFactoryFile::new(config), folders, &ProcessEnvironment) {
+        Ok(loaded) => Ok(Some(loaded)),
+        Err(LoadFactoryError::Source(FactorySourceError::NotFound { .. })) => Ok(None),
+        Err(LoadFactoryError::Source(error)) => Err(error.to_string()),
         Err(LoadFactoryError::Invalid(issues)) => {
             let lines: Vec<String> = issues.iter().map(ToString::to_string).collect();
-            return Err(format!("{}: {}", config.display(), lines.join("; ")));
+            Err(format!("{}: {}", config.display(), lines.join("; ")))
         }
-    };
-    let settings = loaded.factory.orchestrator();
-    let base_url = normalize_base_url(settings.url())
-        .map_err(|problem| format!("orchestrator.url is invalid: {problem}"))?;
+    }
+}
+
+/// The Multica side that is left until R6: the sync of the factory and the doctor read it. It
+/// needs the token the file names; without one the daemon still runs and the sync says so.
+fn legacy_sync(factory: &Factory, state: &SqliteStateStore) -> Option<LegacySync> {
+    let settings = factory.orchestrator();
+    let base_url = normalize_base_url(settings.url()).ok()?;
     let key = CredentialKey::orchestrator(&base_url);
     let token = resolve_token(
         settings.token(),
@@ -204,38 +229,116 @@ fn load(config: &Path, folders: &DiskFolders) -> Result<Option<(LoadedFactory, S
         &destination_of(&base_url),
         store::open().as_ref(),
     )
-    .map_err(|error| error.to_string())?;
-    Ok(Some((loaded, token.secret)))
+    .ok()?;
+    let orchestrator =
+        MulticaOrchestrator::new(&base_url, token.secret.expose(), settings.workspace()).ok()?;
+    let scope = sync_scope(&orchestrator.destination(), settings.workspace()).ok()?;
+    Some(LegacySync {
+        store: state.clone(),
+        orchestrator,
+        scope,
+    })
 }
 
-/// The collector's engine: the adapter for the file's orchestrator, on the state.
+/// How the daemon reaches the orchestrator, and what it keeps alive for it.
+struct Orchestration {
+    control: Arc<dyn ControlApi>,
+    /// The local node (the control plane and its runtime) in local mode.
+    node: Option<LocalNode>,
+}
+
+/// Local mode: the control plane and a runtime in this process. Remote mode: the HTTP adapter over
+/// `url` with the user token of the keychain.
+async fn orchestration(
+    cli: &Cli,
+    factory: &Factory,
+    state: &SqliteStateStore,
+    home: &Path,
+) -> Result<Orchestration, String> {
+    if let Some(url) = &cli.orchestrator {
+        let base = fogon_orchestrator_client::normalize_base_url(url)
+            .map_err(|problem| format!("the orchestrator URL is invalid: {problem}"))?;
+        let token = match std::env::var("FOGON_ORCHESTRATOR_TOKEN") {
+            Ok(token) if !token.is_empty() => Secret::new(token),
+            _ => store::open()
+                .get(&CredentialKey::orchestrator(&base))
+                .map_err(|error| error.to_string())?
+                .ok_or("no user token for the orchestrator: set FOGON_ORCHESTRATOR_TOKEN")?,
+        };
+        let client = UserClient::new(&base, token.expose())
+            .map_err(|error| format!("the orchestrator settings are invalid: {error}"))?;
+        return Ok(Orchestration {
+            control: Arc::new(RemoteControl::new(client)),
+            node: None,
+        });
+    }
+    let root = cli
+        .runtime_root
+        .clone()
+        .unwrap_or_else(|| home.join(".fogon").join("work"));
+    let repos = factory
+        .projects()
+        .iter()
+        .map(|project| {
+            (
+                project.name.as_str().to_owned(),
+                project.repos.iter().map(|repo| repo.url.clone()).collect(),
+            )
+        })
+        .collect();
+    let parts = claude_code_parts(ClaudeCodeSetup {
+        root,
+        repos,
+        launcher: LauncherKind::Host(HostLauncher::default()),
+        claude: ClaudeCodeConfig {
+            program: cli.claude.clone(),
+            ..ClaudeCodeConfig::default()
+        },
+        git_env: Vec::new(),
+    });
+    let mut settings = RuntimeSettings::new("local");
+    if cli.launcher == "none" {
+        // No provider: nothing claims, the runs wait for a runtime that connects.
+        settings.providers.clear();
+    }
+    settings.report = Arc::new(|line| {
+        let _ = writeln!(std::io::stderr(), "runtime: {line}");
+    });
+    // The work lives in the same database file as the rest of the state, behind the same writer.
+    let node = build_local_over(
+        Arc::new(SqliteWorkStore::on(state.clone())),
+        Arc::new(SystemClock),
+        parts,
+        settings,
+    );
+    Ok(Orchestration {
+        control: Arc::new(node.control.clone()),
+        node: Some(node),
+    })
+}
+
+/// The engine: the control port, the state and what the board reads from the factory.
 fn engine(
     factory: &Arc<Factory>,
-    token: &Secret,
+    control: Arc<dyn ControlApi>,
     state: SqliteStateStore,
-    events: Arc<EventLog>,
     (file, agents): (&Path, AgentsSetup),
-) -> Result<Engine, String> {
-    let settings = factory.orchestrator();
-    let base_url = normalize_base_url(settings.url())
-        .map_err(|problem| format!("orchestrator.url is invalid: {problem}"))?;
-    let orchestrator = MulticaOrchestrator::new(&base_url, token.expose(), settings.workspace())
-        .map_err(|error| format!("orchestrator settings are invalid: {error}"))?;
-    let scope = sync_scope(&orchestrator.destination(), settings.workspace())
-        .map_err(|error| error.to_string())?;
+    events: Arc<EventLog>,
+) -> Engine {
+    let legacy = legacy_sync(factory, &state);
     let costing = CostRules::from_factory(factory);
     let setup = pass_setup(factory);
     let source = FactorySource {
         factory: Swap::new(factory.clone()),
         file: Some((file.to_path_buf(), agents)),
     };
-    Ok(Engine::new(
+    Engine::new(
+        control,
         state,
-        orchestrator,
-        scope,
+        legacy,
         (costing, roster(factory), setup, source),
         events,
-    ))
+    )
 }
 
 /// Waits for `SIGINT` or `SIGTERM`. The handlers are installed when this is called, not when the
@@ -267,12 +370,12 @@ async fn run(cli: Cli) -> Result<(), String> {
         config,
         state,
         port,
-        poll_interval,
         agents_dir,
         agents_guard,
         agents_user,
         allow_origins,
-    } = cli;
+        ..
+    } = cli.clone();
     let config = locate(config, &home);
     let folders = DiskFolders::beside(&config, 0).unwrap_or_else(|| DiskFolders::of_home(&home, 0));
     let loaded = load(&config, &folders)?;
@@ -293,18 +396,22 @@ async fn run(cli: Cli) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let events = Arc::new(EventLog::new()?);
     let (stop_tx, stop_rx) = watch::channel(false);
-    let (loaded, token) = match loaded {
-        Some((loaded, token)) => (Some(loaded), Some(token)),
-        None => (None, None),
-    };
     let loaded = Loaded::new(loaded);
-    let engine = loaded
-        .factory
-        .as_ref()
-        .zip(token.as_ref())
-        .map(|(factory, token)| engine(factory, token, state, events.clone(), (&config, agents)))
-        .transpose()?
-        .map(Arc::new);
+    let mut node = None;
+    let engine = match &loaded.factory {
+        Some(factory) => {
+            let wired = orchestration(&cli, factory, &state, &home).await?;
+            node = wired.node;
+            Some(Arc::new(engine(
+                factory,
+                wired.control,
+                state,
+                (&config, agents),
+                events.clone(),
+            )))
+        }
+        None => None,
+    };
 
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
@@ -325,7 +432,6 @@ async fn run(cli: Cli) -> Result<(), String> {
             "pid": std::process::id(),
             "setup_mode": loaded.factory.is_none(),
             "collector": {
-                "poll_interval_seconds": poll_interval,
                 "last_success_at": Value::Null,
                 "last_error": Value::Null,
             },
@@ -341,17 +447,13 @@ async fn run(cli: Cli) -> Result<(), String> {
         doctor_lock: tokio::sync::Mutex::new(()),
         check_lock: tokio::sync::Mutex::new(()),
     });
-    let every = Duration::from_secs(u64::from(poll_interval));
-    let tasks = engine.map(|engine| {
-        (
-            tokio::spawn(engine.chat().clone().run(every)),
-            tokio::spawn(engine.collect_forever(every)),
-        )
-    });
+    let follower = engine.map(|engine| tokio::spawn(engine.follow()));
     let served = serve(listener, app, stop, stop_tx).await;
-    if let Some((poller, collector)) = tasks {
-        poller.abort();
-        collector.abort();
+    if let Some(follower) = follower {
+        follower.abort();
+    }
+    if let Some(node) = node {
+        node.stop().await;
     }
     remove(&file, &connection.token);
     served.map_err(|error| error.to_string())

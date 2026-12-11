@@ -1,4 +1,4 @@
-//! The pass in the daemon (FOGO-94): `GET /v1/issues/{key}/pass`, the collector's refresh of the
+//! The pass in the daemon (FOGO-94): `GET /v1/issues/{key}/pass`, the refresh, after each read of the orchestrator, of the
 //! pull requests of `ready_for_human` issues within a GitHub budget, `pass.changed` and
 //! `pr.shipped`. GitHub is read only through the `Forge` port and the human's `gh`; every call runs
 //! on a blocking thread, with a deadline, and never waits on the async workers.
@@ -19,7 +19,6 @@ use fogon_core::pass::domain::{
 };
 use fogon_github::GhForge;
 use fogon_host_runtime::{CliProbe, GH_DEADLINE};
-use fogon_multica::MulticaOrchestrator;
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
@@ -27,6 +26,7 @@ use tokio::time::timeout;
 
 use crate::events::EventLog;
 use crate::swap::Swap;
+use crate::tickets::TicketPrs;
 
 mod actions;
 mod verdict;
@@ -233,7 +233,7 @@ pub(crate) struct Round<'a> {
 
 /// The pass: reads, caches and events.
 pub(crate) struct PassHub {
-    orchestrator: Arc<MulticaOrchestrator>,
+    orchestrator: Arc<TicketPrs>,
     events: Arc<EventLog>,
     setup: PassSetup,
     tuning: Tuning,
@@ -377,7 +377,7 @@ fn issue_json(issue: &IssueRef) -> Value {
 
 impl PassHub {
     pub(crate) fn new(
-        parts: (Arc<MulticaOrchestrator>, Arc<EventLog>),
+        parts: (Arc<TicketPrs>, Arc<EventLog>),
         setup: PassSetup,
         tuning: Tuning,
     ) -> Self {
@@ -697,7 +697,7 @@ impl PassHub {
     }
 
     /// Announces `pr.shipped` once for each issue that reached `done` with a merged PR of the
-    /// project. A PR is never shipped on Multica's word alone.
+    /// project. A PR is never shipped on the orchestrator's word alone.
     async fn ship(&self, gh: Option<&Path>) {
         let pending: Vec<(String, IssueRef, RemoteId, Instant)> = self
             .inner()

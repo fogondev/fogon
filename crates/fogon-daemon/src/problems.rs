@@ -1,13 +1,16 @@
-//! The problems the agents report (D103). The reports are written by `fogon-mcp` (another
-//! process, possibly another user) into the state database; this module lists them, resolves
+//! The problems the agents report (D103). A report is a `problem` event of a run in the
+//! orchestrator (what `report_problem` sends, or the note the orchestrator itself leaves when a
+//! run fails or is lost); this module groups those into the state database, lists them, resolves
 //! them, and watches the table so the event stream says when a problem is new or comes again.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use fogon_core::chat::control::ControlApi;
 use fogon_core::problem::application::{ProblemStore, StoredProblem};
-use fogon_core::problem::domain::Status;
+use fogon_core::problem::domain::{NewProblem, Status};
 use fogon_core::shared::domain::format_rfc3339;
+use fogon_core::work::domain::{EventKind, RunId};
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
 
@@ -15,6 +18,26 @@ use crate::events::EventLog;
 
 /// The most problems one list returns (open ones first, so the cut falls on old resolved ones).
 const MAX_LISTED: usize = 200;
+
+/// The most runs one scan reads, and the most marks kept.
+const MAX_RUNS_PER_SCAN: usize = 20;
+const MARKS_MAX: usize = 500;
+
+/// The kind, the summary and the details of a `problem` event: a JSON object with a `summary`
+/// (what `report_problem` sends), or plain text (the orchestrator's own note), which is `other`.
+fn reading(payload: &str) -> (String, String, Option<String>) {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(payload)
+        && let Some(summary) = map.get("summary").and_then(Value::as_str)
+    {
+        let text = |name: &str| map.get(name).and_then(Value::as_str).map(str::to_owned);
+        return (
+            text("kind").unwrap_or_else(|| "other".to_owned()),
+            summary.to_owned(),
+            text("details"),
+        );
+    }
+    ("other".to_owned(), payload.to_owned(), None)
+}
 
 /// Why a request was refused.
 #[derive(Debug, PartialEq, Eq)]
@@ -30,19 +53,78 @@ pub(crate) enum Failure {
 /// The reports, their list and their resolution.
 pub(crate) struct Problems {
     store: SqliteStateStore,
+    control: Arc<dyn ControlApi>,
     events: Arc<EventLog>,
+    /// Where each run's events were read up to.
+    marks: Mutex<HashMap<String, u64>>,
     /// The count each open problem had when it was last announced; `None` until the first scan,
     /// which only learns what is there (a restart does not announce old problems again).
     seen: Mutex<Option<HashMap<String, u32>>>,
 }
 
 impl Problems {
-    pub(crate) fn new(store: SqliteStateStore, events: Arc<EventLog>) -> Self {
+    pub(crate) fn new(
+        store: SqliteStateStore,
+        control: Arc<dyn ControlApi>,
+        events: Arc<EventLog>,
+    ) -> Self {
         Self {
             store,
+            control,
             events,
+            marks: Mutex::new(HashMap::new()),
             seen: Mutex::new(None),
         }
+    }
+
+    /// Reads the `problem` events of `runs` (`project`, run id, still in flight) that were not
+    /// read yet and groups them into the store. A run that ended is read once more and then
+    /// forgotten; a failed read changes nothing, the next one starts from the same place.
+    pub(crate) async fn ingest(&self, runs: &[(String, String, bool)]) {
+        for (project, run, in_flight) in runs.iter().take(MAX_RUNS_PER_SCAN) {
+            let after = self
+                .marks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(run)
+                .copied()
+                .unwrap_or(0);
+            let Ok(events) = self
+                .control
+                .run_events(&RunId::new(run.as_str()), after, 200)
+                .await
+            else {
+                continue;
+            };
+            let mut last = after;
+            for event in &events {
+                last = last.max(event.seq);
+                if event.kind != EventKind::Problem {
+                    continue;
+                }
+                let (kind, summary, details) = reading(&event.payload);
+                if let Ok(new) = NewProblem::clean(
+                    project,
+                    &kind,
+                    &summary,
+                    details.as_deref(),
+                    Some(run),
+                    event.at,
+                ) {
+                    let _ = self.store.record_problem(&new).await;
+                }
+            }
+            let mut marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
+            if *in_flight {
+                if marks.len() >= MARKS_MAX && !marks.contains_key(run) {
+                    marks.clear();
+                }
+                marks.insert(run.clone(), last);
+            } else {
+                marks.remove(run);
+            }
+        }
+        self.scan().await;
     }
 
     /// Reads the open problems and appends `problem.created` for one not seen before and
@@ -172,12 +254,16 @@ mod tests {
     use tokio::sync::broadcast::error::TryRecvError;
 
     use super::*;
+    use crate::testing::Rig;
+    use fogon_core::work::application::PostMessage;
+    use fogon_core::work::domain::Origin;
 
     struct Fixture {
         _dir: tempfile::TempDir,
         store: SqliteStateStore,
         events: Arc<EventLog>,
         problems: Problems,
+        rig: Rig,
     }
 
     async fn fixture() -> Fixture {
@@ -186,8 +272,10 @@ mod tests {
             .await
             .unwrap();
         let events = Arc::new(EventLog::with_epoch("0000abcd".to_owned()));
-        let problems = Problems::new(store.clone(), events.clone());
+        let rig = Rig::new(&[("shop", "SHOP")]).await;
+        let problems = Problems::new(store.clone(), rig.control(), events.clone());
         Fixture {
+            rig,
             _dir: dir,
             store,
             events,
@@ -284,5 +372,53 @@ mod tests {
         report(&f, "shop", "no network", 3).await;
         f.problems.scan().await;
         assert_eq!(live.try_recv().unwrap().kind, "problem.created");
+    }
+
+    #[tokio::test]
+    async fn a_problem_event_of_a_run_becomes_one_problem_and_is_read_once() {
+        let f = fixture().await;
+        let posted = f
+            .rig
+            .local()
+            .post_message(PostMessage {
+                project: "shop".to_owned(),
+                ticket: None,
+                text: "do it".to_owned(),
+                submission_id: None,
+                origin: Origin::Api,
+            })
+            .await
+            .unwrap();
+        let task = f.rig.claim().await;
+        let run = task.run.id.clone();
+        assert_eq!(posted.ticket.key.to_string(), "SHOP-1");
+        f.rig
+            .report(
+                &run,
+                1,
+                &[
+                    (
+                        EventKind::Problem,
+                        r#"{"kind":"credential","summary":"token expired","details":"401"}"#,
+                    ),
+                    (EventKind::Problem, "the run lost its workspace"),
+                ],
+            )
+            .await;
+        let runs = [("shop".to_owned(), run.to_string(), true)];
+        f.problems.ingest(&runs).await;
+        f.problems.ingest(&runs).await;
+        let list = f.problems.list(Some("shop"), None).await.unwrap();
+        let problems = list["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 2, "{list}");
+        let by = |summary: &str| {
+            problems
+                .iter()
+                .find(|p| p["summary"] == summary)
+                .unwrap_or_else(|| panic!("no {summary}: {list}"))
+        };
+        assert_eq!(by("token expired")["count"], 1, "read once");
+        assert_eq!(by("token expired")["kind"], "credential");
+        assert_eq!(by("the run lost its workspace")["kind"], "other");
     }
 }
