@@ -24,7 +24,9 @@
       "architect": "#3050BD",
       "developer": "#A64B00",
       "devops": "#44526F",
-      "ciso": "#0B6F4D"
+      "ciso": "#0B6F4D",
+      "qa": "#0B6F4D",
+      "ci-gate": "#44526F"
     },
     "status": {
       "success": "#0B6F4D",

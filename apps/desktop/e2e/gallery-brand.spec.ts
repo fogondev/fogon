@@ -9,8 +9,8 @@ test("every brand fixture renders in both themes", async ({ page }) => {
   const names = await sections.evaluateAll((nodes) =>
     nodes.map((node) => node.getAttribute("data-fixture-name") ?? ""),
   );
-  // marks + 5 stations and the custom one + 6 states.
-  expect(names).toHaveLength(1 + 6 + 6);
+  // marks + 5 stations and the custom one + the characters (32, 104, reduced, sizes, celebrate) + 6 states.
+  expect(names).toHaveLength(1 + 6 + 5 + 6);
 
   for (const theme of ["dark", "light"] as const) {
     await page.goto(`/dev/gallery/brand?theme=${theme}`);
@@ -79,4 +79,84 @@ test("the wordmark has no text element and uses no font", async ({ page }) => {
   const wordmark = page.locator("svg[data-wordmark]");
   await expect(wordmark).toBeVisible();
   await expect(wordmark.locator("text")).toHaveCount(0);
+});
+
+test("a station's character moves by its state: cooking flickers, waiting bobs, a list stays calm", async ({
+  page,
+}) => {
+  await page.goto("/dev/gallery/brand?theme=dark&fixture=characters-104");
+  const cooking = page.locator('svg[data-character][data-role="developer"][data-state="cooking"]');
+  await expect(cooking).toHaveAttribute("data-motion", "lively");
+  await expect(cooking.locator(".rc-fig")).toHaveCSS("animation-name", "rc-flick");
+  await expect(cooking.locator(".rc-t:not(.rc-t2):not(.rc-t3)").first()).toHaveCSS(
+    "animation-name",
+    "fe-tA",
+  );
+  await expect(cooking.locator(".rc-sp").first()).toHaveCSS("animation-name", "rc-spark");
+  const waiting = page.locator('svg[data-character][data-role="qa"][data-state="waiting"]');
+  await expect(waiting.locator(".rc-fig")).toHaveCSS("animation-name", "rc-bob");
+  const failed = page.locator('svg[data-character][data-role="developer"][data-state="failed"]');
+  await expect(failed.locator(".rc-smoke").first()).toHaveCSS("animation-name", "rc-smoke");
+
+  // At 32 px the list budget: cooking and waiting loop, blocked and failed hold still.
+  await page.goto("/dev/gallery/brand?theme=dark&fixture=characters-32");
+  const row = (role: string, state: string) =>
+    page.locator(`svg[data-character][data-role="${role}"][data-state="${state}"]`);
+  await expect(row("developer", "cooking")).toHaveAttribute("data-motion", "calm");
+  await expect(
+    row("developer", "cooking").locator(".rc-t:not(.rc-t2):not(.rc-t3)").first(),
+  ).toHaveCSS("animation-name", "fe-tA");
+  await expect(row("qa", "waiting").locator(".rc-fig")).toHaveCSS("animation-name", "rc-bob-soft");
+  await expect(row("developer", "blocked").locator(".rc-fig")).toHaveCSS("animation-name", "none");
+  await expect(row("developer", "failed").locator(".rc-fig")).toHaveCSS("animation-name", "none");
+});
+
+test("done hops for about three seconds and settles", async ({ page }) => {
+  await page.goto("/dev/gallery/brand?theme=dark&fixture=character-celebrate");
+  const done = page.locator('svg[data-character][data-role="developer"]');
+  await expect(done).toHaveAttribute("data-celebrate", "true");
+  await expect(done.locator(".rc-fig")).toHaveCSS("animation-name", "rc-hop");
+  await expect(done).not.toHaveAttribute("data-celebrate", "true", { timeout: 5_000 });
+  await expect(done.locator(".rc-fig")).toHaveCSS("animation-name", "none");
+});
+
+test("with prefers-reduced-motion no character loops, and the state still shows", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/dev/gallery/brand?theme=dark&fixture=characters-104");
+  const characters = page.locator("svg[data-character]");
+  await expect(characters.first()).toBeVisible();
+  const count = await characters.count();
+  for (let index = 0; index < count; index += 1) {
+    await expect(characters.nth(index)).toHaveAttribute("data-motion", "still");
+  }
+  const animated = page.locator("svg[data-character] :is(.rc-fig, .rc-t, .rc-h, .rc-sp, .rc-eye)");
+  const total = await animated.count();
+  for (let index = 0; index < total; index += 25) {
+    await expect(animated.nth(index)).toHaveCSS("animation-name", "none");
+  }
+  await expect(
+    page.locator('svg[data-character][data-role="developer"][data-state="failed"]'),
+  ).toHaveAttribute("data-face", "dazed");
+});
+
+// A few stills over about a second of a cooking and a celebrating character, to see that the loops really run
+// (e2e/screenshots/frames/, gitignored; not compared, only looked at).
+test("records a short frame sequence of cooking and done", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  for (const [fixture, role] of [
+    ["character-sizes", "developer"],
+    ["character-celebrate", "developer"],
+  ] as const) {
+    await page.goto(`/dev/gallery/brand?theme=dark&fixture=${fixture}`);
+    const target = page.locator(
+      `[data-testid="ember-${role}-${fixture === "character-sizes" ? "128" : "done"}"]`,
+    );
+    await expect(target).toBeVisible();
+    for (let frame = 0; frame < 4; frame += 1) {
+      await target.screenshot({ path: `e2e/screenshots/frames/${fixture}-${frame}.png` });
+      await page.waitForTimeout(260);
+    }
+  }
 });

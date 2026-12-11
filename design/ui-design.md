@@ -207,15 +207,38 @@ A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ la
 - UI transitions are fades and short moves of 100–200 ms (`--fogon-duration-fast`/`base`/`slow`: 100/150/200),
   eased out (`ease-out` is `--fogon-ease-out`; it is also the default of every `transition-*` utility). Nothing else
   in the UI moves on its own.
-- **Fogón's deliberate difference:** Ember, the burners and the pass moments animate to carry state (see
-  `design/brigade.md`): the flame says the kitchen is cooking, a burner's state dot pulses while its station cooks,
-  the lamp says an order is up. Nothing else loops.
+- **Fogón's deliberate difference:** Ember, the stations' characters, the burners and the pass moments animate to
+  carry state (see `design/brigade.md`): the flame says the kitchen is cooking, a cooking station's character
+  flickers, a burner's state dot pulses while its station cooks, the lamp says an order is up. Nothing else loops;
+  the characters keep the list budget of [Characters](#characters).
 - `prefers-reduced-motion` stops every loop; the UI keeps its fades only (popovers fade without moving).
 - State changes are seen: a row whose state changes (`ListRow` `highlightKey`, `DataTable` `rowHighlightKey`,
   `useChangeFlash`) takes an ember fill that fades out over three slow durations (600 ms); never on a row's first
   render. With reduced motion the fill holds still for that time, then goes.
 - A `SidePanel` enters with a fade and an 8 px slide from its edge (150 ms; a `Sheet` slides 16 px). With reduced
   motion it only fades.
+
+## Characters
+
+Every station of the brigade is Ember wearing its role's gear (`RoleCharacter` in `@fogon/brand`, drawn by
+`StationAvatar`); `design/brigade.md` has the cast. The accessory and its colour say the role (Chief of Staff
+headset, Developer laptop, QA magnifier, CI gate probe thermometer; legacy Architect, DevOps and CISO keep their
+gear; an unknown role is a plain Ember in a neutral tile). The face, the body colour and the motion say the state:
+idle sleeps in dim embers, cooking frowns at its work and flickers, waiting on you looks up holding a ticket, blocked
+sweats, failed is ash with × eyes and smoke, done is gold and proud. Without a state the station rests, awake.
+
+- **Character or Ember.** A station (a row, a check, a chat author, a profile) is a `StationAvatar`. Ember alone, with
+  no gear, is the kitchen and the brand: the sidebar footer, Welcome, empty states, the pass hero.
+- **Level of detail** follows the size: up to 28 px a glyph (the flame, bigger eyes and the accessory; no hands,
+  cheeks or extras except blocked's sweat drop), 32–55 px compact (hands, cheeks, two sparks, the ticket), from 56 px
+  everything (the z z, four sparks, smoke, the thermometer's probe).
+- **The motion budget in lists.** Up to 40 px (rows) a character is `calm`: only cooking (its tongues flicker) and
+  waiting (a 3 px bob) loop, idle breathes in opacity only, blocked, failed and resting hold still. From 56 px it is
+  `lively`: every loop of its state. Done hops four times (3.2 s) when a station turns done, never on the first
+  render. Stations are out of phase, so a row never moves in lockstep; a character off screen pauses. Six stations in
+  a list: at most the cooking and waiting ones move.
+- **Reduced motion** stops every loop; the face and the colour still say the state.
+- **Accessibility.** Beside its name the avatar is decorative; alone, give it a `label` ("Developer, cooking").
 
 ## Component catalog
 
@@ -289,9 +312,10 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 | --- | --- | --- | --- |
 | `StatusBadge` | A state next to text: its dot and its label, in ink on a light tint (not a colored `Chip`). | `status`, `label` (a more precise word in the same color), `size` (`sm` in rows and tables) | `status-badge`, `station-state` |
 | `StatusDot` | A state as a dot in rows, the sidebar and on avatars; only Cooking pulses. Next to its words, a `StatusBadge`. | `status`, `label`, `decorative`, `pulse` | `status-dot` |
-| `StationAvatar` | A station in its role color and gear, fixed size: the burners, The line, the pass's checks, tables and chat authors (Ember stays for brand moments: the header, empty states, Welcome, the sidebar footer). `lg` (32 px, an 18 px gear) leads a two-line row, `sm` a table cell or a one-line row, `xs` a line of text. | `station` (the slug), `size` (`AvatarSize`, never below 20 px), `variant` (`icon`, `initials`), `status`, `label` | `station-avatar` |
+| `StationAvatar` | A station as its character (see [Characters](#characters)) in a tile of its role colour (10 % fill, 28 % edge, radius about 0.28 of its size), fixed size: the burners, The line, the pass's checks, the brigade, tables and chat authors. Pass `state` wherever the screen knows it. `lg` (32 px) leads a two-line row, `sm` a table cell or a one-line row, `xs` a line of text, `2xl` (56) a card header, `hero` (104) a profile header. | `station` (the role slug), `agent` (the CI gate is found by its name, `ci-gate`), `state` (`StatusKey`; none: the station rests, awake), `size` (`AvatarSize`, never below 20 px), `variant` (`character`, `bare` without the tile, `initials`; `icon` is the old name of `character`), `motion` (`StationCharacterMotion`), `status`, `label` | `station-avatar` |
+| `StationCharacterProvider` | Fills the avatar's character slot once, at the app's root, with `RoleCharacter` of `@fogon/brand` (`app/characters.tsx`): `@fogon/ui` sits below the brand and cannot import it. Without it an avatar shows initials. The slot takes a `StationCharacterProps` component. | `character` | `station-avatar` |
 | `Monogram` | A project's initial in a rounded square (the sidebar, the chat header). | `name`, `size`, `active`, `label` | `monogram` |
-| `AVATAR_SIZES` | Every `AvatarSize` (20, 24, 28, 32, 40 px; the gear 12, 14, 16, 18, 22 px), for the gallery and tests. | — | `station-avatar` |
+| `AVATAR_SIZES` | Every `AvatarSize` (20, 24, 28, 32, 40, 56, 104 px), for the gallery and tests. | — | `station-avatar` |
 
 ### Data display
 
@@ -352,6 +376,7 @@ no helper fits, add one here with a test.
 | --- | --- | --- | --- |
 | `issueStatus` · `issueStatusLabel` | An issue's workflow status (also a gate's name) as a `StatusKey` and in words, for a `StatusBadge`. | `(key)` | `labels` |
 | `stationStatus` · `stationStateLabel` | A station's state (`cooking`, `listening`, `waiting_on_you`…) as a `StatusKey` and in words. | `(state)` | `station-state` |
+| `stationCharacterState` | A station's state for its character (`StationAvatar`'s `state`): the vocabulary's state, or none when it listens or handed off, so it rests awake instead of dozing like idle. | `(state)` | `station-avatar` |
 | `runStatus` | A run's state (`running`, `waiting_on_you`, `failed`, `completed`) as a `StatusKey`. | `(state)` | `status-badge` |
 | `stationName` | A station's display name from its slug; a run without one reads "No station". | `(slug)` | `labels` |
 | `ciLabel` · `reviewLabel` · `prStateLabel` · `verdictLabel` · `mergeLabel` | The pass's pull request CI, review, state, a gate's verdict and a merge result, each a `Labeled` (`label` and `status`) to spread on a `StatusBadge`. | `(value)` | `labels` |

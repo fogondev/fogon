@@ -7,6 +7,8 @@ import { Daemon, type GithubWorld, guardRefusal, Kitchen } from "./harness.ts";
 
 const THEMES = ["dark", "light"] as const;
 const WIDTHS = [1440, 1100, 820] as const;
+/** Andrew's 32" ultrawide: the operational screens are also captured this wide. */
+const ULTRAWIDE = 2560;
 const HEIGHT = 900;
 
 const CHIEF = "00000000-0000-4000-8000-00000000000a";
@@ -20,10 +22,15 @@ const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12,
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 /** Waits for the screen's own loading to end and the 150 ms transitions to settle, then captures it. */
-async function capture(page: Page, screen: string, ready: () => Promise<void>): Promise<void> {
+async function capture(
+  page: Page,
+  screen: string,
+  ready: () => Promise<void>,
+  widths: readonly number[] = WIDTHS,
+): Promise<void> {
   for (const theme of THEMES) {
     await page.emulateMedia({ colorScheme: theme });
-    for (const width of WIDTHS) {
+    for (const width of widths) {
       await page.setViewportSize({ width, height: HEIGHT });
       await ready();
       await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, { timeout: 30_000 });
@@ -405,11 +412,16 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
     });
 
     await page.goto("/service");
-    await capture(page, "service", async () => {
-      await expect(page.getByRole("list", { name: "The rail" }).getByText("FOGO-4")).toBeVisible({
-        timeout: 30_000,
-      });
-    });
+    await capture(
+      page,
+      "service",
+      async () => {
+        await expect(page.getByRole("list", { name: "The rail" }).getByText("FOGO-4")).toBeVisible({
+          timeout: 30_000,
+        });
+      },
+      [...WIDTHS, ULTRAWIDE],
+    );
 
     await page.goto("/service?issue=FOGO-2");
     await capture(page, "service-issue", async () => {
@@ -447,11 +459,16 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
     });
 
     await page.goto("/brigade");
-    await capture(page, "brigade", async () => {
-      await expect(page.getByRole("list", { name: "Stations" }).getByRole("listitem")).toHaveCount(
-        4,
-      );
-    });
+    await capture(
+      page,
+      "brigade",
+      async () => {
+        await expect(
+          page.getByRole("list", { name: "Stations" }).getByRole("listitem"),
+        ).toHaveCount(4);
+      },
+      [...WIDTHS, ULTRAWIDE],
+    );
 
     await page.goto("/brigade/developer");
     await capture(page, "brigade-developer", async () => {

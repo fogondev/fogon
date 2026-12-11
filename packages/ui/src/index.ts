@@ -7,6 +7,9 @@ export {
   type MonogramProps,
   StationAvatar,
   type StationAvatarProps,
+  type StationCharacterMotion,
+  type StationCharacterProps,
+  StationCharacterProvider,
 } from "./avatar.tsx";
 export {
   Breadcrumb,
@@ -99,6 +102,7 @@ export {
   refusalReasonLabel,
   reviewLabel,
   runStatus,
+  stationCharacterState,
   stationName,
   stationStateLabel,
   stationStatus,

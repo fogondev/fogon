@@ -6,6 +6,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BrigadeCharacters } from "../../app/characters.tsx";
 import { FogondProvider } from "../../app/connection.tsx";
 import { EventStreamProvider } from "../../app/events.tsx";
 import { appRoutes } from "../../app/routes.tsx";
@@ -123,7 +124,9 @@ function mount(path: string, setup: Setup = {}) {
         }
       >
         <EventStreamProvider>
-          <RouterProvider router={router} />
+          <BrigadeCharacters>
+            <RouterProvider router={router} />
+          </BrigadeCharacters>
         </EventStreamProvider>
       </QueryClientProvider>
     </FogondProvider>,
@@ -163,11 +166,27 @@ describe("the line board", () => {
     expect(within(idle).getByText("Nothing on this station")).toBeTruthy();
   });
 
-  it("leads each station with its role's avatar at the 32 px row size, not Ember", async () => {
+  it("leads each station with its role's character at the 32 px row size, not Ember", async () => {
     mount("/line");
     const dev = await screen.findByRole("listitem", { name: "developer station" });
-    expect(dev.querySelector('[data-station="developer"]')?.className).toContain("size-8");
-    expect(dev.querySelector("svg[data-face]")).toBeNull();
+    expect(dev.querySelector('span[data-station="developer"]')?.className).toContain("size-8");
+    expect(dev.querySelector("svg[data-character]")?.getAttribute("width")).toBe("32");
+    expect(dev.querySelector("svg[data-ember]")).toBeNull();
+  });
+
+  it("shows each station's state on its character: cooking, waiting, resting while it listens", async () => {
+    mount("/line");
+    const character = async (agent: string) =>
+      (await screen.findByRole("listitem", { name: `${agent} station` })).querySelector(
+        "svg[data-character]",
+      );
+    expect((await character("developer"))?.getAttribute("data-state")).toBe("cooking");
+    expect((await character("qa"))?.getAttribute("data-state")).toBe("waiting");
+    expect((await character("chief-of-staff"))?.getAttribute("data-state")).toBe("resting");
+    // The CI gate is told apart by its agent name: fogond reports its role as devops.
+    const gate = await character("ci-gate");
+    expect(gate?.getAttribute("data-role")).toBe("ci-gate");
+    expect(gate?.getAttribute("data-state")).toBe("idle");
   });
 
   it("appends a station.action to the card, keeping 3, without asking again", async () => {

@@ -6,6 +6,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BrigadeCharacters } from "../../app/characters.tsx";
 import { FogondProvider } from "../../app/connection.tsx";
 import { EventStreamProvider } from "../../app/events.tsx";
 import { appRoutes } from "../../app/routes.tsx";
@@ -169,7 +170,9 @@ function mount(setup: Setup = {}) {
         }
       >
         <EventStreamProvider>
-          <RouterProvider router={router} />
+          <BrigadeCharacters>
+            <RouterProvider router={router} />
+          </BrigadeCharacters>
         </EventStreamProvider>
       </QueryClientProvider>
     </FogondProvider>,
@@ -204,6 +207,12 @@ describe("the pass screen", () => {
     expect(checks.getByText("Approved")).toBeTruthy();
     expect(checks.getByText(/QA · round 2/)).toBeTruthy();
     expect(checks.getByText(/aaaaaaa/)).toBeTruthy();
+    // The station that checked wears its verdict: approved is done (proud, gold).
+    const character = screen
+      .getByRole("list", { name: "What each station checked" })
+      .querySelector("svg[data-character]");
+    expect(character?.getAttribute("data-role")).toBe("qa");
+    expect(character?.getAttribute("data-state")).toBe("done");
   });
 
   it("titles the page with the issue, with the way back to Service and the issue", async () => {

@@ -2,6 +2,7 @@ import {
   AVATAR_SIZES,
   Button,
   billingLabel,
+  Card,
   CellValue,
   CodeSnippet,
   ciLabel,
@@ -83,6 +84,21 @@ export const GALLERY_STATIONS = [
   "ciso",
   "qa",
   "release-manager",
+] as const;
+
+/** A brigade of six in every state, for the list's motion budget. */
+const LIST_OF_SIX = [
+  {
+    agent: "chief-of-staff",
+    role: "chief-of-staff",
+    state: "waiting",
+    note: "Asks you about FOGO-4",
+  },
+  { agent: "developer", role: "developer", state: "cooking", note: "FOGO-2 · Landing hero" },
+  { agent: "qa", role: "qa", state: "idle", note: "Nothing on the burner" },
+  { agent: "ci-gate", role: "devops", state: "blocked", note: "FOGO-7 · waiting on a runner" },
+  { agent: "dev-back", role: "developer", state: "failed", note: "FOGO-9 · the run stopped" },
+  { agent: "reviewer", role: "qa", state: "done", note: "FOGO-1 · approved" },
 ] as const;
 
 /** Issues on the service board, as the gallery's rows show them. */
@@ -303,8 +319,8 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
     </div>
   ),
   "station-avatar": () => (
-    <div className="flex flex-col gap-4">
-      {(["icon", "initials"] as const).map((variant) => (
+    <div className="flex flex-col gap-5">
+      {(["character", "initials"] as const).map((variant) => (
         <div key={variant} className="flex flex-wrap items-center gap-3">
           {GALLERY_STATIONS.map((station) => (
             <StationAvatar
@@ -315,15 +331,38 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
               label={stationName(station)}
             />
           ))}
+          <StationAvatar
+            station="devops"
+            agent="ci-gate"
+            variant={variant}
+            size="lg"
+            label="CI gate"
+          />
         </div>
       ))}
       <div className="flex flex-wrap items-end gap-3">
         {AVATAR_SIZES.map((size) => (
-          <StationAvatar key={size} station="developer" size={size} status="cooking" />
+          <StationAvatar key={size} station="developer" size={size} state="cooking" />
         ))}
-        <StationAvatar station="chief-of-staff" size="lg" status="waiting" />
-        <StationAvatar station="ciso" size="lg" status="idle" />
+        <StationAvatar station="chief-of-staff" size="lg" state="waiting" status="waiting" />
+        <StationAvatar station="qa" size="hero" variant="bare" state="done" />
       </div>
+      {/* The motion budget in a list: six stations, and only the cooking and waiting ones move. */}
+      <Card padding="list" className="max-w-xl">
+        <List label="Six stations">
+          {LIST_OF_SIX.map((row) => (
+            <ListRow
+              key={row.agent}
+              leading={
+                <StationAvatar station={row.role} agent={row.agent} state={row.state} size="lg" />
+              }
+              title={stationName(row.agent)}
+              description={row.note}
+              trailing={<StatusBadge status={row.state} size="sm" />}
+            />
+          ))}
+        </List>
+      </Card>
       <ul className="flex max-w-xs flex-col gap-2">
         {GALLERY_STATIONS.slice(0, 5).map((station) => (
           <li key={station} className="flex items-center gap-2 text-body text-ink-foreground">

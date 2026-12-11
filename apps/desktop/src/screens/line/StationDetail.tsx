@@ -13,6 +13,7 @@ import {
   PathText,
   Section,
   StationAvatar,
+  stationCharacterState,
   stationName,
   Timeline,
   type TimelineItem,
@@ -73,7 +74,14 @@ export function StationDetail({ agent }: { agent: string }) {
               renderLink={routerLink}
             />
           }
-          leading={<StationAvatar station={agent} size="xl" />}
+          leading={
+            <StationAvatar
+              station={card?.role ?? agent}
+              agent={agent}
+              state={state === undefined ? undefined : stationCharacterState(state)}
+              size="xl"
+            />
+          }
           title={name}
           description={
             state === undefined && issue === null ? undefined : (

@@ -6,6 +6,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BrigadeCharacters } from "../../app/characters.tsx";
 import { FogondProvider } from "../../app/connection.tsx";
 import { EventStreamProvider } from "../../app/events.tsx";
 import { appRoutes } from "../../app/routes.tsx";
@@ -210,7 +211,9 @@ function mount(setup: Setup = {}) {
         }
       >
         <EventStreamProvider>
-          <RouterProvider router={router} />
+          <BrigadeCharacters>
+            <RouterProvider router={router} />
+          </BrigadeCharacters>
         </EventStreamProvider>
       </QueryClientProvider>
     </FogondProvider>,
@@ -264,8 +267,10 @@ describe("the service screen", () => {
     const avatar = dev?.querySelector('[data-station="developer"]');
     expect(avatar?.className).toContain("size-8");
     expect(arch?.querySelector('[data-station="architect"]')).not.toBeNull();
-    // Ember stays for the brand moments: no burner row draws it.
-    expect(burners.querySelector("svg[data-face]")).toBeNull();
+    // Ember stays for the brand moments: no burner row draws it; each draws its station's character instead.
+    expect(burners.querySelector("svg[data-ember]")).toBeNull();
+    expect(dev?.querySelector("svg[data-character]")?.getAttribute("data-state")).toBe("cooking");
+    expect(arch?.querySelector("svg[data-character]")?.getAttribute("data-state")).toBe("idle");
   });
 
   it("shows the pass with the PR count and the waiting time, linking to the pass", async () => {

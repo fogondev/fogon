@@ -71,6 +71,17 @@ export function stationStatus(state: string): StatusKey {
   return STATION_STATES[state] ?? "idle";
 }
 
+/** The station states where the station is awake but not working: its character rests instead of dozing. */
+const RESTING_STATES = new Set(["listening", "handed_off"]);
+
+/**
+ * A station's state for its character (`StationAvatar`'s `state`): the vocabulary's state, or `undefined` when it
+ * listens (the chat is open) or handed off, so the character rests awake instead of sleeping like idle.
+ */
+export function stationCharacterState(state: string): StatusKey | undefined {
+  return RESTING_STATES.has(state) ? undefined : stationStatus(state);
+}
+
 const RUN_STATES: Readonly<Record<string, StatusKey>> = {
   running: "cooking",
   waiting_on_you: "waiting",

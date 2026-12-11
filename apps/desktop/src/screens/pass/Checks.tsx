@@ -21,8 +21,15 @@ function CheckRow({ check }: { check: Check }) {
   const verdict = verdictLabel(check.verdict);
   return (
     <ListRow
-      // Who checked leads, in its role color; the badge alone carries the verdict (a dot too said it twice).
-      leading={<StationAvatar station={check.station} size="lg" />}
+      // Who checked leads, its character wearing the verdict (proud, or ash when rejected); the badge says it.
+      leading={
+        <StationAvatar
+          station={check.station}
+          agent={check.station}
+          state={verdict.status}
+          size="lg"
+        />
+      }
       title={issueStatusLabel(check.gate)}
       description={
         <>
