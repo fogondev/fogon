@@ -1,37 +1,26 @@
 # Fogón configuration. Copy to factory.yaml and adapt.
 #
-# Secrets never live in this file: the token is read from the environment.
-# `${NAME}` references are only allowed in orchestrator.url, orchestrator.token and
-# orchestrator.workspace, and NAME must start with MULTICA_ or FOGON_.
+# Secrets never live in this file: the token of a remote orchestrator is in the system keychain
+# (`fogon login`) or in FOGON_ORCHESTRATOR_TOKEN.
+# `${NAME}` references are only allowed in orchestrator.url, and NAME must start with FOGON_.
 # Unknown keys are errors. `fogon doctor --config <path>` validates the file.
 
-# The orchestrator that runs the agents. `multica` is the only one today.
+# The orchestrator that holds the tickets and runs the agents (D134). Without this block it is
+# `mode: local`. `fogon sync` applies this file to it.
 orchestrator:
-  type: multica
-  # Base URL of your Multica server: https, or http only for localhost.
-  url: ${MULTICA_URL}
-  # Optional. Either exactly one variable reference (a literal token is rejected), or no `token:`
-  # line at all: then the token is the one `fogon login` stored in the system keychain. With
-  # `fogon login`, write `url:` and `workspace:` as plain values too, so the file loads without
-  # any variable set.
-  token: ${MULTICA_API_TOKEN}
-  # Slug of the Multica workspace.
-  workspace: ${MULTICA_WORKSPACE}
+  # `local`: fogond runs the orchestrator on this machine, with its own store.
+  # `remote`: a `fogon orchestrator serve` somewhere else; needs `url` and `fogon login`.
+  mode: local
+  # url: https://fogon.example.com
+  # Local mode only: where the agents run. `sbx` (one sandbox per project, the default) or `host`.
+  runtime:
+    launcher: sbx
+    # How many runs at once, 1 to 16.
+    max_concurrent: 1
 
 # Agent providers in use: claude-code, codex or gemini.
 providers:
   - claude-code
-
-# Places where agents run. `host` (this machine) is the only type today. `fogon doctor` checks the
-# mapping to Multica; `fogon doctor --host <name>`, run on that machine as the agents' user, also
-# checks the provider CLI and the login of the agents.
-runtimes:
-  - name: local
-    type: host
-    # Host name of the machine, as the Multica daemon there registers it (the part in
-    # parentheses of its runtime names, e.g. "Claude (fogon-mac-mini)"). `fogon sync` needs it
-    # to find the Multica runtime of every agent that uses this one.
-    # machine: fogon-mac-mini
 
 # Repository that holds the factory memory (the agents' memory MCP reads it).
 # memory:
@@ -51,12 +40,10 @@ runtimes:
 # Agent profiles (D105): how a project's agent runs. Each project has ONE agent, built from the
 # profile it picks; it loads skills when the task touches their area and delegates to sub-agents
 # when the work splits by context. Several profiles can be declared (for example one with a larger
-# model for hard projects). `provider` must be listed in `providers`; `runtime` must be a name in
-# `runtimes`. With a single profile, every project uses it unless it names another.
+# model for hard projects). `provider` must be listed in `providers`. With a single profile, every project uses it unless it names another.
 agent_profiles:
   - name: default
     provider: claude-code
-    runtime: local
     # Optional. Without it the agent uses the provider's own default model.
     # model: opus
     # Optional: low, medium or high.
@@ -93,6 +80,8 @@ projects:
       - the change is covered by tests
     # The branch pull requests must target; default `develop`.
     # base_branch: develop
+    # Prefix of the ticket keys (2 to 6 of A-Z and 0-9). Without it, derived from the name.
+    key_prefix: MYPR
 
 # Preferences of the human who runs the factory.
 human:

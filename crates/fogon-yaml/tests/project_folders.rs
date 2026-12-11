@@ -31,6 +31,7 @@ fn minimal() -> ProjectDraft {
         agent_profile: None,
         done_criteria: Vec::new(),
         base_branch: None,
+        key_prefix: None,
     }
 }
 

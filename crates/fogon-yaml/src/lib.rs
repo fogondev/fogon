@@ -105,6 +105,18 @@ impl FactorySource for YamlFactoryFile {
 /// # Errors
 /// [`FactorySourceError::Malformed`] when the text is not a valid file of the format.
 pub fn parse_factory(location: &str, text: &str) -> Result<FactoryDraft, FactorySourceError> {
+    // Every section is optional now, so an empty file would load; it is almost surely a mistake.
+    if text
+        .lines()
+        .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+    {
+        return Err(FactorySourceError::Malformed {
+            location: location.to_owned(),
+            line: None,
+            column: None,
+            message: "the document is empty or ends unexpectedly".to_owned(),
+        });
+    }
     let dto: dto::FileDto = serde_saphyr::from_str_with_options(text, options())
         .map_err(|error| errors::map(location, &error))?;
     Ok(dto.into_draft())
