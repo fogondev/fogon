@@ -50,7 +50,7 @@ Fogón moves from a role brigade with gates to a lean harness: the project is th
 - [x] E7: desktop: opening a chat means picking a project (several chats per project); perspectives row from skill loads; Activity per project; Chief of Staff leftovers removed (#266)
 - [x] E8: harness profiles `lean`/`guided` per agent profile (default by provider and model, D111); evals per task instead of per role: three cases, `fogon eval run --profile`, `fogon eval compare` (D112) (#267)
 - [x] E9: final sweep (no role agents or mandatory delegation left in code, config or docs: what remains is history, review-finding labels and skill or perspective names), README, DESIGN and PROGRESS brought up to date, desktop captures reviewed, full suites green. Next: an independent verification of the whole feature and the PR to `develop`
-- [ ] Open for Andrew: D6, D50, D51, D68, D72, D82 and D83 still name roles or gates and are not marked "Enmendada"; the `card` required check on `develop` has to leave the ruleset (no workflow reports it any more, so a PR to `develop` cannot meet it); the comments in `.gitignore`, `pnpm-workspace.yaml` and `tools/runtime/fogon-runtime.sh` still say "brigade", DevOps or CISO (outside the E9 edit surface)
+- [x] Closed 2026-12-11: D6, D46, D50, D65, D68, D72, D82 and D83 marked (#270); `card` left the ruleset; the role wording in `.gitignore`, `pnpm-workspace.yaml` and the runtime script fixed (#269). Open for Andrew: D51 (business model) still names roles and gates.
 
 > **Superseded by D98 (harness v2):** the brigade described below (roles, gates, presets, brigade evals) is replaced by one agent per project session; the notes stay as history.
 >
