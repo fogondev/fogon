@@ -52,7 +52,15 @@ const DENY_WRITE: [&str; 20] = [
 ];
 
 /// The programs the agent may run before the project's stack commands.
-const COMMANDS: [&str; 6] = ["multica", "git", "gh", "docker", "make", "fogon qa run"];
+const COMMANDS: [&str; 7] = [
+    "multica",
+    "git",
+    "gh",
+    "docker",
+    "make",
+    "fogon qa run",
+    "fogon check",
+];
 
 /// The `multica` subcommand paths the agent may run.
 const MULTICA: [&str; 15] = [
@@ -135,6 +143,7 @@ mod tests {
             "docker",
             "make",
             "fogon qa run",
+            "fogon check",
             "cargo",
         ] {
             assert!(policy.commands.iter().any(|c| c == program), "{program}");

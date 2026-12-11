@@ -132,6 +132,7 @@ struct PullRow {
     mergeable: Option<bool>,
     mergeable_state: Option<String>,
     title: Option<String>,
+    body: Option<String>,
     head: RefRow,
     base: RefRow,
 }
@@ -314,6 +315,7 @@ impl Forge for GhForge {
             mergeable: row.mergeable,
             mergeable_state: row.mergeable_state,
             title: row.title,
+            body: row.body,
         }))
     }
 

@@ -371,6 +371,23 @@ async fn the_title_of_a_pull_request_is_read() {
     assert_eq!(plain.pull("o/r", 7).await.unwrap().unwrap().title, None);
 }
 
+#[tokio::test]
+async fn the_description_of_a_pull_request_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let described = PULL.replace(
+        r#""number":7,"#,
+        r#""number":7,"body":"Done.\n```criteria\n- ac: AC1\n```","#,
+    );
+    let forge = gh(dir.path(), &format!("cat <<'EOF'\n{described}\nEOF"));
+    let pull = forge.pull("o/r", 7).await.unwrap().unwrap();
+    assert_eq!(
+        pull.body.as_deref(),
+        Some("Done.\n```criteria\n- ac: AC1\n```")
+    );
+    let plain = gh(dir.path(), &format!("cat <<'EOF'\n{PULL}\nEOF"));
+    assert_eq!(plain.pull("o/r", 7).await.unwrap().unwrap().body, None);
+}
+
 fn alive(pid: &str) -> bool {
     std::process::Command::new("/bin/kill")
         .args(["-0", pid])

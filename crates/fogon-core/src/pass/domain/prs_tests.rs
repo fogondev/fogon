@@ -83,6 +83,7 @@ fn pull(head: Option<&str>, base: Option<&str>) -> Pull {
         mergeable: None,
         mergeable_state: None,
         title: None,
+        body: None,
     }
 }
 

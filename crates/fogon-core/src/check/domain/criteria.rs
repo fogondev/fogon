@@ -55,8 +55,12 @@ pub struct Criterion {
 }
 
 /// `^AC[A-Z]?[0-9]{1,4}[a-z]?$`: the optional capital names a family of criteria, such as the
-/// design criteria `ACD1` of a spec.
-fn valid_ac(ac: &str) -> bool {
+/// design criteria `ACD1` of a spec. `DC<n>` (`^DC[0-9]{1,4}$`) names the n-th default done
+/// criterion of the project (`fogon check`).
+pub(super) fn valid_ac(ac: &str) -> bool {
+    if let Some(number) = ac.strip_prefix("DC") {
+        return (1..=4).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit());
+    }
     let Some(rest) = ac.strip_prefix("AC") else {
         return false;
     };
@@ -130,7 +134,7 @@ pub enum EntryError {
 }
 
 impl EntryError {
-    fn message(self) -> &'static str {
+    pub(super) fn message(self) -> &'static str {
         match self {
             Self::BadAc => "ac must match `^AC[A-Z]?[0-9]{1,4}[a-z]?$`",
             Self::Repeated => "test or not_run is written twice",
@@ -162,7 +166,7 @@ impl std::fmt::Display for MappingError {
 }
 
 /// `ac` made inert for Markdown: only `[A-Za-z0-9_.-]` survives, the rest is `?`, cut to 16.
-fn safe_id(ac: &str) -> String {
+pub(super) fn safe_id(ac: &str) -> String {
     let id: String = ac
         .chars()
         .take(16)

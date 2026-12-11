@@ -26,6 +26,7 @@ fn pull() -> Pull {
         mergeable: Some(true),
         mergeable_state: Some("clean".into()),
         title: None,
+        body: None,
     }
 }
 
