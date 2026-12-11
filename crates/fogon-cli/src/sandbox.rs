@@ -492,6 +492,42 @@ fn github_secret(out: &mut dyn Write, config: &SandboxConfig, name: &str) -> Res
     }
 }
 
+/// The factory file the sandboxes get: the host's, with the projects of the folders opened on
+/// this machine (D94) written into `projects`, since the folders are not in the sandbox. Without
+/// them the install inside writes no `mcp.json` and the agent's runs fail. A file with no folder
+/// list beside it is sent as it is.
+fn seed_factory_text(factory_file: &Path) -> Result<Vec<u8>, String> {
+    use fogon_core::factory::application::{FactorySource, FolderProject, ProjectFolders};
+
+    let text =
+        std::fs::read(factory_file).map_err(|e| format!("{}: {e}", factory_file.display()))?;
+    let Some(folders) = fogon_yaml::DiskFolders::beside(factory_file, 0) else {
+        return Ok(text);
+    };
+    let opened = folders
+        .opened()
+        .map_err(|e| format!("{}: {e}", folders.path().display()))?;
+    if opened.is_empty() {
+        return Ok(text);
+    }
+    let mut draft = fogon_yaml::YamlFactoryFile::new(factory_file)
+        .load()
+        .map_err(|e| format!("{}: {e}", factory_file.display()))?;
+    for folder in opened {
+        // The host already loaded the same list (`factory_stations`), so an invalid project file
+        // has stopped `up` before this; a folder that is gone is skipped as it is there.
+        if let FolderProject::Found(project) = folders.read_project(&folder)
+            && !draft
+                .projects
+                .iter()
+                .any(|known| known.name == project.name)
+        {
+            draft.projects.push(project);
+        }
+    }
+    Ok(fogon_yaml::render_factory(&draft).into_bytes())
+}
+
 /// What every sandbox gets: the factory file, a copy of the sync state and the variables the
 /// factory names.
 struct Seed {
@@ -506,8 +542,7 @@ impl Seed {
         factory_file: &Path,
         home: &Path,
     ) -> Result<Self, String> {
-        let factory_text =
-            std::fs::read(factory_file).map_err(|e| format!("{}: {e}", factory_file.display()))?;
+        let factory_text = seed_factory_text(factory_file)?;
         let state_path = fogon_sqlite::resolve_state_path(
             None,
             std::env::var_os("FOGON_STATE_PATH"),
@@ -1219,7 +1254,56 @@ fn output_of(command: &mut Command, what: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{multica_version, referenced_vars};
+    use super::{multica_version, referenced_vars, seed_factory_text};
+
+    /// The sandbox has no opened folders, so the seed carries their projects in `projects`
+    /// (without them the install writes no `mcp.json` and the agent's run fails).
+    #[test]
+    fn the_seed_carries_the_projects_of_the_opened_folders() {
+        let home = tempfile::tempdir().unwrap();
+        let fogon = home.path().join(".fogon");
+        let folder = home.path().join("shop");
+        std::fs::create_dir_all(folder.join(".fogon")).unwrap();
+        std::fs::create_dir_all(&fogon).unwrap();
+        let factory = fogon.join("factory.yaml");
+        std::fs::write(
+            &factory,
+            "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  workspace: acme\nproviders: [claude-code]\nruntimes:\n  - name: local\n    type: host\nagent_profiles:\n  - name: default\n    provider: claude-code\n    runtime: local\nprojects: []\nhuman:\n  language: en\n",
+        )
+        .unwrap();
+        std::fs::write(
+            fogon.join("folders.yaml"),
+            format!(
+                "schema: 1\nfolders:\n  - path: {:?}\n    name: shop\n",
+                folder.display().to_string()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join(".fogon/project.yaml"),
+            "schema: 1\nname: shop\nrepos:\n  - url: https://github.com/acme/shop\n    home: true\ndone_criteria: [CI is green]\n",
+        )
+        .unwrap();
+
+        let text = String::from_utf8(seed_factory_text(&factory).unwrap()).unwrap();
+        let draft = fogon_yaml::parse_factory("seed", &text).unwrap();
+        let names: Vec<&str> = draft.projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["shop"], "{text}");
+        assert_eq!(draft.projects[0].done_criteria, ["CI is green"]);
+        assert!(text.contains("${MULTICA_URL}"), "{text}");
+    }
+
+    /// A factory file outside `~/.fogon` has no opened folders: the seed is the file itself.
+    #[test]
+    fn a_factory_with_no_folder_list_is_seeded_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let factory = dir.path().join("factory.yaml");
+        std::fs::write(&factory, "# kept as written\nprojects: []\n").unwrap();
+        assert_eq!(
+            seed_factory_text(&factory).unwrap(),
+            b"# kept as written\nprojects: []\n"
+        );
+    }
 
     #[test]
     fn the_multica_version_comes_from_its_first_line() {
