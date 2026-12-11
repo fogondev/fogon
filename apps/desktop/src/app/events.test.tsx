@@ -98,14 +98,17 @@ describe("EventStreamProvider (AC23b)", () => {
 
   it("sets and updates cached data", async () => {
     const h = harness();
-    h.queryClient.setQueryData(keys.chat("fogon"), { project: "fogon", agent_state: "idle" });
+    h.queryClient.setQueryData(keys.chat("fogon"), {
+      project: "fogon",
+      chats: [{ id: "c1", agent_state: "idle" }],
+    });
     h.wrap(null);
     await h.push("kitchen.changed", { open: true });
-    await h.push("chat.agent_state", { project: "fogon", agent_state: "thinking" });
+    await h.push("chat.agent_state", { project: "fogon", chat: "c1", agent_state: "thinking" });
     expect(h.queryClient.getQueryData(keys.kitchenState())).toEqual({ open: true });
     expect(h.queryClient.getQueryData(keys.chat("fogon"))).toEqual({
       project: "fogon",
-      agent_state: "thinking",
+      chats: [{ id: "c1", agent_state: "thinking" }],
     });
   });
 
@@ -113,7 +116,7 @@ describe("EventStreamProvider (AC23b)", () => {
     const h = harness();
     h.queryClient.setQueryData(keys.chat("fogon"), 5);
     h.wrap(null);
-    await h.push("chat.agent_state", { project: "fogon", agent_state: "idle" });
+    await h.push("chat.agent_state", { project: "fogon", chat: "c1", agent_state: "idle" });
     expect(h.queryClient.getQueryData(keys.chat("fogon"))).toBe(5);
     expect(h.queryClient.getQueryState(keys.chat("fogon"))?.isInvalidated).toBe(true);
   });

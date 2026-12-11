@@ -143,8 +143,8 @@ describe("the state picks the face, the colour and the extras", () => {
     expect(dev.dataset.state).toBe("resting");
     expect(dev.dataset.face).toBe("focused");
     expect(dev.dataset.body).toBe("fire");
-    const chief = svgOf(render(<PerspectiveCharacter perspective="agent" size={104} />).container);
-    expect(chief.dataset.face).toBe("neutral");
+    const agent = svgOf(render(<PerspectiveCharacter perspective="agent" size={104} />).container);
+    expect(agent.dataset.face).toBe("neutral");
     const qa = svgOf(render(<PerspectiveCharacter perspective="qa" size={104} />).container);
     expect(qa.dataset.face).toBe("curious");
   });

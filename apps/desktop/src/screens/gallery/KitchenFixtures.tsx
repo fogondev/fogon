@@ -176,7 +176,7 @@ export function OrderUpFixture() {
   );
 }
 
-/** The chat's own pieces: the human's bubble, the Chief of Staff's answer options, the quick replies. */
+/** The chat's own pieces: the human's bubble, the agent's answer options, the quick replies. */
 export function BubbleFixture() {
   return (
     <div className="flex max-w-xl flex-col items-end gap-2">

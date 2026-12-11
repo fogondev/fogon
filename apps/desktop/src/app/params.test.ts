@@ -24,7 +24,7 @@ describe("route parameters", () => {
   });
 
   it("accepts names", () => {
-    for (const name of ["fogon", "chief-of-staff", "a", "a1"]) {
+    for (const name of ["fogon", "lead-agent", "a", "a1"]) {
       expect(isName(name), name).toBe(true);
     }
   });

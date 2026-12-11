@@ -88,7 +88,7 @@ export function PerspectiveCharacterProvider({
   return <CharacterSlot.Provider value={character}>{children}</CharacterSlot.Provider>;
 }
 
-/** Words an initial never stands for: `chief-of-staff` would be "CS". */
+/** Words an initial never stands for: `lead-agent` would be "CS". */
 const SMALL_WORDS = new Set(["of", "the", "and"]);
 
 /** "RM" for `release-manager`, "F" for `frontend`. */

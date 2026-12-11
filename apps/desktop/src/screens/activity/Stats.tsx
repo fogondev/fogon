@@ -52,7 +52,7 @@ const strings = (v: unknown): string[] =>
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
 /** The stats panel: the `fogon.stats/v2` document of the selected period (default: the last 7 days). */
-export function Stats() {
+export function Stats({ project }: { project: string | null }) {
   const client = useFogond();
   const connection = useConnectionState();
   const ready = connection.kind === "connected" && !connection.setupMode;
@@ -64,7 +64,7 @@ export function Stats() {
   // The picker always gives an ordered range, so every custom range is valid; an open one is the default period.
   const wanted: Record<string, string> =
     period === "30d" ? { since: sinceThirty } : period === "custom" ? rangeToParams(custom) : {};
-  const params = useDebounced(wanted, 300);
+  const params = useDebounced(project === null ? wanted : { ...wanted, project }, 300);
 
   const query = useQuery({
     queryKey: keys.stats(params),
@@ -254,7 +254,7 @@ function Document({ doc }: { doc: Doc }) {
       {byProject.length + byModel.length + byIssue.length === 0 ? null : (
         <div className="@container">
           <div className="grid gap-x-8 gap-y-6 @min-[60rem]:grid-cols-2">
-            {byProject.length === 0 ? null : (
+            {byProject.length < 2 ? null : (
               <DataTable
                 surface="card"
                 title="Per project"

@@ -240,11 +240,11 @@ export function writeGhStandIn(dir: string, world: GithubWorld): void {
 const TOKEN = "mul_e2e_placeholder_token";
 /** A Multica user that is not the human: the chat guard (D32) refuses a runtime owned by the human. */
 const BRIGADE_USER = "00000000-0000-4000-8000-0000000e0002";
-/** The id of the Chief of Staff in `handmade-brigade.json`; the scripted replies are keyed by it. */
-const CHIEF_OF_STAFF = "00000000-0000-4000-8000-00000000000a";
+/** The id of the project agent in `handmade-brigade.json`; the scripted replies are keyed by it. */
+const AGENT_ID = "00000000-0000-4000-8000-00000000000a";
 
 /** The agent of the project `fogon` (D105): its name is the project's, and it adopts the agent the seed scripts. */
-const AGENTS = [["fogon", CHIEF_OF_STAFF]] as const;
+const AGENTS = [["fogon", AGENT_ID]] as const;
 const PROJECT_ID = "00000000-0000-4000-8000-00000000001e";
 
 /** Extra parts of a {@link Kitchen}. */
@@ -255,7 +255,7 @@ export interface KitchenOptions {
 
 /**
  * A whole kitchen on a temporary HOME: the real Multica emulator seeded from `handmade-brigade.json` (with the
- * scripted Chief of Staff replies), a `factory.yaml` for the project `fogon`, the state brought to synced by the real
+ * scripted agent replies), a `factory.yaml` for the project `fogon`, the state brought to synced by the real
  * `fogon adopt` and `fogon sync --apply`, and a connected `fogond` (not setup mode).
  */
 export class Kitchen {
@@ -265,7 +265,7 @@ export class Kitchen {
   private emulatorUrl = "";
 
   /**
-   * `replies` are the scripted Chief of Staff replies, one per message the human sends; `comments` are the comments
+   * `replies` are the scripted agent replies, one per message the human sends; `comments` are the comments
    * the issues already hold (issue id → comments, as the seed's `comments` says); `shape` changes the rest of the
    * seed before the emulator reads it (the screens spec adds issues, runs and messages).
    */
@@ -303,7 +303,7 @@ export class Kitchen {
       runtime.owner_id = BRIGADE_USER;
     }
     seed.comments = this.comments;
-    seed.chat_scripts = { [CHIEF_OF_STAFF]: this.replies.map((content) => ({ content })) };
+    seed.chat_scripts = { [AGENT_ID]: this.replies.map((content) => ({ content })) };
     this.shape(seed);
     writeFileSync(join(this.home, "seed.json"), JSON.stringify(seed));
 
@@ -382,7 +382,7 @@ export class Kitchen {
   }
 
   /**
-   * Ends the running turn of the scripted Chief of Staff: its next reply is posted to the project's chat session.
+   * Ends the running turn of the scripted agent: its next reply is posted to the project's chat session.
    * The emulator holds a turn (the thinking state) until this is called, so the spec decides when the reply lands.
    * A queued task becomes running at the next request, so a 409 is retried for a moment.
    */
@@ -394,10 +394,11 @@ export class Kitchen {
       await fetch(`${connection.url}/v1/chat/${project}`, {
         headers: { Authorization: `Bearer ${connection.token}` },
       })
-    ).json()) as { session: { id: string } };
+    ).json()) as { chats: Array<{ id: string }> };
+    const sessionId = chat.chats.at(-1)?.id;
     for (let attempt = 0; attempt < 40; attempt += 1) {
       const response = await fetch(
-        `${this.emulatorUrl}/_emulator/chat/sessions/${chat.session.id}/finish`,
+        `${this.emulatorUrl}/_emulator/chat/sessions/${sessionId}/finish`,
         { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` } },
       );
       if (response.status === 200) {

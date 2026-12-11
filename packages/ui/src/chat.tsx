@@ -28,7 +28,7 @@ const PILL =
 export interface AnswerOptionProps extends ButtonHTMLAttributes<HTMLButtonElement> {}
 
 /**
- * One answer the Chief of Staff offers, tinted with the fire (Andrew's option pill): Flame edge, Flame tint, the
+ * One answer the agent offers, tinted with the fire (Andrew's option pill): Flame edge, Flame tint, the
  * highlight ink. It answers a question in a single click, so it is warmer than a quick reply and calmer than the
  * view's primary.
  */

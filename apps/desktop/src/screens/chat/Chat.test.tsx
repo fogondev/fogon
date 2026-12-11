@@ -20,7 +20,12 @@ afterEach(() => {
 });
 
 const enc = new TextEncoder();
-const SESSION = { id: "s1", created_at: "2026-12-09T12:00:00Z" };
+const CHAT = {
+  id: "s1",
+  created_at: "2026-12-09T12:00:00Z",
+  agent_state: "idle",
+  perspectives: [],
+};
 
 type Msg = Record<string, unknown>;
 
@@ -48,7 +53,8 @@ const error = (status: number, code: string) =>
 
 interface Setup {
   chat?: Response | (() => Response);
-  session?: unknown;
+  chats?: unknown[];
+  perspectives?: string[];
   agentState?: "thinking" | "idle";
   newest?: Msg[];
   older?: Msg[];
@@ -94,24 +100,21 @@ function mount(setup: Setup = {}) {
         setup.chat ??
         Response.json({
           project: "fogon",
-          session: "session" in setup ? setup.session : SESSION,
           agent: "fogon",
-          agent_state: setup.agentState ?? "idle",
+          chats: setup.chats ?? [
+            {
+              ...CHAT,
+              agent_state: setup.agentState ?? "idle",
+              perspectives: setup.perspectives ?? [],
+            },
+          ],
         })
       );
     }
-    if (url.pathname === "/v1/chat/fogon/session" && method === "POST") {
-      return (
-        setup.startSession?.() ??
-        Response.json({
-          project: "fogon",
-          session: SESSION,
-          agent: "fogon",
-          agent_state: "idle",
-        })
-      );
+    if (url.pathname === "/v1/chat/fogon/chats" && method === "POST") {
+      return setup.startSession?.() ?? Response.json(CHAT, { status: 201 });
     }
-    if (url.pathname === "/v1/chat/fogon/messages" && method === "GET") {
+    if (url.pathname === "/v1/chat/fogon/chats/s1/messages" && method === "GET") {
       if (url.searchParams.has("cursor")) {
         return Response.json({ messages: setup.older ?? [], next_cursor: null });
       }
@@ -120,7 +123,7 @@ function mount(setup: Setup = {}) {
         next_cursor: setup.older ? "a1b2c3d4-c1" : null,
       });
     }
-    if (url.pathname === "/v1/chat/fogon/messages" && method === "POST") {
+    if (url.pathname === "/v1/chat/fogon/chats/s1/messages" && method === "POST") {
       return (
         setup.send?.(body, headers) ??
         Response.json(msg("chat:new", "2026-12-09T12:10:00Z", { author: "human" }), {
@@ -175,14 +178,60 @@ function mount(setup: Setup = {}) {
 const T = (n: number) => `2026-12-09T12:0${n}:00Z`;
 
 describe("the chat screen", () => {
-  it("starts the conversation once when the project has no session", async () => {
-    const user = userEvent.setup();
-    const { calls } = mount({ session: null });
-    await user.click(await screen.findByRole("button", { name: "Start the conversation" }));
-    expect(await screen.findByRole("textbox", { name: "Message" })).toBeTruthy();
-    const posts = calls.filter((c) => c.method === "POST" && c.path.endsWith("/session"));
+  it("opens the first chat once when the project has none, and the newest one otherwise", async () => {
+    const { calls, router } = mount({ chats: [] });
+    await screen.findByRole("textbox", { name: "Message" }).catch(() => null);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/fogon/s1"));
+    const posts = calls.filter((c) => c.method === "POST" && c.path === "/v1/chat/fogon/chats");
     expect(posts).toHaveLength(1);
-    expect(posts[0]?.body).toEqual({});
+    cleanup();
+    const second = mount({ chats: [CHAT, { ...CHAT, id: "s2" }] });
+    await waitFor(() => expect(second.router.state.location.pathname).toBe("/chat/fogon/s2"));
+    expect(second.calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("starts a new chat of the project from its header and goes to it", async () => {
+    const user = userEvent.setup();
+    const { calls, router } = mount({
+      startSession: () => Response.json({ ...CHAT, id: "s3" }, { status: 201 }),
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/fogon/s1"));
+    await user.click(await screen.findByRole("button", { name: "New chat" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/fogon/s3"));
+    expect(
+      calls.filter((c) => c.method === "POST" && c.path === "/v1/chat/fogon/chats"),
+    ).toHaveLength(1);
+  });
+
+  it("names the project in the header and links the chats of a project that has several", async () => {
+    mount({ chats: [CHAT, { ...CHAT, id: "s2" }] });
+    expect(await screen.findByText("fogon")).toBeTruthy();
+    const nav = await screen.findByRole("navigation", { name: "Chats" });
+    expect(
+      within(nav)
+        .getAllByRole("link")
+        .map((l) => l.textContent),
+    ).toEqual(["Chat 1", "Chat 2"]);
+    expect(within(nav).getByRole("link", { name: "Chat 2" }).getAttribute("aria-current")).toBe(
+      "page",
+    );
+  });
+
+  it("lights the perspectives the agent loaded in this chat, and one more when the event arrives", async () => {
+    const { push } = mount({ perspectives: ["security"] });
+    await screen.findByRole("list", { name: "Perspectives" });
+    // The page remounts when `/chat/fogon` redirects to the chat: read the row fresh every time.
+    const lit = () =>
+      within(screen.getByRole("list", { name: "Perspectives" }))
+        .getAllByRole("listitem")
+        .filter((li) => li.getAttribute("data-lit") === "true")
+        .map((li) => li.getAttribute("data-perspective"));
+    await waitFor(() => expect(lit()).toEqual(["security"]));
+    await push("chat.perspective", { project: "fogon", chat: "s1", skill: "qa" });
+    await waitFor(() => expect(lit()).toEqual(["security", "qa"]));
+    // Another chat's perspective does not light this one.
+    await push("chat.perspective", { project: "fogon", chat: "other", skill: "infra" });
+    expect(lit()).toEqual(["security", "qa"]);
   });
 
   it("shows the history oldest to newest and loads older messages", async () => {
@@ -274,12 +323,16 @@ describe("the chat screen", () => {
   it("shows a message that arrives as an event, without asking for the history again", async () => {
     const { calls, push } = mount({ newest: [msg("chat:1", T(1))] });
     await screen.findByText("text of chat:1");
-    const before = calls.filter((c) => c.path.startsWith("/v1/chat/fogon/messages")).length;
-    await push("chat.message", { project: "fogon", message: msg("chat:2", T(2)) });
+    const before = calls.filter((c) =>
+      c.path.startsWith("/v1/chat/fogon/chats/s1/messages"),
+    ).length;
+    await push("chat.message", { project: "fogon", chat: "s1", message: msg("chat:2", T(2)) });
     expect(await screen.findByText("text of chat:2")).toBeTruthy();
-    await push("chat.message", { project: "fogon", message: msg("chat:2", T(2)) });
+    await push("chat.message", { project: "fogon", chat: "s1", message: msg("chat:2", T(2)) });
     expect(screen.getAllByText("text of chat:2")).toHaveLength(1);
-    expect(calls.filter((c) => c.path.startsWith("/v1/chat/fogon/messages")).length).toBe(before);
+    expect(calls.filter((c) => c.path.startsWith("/v1/chat/fogon/chats/s1/messages")).length).toBe(
+      before,
+    );
   });
 
   it("renders the human, the agent and fogond notices", async () => {
@@ -311,7 +364,7 @@ describe("the chat screen", () => {
     expect(screen.getByText("An agent runs as you.")).toBeTruthy();
     cleanup();
     mount({ chat: error(404, "not_found") });
-    expect(await screen.findByText("Fogón does not know this project")).toBeTruthy();
+    expect(await screen.findByText("Fogón does not know this chat")).toBeTruthy();
     cleanup();
     mount({
       send: () => error(502, "orchestrator_unavailable"),
@@ -364,7 +417,7 @@ describe("the chat screen", () => {
     expect(evil.textContent).toContain("github.com/o/r/pull/1");
     await user.click(evil);
     expect(openUrl).toHaveBeenCalledWith("https://evil.example/x");
-    expect(router.state.location.pathname).toBe("/chat/fogon");
+    expect(router.state.location.pathname).toBe("/chat/fogon/s1");
     await user.click(screen.getByRole("link", { name: /github\.com\/o\/r\/pull\/2/ }));
     expect(openUrl).toHaveBeenLastCalledWith("https://github.com/o/r/pull/2");
   });

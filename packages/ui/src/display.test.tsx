@@ -159,10 +159,10 @@ describe("PerspectiveAvatar", () => {
     );
     const avatar = container.firstElementChild as HTMLElement;
     expect(avatar.textContent).toBe("RM");
-    const { container: chief } = withCharacters(
+    const { container: agentView } = withCharacters(
       <PerspectiveAvatar perspective="agent" variant="initials" />,
     );
-    expect(chief.firstElementChild?.textContent).toBe("A");
+    expect(agentView.firstElementChild?.textContent).toBe("A");
   });
 
   it("is neutral for a station outside the brigade", () => {

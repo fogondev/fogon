@@ -138,9 +138,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           width="reading"
           fill
           footerEdge="fade"
-          footer={
-            <Textarea aria-label="Message" placeholder="Message the Chief of Staff" rows={2} />
-          }
+          footer={<Textarea aria-label="Message" placeholder="Message the agent" rows={2} />}
           header={<PageHeader title="Agent" />}
         >
           <div className="flex flex-col gap-3">
