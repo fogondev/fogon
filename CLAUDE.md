@@ -56,7 +56,7 @@ Read it before doing any work, and re-read the relevant section before each phas
 ## Engineering rules
 
 - Target repo layout is in the "Monorepo y onboarding" section of `docs/DESIGN.md` (Cargo workspace in `crates/`,
-  desktop app in `apps/desktop/`, role packs in `roles/`).
+  desktop app in `apps/desktop/`, skills in `skills/`).
 - Ports and adapters: nothing outside `fogon-orchestrator` talks to Multica directly.
 - One branch per task, small PRs, tests for every behavior change. Run tests and linters before saying something
   is done.

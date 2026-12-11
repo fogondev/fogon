@@ -9,4 +9,5 @@
 !rust-toolchain.toml
 !crates
 !templates
+!skills
 !evals/harness
