@@ -238,8 +238,11 @@ export function IssueDetail({ issueKey, issue, place, presentation, onClose }: I
       />
     );
   const body = (
-    // The reading width even when the sheet takes a narrow window's whole width: the log stays close to its names.
-    <div className="flex max-w-(--fogon-page-max-reading) min-w-0 flex-col gap-6">
+    // The ticket's width (28 rem) for the paper, the stove and the runs alike: one column with one pair of edges.
+    // The docked panel is narrower than that; the full-width sheet of a narrow window centres it.
+    <div
+      className={`flex w-full max-w-md min-w-0 flex-col gap-6 ${presentation === "sheet" ? "mx-auto" : ""}`}
+    >
       <TicketPaper issueKey={issueKey} title={title} meta={age(place)} footer={where} titleHidden />
       {place === null ? null : <Where place={place} />}
       <Runs issueKey={issueKey} />
