@@ -11,7 +11,7 @@ use support::{call, get, seed};
 
 const ISSUE: &str = "00000000-0000-4000-8000-000000000102";
 const GATE_AGENT: &str = "00000000-0000-4000-8000-00000000000e";
-const CHIEF: &str = "00000000-0000-4000-8000-00000000000a";
+const ASSIGNEE: &str = "00000000-0000-4000-8000-00000000000a";
 const UNKNOWN: &str = "00000000-0000-4000-8000-0000000000ff";
 
 fn start() -> (Emulator, std::net::SocketAddr) {
@@ -88,9 +88,9 @@ fn the_status_and_the_assignee_change_and_bad_bodies_are_refused() {
         addr,
         "PUT",
         &path,
-        &json!({"assignee_type": "agent", "assignee_id": CHIEF}).to_string(),
+        &json!({"assignee_type": "agent", "assignee_id": ASSIGNEE}).to_string(),
     );
-    assert_eq!(assigned.body["assignee_id"], CHIEF);
+    assert_eq!(assigned.body["assignee_id"], ASSIGNEE);
     assert_eq!(
         call(
             addr,
@@ -108,8 +108,8 @@ fn the_status_and_the_assignee_change_and_bad_bodies_are_refused() {
     );
     for bad in [
         json!({}),
-        json!({"status": "done", "assignee_id": CHIEF}),
-        json!({"assignee_id": CHIEF}),
+        json!({"status": "done", "assignee_id": ASSIGNEE}),
+        json!({"assignee_id": ASSIGNEE}),
         json!({"title": "x"}),
     ] {
         assert_eq!(

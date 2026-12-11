@@ -1,4 +1,4 @@
-//! The structured cards a Chief of Staff message can carry, validated from the raw header value.
+//! The structured cards an agent message can carry, validated from the raw header value.
 //!
 //! The text is agent-written and untrusted. The error text comes only from a fixed set of strings
 //! and schema field names, never from the message (CISO N2).

@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn reads_scalars_lists_and_nested_maps() {
-        let block = "fogon: note\nfrom: chief-of-staff\ncard:\n  type: question\n  free_text: true\n  options:\n    - id: a\n      label: A\n    - {id: b, label: B}\n";
+        let block = "fogon: note\nfrom: agent\ncard:\n  type: question\n  free_text: true\n  options:\n    - id: a\n      label: A\n    - {id: b, label: B}\n";
         let top = pairs(read_header(block).expect("readable"));
         assert_eq!(top[0], ("fogon".to_owned(), Raw::Str("note".to_owned())));
         let card = pairs(top[2].1.clone());

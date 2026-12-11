@@ -387,9 +387,9 @@ mod tests {
         }
     }
 
-    fn run(messages: &[RemoteMessage], cos: bool, newest: Option<&str>) -> Vec<ChatMessage> {
+    fn run(messages: &[RemoteMessage], own: bool, newest: Option<&str>) -> Vec<ChatMessage> {
         let context = Context {
-            agent_is_project_agent: cos,
+            agent_is_project_agent: own,
             newest_agent: newest,
         };
         build(messages, &context, &read)

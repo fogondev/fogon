@@ -99,7 +99,8 @@ async fn ac1_open_creates_file_and_directory_and_applies_migration_1() {
         .fetch_all(&mut conn)
         .await
         .expect("select");
-    assert_eq!(rows.len(), 18);
+    assert_eq!(rows.len(), 19);
+    assert_eq!(rows[18].get::<String, _>(1), "add_project_chats");
     assert_eq!(rows[15].get::<String, _>(1), "add_agent_project");
     assert_eq!(rows[14].get::<String, _>(1), "add_approval_cards");
     assert_eq!(rows[13].get::<String, _>(1), "add_run_recipe_columns");

@@ -9,6 +9,7 @@ mod problems;
 mod reflected;
 mod serve;
 mod server;
+mod skill_loaded;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -34,6 +35,9 @@ enum Command {
     /// For the hook Claude Code runs when a turn would end (D71): in a run on an issue ready for the human
     /// whose agent has not reflected yet, keep the turn going once. Never fails the turn.
     Reflected(ServeArgs),
+    /// For the `PostToolUse` hook after a `Skill` or `Read` call (D99): record the skill the agent
+    /// loaded, so the app can show its perspective. Never fails the turn.
+    SkillLoaded(skill_loaded::SkillArgs),
 }
 
 /// Identity and locations of one server; they come from the command line, never from tool input.
@@ -69,15 +73,15 @@ fn main() -> ExitCode {
         Err(error)
             if matches!(
                 std::env::args().nth(1).as_deref(),
-                Some("pack" | "reflected")
+                Some("pack" | "reflected" | "skill-loaded")
             ) =>
         {
             let first = error.to_string();
             let line = first.lines().next().unwrap_or("bad flags");
-            let message = if std::env::args().nth(1).as_deref() == Some("pack") {
-                format!("pack: {line}; no context pack this turn")
-            } else {
-                format!("reflected: {line}; the turn ends")
+            let message = match std::env::args().nth(1).as_deref() {
+                Some("pack") => format!("pack: {line}; no context pack this turn"),
+                Some("skill-loaded") => format!("skill-loaded: {line}; nothing recorded"),
+                _ => format!("reflected: {line}; the turn ends"),
             };
             let _ = writeln!(std::io::stderr(), "fogon-mcp {message}");
             return ExitCode::SUCCESS;
@@ -95,5 +99,6 @@ fn main() -> ExitCode {
         },
         Command::Pack(args) => pack::run(&args, &mut std::io::stdin().lock()),
         Command::Reflected(args) => reflected::run(&args, &mut std::io::stdin().lock()),
+        Command::SkillLoaded(args) => skill_loaded::run(&args, &mut std::io::stdin().lock()),
     }
 }

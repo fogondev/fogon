@@ -113,10 +113,15 @@ fn the_agent_with_limits_gets_the_meter_hook_with_them_and_the_manifest_keeps_th
         minutes: Some(60),
     });
     install(&options);
+    // The meter among the agent's `PostToolUse` hooks (the skill hook may sit beside it).
     let hook = |station: &str| {
-        s.json(&format!("stations/{station}/claude/settings.json"))["hooks"]["PostToolUse"][0]
-            ["hooks"][0]["command"]
-            .clone()
+        s.json(&format!("stations/{station}/claude/settings.json"))["hooks"]["PostToolUse"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|matcher| matcher["hooks"][0]["command"].clone())
+            .find(|command| command.as_str().is_some_and(|c| c.contains("turn-meter")))
+            .unwrap_or(Value::Null)
     };
     let command = hook("shop");
     assert!(
@@ -343,4 +348,25 @@ fn the_memory_server_is_told_whether_the_agents_policy_has_network() {
     assert!(!agent_policy("shop", &StackCommands::new(Vec::new())).network);
     let mcp = s.json("stations/shop/mcp.json").to_string();
     assert!(!mcp.contains("--network"), "{mcp}");
+}
+
+#[test]
+fn every_project_agent_notes_the_skills_it_loads_in_the_state_database() {
+    let Some(s) = setup() else { return };
+    install(&s.options());
+    for station in ["shop", "blog"] {
+        let settings = s.json(&format!("stations/{station}/claude/settings.json"));
+        let skill = settings["hooks"]["PostToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|matcher| matcher["matcher"] == "Skill|Read")
+            .unwrap_or_else(|| panic!("no skill hook for {station}"));
+        let command = skill["hooks"][0]["command"].as_str().unwrap();
+        assert!(
+            command.contains(" skill-loaded --project ")
+                && command.ends_with(&s.dir.join("state.db").display().to_string()),
+            "{command}"
+        );
+    }
 }

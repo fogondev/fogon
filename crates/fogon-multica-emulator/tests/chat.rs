@@ -1,4 +1,4 @@
-//! The chat operations and the scripted Chief of Staff over real HTTP (emulator 1.4.0).
+//! The chat operations and the scripted agent over real HTTP (emulator 1.4.0).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
 

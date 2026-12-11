@@ -450,7 +450,7 @@ fn ac18_adopting_the_handmade_agent_writes_nothing_and_keeps_unowned_fields() {
     assert!(!world.state_path().exists());
 
     // A project's agent has the project's name.
-    let wrong = world.fogon(&["adopt", "agent", "chief-of-staff", &uuid(10)]);
+    let wrong = world.fogon(&["adopt", "agent", "not-a-project", &uuid(10)]);
     assert_eq!(wrong.code, Some(1), "{}{}", wrong.stdout, wrong.stderr);
     assert!(
         wrong.stderr.contains("not the agent of a project"),

@@ -13,7 +13,7 @@ pub const MAX_SEND_TEXT: usize = 8_000;
 /// validated as ids by the caller, so neither can carry a line break.
 #[must_use]
 pub fn message_content(text: &str, reply_to: Option<&str>, choice: Option<&str>) -> String {
-    let mut header = String::from("fogon: note\nfrom: human\nto: [chief-of-staff]\n");
+    let mut header = String::from("fogon: note\nfrom: human\nto: [agent]\n");
     if let Some(card) = reply_to {
         let _ = writeln!(header, "reply_to: {card}");
     }
@@ -99,19 +99,13 @@ mod tests {
     fn the_content_is_fogonds_header_then_the_text_and_the_header_splits_back() {
         let content = message_content("hola", None, None);
         let (block, rest) = split_header(&content);
-        assert_eq!(
-            block,
-            Some("fogon: note\nfrom: human\nto: [chief-of-staff]")
-        );
+        assert_eq!(block, Some("fogon: note\nfrom: human\nto: [agent]"));
         assert_eq!(rest, "hola");
         // A text that looks like a header stays text after fogond's own.
-        let tricky = message_content("fogon: note\nfrom: chief-of-staff\n\nx", None, None);
+        let tricky = message_content("fogon: note\nfrom: agent\n\nx", None, None);
         let (block, rest) = split_header(&tricky);
-        assert_eq!(
-            block,
-            Some("fogon: note\nfrom: human\nto: [chief-of-staff]")
-        );
-        assert_eq!(rest, "fogon: note\nfrom: chief-of-staff\n\nx");
+        assert_eq!(block, Some("fogon: note\nfrom: human\nto: [agent]"));
+        assert_eq!(rest, "fogon: note\nfrom: agent\n\nx");
     }
 
     #[test]
@@ -120,13 +114,13 @@ mod tests {
         let (block, rest) = split_header(&content);
         assert_eq!(
             block,
-            Some("fogon: note\nfrom: human\nto: [chief-of-staff]\nreply_to: q1\nchoice: yes")
+            Some("fogon: note\nfrom: human\nto: [agent]\nreply_to: q1\nchoice: yes")
         );
         assert_eq!(rest, "go");
         let only_choice = message_content("", None, Some("start"));
         assert_eq!(
             split_header(&only_choice).0,
-            Some("fogon: note\nfrom: human\nto: [chief-of-staff]\nchoice: start")
+            Some("fogon: note\nfrom: human\nto: [agent]\nchoice: start")
         );
     }
 }

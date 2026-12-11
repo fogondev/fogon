@@ -254,7 +254,7 @@ impl SandboxConfig {
     }
 
     /// The station of a Multica agent: the `agents` map, else its name as a slug
-    /// (`Chief of Staff` → `chief-of-staff`).
+    /// (`Shop Agent` → `shop-agent`).
     #[must_use]
     pub fn station_of_agent(&self, agent: &str) -> Option<String> {
         if let Some(station) = self.agents.get(agent) {

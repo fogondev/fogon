@@ -274,12 +274,30 @@ fn turn_hooks(guard: &str, repos: &[String], pack: Option<String>) -> Vec<Matche
 /// The turn meter hook (E-002): after every tool call Claude Code runs `fogon turn-meter`, which
 /// adds one line of context. A few files and no network: seconds at most, and it never fails.
 const TURN_METER_TIMEOUT_SECONDS: u32 = 30;
+/// The skill hook opens the state database and writes one row.
+const SKILL_LOADED_TIMEOUT_SECONDS: u32 = 10;
 
 /// The `PostToolUse` hooks of an agent: the turn meter when its toggle is on, else none. The
 /// limits of the agent's profile travel in the command, so the hook needs no file to read them.
-fn post_tool_use_hooks(policy: &AgentPolicy, guard: &str) -> Vec<Matcher> {
+fn post_tool_use_hooks(
+    policy: &AgentPolicy,
+    guard: &str,
+    memory: Option<&MemoryHooks>,
+) -> Vec<Matcher> {
+    let mut matchers = Vec::new();
+    // D99: after a `Skill` call or a read of a `SKILL.md`, the skill is noted for the run.
+    if let Some(command) = memory.and_then(|m| m.skill_loaded.clone()) {
+        matchers.push(Matcher {
+            matcher: Some("Skill|Read"),
+            hooks: vec![Hook {
+                kind: "command",
+                command,
+                timeout: Some(SKILL_LOADED_TIMEOUT_SECONDS),
+            }],
+        });
+    }
     if !policy.turn_meter {
-        return Vec::new();
+        return matchers;
     }
     let mut command = format!("{guard} turn-meter");
     if let Some(limits) = policy.limits {
@@ -290,14 +308,15 @@ fn post_tool_use_hooks(policy: &AgentPolicy, guard: &str) -> Vec<Matcher> {
             command = format!("{command} --minutes {minutes}");
         }
     }
-    vec![Matcher {
+    matchers.push(Matcher {
         matcher: Some("*"),
         hooks: vec![Hook {
             kind: "command",
             command,
             timeout: Some(TURN_METER_TIMEOUT_SECONDS),
         }],
-    }]
+    });
+    matchers
 }
 
 /// The command Claude Code runs before every tool call of the agent of `station`.
@@ -357,7 +376,7 @@ pub(super) fn settings_json(
                     timeout: None,
                 }],
             }],
-            post_tool_use: post_tool_use_hooks(policy, guard),
+            post_tool_use: post_tool_use_hooks(policy, guard, memory),
             user_prompt_submit: turn_hooks(guard, repos, memory.map(|m| m.pack.clone())),
             stop: memory.map_or_else(Vec::new, |m| {
                 vec![Matcher {
@@ -422,6 +441,9 @@ pub(super) fn mcp_json(station: &str, project: &str, mcp: &McpSettings, network:
 pub(super) struct MemoryHooks {
     pack: String,
     reflected: String,
+    /// The `PostToolUse` hook that notes the skills the agent loads (D99); only when the install
+    /// gives a state database.
+    skill_loaded: Option<String>,
 }
 
 impl MemoryHooks {
@@ -431,6 +453,12 @@ impl MemoryHooks {
         Self {
             pack: format!("{server} pack {args}"),
             reflected: format!("{server} reflected {args}"),
+            skill_loaded: (!mcp.state.as_os_str().is_empty()).then(|| {
+                format!(
+                    "{server} skill-loaded --project {project} --state-db {}",
+                    mcp.state.display()
+                )
+            }),
         }
     }
 }
@@ -649,7 +677,7 @@ mod tests {
         let mut policy = policy(None, None);
         policy.turn_meter = true;
         let command = |policy: &AgentPolicy| {
-            post_tool_use_hooks(policy, "/opt/fogon/bin/fogon")[0].hooks[0]
+            post_tool_use_hooks(policy, "/opt/fogon/bin/fogon", None)[0].hooks[0]
                 .command
                 .clone()
         };
@@ -693,5 +721,35 @@ mod tests {
         assert!(!without.contains("--network"), "{without}");
         assert!(without.contains("--agent") && without.contains("shop"));
         assert!(!with.contains("--role") && !with.contains("--outside-role"));
+    }
+
+    /// D99: with a state database the agent's settings note the skills it loads, after a `Skill`
+    /// call or a read; without one there is no such hook, and the turn meter stays as it was.
+    #[test]
+    fn the_skills_an_agent_loads_are_noted_after_a_skill_call_or_a_read() {
+        let mut mcp = McpSettings {
+            server: "/bin/fogon-mcp".into(),
+            memory: "/h/memory.db".into(),
+            state: "/h/state.db".into(),
+            projects: std::collections::BTreeMap::from([("shop".to_owned(), "shop".to_owned())]),
+        };
+        let hooks = MemoryHooks::new("shop", "shop", &mcp, false);
+        let mut policy = policy(None, None);
+        policy.turn_meter = true;
+        let matchers = post_tool_use_hooks(&policy, "/opt/fogon/bin/fogon", Some(&hooks));
+        assert_eq!(matchers.len(), 2, "the skill hook and the turn meter");
+        assert_eq!(matchers[0].matcher, Some("Skill|Read"));
+        assert_eq!(
+            matchers[0].hooks[0].command,
+            "/bin/fogon-mcp skill-loaded --project shop --state-db /h/state.db"
+        );
+        assert_eq!(matchers[1].matcher, Some("*"));
+        policy.turn_meter = false;
+        let only = post_tool_use_hooks(&policy, "/opt/fogon/bin/fogon", Some(&hooks));
+        assert_eq!(only.len(), 1);
+        // No state database: no hook.
+        mcp.state = std::path::PathBuf::new();
+        let hooks = MemoryHooks::new("shop", "shop", &mcp, false);
+        assert!(post_tool_use_hooks(&policy, "/opt/fogon/bin/fogon", Some(&hooks)).is_empty());
     }
 }

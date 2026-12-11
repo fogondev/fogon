@@ -322,7 +322,7 @@ fn update_assign_and_metadata_change_the_issue() {
             "--status",
             "blocked",
             "--assignee",
-            "chief-of-staff",
+            "lead-agent",
             "--description-file",
             "d.md",
             "--title",
@@ -332,7 +332,7 @@ fn update_assign_and_metadata_change_the_issue() {
     let i = r.state()["issues"][0].clone();
     assert_eq!(
         (i["status"].clone(), i["assignee_id"].clone()),
-        (json!("blocked"), json!("chief-of-staff"))
+        (json!("blocked"), json!("lead-agent"))
     );
     assert_eq!(
         (i["description"].clone(), i["title"].clone()),
@@ -1386,7 +1386,7 @@ fn issue_assign_has_no_assignee_flag_like_the_real_cli() {
     let r = Run::new(None);
     let o = r.call(
         "multica",
-        &["issue", "assign", "EVAL-1", "--assignee", "chief-of-staff"],
+        &["issue", "assign", "EVAL-1", "--assignee", "lead-agent"],
     );
     assert_eq!(o.status.code(), Some(1));
     assert!(text(&o.stderr).contains("unknown flag: --assignee"));
@@ -1398,11 +1398,11 @@ fn issue_assign_has_no_assignee_flag_like_the_real_cli() {
             "assign",
             "EVAL-1",
             "--to",
-            "chief-of-staff",
+            "lead-agent",
             "--no-start",
         ],
     );
-    assert_eq!(r.state()["issues"][0]["assignee_id"], "chief-of-staff");
+    assert_eq!(r.state()["issues"][0]["assignee_id"], "lead-agent");
 }
 
 #[test]
@@ -1636,7 +1636,7 @@ fn issue_get_shows_the_parent_and_the_creator_when_the_case_has_them() {
     let r = Run::new(None);
     let mut state = r.state();
     state["issues"][0]["parent_issue_id"] = json!("issue-parent");
-    state["issues"][0]["creator_id"] = json!("chief-of-staff");
+    state["issues"][0]["creator_id"] = json!("lead-agent");
     state["issues"][0]["creator_type"] = json!("agent");
     state["issues"].as_array_mut().expect("issues").push(
         json!({"id": "issue-parent", "identifier": "EVAL-0", "title": "Parent",
@@ -1650,15 +1650,11 @@ fn issue_get_shows_the_parent_and_the_creator_when_the_case_has_them() {
             v["creator_id"].clone(),
             v["creator_type"].clone()
         ),
-        (
-            json!("issue-parent"),
-            json!("chief-of-staff"),
-            json!("agent")
-        )
+        (json!("issue-parent"), json!("lead-agent"), json!("agent"))
     );
     assert_eq!(
         r.ok("multica", &["issue", "get", "EVAL-1"]),
-        "EVAL-1\tin_dev\tA title\nparent: EVAL-0\ncreator: chief-of-staff (agent)\nDo it\n"
+        "EVAL-1\tin_dev\tA title\nparent: EVAL-0\ncreator: lead-agent (agent)\nDo it\n"
     );
     // an issue with neither prints as before
     let plain = Run::new(None);
