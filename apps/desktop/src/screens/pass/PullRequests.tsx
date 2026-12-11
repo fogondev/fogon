@@ -17,7 +17,6 @@ import {
 import { GitMerge, GitPullRequest, GitPullRequestClosed } from "lucide-react";
 import { openOutside } from "../../app/links.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
-import { SinceWarning } from "./since.tsx";
 
 type Pass = components["schemas"]["Pass"];
 type PullRequest = components["schemas"]["PullRequest"];
@@ -31,7 +30,7 @@ function PullIcon({ state }: { state: string }) {
 
 /**
  * One pull request as a card (Andrew's pass): where it lives and its head in the top line, its title, then its state
- * as badges and the way to GitHub; the "changed after the checks" warning at the bottom, inside the card.
+ * as badges and the way to GitHub.
  */
 function PullRequestCard({ pr }: { pr: PullRequest }) {
   const ci = ciLabel(pr.ci);
@@ -76,11 +75,6 @@ function PullRequestCard({ pr }: { pr: PullRequest }) {
           </OutsideLink>
         </span>
       </div>
-      {pr.since_checks ? (
-        <div className="pl-7">
-          <SinceWarning since={pr.since_checks} />
-        </div>
-      ) : null}
     </li>
   );
 }

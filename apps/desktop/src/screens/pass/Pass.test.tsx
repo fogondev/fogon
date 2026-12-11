@@ -58,17 +58,6 @@ function pass(over: Obj = {}, issue: Obj = {}): Obj {
     github_reason: null,
     prs: [pr()],
     prs_ignored: 0,
-    checks_truncated: false,
-    checks: [
-      {
-        gate: "qa_review",
-        verdict: "approved",
-        pass: 2,
-        head: SHA.slice(0, 7),
-        station: "qa",
-        at: "2026-12-10T10:00:00Z",
-      },
-    ],
     ...over,
   };
 }
@@ -78,7 +67,6 @@ function card(over: Obj = {}): Obj {
     type: "approval",
     id: CARD_ID,
     station: "developer",
-    role: "developer",
     issue: "FOGO-7",
     run: "r1",
     kind: "command",
@@ -100,7 +88,6 @@ interface Setup {
   pass?: Response | (() => Response);
   approvals?: Response | Obj[];
   merge?: (body: Obj, headers: Headers) => Response;
-  sendBack?: (body: Obj, headers: Headers) => Response;
   allow?: (body: Obj, headers: Headers) => Response;
   dismiss?: () => Response;
 }
@@ -138,9 +125,6 @@ function mount(setup: Setup = {}) {
     }
     if (p === "/v1/issues/FOGO-7/merge" && setup.merge) {
       return setup.merge(body ?? {}, headers);
-    }
-    if (p === "/v1/issues/FOGO-7/send-back" && setup.sendBack) {
-      return setup.sendBack(body ?? {}, headers);
     }
     if (p === `/v1/approvals/${CARD_ID}/allow` && setup.allow) {
       return setup.allow(body ?? {}, headers);
@@ -197,23 +181,12 @@ function mount(setup: Setup = {}) {
 }
 
 describe("the pass screen", () => {
-  it("shows the PRs and the checks of an issue that passes", async () => {
+  it("shows the PRs of an issue that passes", async () => {
     mount();
     expect(await screen.findByText("Add the waitlist")).toBeTruthy();
     expect(screen.getByText(/fogondev\/fogon #7/)).toBeTruthy();
     expect(screen.getByText("CI passing")).toBeTruthy();
     expect(screen.getByText("Review approved")).toBeTruthy();
-    const checks = within(screen.getByRole("list", { name: "What each station checked" }));
-    expect(checks.getByText("QA review")).toBeTruthy();
-    expect(checks.getByText("Approved")).toBeTruthy();
-    expect(checks.getByText(/QA · round 2/)).toBeTruthy();
-    expect(checks.getByText(/aaaaaaa/)).toBeTruthy();
-    // The station that checked wears its verdict: approved is done (proud, gold).
-    const character = screen
-      .getByRole("list", { name: "What each station checked" })
-      .querySelector("svg[data-character]");
-    expect(character?.getAttribute("data-role")).toBe("qa");
-    expect(character?.getAttribute("data-state")).toBe("done");
   });
 
   it("headlines the page with the issue in the hero, the bar keeping the way back and the status", async () => {
@@ -230,30 +203,6 @@ describe("the pass screen", () => {
     );
     expect(back.getByText("The pass").getAttribute("aria-current")).toBe("page");
     expect(screen.getByText("At the pass")).toBeTruthy();
-  });
-
-  it("never shows a machine value: statuses, gates and verdicts are words", async () => {
-    mount({
-      pass: Response.json(
-        pass({
-          checks: [
-            {
-              gate: "integration",
-              verdict: "rejected",
-              pass: 1,
-              head: null,
-              station: "ci-gate",
-              at: "2026-12-10T09:00:00Z",
-            },
-          ],
-        }),
-      ),
-    });
-    await screen.findByText("Add the waitlist");
-    expect(screen.getByText("Integration")).toBeTruthy();
-    expect(screen.getByText("Rejected")).toBeTruthy();
-    expect(screen.getByText(/CI gate · round 1/)).toBeTruthy();
-    expect(document.body.textContent).not.toMatch(/ready_for_human|ci-gate|rejected|integration/);
   });
 
   it("offers one primary action, Merge, after the facts", async () => {
@@ -279,31 +228,6 @@ describe("the pass screen", () => {
     const merge = screen.getByRole("button", { name: "Merge" }) as HTMLButtonElement;
     expect(merge.disabled).toBe(true);
     expect(screen.getByText(/only offered for an issue that is ready/i)).toBeTruthy();
-  });
-
-  it("shows GitHub trouble and truncated checks without hiding the checks", async () => {
-    mount({
-      pass: Response.json(
-        pass(
-          {
-            github: "unavailable",
-            github_reason: "gh_signed_out",
-            prs: [],
-            checks_truncated: true,
-          },
-          {},
-        ),
-      ),
-    });
-    expect(await screen.findByText("GitHub is not available")).toBeTruthy();
-    expect(screen.getByText(/signed out of GitHub/i)).toBeTruthy();
-    // How to fix it, as a command to copy, and never the reason code or literal backticks.
-    expect(screen.getByText("gh auth login")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy the command" })).toBeTruthy();
-    expect(document.body.textContent).not.toMatch(/gh_signed_out|`/);
-    expect(screen.getByText(/newer verdict may be missing/i)).toBeTruthy();
-    expect(screen.getByText("QA review")).toBeTruthy();
-    expect(screen.getByText(/Merging waits for GitHub/)).toBeTruthy();
   });
 
   it("renders agent text inert", async () => {
@@ -452,37 +376,6 @@ describe("merging", () => {
   });
 });
 
-describe("sending back", () => {
-  it("requires a comment and posts it with expected_status after confirmation", async () => {
-    const user = userEvent.setup();
-    const { calls } = mount({
-      sendBack: () => Response.json({ issue: "FOGO-7", from: "ready_for_human", to: "in_dev" }),
-    });
-    await user.click(await screen.findByRole("button", { name: "Send back" }));
-    const dialog = within(await screen.findByRole("dialog"));
-    const confirm = dialog.getByRole("button", { name: "Send it back" }) as HTMLButtonElement;
-    expect(confirm.disabled).toBe(true);
-    await user.type(dialog.getByRole("textbox", { name: "Comment" }), "Fix the empty state");
-    await user.click(confirm);
-    await screen.findByText(/Sent back to In development/);
-    const post = calls.find((c) => c.method === "POST" && c.path.endsWith("/send-back"));
-    expect(post?.body).toEqual({
-      expected_status: "ready_for_human",
-      comment: "Fix the empty state",
-    });
-    expect(post?.headers.get("Idempotency-Key")).toBeTruthy();
-  });
-
-  it("on 409 says it changed", async () => {
-    const user = userEvent.setup();
-    mount({ sendBack: () => error(409, "conflict") });
-    await user.click(await screen.findByRole("button", { name: "Send back" }));
-    await user.type(await screen.findByRole("textbox", { name: "Comment" }), "no");
-    await user.click(screen.getByRole("button", { name: "Send it back" }));
-    expect(await screen.findByText("This changed since you looked")).toBeTruthy();
-  });
-});
-
 describe("approval cards", () => {
   it("lists the open cards of this issue only, with the warning before Allow always", async () => {
     mount({
@@ -554,81 +447,6 @@ describe("approval cards", () => {
   });
 });
 
-describe("changed after the checks", () => {
-  const since = (over: Obj) => ({
-    head: "44acd3e",
-    status: "ahead",
-    files: [".fogon/reviews/FOGO-193-qa.md", "src/a.rs"],
-    files_truncated: false,
-    ...over,
-  });
-
-  it("lists the files that changed since the checked commit", async () => {
-    mount({ pass: Response.json(pass({ prs: [pr({ since_checks: since({}) })] })) });
-    expect(
-      await screen.findByText("Changed after the checks: the gates approved 44acd3e; since then:"),
-    ).toBeTruthy();
-    expect(screen.getByText(".fogon/reviews/FOGO-193-qa.md")).toBeTruthy();
-    expect(screen.getByText("src/a.rs")).toBeTruthy();
-    expect(screen.queryByText("and more")).toBeNull();
-  });
-
-  it("says there is more when the list was cut", async () => {
-    mount({
-      pass: Response.json(pass({ prs: [pr({ since_checks: since({ files_truncated: true }) })] })),
-    });
-    expect(await screen.findByText("and more")).toBeTruthy();
-  });
-
-  it("says the history changed when it diverged", async () => {
-    mount({
-      pass: Response.json(
-        pass({ prs: [pr({ since_checks: since({ status: "diverged", files: [] }) })] }),
-      ),
-    });
-    expect(
-      await screen.findByText("The history changed after the checks (the gates approved 44acd3e)"),
-    ).toBeTruthy();
-  });
-
-  it("says the checked commit is not the head when it is unknown", async () => {
-    mount({
-      pass: Response.json(
-        pass({ prs: [pr({ since_checks: since({ status: "unknown", files: [] }) })] }),
-      ),
-    });
-    expect(
-      await screen.findByText("The gates approved 44acd3e, which is not this pull request's head"),
-    ).toBeTruthy();
-  });
-
-  it("shows nothing when the pull request is at the checked commit", async () => {
-    mount({ pass: Response.json(pass({ prs: [pr({ since_checks: null })] })) });
-    await screen.findByText("Add the waitlist");
-    expect(screen.queryByText(/Changed after the checks/)).toBeNull();
-  });
-
-  it("repeats the warning, one line per affected PR, in the merge confirmation", async () => {
-    const user = userEvent.setup();
-    mount({
-      pass: Response.json(
-        pass({
-          prs: [
-            pr({ since_checks: since({ status: "diverged", files: [] }) }),
-            pr({ number: 8, url: "https://github.com/fogondev/web/pull/8", head_sha: SHA2 }),
-          ],
-        }),
-      ),
-    });
-    await user.click(await screen.findByRole("button", { name: "Merge" }));
-    const dialog = within(await screen.findByRole("dialog"));
-    expect(
-      dialog.getByText("The history changed after the checks (the gates approved 44acd3e)"),
-    ).toBeTruthy();
-    expect(dialog.getAllByText(/after the checks/)).toHaveLength(1);
-  });
-});
-
 describe("the pass's moment", () => {
   it("calls the order by what the pull requests say, and Ember wears it", () => {
     const moment = (over: Obj = {}, issue: Obj = {}) =>
@@ -695,9 +513,8 @@ describe("your call, beside the facts on a wide window", () => {
     const { count } = mount();
     const aside = await screen.findByRole("complementary", { name: "Your call" });
     const decision = within(aside).getByRole("region", { name: "Decision" });
-    const [merge, back] = within(decision).getAllByRole("button");
+    const [merge] = within(decision).getAllByRole("button");
     expect(merge?.textContent).toBe("Merge");
-    expect(back?.textContent).toBe("Send back");
     // One decision on the page: no pinned bar under the facts as well.
     expect(screen.getAllByRole("region", { name: "Decision" })).toHaveLength(1);
     await user.click(merge as HTMLElement);
@@ -714,8 +531,8 @@ describe("your call, beside the facts on a wide window", () => {
     expect(main.dataset.pageWidth).toBe("focus");
     const frame = main.querySelector("[data-page-frame]") as HTMLElement;
     expect(frame.contains(aside)).toBe(true);
-    // PS-3: the pull requests and the checks share the same two columns, so they end on one right edge.
-    for (const name of ["Pull requests", "What each station checked"]) {
+    // PS-3: the pull requests list holds the two-column grid.
+    for (const name of ["Pull requests"]) {
       const list = screen.getByRole("list", { name });
       expect(list.className).toContain("grid-cols-1");
       expect(list.className).toContain("@5xl:grid-cols-2");

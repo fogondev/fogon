@@ -73,7 +73,6 @@ const tokens = { input: 10, output: 20, cache_read: 0, cache_write: 0, total: 12
 const run = (id: string, over: Obj = {}): Obj => ({
   id,
   agent: "developer",
-  role: "developer",
   status: "completed",
   in_flight: false,
   created_at: "2026-12-09T10:00:00Z",
@@ -97,14 +96,14 @@ function service(over: Obj = {}): Obj {
     burners: [
       {
         agent: "developer",
-        role: "developer",
+        project: "fogon",
         state: "cooking",
         issue: issue("FOGO-12", "Waitlist", { status: "in_dev" }),
         on_burner_seconds: 600,
       },
       {
         agent: "architect",
-        role: "architect",
+        project: "fogon",
         state: "idle",
         issue: null,
         on_burner_seconds: null,
@@ -117,7 +116,7 @@ function service(over: Obj = {}): Obj {
         waiting_seconds: 7200,
       },
     ],
-    today: { served: 3, sent_back: 1, burned: 0 },
+    today: { served: 3, burned: 0 },
     ...over,
   };
 }
@@ -171,8 +170,8 @@ function mount(setup: Setup = {}) {
           Response.json({
             orchestrator: { kind: "multica", url: "x", workspace: "w" },
             projects: [
-              { name: "fogon", repos: [], team: [] },
-              { name: "other", repos: [], team: [] },
+              { name: "fogon", repos: [], agent_profile: "default" },
+              { name: "other", repos: [], agent_profile: "default" },
             ],
             agents: [],
             runtimes: [],
@@ -188,7 +187,6 @@ function mount(setup: Setup = {}) {
                 status: "failed",
                 activity_status: "failed",
                 agent: null,
-                role: null,
                 tokens: { ...tokens, total: null },
               }),
             ],
@@ -362,7 +360,7 @@ describe("the service screen", () => {
     expect(document.querySelector("[data-pass-lamp]")?.getAttribute("data-lit")).toBe("false");
   });
 
-  it("offers the chat of the Chief of Staff in the header, the filtered project's when one is picked", async () => {
+  it("offers the chat of the agent in the header, the filtered project's when one is picked", async () => {
     mount({ path: "/service?project=other" });
     const talk = await screen.findByRole("link", { name: "Talk to the agent" });
     expect(talk.getAttribute("href")).toBe("/chat/other");
@@ -386,7 +384,6 @@ describe("the service screen", () => {
     const today = await screen.findByRole("group", { name: "Today" });
     expect(today.textContent).toContain("3");
     expect(today.textContent).toContain("Served");
-    expect(today.textContent).toContain("Sent back");
     expect(today.textContent).toContain("Burned");
   });
 
@@ -398,7 +395,7 @@ describe("the service screen", () => {
             rail: [],
             burners: [],
             pass: [],
-            today: { served: 0, sent_back: 0, burned: 0 },
+            today: { served: 0, burned: 0 },
           }),
         ),
     });
@@ -567,14 +564,14 @@ describe("the service screen", () => {
             burners: [
               {
                 agent: "architect",
-                role: "architect",
+                project: "fogon",
                 state: "idle",
                 issue: null,
                 on_burner_seconds: null,
               },
               {
                 agent: "developer",
-                role: "developer",
+                project: "fogon",
                 state: "cooking",
                 issue: issue("FOGO-12", "Waitlist", { status: "in_dev" }),
                 on_burner_seconds: 600,
@@ -614,7 +611,11 @@ describe("the service screen", () => {
     mount({
       kitchen: Response.json({
         orchestrator: { kind: "multica", url: "x", workspace: "w" },
-        projects: ["fogon", "one", "two", "three"].map((name) => ({ name, repos: [], team: [] })),
+        projects: ["fogon", "one", "two", "three"].map((name) => ({
+          name,
+          repos: [],
+          agent_profile: "default",
+        })),
         agents: [],
         runtimes: [],
       }),
@@ -658,7 +659,7 @@ describe("the service screen", () => {
     let n = 0;
     const architect = (state: string) => ({
       agent: "architect",
-      role: "architect",
+      project: "fogon",
       state,
       issue: null,
       on_burner_seconds: null,

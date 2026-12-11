@@ -31,7 +31,7 @@ function msg(id: string, at: string, over: Msg = {}): Msg {
     at,
     source: "chat",
     issue: null,
-    author: "chief_of_staff",
+    author: "agent",
     quick_actions: [],
     failure: null,
     text: `text of ${id}`,
@@ -49,7 +49,7 @@ const error = (status: number, code: string) =>
 interface Setup {
   chat?: Response | (() => Response);
   session?: unknown;
-  cosState?: "thinking" | "idle";
+  agentState?: "thinking" | "idle";
   newest?: Msg[];
   older?: Msg[];
   send?: (body: Record<string, unknown>, headers: Headers) => Response | Promise<Response>;
@@ -95,8 +95,8 @@ function mount(setup: Setup = {}) {
         Response.json({
           project: "fogon",
           session: "session" in setup ? setup.session : SESSION,
-          cos_agent: "chief-of-staff",
-          cos_state: setup.cosState ?? "idle",
+          agent: "fogon",
+          agent_state: setup.agentState ?? "idle",
         })
       );
     }
@@ -106,8 +106,8 @@ function mount(setup: Setup = {}) {
         Response.json({
           project: "fogon",
           session: SESSION,
-          cos_agent: "chief-of-staff",
-          cos_state: "idle",
+          agent: "fogon",
+          agent_state: "idle",
         })
       );
     }
@@ -235,7 +235,7 @@ describe("the chat screen", () => {
     });
     const thread = await screen.findByRole("list", { name: "Conversation" });
     await within(thread).findByText("text of chat:6");
-    // Two runs of the Chief of Staff on the first day, and a new run on the next day.
+    // Two runs of the agent on the first day, and a new run on the next day.
     expect(within(thread).getAllByText("Agent")).toHaveLength(3);
     expect(within(thread).getAllByText("You")).toHaveLength(1);
     const days = within(thread).getAllByRole("separator");
@@ -267,7 +267,7 @@ describe("the chat screen", () => {
   });
 
   it("shows the thinking line while the agent is in a turn", async () => {
-    mount({ cosState: "thinking" });
+    mount({ agentState: "thinking" });
     expect(await screen.findByText("The agent is thinking…")).toBeTruthy();
   });
 
@@ -282,22 +282,15 @@ describe("the chat screen", () => {
     expect(calls.filter((c) => c.path.startsWith("/v1/chat/fogon/messages")).length).toBe(before);
   });
 
-  it("renders the human, the Chief of Staff, the issue notes and fogond notices", async () => {
+  it("renders the human, the agent and fogond notices", async () => {
     mount({
       newest: [
         msg("chat:1", T(1), { author: "human", text: "hello" }),
-        msg("issue:c1", T(2), {
-          source: "issue",
-          issue: { key: "FOGO-12", title: "Waitlist" },
-          text: "a note",
-        }),
         msg("fogond:1", T(3), { source: "fogond", author: "fogond", text: "a notice" }),
       ],
     });
     expect(await screen.findByText("hello")).toBeTruthy();
     expect(screen.getByText("You")).toBeTruthy();
-    const link = screen.getByRole("link", { name: /FOGO-12/ });
-    expect(link.getAttribute("href")).toBe("/pass/FOGO-12");
     expect(screen.getByText("a notice")).toBeTruthy();
     expect(
       within(screen.getByRole("list", { name: "Conversation" })).getByText("Fogón"),
@@ -397,7 +390,7 @@ describe("the chat screen", () => {
     expect(screen.getByRole("link", { name: /github\.com\/o\/r\/pull\/2/ })).toBeTruthy();
   });
 
-  it("shows quick-action chips only on the newest Chief of Staff message and sends the label", async () => {
+  it("shows quick-action chips only on the newest agent message and sends the label", async () => {
     const user = userEvent.setup();
     const chips = (...labels: string[]) => labels.map((label) => ({ label }));
     const { calls } = mount({
@@ -465,17 +458,6 @@ describe("the chat screen", () => {
             issues: ["FOGO-7"],
           },
         }),
-        msg("chat:3", T(3), {
-          card: {
-            type: "relayed_question",
-            id: "rq",
-            from_role: "developer",
-            issue: "FOGO-7",
-            prompt: "Which table?",
-            options: [],
-            free_text: true,
-          },
-        }),
         msg("fogond:1", T(4), {
           source: "fogond",
           author: "fogond",
@@ -492,7 +474,6 @@ describe("the chat screen", () => {
             type: "approval",
             id: "11111111-1111-1111-1111-111111111111",
             station: "developer",
-            role: "developer",
             issue: "FOGO-7",
             run: "r1",
             kind: "command",
@@ -528,7 +509,6 @@ describe("the chat screen", () => {
     expect(screen.getAllByRole("link", { name: "FOGO-7" })[0]?.getAttribute("href")).toBe(
       "/pass/FOGO-7",
     );
-    expect(screen.getByText("Which table?")).toBeTruthy();
     expect(screen.getByText(/cargo/)).toBeTruthy();
     const approval = screen.getByText(/cargo/).closest("[data-card]") as HTMLElement;
     expect(within(approval).queryAllByRole("button")).toHaveLength(0);
@@ -544,55 +524,6 @@ describe("the chat screen", () => {
       }),
     );
   });
-  it("answers a note on an issue with its message id and the option, and shows the answer after", async () => {
-    const user = userEvent.setup();
-    const note = (answer: unknown) =>
-      msg("issue:c1", T(1), {
-        source: "issue",
-        issue: { key: "FOGO-7", title: "Waitlist" },
-        card: {
-          type: "question",
-          id: "ship",
-          prompt: "Ship it?",
-          options: [
-            { id: "go", label: "Go" },
-            { id: "hold", label: "Hold" },
-          ],
-          free_text: false,
-        },
-        answer,
-      });
-    let answered = false;
-    const { calls } = mount({
-      newest: [note(null)],
-      send: () => {
-        answered = true;
-        return Response.json(
-          msg("issue:c2", T(2), {
-            source: "issue",
-            author: "human",
-            in_reply_to: "issue:c1",
-            text: "Go",
-          }),
-          { status: 201 },
-        );
-      },
-    });
-    await user.click(await screen.findByRole("button", { name: /^Go\b/ }));
-    await waitFor(() => {
-      const post = calls.find((c) => c.method === "POST" && c.path.endsWith("/messages"));
-      expect(post?.body).toEqual({ text: "Go", in_reply_to: "issue:c1", choice: "go" });
-      expect(post?.body).not.toHaveProperty("steer");
-    });
-    expect(answered).toBe(true);
-    // The thread is read again, so the card's own `answer` shows.
-    await waitFor(() =>
-      expect(
-        calls.filter((c) => c.method === "GET" && c.path.startsWith("/v1/chat/fogon/messages"))
-          .length,
-      ).toBeGreaterThan(1),
-    );
-  });
 });
 
 describe("the chat in Andrew's shape", () => {
@@ -605,7 +536,7 @@ describe("the chat in Andrew's shape", () => {
     expect(within(bar).getByText("fogon")).toBeTruthy();
   });
 
-  it("puts the human in the bubble and names the Chief of Staff in its colour", async () => {
+  it("puts the human in the bubble and names the agent in its colour", async () => {
     mount({
       newest: [
         msg("chat:1", T(1), { text: "Morning." }),
@@ -616,7 +547,7 @@ describe("the chat in Andrew's shape", () => {
     expect(mine?.className).toContain("bg-surface-bubble");
     expect(screen.getByText("Morning.").closest("[data-bubble]")).toBeNull();
     expect(screen.getByText("Agent", { selector: "span" }).className).toContain(
-      "text-role-chief-of-staff",
+      "text-ink-foreground",
     );
   });
 

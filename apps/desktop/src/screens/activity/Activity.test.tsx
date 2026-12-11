@@ -77,7 +77,7 @@ async function pickDays(
 
 /** The seeded document of the CLI's golden test, plus a stage with missing values. */
 const STATS: Obj = {
-  schema: "fogon.stats/v1",
+  schema: "fogon.stats/v2",
   period: { since: "2026-12-01T00:00:00Z", until: "2026-12-07T00:00:00Z" },
   collection: { skipped: true },
   total: {
@@ -88,9 +88,9 @@ const STATS: Obj = {
     cost_usd_micros: 1291,
     cost_complete: false,
   },
-  by_role: [
-    { role: "developer", runs: 2, total_tokens: 418, cost_usd_micros: 861, cost_complete: true },
-    { role: "architect", runs: 1, total_tokens: 59, cost_usd_micros: null, cost_complete: false },
+  by_project: [
+    { project: "fogon", runs: 2, total_tokens: 418, cost_usd_micros: 861, cost_complete: true },
+    { project: "web", runs: 1, total_tokens: 59, cost_usd_micros: null, cost_complete: false },
   ],
   by_model: [
     {
@@ -113,27 +113,8 @@ const STATS: Obj = {
     },
   ],
   by_issue: [],
-  by_stage: [
-    {
-      stage: "in_dev",
-      issues: 1,
-      runs: 1,
-      seconds: 82800,
-      median_seconds: 41400,
-      rejections: null,
-    },
-    { stage: "qa_review", issues: 1, runs: 0, seconds: 7200, median_seconds: 7200, rejections: 1 },
-  ],
-  human_wait: {
-    issues: 1,
-    median_seconds: 14400,
-    open: 0,
-    seconds: 14400,
-    stage: "ready_for_human",
-  },
   unpriced_models: ["mystery-model"],
   subscription_providers: [],
-  incomplete_timelines: ["FOGO-2"],
 };
 
 interface Setup {
@@ -451,10 +432,7 @@ describe("Activity: stats", () => {
     await within(stats).findByText("686");
     // `until` is excluded: the period ends on Dec 6.
     expect(within(stats).getByText("Dec 1 – Dec 6")).toBeTruthy();
-    const gates = within(stats).getByRole("table", { name: "Time per gate" });
-    expect(within(gates).getByText("In development")).toBeTruthy();
-    expect(within(gates).getByText("23h 0m")).toBeTruthy();
-    expect(within(stats).getByRole("table", { name: "Tokens and cost per role" })).toBeTruthy();
+    expect(within(stats).getByRole("table", { name: "Tokens and cost per project" })).toBeTruthy();
     expect(within(stats).getByRole("table", { name: "Tokens and cost per model" })).toBeTruthy();
     const card = (label: string) =>
       within(stats)
@@ -464,26 +442,22 @@ describe("Activity: stats", () => {
     const cost = card("Cost");
     expect(within(cost).getByText("<$0.01")).toBeTruthy();
     expect(within(cost).getByText("Some runs have no price")).toBeTruthy();
-    const waited = card("Waited on you");
-    expect(within(waited).getByText("4h 0m")).toBeTruthy();
   });
 
-  it("shows missing values as a dash and flags what is incomplete", async () => {
+  it("shows missing values as a dash and flags what is unpriced", async () => {
     mount();
     const stats = await screen.findByRole("region", { name: "Stats" });
-    const roles = await within(stats).findByRole("table", { name: "Tokens and cost per role" });
-    const architect = within(roles).getByText("Architect").closest("tr") as HTMLElement;
+    const projects = await within(stats).findByRole("table", {
+      name: "Tokens and cost per project",
+    });
+    const architect = within(projects).getByText("web").closest("tr") as HTMLElement;
     expect(within(architect).getAllByText("—").length).toBeGreaterThan(0);
-    const gates = within(stats).getByRole("table", { name: "Time per gate" });
-    const inDev = within(gates).getByText("In development").closest("tr") as HTMLElement;
-    expect(within(inDev).getByText("—")).toBeTruthy();
     expect(within(stats).getByText(/No price for: mystery-model/)).toBeTruthy();
-    expect(within(stats).getByText(/Timelines cut short for: FOGO-2/)).toBeTruthy();
   });
 
   it("survives a document with missing sections", async () => {
     mount({
-      stats: () => Response.json({ schema: "fogon.stats/v1", period: { since: "a", until: "b" } }),
+      stats: () => Response.json({ schema: "fogon.stats/v2", period: { since: "a", until: "b" } }),
     });
     const stats = await screen.findByRole("region", { name: "Stats" });
     expect(await within(stats).findByText("No data for this period")).toBeTruthy();

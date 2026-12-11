@@ -17,7 +17,6 @@ import { FogondErrorNotice } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
 import { useWindowAtLeast } from "../service/kitchen-pill.ts";
 import { Approvals } from "./Approvals.tsx";
-import { Checks } from "./Checks.tsx";
 import { Decisions } from "./Decisions.tsx";
 import { PASS_ERRORS } from "./errors.tsx";
 import { Hero } from "./Hero.tsx";
@@ -48,8 +47,7 @@ function IssueMeta({ pass }: { pass: Pass }) {
 }
 
 /**
- * The moment first, then the facts: the pull requests, the approvals the stations wait for, and what each gate's
- * station checked. From 64 rem the lists share two columns, so their cards end on the same edges.
+ * The moment first, then the facts: the pull requests and the approvals the agent waits for. From 64 rem the lists share two columns, so their cards end on the same edges.
  */
 function Body({ pass, issueKey, ready }: { pass: Pass; issueKey: string; ready: boolean }) {
   return (
@@ -57,7 +55,6 @@ function Body({ pass, issueKey, ready }: { pass: Pass; issueKey: string; ready: 
       <Hero pass={pass} />
       <PullRequests pass={pass} />
       <Approvals issue={issueKey} ready={ready} />
-      <Checks pass={pass} />
     </div>
   );
 }
@@ -77,7 +74,7 @@ function Loading() {
   );
 }
 
-/** The pass: one issue's delivery. Checks, pull requests, and the human's decisions (D91: after QA's gate). */
+/** The pass: one issue's delivery. Pull requests and the human's decisions (D91: after QA's gate). */
 export function Pass() {
   const { key = "" } = useParams();
   const client = useFogond();

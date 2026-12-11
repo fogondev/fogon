@@ -15,7 +15,6 @@ export const keys = {
   activity: (filters: Filters = {}) => ["fogond", "activity", filters] as const,
   stats: (filters: Filters = {}) => ["fogond", "stats", filters] as const,
   pass: (key: string) => ["fogond", "pass", key] as const,
-  memoryProposals: () => ["fogond", "memory-proposals"] as const,
   chat: (project: string) => ["fogond", "chat", project] as const,
   chatMessages: (project: string) => ["fogond", "chat-messages", project] as const,
   approvals: (status?: string) => ["fogond", "approvals", status] as const,

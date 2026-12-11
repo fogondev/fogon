@@ -5,7 +5,6 @@ import {
   Card,
   IssueLink,
   refusalReasonLabel,
-  StationAvatar,
   StatusBadge,
   type StatusBadgeProps,
   stationName,
@@ -168,32 +167,6 @@ export function CardView({
             <p className="font-medium text-ink-foreground">
               <SafeText text={card.prompt} />
             </p>
-          }
-        >
-          <Options
-            options={card.options}
-            answer={answer}
-            freeText={card.free_text}
-            onAnswer={onAnswer}
-            disabled={disabled}
-          />
-        </Frame>
-      );
-    case "relayed_question":
-      return (
-        <Frame
-          icon={CircleHelp}
-          lead={
-            <div className="flex min-w-0 flex-col gap-1">
-              <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-body-sm text-ink-muted">
-                <StationAvatar station={card.from_role} size="xs" />
-                <span>{stationName(card.from_role)} asks on</span>
-                <PassLink issueKey={card.issue} />
-              </p>
-              <p className="font-medium text-ink-foreground">
-                <SafeText text={card.prompt} />
-              </p>
-            </div>
           }
         >
           <Options

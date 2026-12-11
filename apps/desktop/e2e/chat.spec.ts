@@ -114,8 +114,7 @@ function message(id: string, at: string, over: Record<string, unknown>): Record<
     id,
     at,
     source: "chat",
-    issue: null,
-    author: "chief_of_staff",
+    author: "agent",
     quick_actions: [],
     failure: null,
     text: "",
@@ -194,34 +193,6 @@ function longThread(): Record<string, unknown>[] {
       text: "",
       failure: "the runner timed out after 600 s waiting for the database container",
     }),
-    message("issue:c1", at(10), {
-      source: "issue",
-      issue: {
-        key: "FOGO-3",
-        title: "Deploy pipeline for the devlog with a much longer title than usual",
-      },
-      text: "The developer has one question before the fix.",
-      card: {
-        type: "relayed_question",
-        id: "rq",
-        from_role: "developer",
-        issue: "FOGO-3",
-        prompt: "Retry the migration with the old schema, or wait for the new one?",
-        options: [
-          {
-            id: "retry",
-            label: "Retry now",
-            detail: "The devlog is back in a few minutes; the new columns stay empty.",
-          },
-          {
-            id: "wait",
-            label: "Wait for the new schema",
-            detail: "One more day down, no second migration.",
-          },
-        ],
-        free_text: true,
-      },
-    }),
     message("chat:6", at(2), {
       text: "Ready when you are.",
       quick_actions: [{ label: "Retry now" }, { label: "Show me the log" }],
@@ -237,14 +208,14 @@ test("a long thread stays in its reading column and the composer stays pinned an
   try {
     await kitchen.start();
     await kitchen.daemon.provideTo(page);
-    // The thread and the Chief of Staff's state come from fixtures: what is drawn, not how it is fetched.
+    // The thread and the agent's state come from fixtures: what is drawn, not how it is fetched.
     await page.route("**/v1/chat/fogon", (route) =>
       route.fulfill({
         json: {
           project: "fogon",
           session: { id: "s1", created_at: new Date().toISOString() },
-          cos_agent: "chief-of-staff",
-          cos_state: "thinking",
+          agent: "fogon",
+          agent_state: "thinking",
         },
       }),
     );

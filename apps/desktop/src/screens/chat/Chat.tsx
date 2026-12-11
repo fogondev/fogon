@@ -132,12 +132,10 @@ export function Chat() {
   );
 
   const messages = (history.data?.pages ?? []).toReversed().flatMap((page) => page.messages);
-  const newestChief = messages.findLast(
-    (m) => m.author === "chief_of_staff" && m.source === "chat",
-  );
-  const chips = newestChief?.quick_actions ?? [];
+  const newestAgent = messages.findLast((m) => m.author === "agent" && m.source === "chat");
+  const chips = newestAgent?.quick_actions ?? [];
 
-  const thinking = session.data?.cos_state === "thinking" || send.isPending;
+  const thinking = session.data?.agent_state === "thinking" || send.isPending;
 
   // Keep the position: follow new messages at the bottom, and hold the view when older ones load above. The thread
   // scrolls with the page, so the scroller is the page's body.
@@ -193,7 +191,7 @@ export function Chat() {
       <>
         <EmptyState
           variant="page"
-          media={<Ember state="idle" station="chief-of-staff" size={72} />}
+          media={<Ember state="idle" station="agent" size={72} />}
           title={`${project} is not synced to Multica yet`}
           description="Its chat opens once the sync has created the project and its agent in Multica."
           action={<Button onClick={() => setSyncing(true)}>Review the sync</Button>}
@@ -215,7 +213,7 @@ export function Chat() {
     body = (
       <EmptyState
         variant="page"
-        media={<Ember state="idle" station="chief-of-staff" size={72} />}
+        media={<Ember state="idle" station="agent" size={72} />}
         title="No conversation yet"
         description="Start it to talk with this project's agent."
         action={
@@ -258,7 +256,7 @@ export function Chat() {
         {empty ? (
           <EmptyState
             variant="page"
-            media={<StationAvatar station="chief-of-staff" size="xl" />}
+            media={<StationAvatar station="agent" size="xl" />}
             title="Say hello to your agent"
             description="Ask for a change, a status, or a decision."
           />
@@ -284,7 +282,7 @@ export function Chat() {
             className="grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 pb-6 text-body text-ink-muted"
           >
             <span className="flex justify-center">
-              <Ember state="working" station="chief-of-staff" size={32} label="Agent working" />
+              <Ember state="working" station="agent" size={32} label="Agent working" />
             </span>
             The agent is thinking…
           </p>
@@ -326,7 +324,7 @@ export function Chat() {
         <PageHeader
           leading={
             <StationAvatar
-              station="chief-of-staff"
+              station="agent"
               size="xl"
               {...(thinking ? { status: "cooking" as const } : {})}
             />

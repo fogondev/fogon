@@ -285,7 +285,7 @@ export interface paths {
         put?: never;
         /**
          * Opens a folder as a project (D93, D94).
-         * @description The folder is checked like `inspectProjectFolder` (canonical, strictly inside `$HOME`, the root of a git work tree) and must have a GitHub `origin` (else `400 invalid_path`). If it has `.fogon/project.yaml`, the folder is only registered in the machine's list of opened folders (`~/.fogon/folders.yaml`): the project's name comes from the file, a given `name` must equal it (else `400 invalid_name`) and nothing is created. Without it, `fogon init project`'s skeleton is created (what is missing, never overwriting), then `.fogon/project.yaml` (`name` is required then; the `origin` is the home repo; `base_branch` is the origin's default branch when it is known, else `develop`) and the folder is registered. The project has no chat until the next sync (`sync_needed`, D95). Emits `kitchen.changed`. `409 conflict` when another project already has the name or the folder is already open. Answers `409 setup_required` in setup mode. A name that is missing (no `.fogon/project.yaml`) or not valid is `400 invalid_name`; a folder whose `.fogon/project.yaml` cannot be read is `400 invalid_path`; a project file the factory cannot load with (for example a team member it does not have) is `409 refused` and the folder is not registered. The project is in `listProjects`, `getKitchen` and the chat roster as soon as this answers: there is no restart. One change of projects runs at a time.
+         * @description The folder is checked like `inspectProjectFolder` (canonical, strictly inside `$HOME`, the root of a git work tree) and must have a GitHub `origin` (else `400 invalid_path`). If it has `.fogon/project.yaml`, the folder is only registered in the machine's list of opened folders (`~/.fogon/folders.yaml`): the project's name comes from the file, a given `name` must equal it (else `400 invalid_name`) and nothing is created. Without it, `fogon init project`'s skeleton is created (what is missing, never overwriting), then `.fogon/project.yaml` (`name` is required then; the `origin` is the home repo; `base_branch` is the origin's default branch when it is known, else `develop`) and the folder is registered. The project has no chat until the next sync (`sync_needed`, D95). Emits `kitchen.changed`. `409 conflict` when another project already has the name or the folder is already open. Answers `409 setup_required` in setup mode. A name that is missing (no `.fogon/project.yaml`) or not valid is `400 invalid_name`; a folder whose `.fogon/project.yaml` cannot be read is `400 invalid_path`; a project file the factory cannot load with (for example an agent profile it does not have) is `409 refused` and the folder is not registered. The project is in `listProjects`, `getKitchen` and the chat roster as soon as this answers: there is no restart. One change of projects runs at a time.
          */
         post: operations["bringProject"];
         delete?: never;
@@ -449,39 +449,17 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The pass of one issue (screen 7) - linked PRs with CI and reviews, and what each station checked.
-         * @description Spec `.fogon/specs/FOGO-94.md`. Read on demand: Multica's linked PRs, the issue's comments (for `checks`) and,
-         *     per PR of the project's repositories, GitHub's pull, reviews and check runs through the human's `gh`.
+         * The pass of one issue (screen 7) - linked PRs with CI and reviews.
+         * @description Spec `.fogon/specs/FOGO-94.md`. Read on demand: Multica's linked PRs and, per PR of the project's repositories,
+         *     GitHub's pull, reviews and check runs through the human's `gh`.
          *     At most 2 pass reads run at once. Errors: `404 not_found` (a key the state does not hold, or an issue of a
          *     project outside the factory), `409 setup_required`, `502 orchestrator_unavailable` (Multica failed, or no read
          *     slot within 10 seconds, as the other bounded reads). A GitHub failure is not an error:
-         *     `github: unavailable` with its reason, `prs: []`, and `checks` still served. Since 1.3.0 (C7): no `memory`
-         *     member (D63: memory is Brasa and has no pending proposals for the human); `github_reason`, `prs_ignored`, and
-         *     `checks` from verdict comments.
-         *     Since 1.4.0 each PR carries `since_checks`: when its head is not the commit the newest check names, the
-         *     daemon reads GitHub's comparison of the two (cached for a minute) and lists the files that changed since, so
-         *     the human sees a commit no gate saw. It never changes what the merge does.
+         *     `github: unavailable` with its reason and `prs: []`.
          */
         get: operations["getPass"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/issues/{key}/send-back": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Posts the human's comment (`fogon: verdict`, `from: human`, `verdict: rejected`) and moves the issue to the return status of its current workflow step. */
-        post: operations["sendBack"];
         delete?: never;
         options?: never;
         head?: never;
@@ -514,7 +492,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Creates an issue in the project with status `todo` (hands it to the Chief of Staff), authored by the human. */
+        /** Creates an issue in the project with status `todo` (the project's agent picks it up), authored by the human. */
         post: operations["fireTicket"];
         delete?: never;
         options?: never;
@@ -532,7 +510,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** The project's chat session with its Chief of Staff (null before it exists or once Multica no longer has it) and whether the CoS is in a turn. No upstream call: answered from the stored session and the chat poller's last view (`cos_state` is `idle` before the first poll). `404 not_found` for an unknown project, `409 setup_required` in setup mode. `409 not_allowed` while the N3 guard refuses the chat: some agent of the workspace runs on a runtime owned by the human's own Multica user, so its runs could write as the human (D32), or the guard has not been checked yet; the message says which, and `GET /v1/health` reports it as `chat.refused`. The same answer applies to `createChatSession` and `listChatMessages`. */
+        /** The project's chat session with its agent (null before it exists or once Multica no longer has it) and whether the agent is in a turn. No upstream call: answered from the stored session and the chat poller's last view (`agent_state` is `idle` before the first poll). `404 not_found` for an unknown project, `409 setup_required` in setup mode. `409 not_allowed` while the N3 guard refuses the chat: some agent of the workspace runs on a runtime owned by the human's own Multica user, so its runs could write as the human (D32), or the guard has not been checked yet; the message says which, and `GET /v1/health` reports it as `chat.refused`. The same answer applies to `createChatSession` and `listChatMessages`. */
         get: operations["getChat"];
         put?: never;
         post?: never;
@@ -554,7 +532,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Creates the project's Multica chat session once, owned by the human, with the project's Chief of Staff agent (`POST /api/chat/sessions`); a repeated call returns the stored session, and concurrent calls create one. Once the stored session is gone in Multica (archived or deleted), a call creates a new one. `409 not_allowed` when the project has no Chief of Staff agent, or it or the project is not synced to Multica yet, when Multica refuses the create, or while the N3 guard refuses the chat; `502 orchestrator_unavailable` when Multica fails (nothing is stored in either case). */
+        /** Creates the project's Multica chat session once, owned by the human, with the project's agent (`POST /api/chat/sessions`); a repeated call returns the stored session, and concurrent calls create one. Once the stored session is gone in Multica (archived or deleted), a call creates a new one. `409 not_allowed` when the project has no agent, or it or the project is not synced to Multica yet, when Multica refuses the create, or while the N3 guard refuses the chat; `502 orchestrator_unavailable` when Multica fails (nothing is stored in either case). */
         post: operations["createChatSession"];
         delete?: never;
         options?: never;
@@ -573,90 +551,13 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The merged thread: the session's messages (`source: chat`), the Chief of Staff's `to: [human]` notes on project issues (`source: issue`, part CH4) and fogond's notices (`source: fogond`). Thread order is `at`, then source (`chat`, `issue`, `fogond`), then `id`. Pages go from the newest backwards: the first page (no `cursor`) holds the newest messages, `next_cursor` leads to older ones, and the messages inside each page are oldest first. `limit` is the number of session messages asked of Multica; a page also holds every other item of its time window, so it can be longer. Works before a session exists (then without `chat` messages, in one page).
+         * The merged thread: the session's messages (`source: chat`) and fogond's notices (`source: fogond`). Thread order is `at`, then source (`chat`, `fogond`), then `id`. Pages go from the newest backwards: the first page (no `cursor`) holds the newest messages, `next_cursor` leads to older ones, and the messages inside each page are oldest first. `limit` is the number of session messages asked of Multica; a page also holds every other item of its time window, so it can be longer. Works before a session exists (then without `chat` messages, in one page).
          * @description A cursor is valid only for the project and the daemon run that issued it, and only while fogond keeps it (the last 1,024); otherwise `400 invalid_query`, and the client starts again from the newest page. New messages arrive as `chat.message` events, not by paging forward. `409 not_allowed` while the N3 guard refuses the chat (see `getChat`).
          */
         get: operations["listChatMessages"];
         put?: never;
-        /** Sends one human message to the project's chat session (`submission_id` = the `Idempotency-Key`), or, when `in_reply_to` is a `source: issue` message, posts one human comment on that issue in the thread of the Chief of Staff's comment (part CH4). The content is a header fogond writes (`fogon: note`, `from: human`, `to: [chief-of-staff]`, and `reply_to`/`choice` when answering a card), then the text. `409 session_missing` without a session and without an `issue` reply; `steer` with an `issue` reply is `400 invalid_body`. `404 not_found` when `in_reply_to` names a message the thread does not hold; `400 invalid_body` for a `choice` without `in_reply_to`, or one the answered card does not offer, or an `in_reply_to` of a `chat` message with no card. */
+        /** Sends one human message to the project's chat session (`submission_id` = the `Idempotency-Key`). The content is a header fogond writes (`fogon: note`, `from: human`, and `reply_to`/`choice` when answering a card), then the text. `409 session_missing` without a session. `404 not_found` when `in_reply_to` names a message the thread does not hold; `400 invalid_body` for a `choice` without `in_reply_to`, or one the answered card does not offer, or an `in_reply_to` of a `chat` message with no card. */
         post: operations["sendChatMessage"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/memory/proposals": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** The pending proposals, oldest first, and the files that could not be read. */
-        get: operations["listProposals"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/memory/proposals/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description A proposal id (UUID v7, lowercase). */
-                id: components["parameters"]["ProposalId"];
-            };
-            cookie?: never;
-        };
-        /** One proposal and the change approving it would make to the role's `MEMORY.md`. */
-        get: operations["previewProposal"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/memory/proposals/{id}/approve": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description A proposal id (UUID v7, lowercase). */
-                id: components["parameters"]["ProposalId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Apply the proposal to `MEMORY.md` and commit it, as `fogon memory approve`. */
-        post: operations["approveProposal"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/memory/proposals/{id}/reject": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description A proposal id (UUID v7, lowercase). */
-                id: components["parameters"]["ProposalId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Delete the proposal and commit the decision with its reason, as `fogon memory reject`. */
-        post: operations["rejectProposal"];
         delete?: never;
         options?: never;
         head?: never;
@@ -730,8 +631,6 @@ export interface components {
             };
         };
         /** @enum {string} */
-        Role: "chief-of-staff" | "architect" | "developer" | "devops" | "ciso" | "qa";
-        /** @enum {string} */
         StationState: "cooking" | "listening" | "waiting_on_you" | "handed_off" | "idle";
         Kitchen: {
             orchestrator: {
@@ -746,9 +645,18 @@ export interface components {
                     url: string;
                     home: boolean;
                 }[];
-                team: string[];
+                /** @description The agent profile of the project's agent (D104). */
+                agent_profile: string;
             }[];
-            agents: components["schemas"]["Station"][];
+            agent_profiles: {
+                name: string;
+                provider: string;
+                runtime: string;
+                model: string | null;
+                effort: string | null;
+                /** @enum {string} */
+                harness: "lean" | "guided";
+            }[];
             runtimes: {
                 name: string;
                 kind: string;
@@ -819,8 +727,6 @@ export interface components {
             linked_repos: string[];
             /** @description The first factory project, in file order, whose home repo is the same repository as `home_repo` (https, `.git` and SSH forms compare equal). Null in setup mode. */
             project: string | null;
-            /** @description The size of `project`'s team; 0 without a project. */
-            station_count: number;
         };
         ProjectEntry: {
             name: string;
@@ -835,7 +741,7 @@ export interface components {
             base_branch: string;
             /** @description The state holds the project's Multica id. */
             synced: boolean;
-            /** @description The chat can open (the project is synced and has a Chief of Staff on its team). */
+            /** @description The chat can open (the project is synced and has its agent). */
             chat: boolean;
         };
         SyncChange: {
@@ -875,7 +781,6 @@ export interface components {
             id: string;
             /** @description The `factory.yaml` name; null when unmapped. */
             agent: string | null;
-            role: components["schemas"]["Role"] | null;
             status: string;
             in_flight: boolean;
             created_at: components["schemas"]["Timestamp"];
@@ -891,7 +796,7 @@ export interface components {
             })[];
             burners: {
                 agent: string;
-                role: components["schemas"]["Role"];
+                project: string;
                 state: components["schemas"]["StationState"];
                 issue: components["schemas"]["IssueRef"] | null;
                 on_burner_seconds: number | null;
@@ -902,13 +807,12 @@ export interface components {
             })[];
             today: {
                 served: number;
-                sent_back: number;
                 burned: number;
             };
         };
         ActivityRun: components["schemas"]["Run"] & {
             issue: components["schemas"]["IssueRef"];
-            /** @description `<role> on <issue key>`; the role is `unmapped` when unknown. */
+            /** @description `<project> on <issue key>`. */
             description: string;
             /**
              * @description First match wins: `running` while the run is in flight (any status but `completed`, `failed`,
@@ -922,38 +826,26 @@ export interface components {
             duration_seconds: number | null;
         };
         /**
-         * @description Exactly the object `fogon stats --json` prints (`schema: fogon.stats/v1`); its fields are defined by that
+         * @description Exactly the object `fogon stats --json` prints (`schema: fogon.stats/v2`); its fields are defined by that
          *     command (one definition in `fogon-core` since FOGO-91). `collection` describes the daemon's last successful
          *     collector cycle (`skipped: true` before the first); a failed cycle does not replace it.
          */
         StatsDocument: {
             /** @constant */
-            schema: "fogon.stats/v1";
+            schema: "fogon.stats/v2";
             period: {
                 since: string;
                 until: string;
             };
             collection: Record<string, never>;
             total: Record<string, never>;
-            by_role: Record<string, never>[];
+            by_project: Record<string, never>[];
             by_model: Record<string, never>[];
             by_issue: Record<string, never>[];
-            by_stage: Record<string, never>[];
-            human_wait: Record<string, never>;
             unpriced_models: string[];
             subscription_providers: string[];
-            incomplete_timelines: string[];
         };
-        Station: {
-            name: string;
-            display_name: string | null;
-            role: components["schemas"]["Role"];
-            provider: string;
-            runtime: string;
-            /** @description The `description` of the role's `ROLE.md`. */
-            tagline: string | null;
-        };
-        /** @description One linked PR of one of the project's repositories, as GitHub shows it now, never from a fork: GitHub's `head.repo` and `base.repo` both equal the linked repository (spec FOGO-94, CISO F1). `url` is built by the daemon as `https://github.com/<repo>/pull/<number>`, never copied from Multica or GitHub. `repo` is `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later). `ci` rolls up the check runs of `head_sha` (commit statuses are not read). `since_checks` says whether the PR moved after the gates approved it (since 1.4.0): the reference is the `head` of the newest (by `at`) entry of the pass's `checks` that names one; it is null when no check names a head, or when `head_sha` starts with it (heads are 7 to 40 hex characters). Otherwise the daemon reads GitHub's comparison of that commit with `head_sha` (one read per PR, only then), and the merge still merges exactly the `head_sha` shown. */
+        /** @description One linked PR of one of the project's repositories, as GitHub shows it now, never from a fork: GitHub's `head.repo` and `base.repo` both equal the linked repository (spec FOGO-94, CISO F1). `url` is built by the daemon as `https://github.com/<repo>/pull/<number>`, never copied from Multica or GitHub. `repo` is `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later). `ci` rolls up the check runs of `head_sha` (commit statuses are not read). */
         PullRequest: {
             url: string;
             number: number;
@@ -966,14 +858,6 @@ export interface components {
             review_decision: "approved" | "changes_requested" | "review_required" | null;
             /** @enum {string} */
             ci: "passing" | "failing" | "pending" | "none";
-            /** @description Null when the PR is at the checked commit or no check names a head. `head` is the checked commit as the verdict wrote it. `status`: `ahead` (GitHub's `ahead`: only commits were added after it), `diverged` (GitHub's `diverged` or `behind`: the history was rewritten) or `unknown` (the comparison failed, or the commit is not in this repository; one line in the daemon's log, never `gh` output). `files` are the changed file names of the comparison, sorted, at most 50, each escaped like other untrusted text and cut at 200 characters; `[]` for `unknown`. `files_truncated` is true when GitHub's list had more than 50 names, GitHub cut it (300 files) or gave none. */
-            since_checks: {
-                head: string;
-                /** @enum {string} */
-                status: "ahead" | "diverged" | "unknown";
-                files: string[];
-                files_truncated: boolean;
-            } | null;
         };
         Pass: {
             issue: components["schemas"]["IssueRef"];
@@ -988,25 +872,6 @@ export interface components {
             prs: components["schemas"]["PullRequest"][];
             /** @description Linked PRs Multica returned that are not shown: another provider than GitHub, a malformed owner, name or number, a repository that is not one of the project's in `factory.yaml`, a PR GitHub shows coming from a fork (`head.repo` not equal to `base.repo` and the linked repository, or null), or beyond the first 20. */
             prs_ignored: number;
-            /** @description Multica returned the issue's comments truncated. Then a newer verdict may be missing, so every entry of `checks` has `verdict: unknown` (CISO N1 on FOGO-94). */
-            checks_truncated: boolean;
-            /** @description What each station checked: one entry per gate step of the workflow (a step with a return status) that has at least one verdict, in workflow order. Read from the issue's `fogon: verdict` comments in Multica, counted only when the comment's author is an agent of the factory whose role handles that gate step (spec FOGO-94, "What each station checked"). Served even when `github` is `unavailable`. */
-            checks: {
-                /** @description The gate step's status key, e.g. `design_review`, `integration`, `qa`, `security_review`. */
-                gate: string;
-                /**
-                 * @description The newest counted verdict's `result`; any other value is `unknown`.
-                 * @enum {string}
-                 */
-                verdict: "approved" | "rejected" | "unknown";
-                /** @description How many counted verdicts the gate has on this issue. */
-                pass: number;
-                /** @description The newest verdict's `head` header value when it is 7 to 40 lowercase hex characters, else null. */
-                head: string | null;
-                /** @description The factory name of the agent that wrote the newest verdict. */
-                station: string;
-                at: components["schemas"]["Timestamp"];
-            }[];
         };
         MergeResult: {
             issue: string;
@@ -1020,39 +885,6 @@ export interface components {
                 message: string | null;
             }[];
         };
-        Proposal: {
-            id: string;
-            role: string;
-            /** @enum {string} */
-            kind: "add" | "replace" | "remove";
-            title: string | null;
-            body: string | null;
-            target: string | null;
-            reason: string;
-            agent: string;
-            task: string;
-            created_at: string;
-        };
-        Inbox: {
-            pending: components["schemas"]["Proposal"][];
-            unreadable: {
-                file: string;
-                reason: string;
-            }[];
-        };
-        Preview: {
-            proposal: components["schemas"]["Proposal"];
-            path: string;
-            diff: string | null;
-            refusal: string | null;
-        };
-        Decided: {
-            role: string | null;
-            /** @enum {string|null} */
-            kind: "add" | "replace" | "remove" | null;
-            label: string;
-            commit: string;
-        };
         ChatSession: {
             project: string;
             /** @description The project's Multica chat session; null before it is created or once Multica no longer has it. */
@@ -1060,34 +892,29 @@ export interface components {
                 id: string;
                 created_at: components["schemas"]["Timestamp"];
             };
-            /** @description The project's Chief of Staff agent name; null if none. */
-            cos_agent: string | null;
+            /** @description The project's agent name; null if none. */
+            agent: string | null;
             /**
              * @description `thinking` while the session has a pending or running task.
              * @enum {string}
              */
-            cos_state: "thinking" | "idle";
+            agent_state: "thinking" | "idle";
         };
         ChatMessage: {
-            /** @description `chat:<Multica message id>`, `issue:<comment id>` or `fogond:<n>`; unique in the thread. */
+            /** @description `chat:<Multica message id>` or `fogond:<n>`; unique in the thread. */
             id: string;
             at: components["schemas"]["Timestamp"];
             /**
-             * @description `chat`: a message of the project's session. `issue`: a Chief of Staff comment with `to: [human]` on a project issue (part CH4). `fogond`: a notice fogond generates (`order_up`, `approval`).
+             * @description `chat`: a message of the project's session. `fogond`: a notice fogond generates (`order_up`, `approval`).
              * @enum {string}
              */
-            source: "chat" | "issue" | "fogond";
-            /** @description For `source: issue`, the issue the note is on (for a link); otherwise null. */
-            issue: null | {
-                key: string;
-                title: string | null;
-            };
+            source: "chat" | "fogond";
             /**
-             * @description `chief_of_staff` only for assistant messages of a session whose agent is the project's CoS, or comments by the CoS agent id, whatever a header says.
+             * @description `agent` only for assistant messages of a session whose agent is the project's own agent.
              * @enum {string}
              */
-            author: "human" | "chief_of_staff" | "fogond" | "other";
-            /** @description Reply chips Multica created with the newest CoS reply of the session; `[]` on every other message. Agent-made and untrusted. Tapping one sends a normal human message with the label as text. */
+            author: "human" | "agent" | "fogond" | "other";
+            /** @description Reply chips Multica created with the newest agent reply of the session; `[]` on every other message. Agent-made and untrusted. Tapping one sends a normal human message with the label as text. */
             quick_actions: {
                 label: string;
             }[];
@@ -1111,7 +938,7 @@ export interface components {
             label: string;
             detail?: string;
         };
-        /** @description A structured card. `question`, `plan` and `relayed_question` are parsed from the `card` key of the D16 header at the start of a Chief of Staff chat message or issue comment and are agent-written (untrusted); `order_up` and `approval` are generated by fogond only: a message holding one is shown with `card_error`. Every string is escaped and within its limit. A card id may repeat in a session thread (an answer belongs to the nearest earlier card with its id). */
+        /** @description A structured card. `question` and `plan` are parsed from the `card` key of the D16 header at the start of an agent chat message and are agent-written (untrusted); `order_up` and `approval` are generated by fogond only: a message holding one is shown with `card_error`. Every string is escaped and within its limit. A card id may repeat in a session thread (an answer belongs to the nearest earlier card with its id). */
         Card: {
             /** @constant */
             type: "question";
@@ -1126,15 +953,6 @@ export interface components {
             title: string;
             steps: string[];
             issues: string[];
-        } | {
-            /** @constant */
-            type: "relayed_question";
-            id: string;
-            from_role: components["schemas"]["Role"];
-            issue: string;
-            prompt: string;
-            options: components["schemas"]["CardOption"][];
-            free_text: boolean;
         } | components["schemas"]["ApprovalCard"] | {
             /** @constant */
             type: "order_up";
@@ -1148,7 +966,6 @@ export interface components {
             /** Format: uuid */
             id: string;
             station: string;
-            role: components["schemas"]["Role"];
             issue: string | null;
             run: string;
             /** @enum {string} */
@@ -1182,7 +999,7 @@ export interface components {
         Event: {
             id: components["schemas"]["EventId"];
             /** @enum {string} */
-            type: "hello" | "resync" | "issue.added" | "issue.status_changed" | "run.started" | "run.finished" | "station.changed" | "kitchen.changed" | "pr.shipped" | "pass.changed" | "memory.decided" | "ticket.fired" | "issue.sent_back" | "chat.message" | "chat.cos_state" | "chat.quick_actions" | "approval.created" | "approval.decided" | "collector.failed" | "collector.recovered";
+            type: "hello" | "resync" | "issue.added" | "issue.status_changed" | "run.started" | "run.finished" | "station.changed" | "kitchen.changed" | "pr.shipped" | "pass.changed" | "ticket.fired" | "chat.message" | "chat.agent_state" | "chat.quick_actions" | "approval.created" | "approval.decided" | "collector.failed" | "collector.recovered";
             data: {
                 epoch: string;
                 last_event_id: string | null;
@@ -1207,11 +1024,6 @@ export interface components {
             } | {
                 issue: components["schemas"]["IssueRef"];
             } | {
-                proposal: string;
-                /** @enum {string} */
-                decision: "approved" | "rejected";
-                decided: components["schemas"]["Decided"];
-            } | {
                 issue: components["schemas"]["IssueRef"];
             } | {
                 project: string;
@@ -1219,7 +1031,7 @@ export interface components {
             } | {
                 project: string;
                 /** @enum {string} */
-                cos_state: "thinking" | "idle";
+                agent_state: "thinking" | "idle";
             } | {
                 project: string;
                 message_id: string;
@@ -1260,8 +1072,6 @@ export interface components {
         Agent: string;
         /** @description An issue key, such as `FOGO-85`. */
         IssueKey: string;
-        /** @description A proposal id (UUID v7, lowercase). */
-        ProposalId: string;
         /** @description A repeated key within 24 hours returns the stored answer instead of acting again. */
         IdempotencyKey: string;
     };
@@ -1948,44 +1758,6 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
-    sendBack: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description A repeated key within 24 hours returns the stored answer instead of acting again. */
-                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-            };
-            path: {
-                /** @description An issue key, such as `FOGO-85`. */
-                key: components["parameters"]["IssueKey"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    expected_status: string;
-                    comment: string;
-                };
-            };
-        };
-        responses: {
-            /** @description Commented and moved. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        issue: string;
-                        from: string;
-                        to: string;
-                    };
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
     mergeIssue: {
         parameters: {
             query?: never;
@@ -2176,7 +1948,7 @@ export interface operations {
                     /** @description An option id, or `start`/`change` for a plan. */
                     choice?: string;
                     /**
-                     * @description Session messages only. Redirects the Chief of Staff's turn in progress instead of queuing.
+                     * @description Session messages only. Redirects the agent's turn in progress instead of queuing.
                      * @default false
                      */
                     steer?: boolean;
@@ -2191,111 +1963,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChatMessage"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    listProposals: {
-        parameters: {
-            query?: {
-                role?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Inbox"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    previewProposal: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description A proposal id (UUID v7, lowercase). */
-                id: components["parameters"]["ProposalId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Preview"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    approveProposal: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description A proposal id (UUID v7, lowercase). */
-                id: components["parameters"]["ProposalId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": Record<string, never>;
-            };
-        };
-        responses: {
-            /** @description Applied in one commit. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Decided"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    rejectProposal: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description A proposal id (UUID v7, lowercase). */
-                id: components["parameters"]["ProposalId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    reason: string;
-                };
-            };
-        };
-        responses: {
-            /** @description Rejected in one commit. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Decided"];
                 };
             };
             default: components["responses"]["Error"];
