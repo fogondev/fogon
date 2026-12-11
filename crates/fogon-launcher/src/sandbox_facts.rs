@@ -34,7 +34,7 @@ pub fn sandbox_facts(
         .map_err(|error| format!("sbx is not available: {error}"))?;
     let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
     let policy = sbx()
-        .args(["policy", "ls"])
+        .args(["policy", "ls", "--wide"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -193,17 +193,17 @@ mod tests {
 
     use super::*;
 
-    const LISTING: &str = r#"[{"name":"fogon-web","workspaces":["/h/.fogon/work"]},
-        {"name":"fogon-api","workspaces":["/h/.fogon/work/api"]},
-        {"name":"fogon-x","workspaces":["/h/.fogon/work/x","/h/extra"]},
+    const LISTING: &str = r#"[{"name":"fogon-web","workspaces":["/h/.local/share/fogon/work"]},
+        {"name":"fogon-api","workspaces":["/h/.local/share/fogon/work/api"]},
+        {"name":"fogon-x","workspaces":["/h/.local/share/fogon/work/x","/h/extra"]},
         {"name":"fogon-y","workspaces":["/elsewhere"]}]"#;
 
     #[test]
     fn a_sandbox_with_a_wider_or_other_mount_is_a_mismatch() {
-        let expected = |p: &str| Path::new("/h/.fogon/work").join(p);
+        let expected = |p: &str| Path::new("/h/.local/share/fogon/work").join(p);
         assert_eq!(
             workspace_mismatch(LISTING, "fogon-web", &expected("web")),
-            Some(vec!["/h/.fogon/work".to_owned()])
+            Some(vec!["/h/.local/share/fogon/work".to_owned()])
         );
         assert!(workspace_mismatch(LISTING, "fogon-api", &expected("api")).is_none());
         assert!(workspace_mismatch(LISTING, "fogon-x", &expected("x")).is_none());

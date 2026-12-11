@@ -22,7 +22,10 @@ fn a_missing_or_empty_file_gives_the_defaults() {
         empty.env_file,
         PathBuf::from("/Users/dev/.fogon/sandbox.env")
     );
-    assert_eq!(empty.workspaces, PathBuf::from("/Users/dev/.fogon/work"));
+    assert_eq!(
+        empty.workspaces,
+        PathBuf::from("/Users/dev/.local/share/fogon/work")
+    );
     assert_eq!(empty.sandbox_name("shop"), "fogon-shop");
     assert_eq!(empty.memory, "4g");
     assert_eq!(

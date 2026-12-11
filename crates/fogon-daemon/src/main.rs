@@ -229,7 +229,7 @@ type RuntimeBuilder =
     dyn Fn(&Cli, &Factory, &Path) -> Result<(RuntimeParts, RuntimeSettings), String>;
 
 /// The production runtime of local mode (D132): the launcher `orchestrator.runtime` names, a
-/// sandbox per project for `sbx`, workspaces under `~/.fogon/work` and the per-run tool gateway.
+/// sandbox per project for `sbx`, workspaces under `~/.local/share/fogon/work` and the per-run tool gateway.
 fn production(
     cli: &Cli,
     factory: &Factory,

@@ -34,7 +34,7 @@ enum SandboxCommand {
         #[arg(long, default_value = ".")]
         context: PathBuf,
     },
-    /// Create (or update) one sandbox per project: `<prefix><project>`, with `~/.fogon/work`
+    /// Create (or update) one sandbox per project: `<prefix><project>`, with `~/.local/share/fogon/work`
     /// mounted, the network rule that lets its agent reach the runtime's gateway (`localhost` and
     /// `host.docker.internal` on port 47830, for that sandbox only) and the GitHub token.
     ///

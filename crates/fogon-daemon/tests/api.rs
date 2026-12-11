@@ -730,7 +730,7 @@ fn the_doctor_reports_the_sandbox_of_each_project_like_the_cli() {
         r#"#!/bin/sh
 case "$1" in
   ls) printf 'NAME AGENT STATUS\nfogon-demo claude running\n' ;;
-  policy) printf 'fogon-demo allow localhost:47830\nfogon-demo allow host.docker.internal:47830\n' ;;
+  policy) if [ "$3" = --wide ]; then printf 'fogon-demo allow localhost:47830\nfogon-demo allow host.docker.internal:47830\n'; else echo 'local added sandbox:fogon-demo network allow:2'; fi ;;
   exec) echo '2.1.0 (Claude Code)' ;;
 esac
 "#,

@@ -13,12 +13,13 @@ use std::process::Output;
 
 use support::{Machine, Server, text};
 
-/// A fake `sbx`: `FAKE_LS` is what `ls` prints, `FAKE_POLICY` what `policy ls` prints and
+/// A fake `sbx`: `FAKE_LS` is what `ls` prints, `FAKE_POLICY` what `policy ls --wide` prints (the
+/// plain `policy ls` is a summary with no rule hosts, as the real one) and
 /// `FAKE_CLAUDE` the answer of `exec <sandbox> claude --version` (`fail` fails).
 const FAKE_SBX: &str = r#"#!/bin/sh
 case "$1" in
   ls) if [ "$2" = --json ] && [ -n "$FAKE_JSON" ]; then printf '%s\n' "$FAKE_JSON"; else printf '%s\n' "$FAKE_LS"; fi ;;
-  policy) printf '%s\n' "$FAKE_POLICY" ;;
+  policy) if [ "$3" = --wide ]; then printf '%s\n' "$FAKE_POLICY"; else echo 'local added sandbox:fogon-web network allow:2'; fi ;;
   exec)
     if [ "$FAKE_CLAUDE" = fail ]; then exit 1; fi
     echo "$FAKE_CLAUDE" ;;
@@ -112,7 +113,7 @@ fn a_sandbox_that_still_mounts_the_whole_root_fails_and_names_the_recreate_comma
     let machine = Machine::new();
     write_factory(&machine, "mode: local", &["web"]);
     let sbx = fake_sbx(&machine);
-    let root = machine.home.path().join(".fogon/work");
+    let root = machine.home.path().join(".local/share/fogon/work");
     let wide = format!(
         r#"[{{"name":"fogon-web","workspaces":["{}"]}}]"#,
         root.display()
