@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use fogon_core::chat::control::{ControlApi, ControlEvent, ControlEvents};
 use fogon_core::work::application::{
     Clock, ControlPlane, CreateTicket, DomainEvent, EmptyPromptSource, EventBus, Ports,
-    PostMessage, Posted, QueueWaker, TicketFilter, WorkError, WorkStore,
+    PostMessage, Posted, PromptSource, QueueWaker, TicketFilter, ToolHost, WorkError, WorkStore,
 };
 use fogon_core::work::domain::{
     Message, Project, Run, RunEvent, RunId, Ticket, TicketKey, TicketStatus,
@@ -20,6 +20,7 @@ use fogon_sqlite::SqliteWorkStore;
 use tokio::sync::{Notify, broadcast};
 use tokio::time::interval;
 
+use crate::orchestrator::AgentWiring;
 use crate::runtime::{RuntimeHandle, RuntimeParts, RuntimeSettings, start_runtime};
 use crate::{SystemClock, UuidIds};
 
@@ -190,6 +191,63 @@ pub async fn build_local(
     ))
 }
 
+/// Builds the local node as production runs it: the agents get the harness prompt stored with
+/// their project and the work tools (and memory), as a deployed orchestrator serves them.
+///
+/// # Errors
+/// [`WorkError::Unavailable`] when the database cannot be opened, or the memory database.
+pub async fn build_local_wired(
+    state_path: &Path,
+    parts: RuntimeParts,
+    settings: RuntimeSettings,
+    wiring: &AgentWiring,
+) -> Result<LocalNode, WorkError> {
+    let store: Arc<dyn WorkStore> = Arc::new(SqliteWorkStore::open(state_path).await?);
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let waker = Arc::new(NotifyWaker::default());
+    let bus = LocalBus::default();
+    let plane_ports = |prompts: Arc<dyn PromptSource>| Ports {
+        store: store.clone(),
+        clock: clock.clone(),
+        ids: Arc::new(UuidIds),
+        bus: Arc::new(bus.clone()),
+        waker: waker.clone(),
+        prompts,
+    };
+    // The work tools need the control plane and the plane needs the prompt source: the tools get
+    // a plane with no prompts (they never claim a run).
+    let bare = ControlPlane::new(plane_ports(Arc::new(EmptyPromptSource)));
+    let (prompts, tools) = crate::orchestrator::agent_ports(wiring, &bare).await?;
+    let plane = ControlPlane::new(plane_ports(prompts));
+    let core = Core {
+        plane,
+        bus,
+        waker,
+        clock,
+        tools: Some(tools),
+    };
+    Ok(assemble(core, parts, settings))
+}
+
+/// Opens the local orchestrator's state only to read and write its configuration (`fogon sync`):
+/// nothing runs and no run is claimed.
+///
+/// # Errors
+/// [`WorkError::Unavailable`] when the database cannot be opened.
+pub async fn open_local_config(state_path: &Path) -> Result<LocalControl, WorkError> {
+    let store: Arc<dyn WorkStore> = Arc::new(SqliteWorkStore::open(state_path).await?);
+    let bus = LocalBus::default();
+    let plane = ControlPlane::new(Ports {
+        store,
+        clock: Arc::new(SystemClock),
+        ids: Arc::new(UuidIds),
+        bus: Arc::new(bus.clone()),
+        waker: Arc::new(NotifyWaker::default()),
+        prompts: Arc::new(EmptyPromptSource),
+    });
+    Ok(LocalControl::new(plane, bus))
+}
+
 /// Builds the local node over any store and clock (the end-to-end tests use the in-memory store)
 /// and starts it: the control plane, the runtime's claim loop and heartbeat, and the lease sweep.
 #[must_use]
@@ -209,7 +267,41 @@ pub fn build_local_over(
         waker: waker.clone(),
         prompts: Arc::new(EmptyPromptSource),
     });
-    let link = Arc::new(LocalLink::new(control_plane.clone(), &settings.name, waker));
+    assemble(
+        Core {
+            plane: control_plane,
+            bus,
+            waker,
+            clock,
+            tools: None,
+        },
+        parts,
+        settings,
+    )
+}
+
+/// What a local node is built around.
+struct Core {
+    plane: ControlPlane,
+    bus: LocalBus,
+    waker: Arc<NotifyWaker>,
+    clock: Arc<dyn Clock>,
+    tools: Option<Arc<dyn ToolHost>>,
+}
+
+fn assemble(core: Core, parts: RuntimeParts, settings: RuntimeSettings) -> LocalNode {
+    let Core {
+        plane: control_plane,
+        bus,
+        waker,
+        clock,
+        tools,
+    } = core;
+    let mut link = LocalLink::new(control_plane.clone(), &settings.name, waker);
+    if let Some(tools) = tools {
+        link = link.with_tools(tools);
+    }
+    let link = Arc::new(link);
     let report = settings.report.clone();
     let mut handle = start_runtime(link, parts, clock, settings);
     let sweeper = {

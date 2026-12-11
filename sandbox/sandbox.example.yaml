@@ -4,7 +4,7 @@
 template: fogon-sandbox:dev                 # the image `fogon sandbox build` makes and loads
 env_file: ~/.fogon/sandbox.env              # CLAUDE_CODE_OAUTH_TOKEN=... (from `claude setup-token`), mode 0600
 github_token_file: ~/.fogon/sandbox/secrets/github-token   # the agents' GitHub token, for the credential proxy
-workspaces: ~/multica_workspaces            # Multica's run directories, mounted read-write at the same path
+workspaces: ~/.fogon/work                   # the runtime work directories, mounted read-write at the same path
 prefix: fogon-                              # sandbox name = prefix + station (fogon-shop, fogon-blog, ...)
 memory: 4g                                  # memory limit of each microVM
 # cpus: 4                                   # example; unset leaves the Docker Sandboxes default

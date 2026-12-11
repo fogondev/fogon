@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use fogon_core::work::runtime::{Invocation, Launcher};
-use fogon_launcher::SbxLauncher;
+use fogon_launcher::{ProjectSbxLauncher, SbxLauncher, gateway_rules};
 
 fn launcher(dir: &Path) -> SbxLauncher {
     SbxLauncher {
@@ -149,4 +149,46 @@ async fn a_launch_writes_a_private_env_file_feeds_stdin_and_removes_the_file_at_
     // Dropped with the process: no credential file stays behind.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert!(!dir.join("exec-env/run-7.env").exists());
+}
+
+fn per_project(dir: &Path) -> ProjectSbxLauncher {
+    ProjectSbxLauncher {
+        base: launcher(dir),
+        prefix: "fogon-".to_owned(),
+    }
+}
+
+#[test]
+fn each_project_runs_in_its_own_sandbox() {
+    let dir = PathBuf::from("/h");
+    let launcher = per_project(&dir);
+    // The mount is the root or its `work` folder: both name the project the same way.
+    assert_eq!(
+        launcher.sandbox_of(&dir.join("workspaces/work/shop/SHOP-1")),
+        Ok("fogon-shop".to_owned())
+    );
+    let mut work_mount = per_project(&dir);
+    work_mount.base.workspaces = dir.join(".fogon/work");
+    assert_eq!(
+        work_mount.sandbox_of(&dir.join(".fogon/work/web/WEB-2")),
+        Ok("fogon-web".to_owned())
+    );
+}
+
+#[test]
+fn a_run_directory_outside_every_project_has_no_sandbox() {
+    let dir = PathBuf::from("/h");
+    let launcher = per_project(&dir);
+    for cwd in ["/elsewhere/x", "/h/workspaces", "/h/workspaces/.staging/x"] {
+        let error = launcher.sandbox_of(Path::new(cwd)).unwrap_err();
+        assert!(error.contains("is not inside a project"), "{cwd}: {error}");
+    }
+}
+
+#[test]
+fn the_gateway_rule_names_both_loopback_hosts_and_the_port_only() {
+    assert_eq!(
+        gateway_rules(47_900),
+        ["localhost:47900", "host.docker.internal:47900"]
+    );
 }

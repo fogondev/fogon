@@ -215,10 +215,16 @@ fn add_work_project_config() -> Migration {
         version: 22,
         name: "add_work_project_config",
         statements: vec![
-            add_to(WorkProjects::Table, null_big_col(WorkProjects::LimitsTokens)),
+            add_to(
+                WorkProjects::Table,
+                null_big_col(WorkProjects::LimitsTokens),
+            ),
             add_to(WorkProjects::Table, null_text_col(WorkProjects::Model)),
             add_to(WorkProjects::Table, null_text_col(WorkProjects::Effort)),
-            add_to(WorkProjects::Table, null_text_col(WorkProjects::SystemPrompt)),
+            add_to(
+                WorkProjects::Table,
+                null_text_col(WorkProjects::SystemPrompt),
+            ),
             add_to(WorkProjects::Table, null_text_col(WorkProjects::Repos)),
         ],
     }

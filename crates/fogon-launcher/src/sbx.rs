@@ -219,3 +219,62 @@ impl Launcher for SbxLauncher {
         )
     }
 }
+
+/// One sandbox per project (D82): launches in the sandbox named after the project the run
+/// directory belongs to (`<workspaces>/<project>/<KEY>/...`), `<prefix><project>`.
+#[derive(Debug, Clone)]
+pub struct ProjectSbxLauncher {
+    /// How to reach a sandbox; its `sandbox` field is replaced per run.
+    pub base: SbxLauncher,
+    /// The sandbox name prefix (`fogon-`).
+    pub prefix: String,
+}
+
+impl ProjectSbxLauncher {
+    /// The sandbox that serves the run directory `cwd`, or why none does.
+    ///
+    /// # Errors
+    /// A message when `cwd` is not under the workspaces root or names no project.
+    pub fn sandbox_of(&self, cwd: &Path) -> Result<String, String> {
+        let project = cwd
+            .strip_prefix(&self.base.workspaces)
+            .ok()
+            .and_then(|rest| {
+                // `<root>/work/<project>/<KEY>`: the mount may be the root or its `work` folder.
+                let rest = rest.strip_prefix("work").unwrap_or(rest);
+                rest.components().next()
+            })
+            .and_then(|part| part.as_os_str().to_str())
+            .filter(|name| !name.is_empty() && !name.starts_with('.'))
+            .ok_or_else(|| {
+                format!(
+                    "the run directory {} is not inside a project of {}",
+                    cwd.display(),
+                    self.base.workspaces.display()
+                )
+            })?;
+        Ok(format!("{}{project}", self.prefix))
+    }
+}
+
+#[async_trait]
+impl Launcher for ProjectSbxLauncher {
+    async fn launch(&self, invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
+        let sandbox = self.sandbox_of(&invocation.cwd).map_err(LaunchError)?;
+        let launcher = SbxLauncher {
+            sandbox,
+            ..self.base.clone()
+        };
+        launcher.launch(invocation).await
+    }
+}
+
+/// The network rules a project's sandbox needs so its agent reaches the runtime's tool gateway on
+/// `port` (D132): the host's loopback names the sandbox can use, for that sandbox only.
+#[must_use]
+pub fn gateway_rules(port: u16) -> Vec<String> {
+    ["localhost", "host.docker.internal"]
+        .iter()
+        .map(|host| format!("{host}:{port}"))
+        .collect()
+}

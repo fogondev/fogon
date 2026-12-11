@@ -136,7 +136,9 @@ fn clone(url: &str, into: &Path, git_env: &[(String, String)]) -> Result<(), Str
 #[derive(Debug, Clone)]
 pub struct GitWorkspace {
     root: PathBuf,
-    repos: BTreeMap<String, Vec<String>>,
+    /// Shared between clones: the repositories a project clones, which a claim updates (D133:
+    /// the orchestrator owns them, so a project changed by `fogon sync` is cloned right).
+    repos: std::sync::Arc<std::sync::Mutex<BTreeMap<String, Vec<String>>>>,
     git_env: Vec<(String, String)>,
 }
 
@@ -146,8 +148,15 @@ impl GitWorkspace {
     pub fn new(root: PathBuf, repos: BTreeMap<String, Vec<String>>) -> Self {
         Self {
             root,
-            repos,
+            repos: std::sync::Arc::new(std::sync::Mutex::new(repos)),
             git_env: Vec::new(),
+        }
+    }
+
+    /// Sets the repositories `project` clones; the next `prepare` uses them.
+    pub fn set_repos(&self, project: &str, urls: Vec<String>) {
+        if let Ok(mut repos) = self.repos.lock() {
+            repos.insert(project.to_owned(), urls);
         }
     }
 
@@ -187,7 +196,11 @@ impl GitWorkspace {
             .canonicalize()
             .map_err(|e| format!("cannot resolve {}: {}", staging.display(), e.kind()))?;
         let mut notes = Vec::new();
-        for url in self.repos.get(project).into_iter().flatten() {
+        let urls = self.repos.lock().map_or_else(
+            |_| Vec::new(),
+            |repos| repos.get(project).cloned().unwrap_or_default(),
+        );
+        for url in &urls {
             if let Err(reason) = clone_missing(&dir, &staging, url, &self.git_env) {
                 notes.push(format!("{url} not cloned: {reason}"));
             }

@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 
 use super::ports::OrchestratorError;
-use crate::factory::domain::{RemoteId, Timestamp};
+use crate::factory::domain::RemoteId;
 
 /// A repository of the workspace registry, as the orchestrator holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -13,6 +13,9 @@ use serde_saphyr::{Budget, Options};
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
 /// The template tag `fogon sandbox build` makes and the sandboxes start from.
 pub const DEFAULT_TEMPLATE: &str = "fogon-sandbox:dev";
+/// The host port of the runtime's tool gateway (D132): the sandboxes' network rule names it, so it
+/// is fixed.
+pub const DEFAULT_GATEWAY_PORT: u16 = 47_830;
 /// The host port of the memory bridge.
 pub const DEFAULT_BRIDGE_PORT: u16 = 47_820;
 
@@ -76,7 +79,7 @@ pub struct SandboxConfig {
     /// The agents' GitHub token, handed to each sandbox's credential proxy (`sbx secret set
     /// github --sandbox`): the token never enters the microVM.
     pub github_token_file: PathBuf,
-    /// The root of the Multica run directories, mounted read-write at the same path.
+    /// The root of the runtime work directories (`~/.fogon/work`), mounted read-write at the same path.
     pub workspaces: PathBuf,
     /// Sandbox name = prefix + station.
     pub prefix: String,
@@ -194,10 +197,7 @@ impl SandboxConfig {
                     .unwrap_or("~/.fogon/sandbox/secrets/github-token"),
                 home,
             ),
-            workspaces: expand(
-                raw.workspaces.as_deref().unwrap_or("~/multica_workspaces"),
-                home,
-            ),
+            workspaces: expand(raw.workspaces.as_deref().unwrap_or("~/.fogon/work"), home),
             prefix,
             memory: raw.memory.unwrap_or_else(|| "4g".to_owned()),
             cpus: raw.cpus,

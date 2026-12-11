@@ -339,7 +339,10 @@ async fn migration_17_drops_the_role_model_and_keeps_a_v16_database_working() {
     }
     let store = SqliteStateStore::open(&path).await.expect("open v17");
     let applied = versions(&path).await;
-    assert_eq!(applied.last(), Some(&(22, "add_work_project_config".into())));
+    assert_eq!(
+        applied.last(),
+        Some(&(22, "add_work_project_config".into()))
+    );
     assert_eq!(applied[16], (17, "drop_role_model".into()));
 
     // The role columns and the brigade tables are gone.

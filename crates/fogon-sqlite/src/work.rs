@@ -15,8 +15,9 @@ use fogon_core::work::application::{
 };
 use fogon_core::work::domain::{
     AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Failure, KeyPrefix, Lease,
-    Message, MessageId, NewMessage, Origin, Project, Repo, Requirements, Run, RunEvent, RunId, RunStatus,
-    RunUsage, Ticket, TicketId, TicketKey, TicketResult, TicketSession, apply_claim, plan,
+    Message, MessageId, NewMessage, Origin, Project, Repo, Requirements, Run, RunEvent, RunId,
+    RunStatus, RunUsage, Ticket, TicketId, TicketKey, TicketResult, TicketSession, apply_claim,
+    plan,
 };
 use sea_query::{Expr, ExprTrait, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
@@ -711,6 +712,7 @@ async fn apply(conn: &mut SqliteConnection, changes: Changes) -> Result<Committe
     Ok(committed)
 }
 
+#[allow(clippy::too_many_lines)] // one flat upsert of the project's columns
 async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Result<(), WorkError> {
     let mut taken = Query::select();
     taken
