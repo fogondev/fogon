@@ -156,6 +156,18 @@ describe("PageHeader", () => {
     expect(within(header).getByText("tabs here")).toBeTruthy();
   });
 
+  it("puts the title on a line of one height, so it sits at the same place with or without a description or actions", () => {
+    const { rerender } = render(<PageHeader title="Service" actions={<Button>Filter</Button>} />);
+    const line = () =>
+      screen.getByRole("heading", { level: 1, name: "Service" }).parentElement as HTMLElement;
+    expect(line().className).toContain("min-h-(--fogon-control-height-lg)");
+    expect(line().className).toContain("items-center");
+    rerender(<PageHeader title="Service" description="2 cooking · 1 waiting on you" />);
+    expect(line().className).toContain("min-h-(--fogon-control-height-lg)");
+    // The description sits under the title's line, not inside it.
+    expect(within(line()).queryByText("2 cooking · 1 waiting on you")).toBeNull();
+  });
+
   it("sticks to the top of the page body only when asked", () => {
     const { rerender } = render(<PageHeader title="Service" />);
     expect(screen.getByRole("banner").className).not.toContain("sticky");
