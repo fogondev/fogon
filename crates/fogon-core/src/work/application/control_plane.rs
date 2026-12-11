@@ -361,11 +361,11 @@ impl ControlPlane {
             // A chat opened empty is titled with the first line of what is said in it.
             let titled = ticket.origin == Origin::Chat && ticket.title == PLACEHOLDER_TITLE && {
                 let title = crate::work::domain::title_from(&post.text);
-                let changed = !title.is_empty() && title != ticket.title;
-                if changed {
+                let differs = !title.is_empty() && title != ticket.title;
+                if differs {
                     ticket.title = title;
                 }
-                changed
+                differs
             };
             if reopened.is_some() || titled {
                 changes.tickets.push(ticket.clone());
