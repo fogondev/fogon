@@ -196,6 +196,11 @@ A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ la
   (`IconButton`'s `label` is both).
 - **Accessibility:** 4.5:1 text contrast, a visible focus ring, click targets of at least 32 px on the desktop and
   44 px on touch.
+- **Zoom.** The human scales the whole window from 80 % to 150 % in 10 % steps: ⌘= or ⌘+ in, ⌘- out, ⌘0 back to
+  100 % (Ctrl on Windows and Linux), or the zoom menu in the sidebar footer (`app/ZoomMenu.tsx`). The level is kept
+  in localStorage (`fogon.ui.zoom`) and applied at startup. It is the webview's own zoom, so the window's width in
+  CSS pixels shrinks as it grows and the breakpoints follow (at 150 % a 1100 px window is 733 CSS px wide and the
+  sidebar is a rail). In a plain browser (development, E2E) the keys are left to the browser's own zoom.
 
 ## Motion
 

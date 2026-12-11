@@ -35,6 +35,7 @@ import {
   type SidebarLayout,
   sidebarShortcutLabel,
 } from "./sidebar-layout.ts";
+import { ZoomMenu } from "./ZoomMenu.tsx";
 
 const ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 
@@ -515,8 +516,14 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
             )}
           </ScrollFade>
         </nav>
-        <div className="shrink-0 border-t border-surface-border px-2 py-2">
+        {/* The kitchen's Ember, then the zoom: both keep their icon on the rail's middle line. */}
+        <div
+          className={`flex shrink-0 flex-col gap-0.5 border-t border-surface-border px-2 py-2 ${
+            rail ? "items-center" : ""
+          }`}
+        >
           <KitchenEmber compact={rail} />
+          <ZoomMenu rail={rail} />
         </div>
       </div>
       {mode === "expanded" ? (

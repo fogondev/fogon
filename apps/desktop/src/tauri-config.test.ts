@@ -38,6 +38,8 @@ describe("the main capability", () => {
       "core:window:allow-show",
       "core:window:allow-is-focused",
       "core:app:allow-version",
+      // The app zoom (app/zoom.ts): only setting the webview's zoom, nothing else of the webview API.
+      "core:webview:allow-set-webview-zoom",
       "notification:allow-is-permission-granted",
       "notification:allow-request-permission",
       "notification:allow-notify",
