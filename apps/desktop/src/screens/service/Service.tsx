@@ -378,11 +378,12 @@ export function Service() {
       ) : (
         <ul
           aria-label="Burners"
-          // As many columns as fit; a burner never grows past 320 px, so a small brigade on an ultrawide is not
-          // stretched thin: its cards widen to 320 px, where the stove and the character grow with them.
+          // As many columns as fit, and the row filled: on an ultrawide four stations take the whole board, their
+          // stoves and characters growing with their cards. A burner never grows past 480 px, so a brigade of one
+          // or two is not stretched into banners.
           className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,184px),1fr))] gap-3"
           style={{
-            maxWidth: `calc(${burners.length} * 20rem + ${burners.length - 1} * 0.75rem)`,
+            maxWidth: `calc(${burners.length} * 30rem + ${burners.length - 1} * 0.75rem)`,
           }}
         >
           {burners.map((burner) => {

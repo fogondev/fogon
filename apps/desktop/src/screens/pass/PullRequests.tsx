@@ -124,10 +124,7 @@ export function PullRequests({ pass }: { pass: Pass }) {
           />
         </Card>
       ) : (
-        <ul
-          aria-label="Pull requests"
-          className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,26rem),1fr))] gap-3"
-        >
+        <ul aria-label="Pull requests" className="grid grid-cols-1 gap-3 @5xl:grid-cols-2">
           {pass.prs.map((pr) => (
             <PullRequestCard key={pr.url} pr={pr} />
           ))}

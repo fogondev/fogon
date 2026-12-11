@@ -56,8 +56,10 @@ export function StationDetail({ agent }: { agent: string }) {
   const capped = (data?.actions.length ?? 0) >= MAX_ACTION_LINES;
   const files = data === undefined || data.run === null ? [] : data.files_touched;
 
+  // A page about one station: held at the focus measure and centred, its bar lined up with it.
   return (
     <Page
+      width="focus"
       header={
         <ProfileHeader
           breadcrumb={
@@ -102,9 +104,9 @@ export function StationDetail({ agent }: { agent: string }) {
       }
     >
       <section aria-label={`Station ${agent}`} className="@container min-w-0">
-        {/* One column; from 56 rem the files and the note stand beside the log. On an ultrawide the log keeps a
-            terminal's width (64 rem) instead of stretching its lines away from their times. */}
-        <div className="grid min-w-0 grid-cols-1 items-start gap-8 @4xl:grid-cols-[minmax(0,1fr)_minmax(18rem,24rem)] @min-[100rem]:grid-cols-[minmax(0,64rem)_28rem] @min-[100rem]:gap-12">
+        {/* One column; from 56 rem the files and the note stand beside the log. The focus measure keeps the log
+            at a terminal's width on an ultrawide instead of stretching its lines away from their times. */}
+        <div className="grid min-w-0 grid-cols-1 items-start gap-8 @4xl:grid-cols-[minmax(0,1fr)_minmax(18rem,24rem)] @min-[80rem]:grid-cols-[minmax(0,1fr)_26rem] @min-[80rem]:gap-12">
           <Section
             title="Actions"
             count={data?.run === null ? undefined : data?.actions.length}

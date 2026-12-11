@@ -269,6 +269,14 @@ describe("the service screen", () => {
     expect(arch?.textContent).toContain("Nothing on the burner");
   });
 
+  it("lets the burners fill an ultrawide's row, up to 30 rem a card, so a small brigade is not stretched thin", async () => {
+    mount();
+    const burners = await screen.findByRole("list", { name: "Burners" });
+    const count = within(burners).getAllByRole("listitem").length;
+    // `count` cards of 30 rem and the 0.75 rem gaps between them (the DOM folds the sum).
+    expect(burners.style.maxWidth).toBe(`calc(${count * 30 + (count - 1) * 0.75}rem)`);
+  });
+
   it("stands each station's character on its burner, lit by its state", async () => {
     mount();
     const burners = await screen.findByRole("list", { name: "Burners" });

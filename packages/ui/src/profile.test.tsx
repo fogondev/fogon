@@ -83,6 +83,13 @@ describe("ProfileHeader", () => {
     expect(heading.className).toContain("text-heading");
   });
 
+  it("lines its content up with the page's frame: the page's inset, the gutter outside a page", () => {
+    render(<ProfileHeader title="Dev" />);
+    expect(screen.getByRole("banner").className).toContain(
+      "px-[var(--fogon-page-inset,var(--fogon-page-gutter))]",
+    );
+  });
+
   it("reads an unknown role in neutral ink", () => {
     render(<ProfileHeader title="Sous" station="sous-chef" subtitle="Sous chef" />);
     expect(screen.getByText("Sous chef").className).toContain("text-ink-muted");

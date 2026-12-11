@@ -99,6 +99,7 @@ describe("layout, depth and motion tokens", () => {
     for (const name of [
       "page-max",
       "page-max-reading",
+      "page-max-focus",
       "sidebar-width",
       "sidebar-width-min",
       "sidebar-width-max",
@@ -219,6 +220,8 @@ describe("Andrew's reference (design/critique/reference-study.md, 5.1)", () => {
       "aside-width": 360,
       "aside-width-wide": 400,
       "page-max": 2240,
+      // A page about one thing (the pass, a station) and its aside make one frame: the reference boards' 1440.
+      "page-max-focus": 1440,
     });
     expect(source.radius).toMatchObject({ control: 12, card: 16, panel: 18, item: 10, tag: 8 });
     expect(source.breakpoint.ultra).toBe(1600);
