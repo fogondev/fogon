@@ -66,7 +66,7 @@ impl ControlApi for RemoteControl {
         for name in names {
             all.extend(self.client.tickets(&name, filter.status, limit).await?);
         }
-        all.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        all.sort_by_key(|ticket| std::cmp::Reverse(ticket.created_at));
         all.truncate(limit as usize);
         Ok(all)
     }
