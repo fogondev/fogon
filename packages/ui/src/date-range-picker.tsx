@@ -332,7 +332,10 @@ export function DateRangePicker({
             <p aria-live="polite" className="text-label text-ink-muted">
               {pending !== null
                 ? `${formatDateRange({ since: pending, until: pending }, today)}: pick the other end`
-                : text}
+                : value.since === null && value.until === null
+                  ? // The shortcut on the left already says "Any date": the footer says what to do instead.
+                    "Pick the first day"
+                  : text}
             </p>
           </div>
         </Popover.Content>

@@ -1,6 +1,7 @@
 import { buildPath, type components, keys, MAX_ACTION_LINES } from "@fogon/fogond-client";
 import {
   Breadcrumb,
+  Card,
   EmptyState,
   formatCount,
   IssueLink,
@@ -19,9 +20,10 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { FileCode } from "lucide-react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
 import { ActionIcon, actionParts, editCounts } from "./actions.tsx";
-import { ErrorNotice, issueHref } from "./shared.tsx";
+import { issueHref, LINE_ERRORS, type LineCard, StationBadge } from "./shared.tsx";
 
 type StationActions = {
   agent: string;
@@ -41,8 +43,25 @@ export function StationDetail({ agent }: { agent: string }) {
     queryFn: () => client.get<StationActions>(buildPath(["line", agent, "actions"])),
     enabled: ready,
   });
+  // The station's state and its issue's title come from what the app already holds (the line board, the sidebar's
+  // kitchen state): read from the cache, never asked again here, so this page fetches only its actions.
+  const board = useQuery({
+    queryKey: keys.line(),
+    queryFn: () => client.get<{ stations: LineCard[] }>(buildPath(["line"])),
+    enabled: false,
+  });
+  const kitchen = useQuery({
+    queryKey: keys.kitchenState(),
+    queryFn: () =>
+      client.get<components["schemas"]["KitchenState"]>(buildPath(["kitchen", "state"])),
+    enabled: false,
+  });
   const name = stationName(agent);
   const issue = query.data?.run === null ? null : (query.data?.issue ?? null);
+  const card = board.data?.stations.find((station) => station.agent === agent);
+  const state =
+    card?.state ?? kitchen.data?.stations.find((station) => station.agent === agent)?.state;
+  const title = card?.issue?.key === issue ? (card?.issue?.title ?? undefined) : undefined;
 
   return (
     <Page
@@ -57,11 +76,18 @@ export function StationDetail({ agent }: { agent: string }) {
           leading={<StationAvatar station={agent} size="xl" />}
           title={name}
           description={
-            issue === null ? undefined : (
-              <>
-                Run on{" "}
-                <IssueLink issueKey={issue} href={issueHref(issue)} renderLink={routerLink} />
-              </>
+            state === undefined && issue === null ? undefined : (
+              <span className="flex min-w-0 items-center gap-2">
+                {state === undefined ? null : <StationBadge state={state} size="sm" />}
+                {issue === null ? null : (
+                  <IssueLink
+                    issueKey={issue}
+                    title={title}
+                    href={issueHref(issue)}
+                    renderLink={routerLink}
+                  />
+                )}
+              </span>
             )
           }
         />
@@ -69,7 +95,11 @@ export function StationDetail({ agent }: { agent: string }) {
     >
       <section aria-label={`Station ${agent}`} className="flex min-w-0 flex-col gap-8">
         {query.isError ? (
-          <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />
+          <FogondErrorNotice
+            error={query.error}
+            onRetry={() => void query.refetch()}
+            words={LINE_ERRORS}
+          />
         ) : query.data === undefined ? (
           <ListSkeleton label="Actions" rows={6} leading />
         ) : (
@@ -110,9 +140,9 @@ function Log({ data }: { data: StationActions }) {
   const edits = editCounts(data.actions.map((a) => a.text));
   const capped = data.actions.length >= MAX_ACTION_LINES;
   return (
-    // One column; from 56rem of page width, the files touched stand beside the log.
+    // One column; from 56rem of page width, the files touched stand beside the log and take what it leaves.
     <div className="@container">
-      <div className="grid min-w-0 grid-cols-1 items-start gap-8 @4xl:grid-cols-[minmax(0,1fr)_17.5rem]">
+      <div className="grid min-w-0 grid-cols-1 items-start gap-8 @4xl:grid-cols-[minmax(0,3fr)_minmax(17.5rem,2fr)]">
         <Section
           title="Actions"
           count={data.actions.length}
@@ -133,32 +163,34 @@ function Log({ data }: { data: StationActions }) {
           <Section
             title="Files touched"
             count={data.files_touched.length}
-            className="max-w-(--fogon-page-max-reading) @4xl:sticky @4xl:top-6"
+            className="@4xl:sticky @4xl:top-6"
           >
-            <List label="Files touched" className="-mx-2">
-              {data.files_touched.map((file) => {
-                const count = edits.get(file) ?? 0;
-                return (
-                  <ListRow
-                    key={file}
-                    leading={
-                      <FileCode
-                        aria-hidden
-                        size={16}
-                        strokeWidth={1.75}
-                        className="text-ink-faint"
-                      />
-                    }
-                    title={<PathText path={file} />}
-                    trailing={
-                      count === 0
-                        ? undefined
-                        : `${formatCount(count)} ${count === 1 ? "edit" : "edits"}`
-                    }
-                  />
-                );
-              })}
-            </List>
+            <Card padding="list">
+              <List label="Files touched">
+                {data.files_touched.map((file) => {
+                  const count = edits.get(file) ?? 0;
+                  return (
+                    <ListRow
+                      key={file}
+                      leading={
+                        <FileCode
+                          aria-hidden
+                          size={16}
+                          strokeWidth={1.75}
+                          className="text-ink-faint"
+                        />
+                      }
+                      title={<PathText path={file} />}
+                      trailing={
+                        count === 0
+                          ? undefined
+                          : `${formatCount(count)} ${count === 1 ? "edit" : "edits"}`
+                      }
+                    />
+                  );
+                })}
+              </List>
+            </Card>
           </Section>
         )}
       </div>

@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { Daemon, type GithubWorld, guardRefusal, Kitchen } from "./harness.ts";
 
 // The screens harness of the design loop (odd/tasks/desktop-design-system.md, T1): every route of the app with
@@ -238,6 +238,96 @@ function noteOnFogo2(): Record<string, unknown[]> {
   };
 }
 
+/**
+ * The states a capture at rest misses (critique round 2, T11): hover, keyboard focus, loading, an open picker or
+ * dialog. Each is one still in `e2e/screenshots/states/<name>-<theme>-<width>.png` (gitignored).
+ */
+async function still(page: Page, name: string, theme: string, width: number): Promise<void> {
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `e2e/screenshots/states/${name}-${theme}-${width}.png` });
+}
+
+/** Focus by keyboard, so `:focus-visible` matches as it does for a human who tabs: in, out and back in. */
+async function tabTo(page: Page, target: Locator): Promise<void> {
+  await target.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+}
+
+/** fogond's answers for the lists held back, so every screen shows its loading shape. */
+const SLOW_READS = /\/v1\/(service|activity|stats|brigade|line)(\?|$)/;
+
+async function captureStates(page: Page): Promise<void> {
+  for (const theme of THEMES) {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+
+    // A row under the pointer, and a row and a filter reached by keyboard.
+    await page.goto("/service");
+    const rail = page.getByRole("list", { name: "The rail" });
+    await expect(rail.getByText("FOGO-4")).toBeVisible({ timeout: 30_000 });
+    await rail.getByText("FOGO-5").hover();
+    await still(page, "service-hover", theme, 1440);
+    await page.mouse.move(1439, HEIGHT - 1);
+    await tabTo(page, rail.getByRole("button").first());
+    await still(page, "service-focus", theme, 1440);
+
+    await page.goto("/brigade");
+    const stations = page.getByRole("list", { name: "Stations" });
+    await expect(stations.getByRole("listitem")).toHaveCount(4);
+    await stations.getByText("Developer", { exact: true }).hover();
+    await still(page, "brigade-hover", theme, 1440);
+    await page.mouse.move(1439, HEIGHT - 1);
+
+    await page.goto("/activity");
+    await expect(page.getByRole("table", { name: "Runs" })).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, { timeout: 30_000 });
+    await tabTo(page, page.getByRole("button", { name: /^Dates:/ }));
+    await still(page, "activity-focus", theme, 1440);
+    await page.getByRole("button", { name: /^Dates:/ }).click();
+    await expect(page.getByRole("grid")).toBeVisible();
+    await still(page, "activity-dates", theme, 1440);
+    await page.keyboard.press("Escape");
+
+    // The rail at 820: a nav link reached by keyboard, and the sidebar opened over a real page.
+    await page.setViewportSize({ width: 820, height: HEIGHT });
+    await page.goto("/service");
+    await expect(page.getByRole("list", { name: "The rail" }).getByText("FOGO-4")).toBeVisible({
+      timeout: 30_000,
+    });
+    await tabTo(
+      page,
+      page.getByRole("navigation", { name: "Kitchen" }).getByRole("link", { name: "Activity" }),
+    );
+    await still(page, "rail-focus", theme, 820);
+    await page.getByRole("button", { name: "Expand sidebar" }).click();
+    await page.mouse.move(819, HEIGHT - 1);
+    await still(page, "overlay", theme, 820);
+    await page.keyboard.press("Escape");
+
+    // Loading: the lists held back, captured while they wait.
+    await page.route(SLOW_READS, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 20_000));
+      await route.continue().catch(() => undefined);
+    });
+    for (const [screen, path] of [
+      ["service", "/service"],
+      ["line", "/line"],
+      ["activity", "/activity"],
+      ["brigade", "/brigade"],
+    ] as const) {
+      for (const width of [1440, 820] as const) {
+        await page.setViewportSize({ width, height: HEIGHT });
+        await page.goto(path);
+        await expect(page.locator('[aria-busy="true"]').first()).toBeVisible({ timeout: 10_000 });
+        await page.mouse.move(width - 1, HEIGHT - 1);
+        await still(page, `${screen}-loading`, theme, width);
+      }
+    }
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
+}
+
 test("captures the welcome screen in setup mode", async ({ page }) => {
   const daemon = new Daemon();
   try {
@@ -335,7 +425,8 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       ).toBeVisible({ timeout: 30_000 });
     });
 
-    await page.goto("/line/developer");
+    // From the board, as a human gets there: the header shows the state and the issue's title the board holds.
+    await page.getByRole("link", { name: "Developer", exact: true }).click();
     await capture(page, "line-developer", async () => {
       await expect(page.getByRole("region", { name: "Station developer" })).toBeVisible({
         timeout: 30_000,
@@ -366,6 +457,8 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
     await capture(page, "brigade-developer", async () => {
       await expect(page.getByRole("region", { name: "Personality" })).toBeVisible();
     });
+
+    await captureStates(page);
   } finally {
     kitchen.stop();
   }
@@ -513,6 +606,28 @@ test("captures the pass with pull requests, checks and an approval card", async 
     await capture(page, "pass", async () => {
       await expect(page.getByRole("region", { name: "Approvals" })).toBeVisible();
     });
+
+    // The two decisions' dialogs, open: only opened and closed, nothing is sent.
+    for (const theme of THEMES) {
+      await page.emulateMedia({ colorScheme: theme });
+      for (const width of [1440, 820] as const) {
+        await page.setViewportSize({ width, height: HEIGHT });
+        for (const [name, button] of [
+          ["pass-merge", "Merge"],
+          ["pass-send-back", "Send back"],
+        ] as const) {
+          await page
+            .getByRole("region", { name: "Decision" })
+            .getByRole("button", { name: button })
+            .click();
+          await expect(page.getByRole("dialog")).toBeVisible();
+          await page.mouse.move(width - 1, HEIGHT - 1);
+          await still(page, name, theme, width);
+          await page.keyboard.press("Escape");
+          await expect(page.getByRole("dialog")).toBeHidden();
+        }
+      }
+    }
   } finally {
     kitchen.stop();
   }

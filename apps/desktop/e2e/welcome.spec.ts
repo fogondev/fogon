@@ -21,7 +21,7 @@ test("with no daemon the welcome screen says so with the command, and connects w
   try {
     await daemon.provideTo(page);
     await page.goto("/welcome");
-    await expect(page.getByText("Fogón's daemon is not running.")).toBeVisible();
+    await expect(page.getByText("Start it in a terminal:")).toBeVisible();
     await expect(page.getByText("fogond", { exact: true })).toBeVisible();
 
     await daemon.start();
@@ -52,7 +52,7 @@ for (const scheme of ["dark", "light"] as const) {
       await daemon.provideTo(page);
       await page.emulateMedia({ colorScheme: scheme });
       await page.goto("/welcome");
-      await expect(page.getByText("Fogón's daemon is not running.")).toBeVisible();
+      await expect(page.getByText("Start it in a terminal:")).toBeVisible();
       await page.screenshot({ path: `e2e/screenshots/welcome-${scheme}.png` });
     } finally {
       daemon.stop();

@@ -25,9 +25,10 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
-import { BrigadeError } from "./errors.tsx";
+import { BRIGADE_ERRORS } from "./errors.tsx";
 import { displayName } from "./shared.tsx";
 
 type Detail = components["schemas"]["StationDetail"];
@@ -83,7 +84,11 @@ export function StationDetail({ agent }: { agent: string }) {
       }
     >
       {query.isError ? (
-        <BrigadeError error={query.error} onRetry={() => void query.refetch()} />
+        <FogondErrorNotice
+          error={query.error}
+          onRetry={() => void query.refetch()}
+          words={BRIGADE_ERRORS}
+        />
       ) : station === undefined ? (
         <Loading />
       ) : (
@@ -107,11 +112,14 @@ function Loading() {
 function Body({ station }: { station: Detail }) {
   return (
     <>
-      <Section title="Setup" description="Change it in factory.yaml.">
+      <Section title="Setup" description={<InlineCode text="Change it in `factory.yaml`." />}>
         <KeyValue
           className={LABELS}
           items={[
-            { label: "Role", value: stationName(station.role) },
+            // A single-role station is named after its role: the title says it already.
+            ...(stationName(station.role) === displayName(station)
+              ? []
+              : [{ label: "Role", value: stationName(station.role) }]),
             { label: "Provider", value: station.provider },
             { label: "Runtime", value: station.runtime },
           ]}
@@ -285,6 +293,7 @@ function Advanced({ station }: { station: Detail }) {
             </p>
           ) : (
             <DataTable
+              surface="card"
               label="Permissions"
               columns={PERMISSION_COLUMNS}
               rows={station.permissions}

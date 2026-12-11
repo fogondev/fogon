@@ -96,3 +96,15 @@ export function useConnectionState(): ClientState {
   const client = useFogond();
   return useSyncExternalStore(client.subscribe, client.state);
 }
+
+/**
+ * Why the kitchen's destinations are off, or `null` while they work. They need a running fogond out of setup;
+ * while the app is still looking for it they stay live, so a normal start does not flash them off.
+ */
+export function useKitchenClosed(): string | null {
+  const state = useConnectionState();
+  if (state.kind === "connected") {
+    return state.setupMode ? "Set up the kitchen first" : null;
+  }
+  return state.kind === "connecting" ? null : "Start fogond first";
+}

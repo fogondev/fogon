@@ -66,11 +66,12 @@ screen. Copy the closest reference screen's shape: `screens/activity/` (a page o
 8. **Machine values through `labels.ts`.** Times are `Timestamp`; costs, durations, tokens and counts are
    `formatCost`, `formatDuration`, `formatTokens`, `formatCount`; a missing value is `CellValue` or `MISSING`. When
    no helper fits, add one to `packages/ui/src/labels.ts` with a test; never format in the screen.
-9. **Links.** Inside the app: the shared component's `renderLink={routerLink}`, or `Button asChild` around a
-   router `Link`. Out of the app: `OutsideLink onOpen={openOutside}`. Both come from `app/links.tsx`; never an `<a>`.
+9. **Links.** Inside the app: the shared component's `renderLink={routerLink}`, `routerLink({ href, className,
+   children })` for a link of the screen's own, or `Button asChild` around a router `Link`; never a `Link` styled by hand. Out of the app: `OutsideLink onOpen={openOutside}`. Both come from `app/links.tsx`; never an `<a>`.
 10. **Every state.** Loading holds the shape (`ListSkeleton`, `DataTable loading`, `Skeleton`, inside an
-    `aria-busy` region); empty is an `EmptyState` with the one thing to do; an error is a `Notice` in words with a
-    "Try again" (map fogond's error codes in the screen's `errors.tsx`); setup and offline point to `/welcome`.
+    `aria-busy` region); empty is an `EmptyState` with the one thing to do; a failed read is `FogondErrorNotice` from
+    `app/errors.tsx` with the screen's `FogondErrorWords` (what failed, what shows up after setup, the codes of its own
+    routes): the shared codes read the same on every screen; setup and offline point to `/welcome`.
 11. **Adapt, in both themes.** The sidebar turns into a rail below 1100 px, so the content must hold at 1440, 1100
     and 820 px wide. Let containers decide (`@container`, column `priority`, `hideBelow`), truncate long text,
     never scroll sideways. Tokens only, so dark and light both work.
@@ -81,7 +82,7 @@ screen. Copy the closest reference screen's shape: `screens/activity/` (a page o
     for both themes and the three widths. Do the declutter pass and list its changes in the PR.
 14. **Check:** `pnpm -r test` (the design rules run there), `pnpm --filter desktop typecheck`, `pnpm biome ci`.
 
-A list screen, modeled on Activity (`Thing`, `keys.things` and `ThingsError` stand for yours):
+A list screen, modeled on Activity (`Thing`, `keys.things` and `THINGS_ERRORS` stand for yours):
 
 ```tsx
 import { buildPath, type components, keys } from "@fogon/fogond-client";
@@ -90,10 +91,12 @@ import {
 } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice, type FogondErrorWords } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
-import { ThingsError } from "./errors.tsx";
 
 type Thing = components["schemas"]["Thing"];
+
+const THINGS_ERRORS: FogondErrorWords = { what: "Things", setup: "Things show up" };
 
 const COLUMNS: DataTableColumn<Thing>[] = [
   { key: "status", header: "Status", width: "w-32", cell: (t) => <StatusBadge size="sm" status={runStatus(t.state)} /> },
@@ -115,9 +118,10 @@ export function Things() {
     <Page header={<PageHeader title="Things" />}>
       <Section title="Recent" count={query.data?.length}>
         {query.isError ? (
-          <ThingsError error={query.error} onRetry={() => void query.refetch()} />
+          <FogondErrorNotice error={query.error} onRetry={() => void query.refetch()} words={THINGS_ERRORS} />
         ) : (
           <DataTable
+            surface="card"
             label="Things"
             columns={COLUMNS}
             rows={query.data ?? []}
@@ -188,6 +192,11 @@ A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ la
 - **Fogón's deliberate difference:** Ember, the burners and the pass moments animate to carry state (see
   `design/brigade.md`): the flame says a station is cooking, the lamp says an order is up. Nothing else loops.
 - `prefers-reduced-motion` stops every loop; the UI keeps its fades only (popovers fade without moving).
+- State changes are seen: a row whose state changes (`ListRow` `highlightKey`, `DataTable` `rowHighlightKey`,
+  `useChangeFlash`) takes an ember fill that fades out over three slow durations (600 ms); never on a row's first
+  render. With reduced motion the fill holds still for that time, then goes.
+- A `SidePanel` enters with a fade and an 8 px slide from its edge (150 ms; a `Sheet` slides 16 px). With reduced
+  motion it only fades.
 
 ## Component catalog
 
@@ -199,7 +208,7 @@ Every export of `@fogon/ui` (`packages/ui/src/index.ts`), once, grouped by job. 
 
 | Export | Use it for (not for) | Key props | Gallery |
 | --- | --- | --- | --- |
-| `Page` | Every screen's one page edge: the `main` landmark, the gutter, the maximum width, the scrolling body. A screen never sets its own padding or width, never reaches into its inner elements or cancels its padding. | `header`, `width` (`PageWidth`: `content` 1120 px, `reading` 760 px, `full`), `fill` (the column takes the pane's height: a page empty state centers, a thread reaches the footer), `footer` + `footerEdge` (`border` for an action bar, `fade` for a composer) | `page`, `page-fill`, `page-footer` |
+| `Page` | Every screen's one page edge: the `main` landmark, the gutter, the maximum width, the scrolling body. A screen never sets its own padding or width, never reaches into its inner elements or cancels its padding. | `header`, `width` (`PageWidth`: `content` 1120 px, `reading` 760 px, `full`), `align` (`PageAlign`: `start` keeps a reading page on the content column's left edge, the default; `center` for the chat thread), `fill` (the column takes the pane's height: a page empty state centers, a thread reaches the footer), `footer` + `footerEdge` (`border` for an action bar, `fade` for a composer) | `page`, `page-fill`, `page-footer` |
 | `PageHeader` | The page's breadcrumb, one title, description, actions and header tabs, aligned to the page edge. | `title` (the thing's name), `breadcrumb`, `description`, `leading`, `actions` (one primary at most), `tabs`, `sticky` | `page-header` |
 | `Section` | A titled part of a page, spaced the same everywhere (not a `Card` with a hand-made heading). | `title`, `count`, `description`, `actions` | `section` |
 | `Toolbar` | One row of filters (left) and actions (right) that wraps on a narrow window. | `label` (its accessible name), `actions` | `toolbar` |
@@ -213,9 +222,9 @@ Every export of `@fogon/ui` (`packages/ui/src/index.ts`), once, grouped by job. 
 | --- | --- | --- | --- |
 | `Breadcrumb` | The way back from a detail page (`The line / Developer`); the last item is the current page, not a link. | `items` (`BreadcrumbItem`: `label`, `href`), `renderLink` | `breadcrumb` |
 | `Tabs` · `TabsList` · `TabsTrigger` · `TabsContent` | Views of the same thing (not filters: those are a `SegmentedControl`). | `TabsList variant` (`TabsVariant`: `default`, `header` as a `PageHeader`'s `tabs`) | `tabs`, `header-tabs` |
-| `IssueLink` | A reference to an issue: the key (sans, muted), then the title truncated; a quiet ink link, never primary. | `issueKey`, `title`, `href`, `renderLink` | `issue-link` |
+| `IssueLink` | A reference to an issue: the key (sans, muted, proportional figures), then the title truncated; a quiet ink link, never primary. | `issueKey`, `title`, `href`, `renderLink`, `wrap` (a heading's title: two lines, then clamped) | `issue-link` |
 | `OutsideLink` | A link that leaves the app ("Open on GitHub"): https only, the host in its accessible name. | `href`, `children` (a string), `onOpen={openOutside}` from `app/links.tsx` | `outside-link` |
-| `safeHttpsUrl` | Checking an address before it is shown or opened (a plain `https:` URL with a host, no credentials). `OutsideLink` already uses it. | `(target) => URL \| null` | — |
+| `safeHttpsUrl` | Checking an address before it is shown or opened (a plain `https:` URL with a host, no credentials). `OutsideLink` already uses it. | `(target) => URL \| null` | `labels` |
 
 Every shared component that links takes `renderLink`, a `RenderLink` that receives `LinkRenderProps` (`href`,
 `className`, `children`, `aria-current`, `data-*`) and must spread them; the app passes `routerLink` from
@@ -229,7 +238,7 @@ Every shared component that links takes `renderLink`, a `RenderLink` that receiv
 | `IconButton` | An action shown only as a 16 px Lucide icon; its `label` is its name and its native tooltip. | `label` (required), `variant`, `size` | `icon-buttons` |
 | `BUTTON_VARIANTS` | Every button variant in order, for the gallery and tests (not to pick a variant at run time). | — | `buttons` |
 | `CONTROL_SIZES` | Every `ControlSize` (`xs` 24, `sm` 28, `default` 32, `lg` 36, `xl` 48 px), for the gallery and tests. Heights come only through `size`, never a class. | — | `buttons` |
-| `Input` · `Textarea` | A text field, with a visible label; on error `aria-invalid` and a `FieldError`. | `size`, `leading` (an icon), `trailing` (a unit, a clear button), `fieldClassName` (the width) | `inputs` |
+| `Input` · `Textarea` | A text field, with a visible label; on error `aria-invalid` and a `FieldError`. A `Textarea` has no resize grip; give it `rows`. | `size`, `leading` (an icon), `trailing` (a unit, a clear button), `fieldClassName` (the width) | `inputs` |
 | `SearchInput` | A search or filter field: icon, placeholder, a clear button, Esc clears. | `label`, `value`, `onValueChange`, `clearLabel`, `fieldClassName` | `search-input` |
 | `Select` | A choice of five or more options (never a native `<select>`; for two to four, a `SegmentedControl`). | `options` (`SelectOption`; `all` for "no filter", never `""`), `value`, `onValueChange`, `label`, `size` | `select` |
 | `SegmentedControl` | Two to four exclusive options side by side: a status filter, a period. | `label`, `options` (`SegmentedOption`: `value`, `label`, `count`, `icon`), `value`, `onValueChange`, `size` (`sm` in toolbars) | `segmented-control` |
@@ -244,11 +253,12 @@ of cards.
 | Export | Use it for (not for) | Key props | Gallery |
 | --- | --- | --- | --- |
 | `List` | Compact rows in one surface, inside a `Card padding="list"`; one tab stop, arrow keys between rows. A listbox when it holds a choice. | `label`, `value` + `onValueChange` (a listbox) | `list` |
-| `ListRow` | One row: 32 px, 40 px with a second line; leading, trailing, actions on hover, a quiet selected fill. A link (`href`), a button (`onSelect`) or an option (`value`). | `title`, `description`, `leading`, `trailing`, `actions`, `href` + `renderLink`, `selected`, `chevron`, `body` (content under the title: a warning, an outcome, a command; `null` keeps a row as tall as its neighbours), `data-*` (go to its link or button) | `list`, `list-row-body` |
+| `ListRow` | One row: 32 px, 48 px with a second line; leading, trailing, actions on hover, a quiet selected fill. A link (`href`), a button (`onSelect`) or an option (`value`). | `title`, `description`, `leading`, `trailing`, `actions`, `href` + `renderLink`, `selected`, `chevron`, `highlightKey` (the row's state: a change gives it a short ember fill), `body` (content under the title: a warning, an outcome, a command; `null` keeps a row as tall as its neighbours), `data-*` (go to its link or button) | `list`, `list-row-body` |
+| `useChangeFlash` | The ember fill of a custom row whose state just changed (The line's station rows). A `ListRow` takes `highlightKey`, a `DataTable` `rowHighlightKey`; this is the same fill for a row neither draws. | `useChangeFlash(key)` returns `className`, `data-changed` and `onAnimationEnd`, spread on the row; nothing on the first render | `row-changed` |
 | `ListGroup` | A labeled run of rows inside a `List` ("Today", "At the pass"); its heading sticks. | `title`, `count` | `list` |
 | `ListColumns` | The column names over a list whose rows line up their trailing items (provider, runtime). | `title`, `columns` (`ListColumn`: `label`, `width` the rows use too), `leading`, `chevron` | `list-columns` |
 | `ListSkeleton` | A list's shape while it loads. | `label`, `rows`, `twoLine`, `leading` | `list-skeleton` |
-| `DataTable` | A real table: aligned columns, numbers right-aligned and tabular, sorting with `aria-sort`, a sticky header, row links, empty and loading rows, low-priority columns that hide in a narrow container. | `label`, `columns` (`DataTableColumn`: `key`, `header`, `cell`, `align`, `priority` as a `ColumnPriority`, `grow`, `width`, `sortValue`), `rows`, `rowKey`, `rowHref` + `linkColumn` + `renderLink`, `selectedKey`, `sort`/`defaultSort` (`DataTableSort`: `key` and a `SortDirection`), `loading`, `empty`, `title` (visible), `hideBelow` (`TableBreakpoint`s for `medium` and `low`) | `data-table`, `data-table-states`, `data-table-title` |
+| `DataTable` | A real table: aligned columns, numbers right-aligned and tabular, sorting with `aria-sort`, a sticky header, row links, empty and loading rows, low-priority columns that hide in a narrow container. | `label`, `columns` (`DataTableColumn`: `key`, `header`, `cell`, `align`, `priority` as a `ColumnPriority`, `grow`, `width`, `sortValue`), `rows`, `rowKey`, `rowHref` + `linkColumn` + `renderLink`, `selectedKey`, `rowHighlightKey` (each row's state: a change gives it a short ember fill), `sort`/`defaultSort` (`DataTableSort`: `key` and a `SortDirection`), `loading`, `empty`, `title` (visible), `hideBelow` (`TableBreakpoint`s for `medium` and `low`), `surface` (`page` bare, or `card`: boxed like a `List` in a `Card`, with its header strip inside; a screen's tables use `card`) | `data-table`, `data-table-states`, `data-table-title` |
 | `CellValue` | A table cell's value, or a faint dash when there is none, so nothing never reads as a zero. | `value` | `labels` |
 
 ### Status and identity
@@ -275,7 +285,7 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 | `HoverTime` · `HOVER_GROUP` | The time of an item that does not need it in view (a message in a run of its author), shown on hover or focus of the nearest `HOVER_GROUP` element. | `at`, `timeZone` | `hover-time` |
 | `DaySeparator` | A day's line across a thread or a log, named with `dayLabel`. | `label`, `as` (`li` inside a list) | `day-separator` |
 | `PathText` | A file path in mono, cut from the start so its file name stays in view. | `path`, `className` (size and color) | `path-text` |
-| `Chip` | A short label or filter that never wraps or shrinks (`claude-code`). A state is a `StatusBadge`, not a chip. | `tone` (`ChipTone`: `neutral` by default), `size` | `chips` |
+| `Chip` | A short label or filter that never wraps or shrinks (`claude-code`), in proportional figures (tabular ones widen Inter's hyphen). A state is a `StatusBadge`, not a chip. | `tone` (`ChipTone`: `neutral` by default), `size` | `chips` |
 | `CHIP_TONES` | Every chip tone, for the gallery and tests. | — | `chips` |
 | `Kbd` | A keyboard shortcut hint (menus, tooltips, the composer). | `keys` (`["⌘", "K"]`), `label` | `kbd` |
 | `Steps` · `Step` | A short numbered setup of two to four steps; a longer procedure belongs in the docs. | `Steps label`; `Step title` and its content (a command, a button) | `steps` |
@@ -285,10 +295,10 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 
 | Export | Use it for (not for) | Key props | Gallery |
 | --- | --- | --- | --- |
-| `Dialog` · `DialogTrigger` · `DialogContent` · `DialogFooter` · `DialogClose` | An interruption for a decision that needs one; traps focus, returns it to the trigger. | `DialogContent title` (the decision), `description`, `confirm` (a confirm dialog: cancel first and focused) | `dialog` |
+| `Dialog` · `DialogTrigger` · `DialogContent` · `DialogFooter` · `DialogClose` | An interruption for a decision that needs one; traps focus, returns it to the trigger. | `DialogContent title` (the decision), `description`, `confirm` (a confirm dialog: cancel first). It opens on its first field, else (confirm) on Cancel; never set `autoFocus` yourself. | `dialog`, `confirm-dialog` |
 | `ConfirmScope` | The context a confirm dialog sets so a `destructive` button inside it turns red; `DialogContent confirm` provides it, a screen never does. | — | `confirm-dialog` |
 | `Sheet` · `SheetTrigger` | A detail from the right edge that keeps its list (an issue, a station); the full width below 960 px. | `title`, `description`, `actions`, `footer`, `modal`, `width` (`default` 420, `wide` 560 px), `open`/`onOpenChange` | `sheet` |
-| `SidePanel` | The sheet docked beside its list on a wide window (from 1100 px; below it the screen shows a `Sheet`). | `label`, `title`, `description`, `actions`, `footer`, `onClose`, `width` | `side-panel` |
+| `SidePanel` | The sheet docked beside its list on a wide window (from 1100 px; below it the screen shows a `Sheet`). Its title sits on the page title's line and wraps to two lines; it slides 8 px in as it opens. | `label`, `title`, `description`, `actions`, `footer`, `onClose`, `width` | `side-panel` |
 | `Menu` | Overflow actions behind one "…" button (a row's, a header's). A destructive item opens a confirm dialog. | `label`, `items` (`MenuItem`: `label`, `onSelect`, `icon`, `shortcut`, `disabled`, or a `separator`), `trigger`, `size` (`xs` in rows) | `menu` |
 | `Tooltip` | A short hint on hover or focus; never the only copy of something the human needs. | `content`, `side` | `tooltip` |
 | `TooltipProvider` | Wraps the app once and sets the delay every tooltip shares. | — | `tooltip` |
@@ -302,6 +312,7 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 | `InlineWarning` | A warning that belongs to one thing on the page (a pull request changed after the checks); page-wide is a `Notice`. | `size` (`default` in a row, `sm` under a sentence), `className` (`text-ink-foreground` when it is the row's news) | `inline-warning` |
 | `EmptyState` | What is missing and the one thing to do about it. | `title`, `description`, `action`, `variant` (`inline` in a section or table, `page` centered with `media`) | `empty-state`, `page-fill` |
 | `FieldError` | The error under its field, in words that say what to change; link it with `aria-describedby`. | `id`, children | `feedback` |
+| `FieldHint` | A quiet line under a field that says what it needs before it goes wrong ("Required: say what to change"), so a disabled submit explains itself; an error replaces it. | `id` (for `aria-describedby`), children | `feedback` |
 | `ToastProvider` · `useToast` | An action that finished or failed, gone on its own (never something the human must still act on). The app wraps itself once. | `useToast()(message)` with a `ToastMessage` (`title`, `description`, `tone`, `id` to replace instead of stack) | `toast` |
 
 ### Code
@@ -310,7 +321,7 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 | --- | --- | --- | --- |
 | `CodeSnippet` | One command the human runs, with its copy button (`gh auth login`). | `code`, `copyLabel`, `onCopy` | `code-snippet` |
 | `CodeBlock` | Several lines of code or a file's text (a fenced block, a recipe, a generated config). | `code` (what is copied), `wrap`, `height` (`bounded` scrolls inside 24rem), `copy`, `copyLabel` | `code-block` |
-| `InlineCode` | Text whose backtick spans are code (fogond's messages, a fix to run), drawn inline without the backticks. | `text` | — |
+| `InlineCode` | Text whose backtick spans are code (fogond's messages, a fix to run, a file name in copy), drawn inline without the backticks. | `text` | `inline-code` |
 
 ### Labels and formatters
 
@@ -325,9 +336,9 @@ no helper fits, add one here with a test.
 | `runStatus` | A run's state (`running`, `waiting_on_you`, `failed`, `completed`) as a `StatusKey`. | `(state)` | `status-badge` |
 | `stationName` | A station's display name from its slug; a run without one reads "No station". | `(slug)` | `labels` |
 | `ciLabel` · `reviewLabel` · `prStateLabel` · `verdictLabel` · `mergeLabel` | The pass's pull request CI, review, state, a gate's verdict and a merge result, each a `Labeled` (`label` and `status`) to spread on a `StatusBadge`. | `(value)` | `labels` |
-| `pullRequests` | "1 pull request", "2 pull requests". | `(count)` | — |
+| `pullRequests` | "1 pull request", "2 pull requests". | `(count)` | `labels` |
 | `refusalReasonLabel` · `permissionSourceLabel` · `levelLabel` · `tierLabel` · `billingLabel` | The brigade's machine values in words: why the guard refused, where a permission comes from, a personality knob, a memory tier, how a model is billed. | `(value)` | `labels` |
-| `githubProblem` | What is wrong with GitHub and how to fix it (a `GithubProblem`: the fix may hold backticks for `InlineCode`); `null` when GitHub is fine. | `(reason)` | — |
+| `githubProblem` | What is wrong with GitHub and how to fix it (a `GithubProblem`: the fix may hold backticks for `InlineCode`); `null` when GitHub is fine. | `(reason)` | `labels`, `feedback` |
 | `formatCost` · `formatDuration` · `formatTokens` · `formatCount` | Numbers: `$1.36`, `12m 24s`, `99.4k`, `1,234`; `null` when there is no value (show it with `CellValue`). | `(value)` | `labels` |
 | `formatRelativeTime` · `formatAbsoluteTime` · `formatClockTime` · `formatDay` · `dayLabel` | Time in words where a `Timestamp` element cannot go (an accessible name, a tooltip, a `DaySeparator`): "5m ago", "Dec 10, 2026, 5:15 PM", "5:15 PM", "Dec 10", "Today". | `at` (an `Instant`), `TimeFormatOptions` (a fixed `now` and `timeZone` for tests and the gallery) | `timestamp`, `day-separator` |
 | `formatDateRange` | A `DateRange` in words ("Dec 3 – Dec 10"), as the picker's trigger says it. | `range`, `today`, `placeholder` | `date-range-picker` |

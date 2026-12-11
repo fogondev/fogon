@@ -1,12 +1,5 @@
 import { Ember, stationEmberState } from "@fogon/brand";
-import {
-  buildPath,
-  type components,
-  FogondError,
-  isIssueKey,
-  isName,
-  keys,
-} from "@fogon/fogond-client";
+import { buildPath, type components, isIssueKey, isName, keys } from "@fogon/fogond-client";
 import {
   Button,
   Card,
@@ -15,7 +8,6 @@ import {
   List,
   ListRow,
   ListSkeleton,
-  Notice,
   Page,
   PageHeader,
   Section,
@@ -34,6 +26,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice, type FogondErrorWords } from "../../app/errors.tsx";
 import { useNarrowWindow } from "../../app/sidebar-layout.ts";
 import { IssueDetail } from "./IssueDetail.tsx";
 
@@ -47,50 +40,17 @@ const ALL = "*";
 /** Up to this many projects the filter is a segmented control (with "All projects"); past it, a select. */
 const SEGMENTED_MAX = 3;
 
-function codeOf(error: unknown): string {
-  return error instanceof FogondError ? error.code : "unknown";
-}
-
-function ErrorNotice({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  const retry = (
-    <Button size="sm" onClick={onRetry}>
-      Try again
-    </Button>
-  );
-  switch (codeOf(error)) {
-    case "setup_required":
-      return (
-        <Notice
-          title="Fogón is not set up yet"
-          action={
-            <Button asChild size="sm">
-              <Link to="/welcome">Go to setup</Link>
-            </Button>
-          }
-        >
-          The service board fills in once the kitchen is set up.
-        </Notice>
-      );
-    case "not_allowed":
-      return (
-        <Notice title="The service board is not available">
-          This connection is not allowed to read the board.
-        </Notice>
-      );
-    case "orchestrator_unavailable":
-      return (
-        <Notice title="Multica did not answer" action={retry}>
-          Fogón could not reach Multica. Nothing was lost; try again in a moment.
-        </Notice>
-      );
-    default:
-      return (
-        <Notice title="The service board failed" action={retry}>
-          Something went wrong talking to the daemon ({codeOf(error)}).
-        </Notice>
-      );
-  }
-}
+/** What the service board says when its read fails (`app/errors.tsx` has the shared words). */
+const SERVICE_ERRORS: FogondErrorWords = {
+  what: "The service board",
+  setup: "The service board fills in",
+  codes: {
+    not_allowed: {
+      title: "The service board is not available",
+      body: "This connection is not allowed to read the board.",
+    },
+  },
+};
 
 /** An issue as a row's title: key and title on one line. */
 function IssueTitle({ issue }: { issue: IssueRef }) {
@@ -253,15 +213,21 @@ export function Service() {
 
   let content: ReactNode;
   if (board.isError) {
-    content = <ErrorNotice error={board.error} onRetry={() => void board.refetch()} />;
+    content = (
+      <FogondErrorNotice
+        error={board.error}
+        onRetry={() => void board.refetch()}
+        words={SERVICE_ERRORS}
+      />
+    );
   } else {
     const loading = data === undefined;
     // One grid of three columns for the figures and the board, so every edge lines up: the burners take two
-    // columns and the pass and the rail the third once the board has 56rem (whatever the window and the detail
-    // panel leave); under that, the board is one column, burners first.
+    // columns and the pass and the rail the third once the board has 48rem (whatever the window and the detail
+    // panel leave), so a 1100 px window keeps two; under that, the board is one column, burners first.
     content = (
       <div className="@container">
-        <div className="grid gap-x-4 gap-y-8 @min-[56rem]:grid-cols-3">
+        <div className="grid gap-x-4 gap-y-8 @min-[48rem]:grid-cols-3">
           {/* Today's three figures as a labeled group once they are in (a fieldset would break the grid). */}
           <div
             {...(loading ? { "aria-busy": true } : { role: "group", "aria-label": "Today" })}
@@ -283,7 +249,7 @@ export function Service() {
               hint="Blocked now"
             />
           </div>
-          <Section title="Burners" count={data?.burners.length} className="@min-[56rem]:col-span-2">
+          <Section title="Burners" count={data?.burners.length} className="@min-[48rem]:col-span-2">
             <Surface>
               {loading ? (
                 <ListSkeleton label="Loading the burners" rows={3} twoLine leading />
@@ -300,6 +266,7 @@ export function Service() {
                     return (
                       <ListRow
                         key={burner.agent}
+                        highlightKey={burner.state}
                         leading={
                           <Ember
                             state={stationEmberState(burner.state)}
@@ -308,23 +275,22 @@ export function Service() {
                             label={`${stationName(burner.agent)}: ${stationStateLabel(burner.state)}`}
                           />
                         }
-                        title={
-                          <span className="flex min-w-0 items-baseline gap-2">
-                            <span className="truncate">{stationName(burner.agent)}</span>
-                            {since === null ? null : (
-                              <Timestamp at={since} className="text-label text-ink-faint" />
-                            )}
-                          </span>
-                        }
+                        title={stationName(burner.agent)}
                         description={
                           on === null ? "Nothing on the burner" : <IssueTitle issue={on} />
                         }
+                        // Time in one place on every list of the board: trailing, before the state.
                         trailing={
-                          <StatusBadge
-                            status={stationStatus(burner.state)}
-                            label={stationStateLabel(burner.state)}
-                            size="sm"
-                          />
+                          <>
+                            {since === null ? null : (
+                              <Timestamp at={since} className="text-label text-ink-faint" />
+                            )}
+                            <StatusBadge
+                              status={stationStatus(burner.state)}
+                              label={stationStateLabel(burner.state)}
+                              size="sm"
+                            />
+                          </>
                         }
                         {...(on === null
                           ? {}

@@ -1,5 +1,5 @@
 import { Ember, Wordmark } from "@fogon/brand";
-import { Button, CodeSnippet, PageTitle, Step, Steps } from "@fogon/ui";
+import { Button, CodeSnippet, InlineCode, PageTitle, Step, Steps } from "@fogon/ui";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Navigate } from "react-router";
 import { useConnectionState, useFogond, useFogondStarter } from "../../app/connection.tsx";
@@ -94,14 +94,8 @@ function Command({ lead, code, copyLabel }: { lead: string; code: string; copyLa
   );
 }
 
-/** A line that says the screen keeps looking on its own, so nobody reloads it. */
-function Watching() {
-  return (
-    <p className="text-label text-ink-faint">
-      This screen connects on its own as soon as fogond answers.
-    </p>
-  );
-}
+/** The reasons the title already says: "Fogón needs its daemon" and nothing more to add. */
+const SAID_BY_THE_TITLE = new Set(["missing_file", "no_shell"]);
 
 /** The welcome screen: looking for the daemon, not running (with the command), or an incompatible daemon. */
 export function Welcome() {
@@ -163,7 +157,9 @@ export function Welcome() {
       <Frame
         media={<Ember station="chief-of-staff" face="sleepy" size={88} />}
         title="Fogón has no kitchen set up yet"
-        description="One command connects Multica, signs you in and writes factory.yaml."
+        description={
+          <InlineCode text="One command connects Multica, signs you in and writes `factory.yaml`." />
+        }
       >
         <Steps className="w-full max-w-sm">
           <Step title="In a terminal, set up the kitchen:">
@@ -197,7 +193,11 @@ export function Welcome() {
       <Frame
         media={<Ember station="chief-of-staff" face="worried" size={88} />}
         title="Fogón needs its daemon"
-        description={<p>{reasonText(startReason ?? state.reason)}</p>}
+        description={
+          startReason === null && SAID_BY_THE_TITLE.has(state.reason) ? undefined : (
+            <p>{reasonText(startReason ?? state.reason)}</p>
+          )
+        }
       >
         {starter !== null && (
           <Button variant="primary" onClick={() => void startDaemon()}>
@@ -207,12 +207,13 @@ export function Welcome() {
         {startReason !== null && (
           <Command lead="Its output is in" code={FOGOND_LOG} copyLabel="Copy the log path" />
         )}
-        <Command
-          lead={starter === null ? "Start it in a terminal:" : "Or start it in a terminal:"}
-          code={FOGOND_COMMAND}
-          copyLabel="Copy"
-        />
-        <Watching />
+        {/* The same steps as setup: what to run, then that the screen does the rest. */}
+        <Steps label="Start the daemon" className="w-full max-w-sm">
+          <Step title={starter === null ? "Start it in a terminal:" : "Or start it in a terminal:"}>
+            <CodeSnippet code={FOGOND_COMMAND} copyLabel="Copy" />
+          </Step>
+          <Step title="Then wait here: this screen connects on its own as soon as fogond answers." />
+        </Steps>
       </Frame>
     );
   }

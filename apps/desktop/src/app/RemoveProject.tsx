@@ -47,9 +47,7 @@ export function RemoveProjectDialog({ name, onClose }: { name: string; onClose: 
               </Notice>
             ) : null}
             <DialogFooter>
-              <Button autoFocus onClick={onClose}>
-                Cancel
-              </Button>
+              <Button onClick={onClose}>Cancel</Button>
               <Button
                 variant="destructive"
                 disabled={remove.isPending}

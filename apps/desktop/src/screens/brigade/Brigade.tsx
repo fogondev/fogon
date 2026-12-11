@@ -3,6 +3,7 @@ import {
   Card,
   Chip,
   EmptyState,
+  InlineCode,
   List,
   ListColumns,
   ListRow,
@@ -15,8 +16,9 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
-import { BrigadeError } from "./errors.tsx";
+import { BRIGADE_ERRORS } from "./errors.tsx";
 import { StationDetail } from "./StationDetail.tsx";
 import { displayName } from "./shared.tsx";
 
@@ -42,12 +44,18 @@ function Stations() {
       header={
         <PageHeader
           title="Brigade"
-          description="The stations that cook your issues. They come from factory.yaml."
+          description={
+            <InlineCode text="The stations that cook your issues. They come from `factory.yaml`." />
+          }
         />
       }
     >
       {query.isError ? (
-        <BrigadeError error={query.error} onRetry={() => void query.refetch()} />
+        <FogondErrorNotice
+          error={query.error}
+          onRetry={() => void query.refetch()}
+          words={BRIGADE_ERRORS}
+        />
       ) : (
         <Card padding="none">
           <ListColumns leading="w-7" title="Station" columns={COLUMNS} chevron />
@@ -56,7 +64,9 @@ function Stations() {
           ) : query.data.stations.length === 0 ? (
             <EmptyState
               title="No stations yet"
-              description="The factory has no agents; add them in factory.yaml."
+              description={
+                <InlineCode text="The factory has no agents; add them in `factory.yaml`." />
+              }
             />
           ) : (
             <List label="Stations" className="p-1">

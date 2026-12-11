@@ -319,11 +319,21 @@ describe("the service screen", () => {
     expect(first?.textContent).toContain("1.2k");
     expect(second?.textContent).toContain("Failed");
     expect(second?.textContent).toContain("No station");
-    expect(within(detail).getByRole("link", { name: "Open the pass" }).getAttribute("href")).toBe(
-      "/pass/FOGO-10",
-    );
+    // Not at the pass yet: nothing to decide there.
+    expect(within(detail).queryByRole("link", { name: "Open the pass" })).toBeNull();
     expect(within(detail).getByRole("link", { name: "Ask in the chat" }).getAttribute("href")).toBe(
       "/chat/fogon",
+    );
+  });
+
+  it("offers the pass in the detail only for an issue that is at the pass", async () => {
+    const user = userEvent.setup();
+    mount();
+    const atPass = await screen.findByRole("list", { name: "The pass" });
+    await user.click(within(atPass).getByRole("button", { name: /FOGO-30/ }));
+    const detail = await screen.findByRole("region", { name: "FOGO-30" });
+    expect(within(detail).getByRole("link", { name: "Open the pass" }).getAttribute("href")).toBe(
+      "/pass/FOGO-30",
     );
   });
 
@@ -385,9 +395,7 @@ describe("the service screen", () => {
     const sheet = await screen.findByRole("dialog");
     expect(sheet.textContent).toContain("FOGO-12");
     expect(within(sheet).getByRole("region", { name: "FOGO-12" })).toBeTruthy();
-    expect(within(sheet).getByRole("link", { name: "Open the pass" }).getAttribute("href")).toBe(
-      "/pass/FOGO-12",
-    );
+    expect(within(sheet).getByRole("link", { name: "Ask in the chat" })).toBeTruthy();
     // The sheet holds the focus while it is open.
     await waitFor(() => expect(sheet.contains(document.activeElement)).toBe(true));
     await user.keyboard("{Escape}");
@@ -491,6 +499,32 @@ describe("the service screen", () => {
     await push("issue.status_changed", { issue: issue("FOGO-99", "Brand new") });
     expect(await screen.findByText("Brand new")).toBeTruthy();
     expect(calls.filter((c) => c.startsWith("/v1/service")).length).toBe(before + 1);
+  });
+
+  it("marks the burner whose state just changed, and only that one", async () => {
+    let n = 0;
+    const architect = (state: string) => ({
+      agent: "architect",
+      role: "architect",
+      state,
+      issue: null,
+      on_burner_seconds: null,
+    });
+    const { push } = mount({
+      service: () => {
+        const base = service() as { burners: Obj[] };
+        const [developer] = base.burners;
+        return Response.json(
+          service({ burners: [developer, architect(n++ === 0 ? "idle" : "blocked")] }),
+        );
+      },
+    });
+    const burners = await screen.findByRole("list", { name: "Burners" });
+    const row = (name: string) => within(burners).getByText(name).closest("li") as HTMLElement;
+    expect(row("Architect").hasAttribute("data-changed")).toBe(false);
+    await push("station.changed", { agent: "architect" });
+    await waitFor(() => expect(row("Architect").getAttribute("data-changed")).toBe("1"));
+    expect(row("Developer").hasAttribute("data-changed")).toBe(false);
   });
 
   it("renders agent text as text, not markup", async () => {

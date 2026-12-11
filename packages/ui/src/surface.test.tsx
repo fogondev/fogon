@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { Card, Chip, EmptyState, InlineCode, Notice } from "./index.ts";
+import { Card, Chip, EmptyState, FieldHint, InlineCode, Notice } from "./index.ts";
 
 describe("Chip", () => {
   it("never wraps inside itself and never shrinks", () => {
@@ -10,11 +10,24 @@ describe("Chip", () => {
     expect(chip.className).toContain("shrink-0");
   });
 
-  it("has a small size for counts, with tabular figures", () => {
-    render(<Chip size="sm">12</Chip>);
-    const chip = screen.getByText("12");
+  it("has a small size, with proportional figures so a hyphen stays tight", () => {
+    render(<Chip size="sm">claude-code</Chip>);
+    const chip = screen.getByText("claude-code");
     expect(chip.className).toContain("h-5");
-    expect(chip.className).toContain("tabular-nums");
+    // Inter's tabular figures give the hyphen a figure's width: `claude - code`. A row's trailing slot sets them,
+    // and they inherit, so the chip resets them.
+    expect(chip.className).not.toContain("tabular-nums");
+    expect(chip.className).toContain("normal-nums");
+  });
+});
+
+describe("FieldHint", () => {
+  it("is a quiet line under a field, not an error", () => {
+    render(<FieldHint id="comment-hint">A comment is required.</FieldHint>);
+    const hint = screen.getByText("A comment is required.");
+    expect(hint.id).toBe("comment-hint");
+    expect(hint.className).toContain("text-ink-faint");
+    expect(hint.className).not.toContain("text-status-failed");
   });
 });
 

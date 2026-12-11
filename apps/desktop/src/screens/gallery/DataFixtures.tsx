@@ -12,6 +12,7 @@ import {
   formatCost,
   formatDuration,
   formatTokens,
+  githubProblem,
   IssueLink,
   issueStatusLabel,
   Kbd,
@@ -26,6 +27,7 @@ import {
   mergeLabel,
   permissionSourceLabel,
   prStateLabel,
+  pullRequests,
   refusalReasonLabel,
   reviewLabel,
   runStatus,
@@ -35,6 +37,7 @@ import {
   StationAvatar,
   StatusBadge,
   StatusDot,
+  safeHttpsUrl,
   stationName,
   Timeline,
   Timestamp,
@@ -67,6 +70,9 @@ function Pair({ raw, shown }: { raw: string; shown: ReactNode }) {
     </>
   );
 }
+
+/** What the gallery says for an address `safeHttpsUrl` refuses. */
+const MISSING_URL = "refused (null)";
 
 /** The five stations and two the kit has no color for. */
 export const GALLERY_STATIONS = [
@@ -346,6 +352,13 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
       />
       <IssueLink issueKey="FOGO-7" href="#issue" />
       <IssueLink issueKey="FOGO-9" title="Plain text, no link" />
+      <div className="max-w-60 text-body-lg font-semibold">
+        <IssueLink
+          issueKey="FOGO-1"
+          title="Landing page hero and pricing copy for the waitlist"
+          wrap
+        />
+      </div>
     </div>
   ),
   kbd: () => (
@@ -434,6 +447,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
   "data-table": () => (
     <div className="flex flex-col gap-8">
       <DataTable
+        surface="card"
         label="Runs"
         columns={RUN_COLUMNS}
         rows={RUNS}
@@ -669,6 +683,21 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
       <Pair raw="tier: episodic" shown={tierLabel("episodic")} />
       <Pair raw="billing: api" shown={billingLabel("api")} />
       <Pair raw="null (a cell)" shown={<CellValue value={null} />} />
+      <Pair raw="pullRequests(1)" shown={pullRequests(1)} />
+      <Pair raw="pullRequests(2)" shown={pullRequests(2)} />
+      <Pair
+        raw="safeHttpsUrl(https://…)"
+        shown={safeHttpsUrl("https://github.com/fogondev/fogon/pull/12")?.host ?? MISSING_URL}
+      />
+      <Pair
+        raw="safeHttpsUrl(http://…)"
+        shown={safeHttpsUrl("http://example.com")?.host ?? MISSING_URL}
+      />
+      <Pair raw="githubProblem(gh_missing)" shown={githubProblem("gh_missing")?.title} />
+      <Pair
+        raw="githubProblem(null)"
+        shown={githubProblem(null) === null ? "GitHub is fine" : ""}
+      />
     </dl>
   ),
 };

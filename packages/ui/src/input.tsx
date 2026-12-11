@@ -67,11 +67,13 @@ export interface TextareaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaE
   ref?: Ref<HTMLTextAreaElement>;
 }
 
-/** A multi-line text field. */
+/**
+ * A multi-line text field. No resize grip: the native one ignores the theme; give it `rows` for room to write.
+ */
 export function Textarea({ size = "xl", className, ...props }: TextareaProps) {
   return (
     <textarea
-      className={cn(FIELD, MIN_HEIGHT[size], PADDING[size], "py-2", className)}
+      className={cn(FIELD, MIN_HEIGHT[size], PADDING[size], "resize-none py-2", className)}
       {...props}
     />
   );

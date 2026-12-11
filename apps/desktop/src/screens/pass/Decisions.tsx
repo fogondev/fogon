@@ -5,6 +5,7 @@ import {
   DialogContent,
   DialogFooter,
   FieldError,
+  FieldHint,
   InlineWarning,
   issueStatusLabel,
   mergeLabel,
@@ -253,9 +254,7 @@ export function Decisions({ pass }: { pass: Pass }) {
             ))}
           </ul>
           <DialogFooter>
-            <Button autoFocus onClick={() => setMerging(false)}>
-              Cancel
-            </Button>
+            <Button onClick={() => setMerging(false)}>Cancel</Button>
             <Button variant="destructive" disabled={merge.isPending} onClick={() => merge.mutate()}>
               {`Merge ${pullRequests(count)}`}
             </Button>
@@ -276,16 +275,22 @@ export function Decisions({ pass }: { pass: Pass }) {
             id="send-back-comment"
             aria-label="Comment"
             aria-invalid={tooLong}
+            aria-describedby="send-back-comment-note"
+            rows={3}
             value={comment}
             onChange={(event) => setComment(event.target.value)}
           />
           {tooLong ? (
-            <FieldError>The comment is at most {MAX_COMMENT} characters.</FieldError>
-          ) : null}
+            <FieldError id="send-back-comment-note">
+              The comment is at most {MAX_COMMENT} characters.
+            </FieldError>
+          ) : (
+            <FieldHint id="send-back-comment-note">
+              Required: say what to change. It goes to the issue.
+            </FieldHint>
+          )}
           <DialogFooter>
-            <Button autoFocus onClick={() => setSending(false)}>
-              Cancel
-            </Button>
+            <Button onClick={() => setSending(false)}>Cancel</Button>
             <Button
               variant="destructive"
               disabled={back.isPending || comment.trim() === "" || tooLong}

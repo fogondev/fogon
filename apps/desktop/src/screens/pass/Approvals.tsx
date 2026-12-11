@@ -206,9 +206,7 @@ function CardRow({
                 <Warnings card={card} />
               </div>
               <DialogFooter>
-                <Button autoFocus onClick={() => setConfirming(false)}>
-                  Cancel
-                </Button>
+                <Button onClick={() => setConfirming(false)}>Cancel</Button>
                 <Button
                   variant="destructive"
                   disabled={allow.isPending}

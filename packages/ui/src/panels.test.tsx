@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { Button, CodeBlock, SidePanel } from "./index.ts";
+import { Button, CodeBlock, IssueLink, SidePanel } from "./index.ts";
 
 describe("CodeBlock", () => {
   it("shows several lines of code as they are, in mono, scrolling sideways by default", () => {
@@ -65,6 +65,52 @@ describe("SidePanel", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("puts its title on the page title's line and lets a long title wrap to two lines", () => {
+    render(
+      <SidePanel
+        label="FOGO-1"
+        title={<IssueLink issueKey="FOGO-1" title="Landing page hero and pricing copy" wrap />}
+        onClose={() => {}}
+      >
+        detail
+      </SidePanel>,
+    );
+    const heading = screen.getByRole("heading", { level: 2 });
+    expect(heading.className).toContain("line-clamp-2");
+    expect(heading.className).not.toContain("truncate");
+    // The page header's top padding and title row: the two titles share one line across the window.
+    const header = heading.closest("[data-panel-header]") as HTMLElement;
+    expect(header.className).toContain("pt-6");
+    expect((heading.parentElement as HTMLElement).className).toContain(
+      "min-h-(--fogon-control-height-lg)",
+    );
+    expect(screen.getByText("Landing page hero and pricing copy").className).not.toContain(
+      "truncate",
+    );
+  });
+
+  it("keeps the title on the page title's line when a description sits under it", () => {
+    const { rerender } = render(
+      <SidePanel
+        label="FOGO-1"
+        title="Waitlist"
+        description="On the burner of Developer"
+        onClose={() => {}}
+      >
+        detail
+      </SidePanel>,
+    );
+    const block = () => screen.getByRole("heading", { level: 2 }).parentElement as HTMLElement;
+    // Centred against the close button, two lines would lift the title above the page title.
+    expect(block().className).toContain("pt-1.5");
+    rerender(
+      <SidePanel label="FOGO-1" title="Waitlist" onClose={() => {}}>
+        detail
+      </SidePanel>,
+    );
+    expect(block().className).not.toContain("pt-1.5");
+  });
+
   it("closes with Escape, unless a layer above it took the key", () => {
     const onClose = vi.fn();
     render(
@@ -78,5 +124,14 @@ describe("SidePanel", () => {
     expect(onClose).not.toHaveBeenCalled();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("slides in from its edge when it opens", () => {
+    render(
+      <SidePanel label="FOGO-1" title="Waitlist" onClose={() => {}}>
+        detail
+      </SidePanel>,
+    );
+    expect(screen.getByRole("region", { name: "FOGO-1" }).className).toContain("fogon-panel");
   });
 });

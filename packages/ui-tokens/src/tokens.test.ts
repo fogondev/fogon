@@ -184,12 +184,46 @@ describe("layout, depth and motion tokens", () => {
         "ui-scrollbar-thumb",
         "ui-scrollbar-thumb-hover",
         "ui-caret",
+        "ui-hover",
+        "ui-skeleton",
         "shadow",
       ]) {
         expect(names).toContain(name);
       }
     }
   });
+});
+
+/** `#rrggbbaa` laid over an opaque `#rrggbb`, as the screen shows it. */
+function over(ink: string, surface: string): string {
+  const alpha = Number.parseInt(ink.slice(7, 9), 16) / 255;
+  const channel = (start: number) => {
+    const top = Number.parseInt(ink.slice(start, start + 2), 16);
+    const bottom = Number.parseInt(surface.slice(start, start + 2), 16);
+    return Math.round(top * alpha + bottom * (1 - alpha))
+      .toString(16)
+      .padStart(2, "0");
+  };
+  return `#${channel(1)}${channel(3)}${channel(5)}`;
+}
+
+describe("hover and loading fills", () => {
+  // Round 2 of the critique: the row hover was a 1-2 % step on a dark card and the skeleton bars barely showed.
+  for (const [theme, colors] of [
+    ["dark", source.color],
+    ["light", palette.color],
+  ] as const) {
+    it(`step visibly off the card (${theme})`, () => {
+      const byName = new Map(flattenColors(colors).map((entry) => [entry.name, entry.value]));
+      const card = byName.get("surface-card") ?? "";
+      const hover = contrast(over(byName.get("ui-hover") ?? "", card), card);
+      const skeleton = contrast(over(byName.get("ui-skeleton") ?? "", card), card);
+      expect(hover).toBeGreaterThanOrEqual(1.05);
+      // The skeleton is a shape, not a hint: clearly stronger than the hover.
+      expect(skeleton).toBeGreaterThanOrEqual(1.1);
+      expect(skeleton).toBeGreaterThan(hover);
+    });
+  }
 });
 
 describe("contrast (WCAG 4.5:1)", () => {

@@ -221,6 +221,16 @@ describe("Brigade detail", () => {
     expect(within(memory).getByText("Semantic")).toBeTruthy();
   });
 
+  it("leaves out the role when it only repeats the station's name", async () => {
+    mount("/brigade/developer", {
+      detail: () => Response.json({ ...DETAIL, display_name: null }),
+    });
+    const setup = await screen.findByRole("region", { name: "Setup" });
+    expect(screen.getByRole("heading", { level: 1, name: "Developer" })).toBeTruthy();
+    expect(within(setup).queryByText("Role")).toBeNull();
+    expect(within(setup).getByText("Provider")).toBeTruthy();
+  });
+
   it("goes back to the brigade from its breadcrumb", async () => {
     const m = mount("/brigade/developer");
     await screen.findByText("Writes the code");

@@ -1,7 +1,7 @@
 import { Ember, stationEmberState } from "@fogon/brand";
-import { IssueLink, stationName, Timestamp } from "@fogon/ui";
+import { IssueLink, stationName, Timestamp, useChangeFlash } from "@fogon/ui";
 import { GitBranch } from "lucide-react";
-import { Link } from "react-router";
+import { routerLink } from "../../app/links.tsx";
 import { ActionSummary } from "./actions.tsx";
 import { type LineCard, StationBadge } from "./shared.tsx";
 
@@ -17,10 +17,18 @@ export function Station({ card }: { card: LineCard }) {
   const name = stationName(agent);
   const roleName = stationName(role);
   const at = actions.at(-1)?.at ?? null;
+  // The row takes the ember fill when the station's state changes, like the rows of Service and Activity.
+  const { className: flash, ...changed } = useChangeFlash(state);
   return (
     <li
       aria-label={`${agent} station`}
-      className="relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-6 gap-y-2 px-4 py-3 transition-colors hover:bg-surface-raised/50 has-[a:focus-visible]:bg-surface-raised/50 @3xl:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_auto]"
+      {...changed}
+      className={[
+        flash,
+        "relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-6 gap-y-2 px-4 py-3 transition-colors hover:bg-surface-raised/50 has-[a:focus-visible]:bg-surface-raised/50 @3xl:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_auto]",
+      ]
+        .filter(Boolean)
+        .join(" ")}
     >
       <div className="flex min-w-0 items-start gap-3">
         {/* The badge says the state in words; Ember carries it in motion. */}
@@ -29,13 +37,13 @@ export function Station({ card }: { card: LineCard }) {
         </span>
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex h-6 min-w-0 items-center gap-2">
-            <Link
-              to={`/line/${encodeURIComponent(agent)}`}
-              aria-label={`Open ${agent}`}
-              className="truncate rounded-control text-body font-medium text-ink-foreground after:absolute after:inset-0 after:content-['']"
-            >
-              {name}
-            </Link>
+            {/* The name is the row's link, stretched over the whole row; its accessible name is the name shown. */}
+            {routerLink({
+              href: `/line/${encodeURIComponent(agent)}`,
+              className:
+                "truncate rounded-control text-body font-medium text-ink-foreground after:absolute after:inset-0 after:content-['']",
+              children: name,
+            })}
             {roleName === name ? null : (
               <span className="min-w-0 truncate text-body-sm text-ink-faint">{roleName}</span>
             )}

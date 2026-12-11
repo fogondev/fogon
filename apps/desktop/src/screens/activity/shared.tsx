@@ -1,7 +1,5 @@
-import { FogondError } from "@fogon/fogond-client";
-import { Button, Notice } from "@fogon/ui";
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
+import type { FogondErrorWords } from "../../app/errors.tsx";
 
 /** `value`, but only after it has stopped changing for `ms`; the same object while its JSON is unchanged. */
 export function useDebounced<T>(value: T, ms: number): T {
@@ -15,46 +13,8 @@ export function useDebounced<T>(value: T, ms: number): T {
   return settled;
 }
 
-function codeOf(error: unknown): string {
-  return error instanceof FogondError ? error.code : "unknown";
-}
-
-/** What went wrong reading the runs, in the words of the contract's errors for the activity route. */
-export function ActivityError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  const retry = (
-    <Button size="sm" onClick={onRetry}>
-      Try again
-    </Button>
-  );
-  switch (codeOf(error)) {
-    case "setup_required":
-      return (
-        <Notice
-          tone="warning"
-          title="Fogón is not set up yet"
-          action={
-            <Link
-              to="/welcome"
-              className="rounded-control text-body-sm font-medium text-ink-foreground underline underline-offset-4"
-            >
-              Go to setup
-            </Link>
-          }
-        >
-          Activity shows up once the kitchen is set up.
-        </Notice>
-      );
-    case "orchestrator_unavailable":
-      return (
-        <Notice title="Multica did not answer" action={retry}>
-          Fogón could not reach Multica. Nothing was lost; try again in a moment.
-        </Notice>
-      );
-    default:
-      return (
-        <Notice title="Activity failed" action={retry}>
-          Something went wrong talking to the daemon ({codeOf(error)}).
-        </Notice>
-      );
-  }
-}
+/** What Activity says when a read fails (`app/errors.tsx` has the shared words). */
+export const ACTIVITY_ERRORS: FogondErrorWords = {
+  what: "Activity",
+  setup: "Activity shows up",
+};

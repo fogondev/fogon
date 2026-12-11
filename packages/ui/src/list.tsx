@@ -10,6 +10,7 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
+import { useChangeFlash } from "./change-flash.ts";
 import { cn } from "./lib/cn.ts";
 import { plainLink, type RenderLink } from "./lib/link.tsx";
 import { useRovingFocus } from "./lib/roving.ts";
@@ -164,7 +165,7 @@ export function ListGroup({ title, count, children, className }: ListGroupProps)
 export interface ListRowProps {
   /** The row's name: one line, truncated. */
   title: ReactNode;
-  /** A second, muted line; the row grows from 32 to 40 px. */
+  /** A second, muted line; the row grows from 32 to 48 px. */
   description?: ReactNode;
   /** A fixed-size avatar, icon or status dot before the title. */
   leading?: ReactNode;
@@ -192,6 +193,11 @@ export interface ListRowProps {
    * with nothing under it, so a row without a warning matches its neighbours.
    */
   body?: ReactNode;
+  /**
+   * The row's state as a string (`cooking`, `failed`): when it changes the row takes a short ember fill that fades
+   * out, so a live board shows what just changed. Not on the row's first render.
+   */
+  highlightKey?: string;
   className?: string;
   /** `data-*` markers go on the row's link, button or option (a screen finds its row again with them). */
   [data: `data-${string}`]: string | undefined;
@@ -207,7 +213,7 @@ const TRAILING_UNDER_ACTIONS =
 
 /**
  * One row of a {@link List}: leading, title and description, trailing, and actions on hover. 32 px with one line,
- * 40 px with two; hover and selection are quiet fills.
+ * 48 px with two; hover and selection are quiet fills.
  */
 export function ListRow({
   title,
@@ -223,10 +229,12 @@ export function ListRow({
   disabled = false,
   chevron = false,
   body: under,
+  highlightKey,
   className,
   ...data
 }: ListRowProps) {
   const list = useContext(Context);
+  const { className: flashClass, ...flash } = useChangeFlash(highlightKey);
   const isOption = list.listbox && value !== undefined;
   const current = isOption ? list.value === value : selected;
   const tall = under !== undefined;
@@ -349,6 +357,7 @@ export function ListRow({
       data-list-row
       data-current={current ? "true" : undefined}
       data-body={tall ? "true" : undefined}
+      {...flash}
       className={cn(
         "group/row relative min-w-0 rounded-control transition-colors",
         tall
@@ -364,7 +373,8 @@ export function ListRow({
                 ? "h-(--fogon-row-height)"
                 : "h-(--fogon-row-height-two-line)",
             ),
-        current ? "bg-surface-raised" : !disabled && "hover:bg-surface-raised/50",
+        current ? "bg-surface-raised" : !disabled && "hover:bg-ui-hover",
+        flashClass,
         className,
       )}
     >
@@ -393,7 +403,7 @@ export interface ListSkeletonProps {
   /** The accessible name of the list that is loading. */
   label: string;
   rows?: number;
-  /** Two-line rows (40 px). */
+  /** Two-line rows (48 px). */
   twoLine?: boolean;
   /** A round placeholder for the leading avatar. */
   leading?: boolean;

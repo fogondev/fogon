@@ -41,7 +41,9 @@
       "selection": "#A64B0033",
       "scrollbar-thumb": "#1E171226",
       "scrollbar-thumb-hover": "#1E17124D",
-      "caret": "#A64B00"
+      "caret": "#A64B00",
+      "hover": "#1E171208",
+      "skeleton": "#1E17120F"
     },
     "shadow": "#2A1D1426"
   }

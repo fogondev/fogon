@@ -135,6 +135,14 @@ describe("IssueLink", () => {
     expect(screen.queryByRole("link")).toBeNull();
   });
 
+  it("draws the key with proportional figures, so its hyphen stays tight", () => {
+    render(<IssueLink issueKey="FOGO-1" title="Hero" />);
+    // Inter's tabular figures widen the hyphen: the key read `FOGO - 1` on every screen.
+    expect(screen.getByText("FOGO-1").className).not.toContain("tabular-nums");
+    // Reset, since a tabular row or cell around it would pass its figures down.
+    expect(screen.getByText("FOGO-1").className).toContain("normal-nums");
+  });
+
   it("draws the link with the app's router when given one", () => {
     render(
       <IssueLink

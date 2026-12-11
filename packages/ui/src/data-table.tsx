@@ -1,9 +1,30 @@
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { useChangeFlash } from "./change-flash.ts";
 import { MISSING } from "./labels.ts";
 import { cn } from "./lib/cn.ts";
 import { plainLink, type RenderLink } from "./lib/link.tsx";
 import { Skeleton } from "./surface.tsx";
+
+/** A body row that takes the ember fill when its state changes (a hook needs a component per row). */
+function ChangeRow({
+  changeKey,
+  className,
+  children,
+  "data-current": dataCurrent,
+}: {
+  changeKey: string | undefined;
+  className: string;
+  children: ReactNode;
+  "data-current": "true" | undefined;
+}) {
+  const { className: flashClass, ...flash } = useChangeFlash(changeKey);
+  return (
+    <tr data-current={dataCurrent} {...flash} className={cn(className, flashClass)}>
+      {children}
+    </tr>
+  );
+}
 
 /** Which way a column is sorted. */
 export type SortDirection = "ascending" | "descending";
@@ -62,6 +83,8 @@ export interface DataTableProps<Row> {
   renderLink?: RenderLink;
   /** The key of the current row (the open run): a quiet fill and `aria-current`. */
   selectedKey?: string;
+  /** Each row's state as a string: a row whose state changes takes a short ember fill (`ListRow`'s `highlightKey`). */
+  rowHighlightKey?: (row: Row) => string;
   /** A controlled sort; without it the table keeps its own, starting at `defaultSort`. */
   sort?: DataTableSort | null;
   defaultSort?: DataTableSort | null;
@@ -81,6 +104,11 @@ export interface DataTableProps<Row> {
    * (a side panel) or a wide one: `{ medium: "36rem", low: "48rem" }` by default.
    */
   hideBelow?: { medium?: TableBreakpoint; low?: TableBreakpoint };
+  /**
+   * `page` (default): the table sits on the page. `card`: it draws its own flat card (the records of a page are
+   * boxed like a `List` in a `Card`), with its title and header strip inside and the sticky header on the card.
+   */
+  surface?: "page" | "card";
   className?: string;
 }
 
@@ -179,6 +207,7 @@ export function DataTable<Row>({
   linkColumn,
   renderLink = plainLink,
   selectedKey,
+  rowHighlightKey,
   sort: controlled,
   defaultSort = null,
   onSortChange,
@@ -187,8 +216,10 @@ export function DataTable<Row>({
   empty,
   title,
   hideBelow,
+  surface = "page",
   className,
 }: DataTableProps<Row>) {
+  const boxed = surface === "card";
   const hide = { ...DEFAULT_HIDE_BELOW, ...hideBelow };
   const [own, setOwn] = useState<DataTableSort | null>(defaultSort);
   const sort = controlled === undefined ? own : controlled;
@@ -212,9 +243,21 @@ export function DataTable<Row>({
   const body = sorted(rows, columns, sort);
 
   return (
-    <div className={cn("@container min-w-0", className)}>
+    <div
+      data-table-surface={surface}
+      className={cn(
+        "@container min-w-0",
+        // `overflow-clip` rounds the header strip's corners with the card's without becoming a scroll container,
+        // so the header still sticks to the page while it scrolls.
+        boxed && "overflow-clip rounded-card border border-surface-border bg-surface-card",
+        className,
+      )}
+    >
       {title !== undefined && (
-        <p aria-hidden className="mb-1 text-label font-medium text-ink-muted">
+        <p
+          aria-hidden
+          className={cn("text-label font-medium text-ink-muted", boxed ? "px-3 pt-3 pb-1" : "mb-1")}
+        >
           {title}
         </p>
       )}
@@ -233,7 +276,9 @@ export function DataTable<Row>({
                   aria-sort={sortable ? (active ?? "none") : undefined}
                   className={cn(
                     cellClass(column, hide),
-                    "sticky top-0 z-(--fogon-z-sticky) h-8 border-b border-surface-border bg-surface-background text-left text-label font-medium whitespace-nowrap text-ink-faint",
+                    "sticky top-0 z-(--fogon-z-sticky) h-8 border-b border-surface-border text-left text-label font-medium whitespace-nowrap text-ink-faint",
+                    // On a card the header keeps the card's color.
+                    boxed ? "bg-surface-card" : "bg-surface-background",
                     column.align === "end" && "text-right",
                   )}
                 >
@@ -302,13 +347,14 @@ export function DataTable<Row>({
               const href = rowHref?.(row);
               const current = selectedKey === key;
               return (
-                <tr
+                <ChangeRow
                   key={key}
+                  changeKey={rowHighlightKey?.(row)}
                   data-current={current ? "true" : undefined}
                   className={cn(
                     "h-(--fogon-row-height) border-b border-surface-border/60 text-ink-foreground transition-colors last:border-b-0",
                     href !== undefined && "relative",
-                    current ? "bg-surface-raised" : "hover:bg-surface-raised/50",
+                    current ? "bg-surface-raised" : "hover:bg-ui-hover",
                   )}
                 >
                   {columns.map((column) => {
@@ -334,7 +380,7 @@ export function DataTable<Row>({
                       </td>
                     );
                   })}
-                </tr>
+                </ChangeRow>
               );
             })
           )}

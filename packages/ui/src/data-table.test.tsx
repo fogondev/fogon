@@ -162,3 +162,51 @@ describe("DataTable", () => {
     expect(within(table).getAllByRole("row")).toHaveLength(6);
   });
 });
+
+describe("DataTable on a card", () => {
+  it("draws its own flat card, header strip and title inside it, the header on the card's color", () => {
+    render(
+      <DataTable
+        label="Runs"
+        title="Per role"
+        surface="card"
+        columns={[{ key: "name", header: "Name", cell: (row: { name: string }) => row.name }]}
+        rows={[{ name: "Developer" }]}
+        rowKey={(row) => row.name}
+      />,
+    );
+    const table = screen.getByRole("table", { name: "Runs" });
+    const card = table.closest("[data-table-surface]") as HTMLElement;
+    expect(card.dataset.tableSurface).toBe("card");
+    expect(card.className).toContain("rounded-card");
+    expect(card.className).toContain("bg-surface-card");
+    expect(card.textContent).toContain("Per role");
+    // A sticky header keeps the surface it sits on, not the page's.
+    const header = screen.getByRole("columnheader", { name: "Name" });
+    expect(header.className).toContain("bg-surface-card");
+    expect(header.className).not.toContain("bg-surface-background");
+  });
+});
+
+describe("DataTable rowHighlightKey", () => {
+  it("marks a row whose key changed between renders", () => {
+    const table = (runs: Run[]) => (
+      <DataTable
+        label="Runs"
+        columns={COLUMNS}
+        rows={runs}
+        rowKey={(run) => run.id}
+        rowHighlightKey={(run) => run.station}
+      />
+    );
+    const { rerender } = render(table(RUNS));
+    const rows = () => within(screen.getByRole("table")).getAllByRole("row").slice(1);
+    expect(rows().some((r) => r.hasAttribute("data-changed"))).toBe(false);
+    const [first, ...rest] = RUNS as [Run, ...Run[]];
+    rerender(table([{ ...first, station: "qa" }, ...rest]));
+    const [changed, ...others] = rows();
+    expect(changed?.getAttribute("data-changed")).toBe("1");
+    expect(changed?.className).toContain("fogon-row-changed");
+    expect(others.some((r) => r.hasAttribute("data-changed"))).toBe(false);
+  });
+});

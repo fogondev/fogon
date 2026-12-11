@@ -12,6 +12,7 @@ import {
   EmptyState,
   HOVER_GROUP,
   HoverTime,
+  InlineCode,
   InlineWarning,
   KeyValue,
   List,
@@ -33,7 +34,7 @@ import {
   Textarea,
 } from "@fogon/ui";
 import { GitPullRequest } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { openOutside } from "../../app/links.tsx";
 import { type FixtureContext, minutesAgo, NOW, ZONE } from "./DataFixtures.tsx";
 
@@ -75,7 +76,45 @@ const GATE_COLUMNS: DataTableColumn<Gate>[] = [
  * The pieces the screens built first and the system took in: links, page slots, code, panels and the smaller
  * patterns of the chat, the line, the pass and the welcome. One entry per component, with its variants.
  */
+const BURNER_STATES = ["idle", "cooking", "waiting_on_human", "blocked"] as const;
+
+/** Two burners and a button that moves one along: the changed row takes the ember fill, the other stays quiet. */
+function RowChanged() {
+  const [step, setStep] = useState(0);
+  const state = BURNER_STATES[step % BURNER_STATES.length] ?? "idle";
+  return (
+    <div className="flex max-w-xl flex-col items-start gap-3">
+      <Button size="sm" onClick={() => setStep((n) => n + 1)}>
+        Change the developer's state
+      </Button>
+      <Card padding="list" className="w-full">
+        <List label="Burners">
+          <ListRow
+            leading={<StationAvatar station="developer" />}
+            title="Developer"
+            trailing={
+              <StatusBadge
+                status={stationStatus(state)}
+                label={stationStateLabel(state)}
+                size="sm"
+              />
+            }
+            highlightKey={state}
+          />
+          <ListRow
+            leading={<StationAvatar station="qa" />}
+            title="QA"
+            trailing={<StatusBadge status="idle" label="Idle" size="sm" />}
+            highlightKey="idle"
+          />
+        </List>
+      </Card>
+    </div>
+  );
+}
+
 export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
+  "row-changed": () => <RowChanged />,
   "page-footer": () => (
     <div className="grid grid-cols-2 gap-4">
       <div className="h-72 overflow-hidden rounded-card border border-surface-border bg-surface-background">
@@ -328,6 +367,16 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
       {["cooking", "waiting_on_you", "listening", "handed_off", "idle"].map((state) => (
         <StatusBadge key={state} status={stationStatus(state)} label={stationStateLabel(state)} />
       ))}
+    </div>
+  ),
+  "inline-code": () => (
+    <div className="flex max-w-md flex-col gap-2 text-body-sm text-ink-muted">
+      <p>
+        <InlineCode text="Run `gh auth login`, then try again." />
+      </p>
+      <p>
+        <InlineCode text="The stations are in `factory.yaml`; each project keeps its own `.fogon/`." />
+      </p>
     </div>
   ),
   "outside-link": () => (

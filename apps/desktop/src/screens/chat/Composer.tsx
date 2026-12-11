@@ -54,10 +54,12 @@ export function Composer({
   }
 
   return (
+    // Focused, the border turns primary at 1 px with a soft ring: a field this large under a 2 px outline was the
+    // heaviest line on the screen, heavier than the one primary button.
     <form
       onSubmit={onSubmit}
       aria-busy={busy}
-      className="flex flex-col rounded-card border border-surface-border bg-surface-card shadow-raised transition-colors hover:border-ink-quiet has-[textarea:disabled]:bg-surface-raised has-[textarea:focus-visible]:border-ink-quiet has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-offset-[-1px] has-[textarea:focus-visible]:outline-primary"
+      className="flex flex-col rounded-card border border-surface-border bg-surface-card shadow-raised transition-colors hover:border-ink-quiet has-[textarea:disabled]:bg-surface-raised has-[textarea:focus-visible]:border-primary has-[textarea:focus-visible]:ring-3 has-[textarea:focus-visible]:ring-primary/15"
     >
       <Textarea
         ref={field}

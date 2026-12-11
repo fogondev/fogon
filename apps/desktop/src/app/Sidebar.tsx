@@ -23,6 +23,7 @@ import {
   useState,
 } from "react";
 import { NavLink, useLocation } from "react-router";
+import { useKitchenClosed } from "./connection.tsx";
 import { KitchenEmber } from "./KitchenEmber.tsx";
 import { OpenFolderButton } from "./OpenFolder.tsx";
 import { type ProjectEntry, useProjects } from "./projects.tsx";
@@ -53,6 +54,10 @@ const SECTIONS: { to: string; label: string; icon: ReactNode }[] = [
  */
 const ROW =
   "flex h-8 items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body-sm text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink-foreground focus-visible:outline-offset-[-2px] aria-[current=page]:bg-surface-raised aria-[current=page]:font-medium aria-[current=page]:text-ink-foreground";
+
+/** A kitchen row that goes nowhere while the kitchen is closed: quiet ink, no hover fill, the reason in a tooltip. */
+const ROW_OFF =
+  "flex h-8 cursor-default items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body-sm text-ink-quiet focus-visible:outline-offset-[-2px]";
 
 /** On the rail an item's name is its tooltip; expanded, the name is on screen and needs none. */
 function RailTip({
@@ -319,6 +324,46 @@ function ResizeHandle({
   );
 }
 
+/** The kitchen's four destinations; while the kitchen is closed they are off, with the reason in a tooltip. */
+function KitchenNav({ rail, closed }: { rail: boolean; closed: string | null }) {
+  return (
+    <nav aria-label="Kitchen" className="flex shrink-0 flex-col px-2 pt-1">
+      <GroupLabel rail={rail}>Kitchen</GroupLabel>
+      <ul className="flex flex-col gap-px">
+        {SECTIONS.map((section) => {
+          const content = (
+            <>
+              <span className="grid size-5 shrink-0 place-items-center">{section.icon}</span>
+              <span className={rail ? "sr-only" : "min-w-0 truncate"}>{section.label}</span>
+            </>
+          );
+          return (
+            <li key={section.to}>
+              {closed === null ? (
+                <RailTip rail={rail} label={section.label}>
+                  <NavLink to={section.to} className={ROW}>
+                    {content}
+                  </NavLink>
+                </RailTip>
+              ) : (
+                <Tooltip
+                  content={rail ? `${section.label}: ${closed}` : closed}
+                  side={rail ? "right" : "bottom"}
+                >
+                  {/* biome-ignore lint/a11y/useSemanticElements: a link that goes nowhere yet: no href (a raw <a> is not allowed in the app), announced as unavailable, focusable for its tooltip. */}
+                  <span role="link" aria-disabled="true" tabIndex={0} className={ROW_OFF}>
+                    {content}
+                  </span>
+                </Tooltip>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </nav>
+  );
+}
+
 /** Closes the overlay on Esc, on a press outside the sidebar and when the route changes. */
 function useOverlayDismiss(layout: SidebarLayout, panel: RefObject<HTMLElement | null>) {
   const { mode, closeOverlay } = layout;
@@ -367,6 +412,8 @@ function useOverlayDismiss(layout: SidebarLayout, panel: RefObject<HTMLElement |
  */
 export function Sidebar({ layout }: { layout: SidebarLayout }) {
   const projects = useProjects();
+  const closed = useKitchenClosed();
+  const { pathname } = useLocation();
   const [removing, setRemoving] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
@@ -376,6 +423,8 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
   const { mode, width } = layout;
   const rail = mode === "rail";
   const list = projects.data?.projects ?? [];
+  // `/chat` with no project is the page that asks for a folder: the sidebar does not ask twice.
+  const askForFolder = list.length === 0 && projects.isSuccess && !rail && pathname !== "/chat";
   const expandedWidth = `${width}px`;
   const railWidth = "var(--fogon-sidebar-rail)";
   // Width moves at the UI pace, eased out; never while the edge is being dragged (it follows the pointer).
@@ -390,36 +439,53 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
         dragging ? "cursor-col-resize select-none" : ""
       }`}
     >
+      {mode === "overlay" ? (
+        // The page under the floating sidebar dims, as under a dialog; a click on it closes the sidebar.
+        <div
+          data-sidebar-scrim
+          aria-hidden="true"
+          onClick={() => layout.closeOverlay()}
+          className="fogon-fade fixed inset-0 bg-surface-background/60"
+        />
+      ) : null}
       <div
         ref={panel}
         id={panelId}
+        data-sidebar-panel
         style={{ width: rail ? railWidth : expandedWidth }}
         className={`absolute inset-y-0 left-0 flex flex-col overflow-hidden border-r border-surface-border bg-surface-sidebar ${motion} ${
           mode === "overlay" ? "shadow-overlay" : ""
         }`}
       >
         <SidebarHeader layout={layout} panelId={panelId} />
-        <ScrollFade
-          className={`flex min-h-0 flex-1 flex-col px-2 pt-1 pb-3 ${rail ? "gap-2" : "gap-5"}`}
+        {/* The kitchen first and fixed: primary navigation never depends on how many projects there are. */}
+        <KitchenNav rail={rail} closed={closed} />
+        <nav
+          aria-label="Projects"
+          className={`flex min-h-0 flex-1 flex-col ${rail ? "pt-2" : "pt-5"}`}
         >
-          <nav aria-label="Projects" className="flex flex-col">
+          <div className="shrink-0 px-2">
             <GroupLabel
               rail={rail}
               action={
-                <OpenFolderButton
-                  variant="ghost"
-                  size="xs"
-                  icon={{
-                    node: <Plus size={14} strokeWidth={1.75} aria-hidden />,
-                    label: "Open folder…",
-                  }}
-                />
+                closed === null ? (
+                  <OpenFolderButton
+                    variant="ghost"
+                    size="xs"
+                    icon={{
+                      node: <Plus size={14} strokeWidth={1.75} aria-hidden />,
+                      label: "Open folder…",
+                    }}
+                  />
+                ) : undefined
               }
             >
               Projects
             </GroupLabel>
-            {list.length === 0 && projects.isSuccess && !rail ? (
-              <OpenFolderButton variant="ghost" size="sm">
+          </div>
+          <ScrollFade className="flex min-h-0 flex-1 flex-col px-2 pb-3">
+            {askForFolder ? (
+              <OpenFolderButton variant="ghost" size="sm" className="justify-start px-2.5">
                 <FolderPlus {...ICON} />
                 Open a folder
               </OpenFolderButton>
@@ -433,7 +499,7 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
                     onRemove={() => setRemoving(project.name)}
                   />
                 ))}
-                {rail ? (
+                {rail && closed === null ? (
                   <li className="flex justify-center">
                     <OpenFolderButton
                       variant="ghost"
@@ -447,25 +513,8 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
                 ) : null}
               </ul>
             )}
-          </nav>
-          <nav aria-label="Kitchen" className="flex flex-col">
-            <GroupLabel rail={rail}>Kitchen</GroupLabel>
-            <ul className="flex flex-col gap-px">
-              {SECTIONS.map((section) => (
-                <li key={section.to}>
-                  <RailTip rail={rail} label={section.label}>
-                    <NavLink to={section.to} className={ROW}>
-                      <span className="grid size-5 shrink-0 place-items-center">
-                        {section.icon}
-                      </span>
-                      <span className={rail ? "sr-only" : "min-w-0 truncate"}>{section.label}</span>
-                    </NavLink>
-                  </RailTip>
-                </li>
-              ))}
-            </ul>
-          </nav>
-        </ScrollFade>
+          </ScrollFade>
+        </nav>
         <div className="shrink-0 border-t border-surface-border px-2 py-2">
           <KitchenEmber compact={rail} />
         </div>

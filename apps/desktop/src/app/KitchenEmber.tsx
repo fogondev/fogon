@@ -3,7 +3,7 @@ import { buildPath, type components, keys } from "@fogon/fogond-client";
 import { Tooltip } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import { NavLink } from "react-router";
-import { useConnectionState, useFogond } from "./connection.tsx";
+import { useConnectionState, useFogond, useKitchenClosed } from "./connection.tsx";
 
 type KitchenState = components["schemas"]["KitchenState"];
 
@@ -30,6 +30,7 @@ export function KitchenEmber({ compact = false }: { compact?: boolean }) {
   const client = useFogond();
   const connection = useConnectionState();
   const ready = connection.kind === "connected" && !connection.setupMode;
+  const closed = useKitchenClosed();
   const kitchen = useQuery({
     queryKey: keys.kitchenState(),
     queryFn: () => client.get<KitchenState>(buildPath(["kitchen", "state"])),
@@ -42,7 +43,8 @@ export function KitchenEmber({ compact = false }: { compact?: boolean }) {
   const text = open ? caption(state, kitchen.data) : "Kitchen closed";
   const link = (
     <NavLink
-      to="/line"
+      // Open, it leads to the stations; closed, to the screen that says how to open the kitchen.
+      to={closed === null ? "/line" : "/welcome"}
       // One treatment on every page: "The line" in the nav already says where you are.
       className="flex h-10 items-center gap-2.5 rounded-control px-1.5 transition-colors hover:bg-surface-raised focus-visible:outline-offset-[-2px]"
     >

@@ -26,10 +26,11 @@ import {
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
 import { rangeToParams } from "./format.ts";
 import { Stats } from "./Stats.tsx";
-import { ActivityError, useDebounced } from "./shared.tsx";
+import { ACTIVITY_ERRORS, useDebounced } from "./shared.tsx";
 
 type ActivityRun = components["schemas"]["ActivityRun"];
 type RunsPage = { runs: ActivityRun[]; next_cursor: string | null };
@@ -211,14 +212,20 @@ function Runs() {
         {issueError === null ? null : <FieldError id={issueErrorId}>{issueError}</FieldError>}
       </div>
       {query.isError ? (
-        <ActivityError error={query.error} onRetry={() => void query.refetch()} />
+        <FogondErrorNotice
+          error={query.error}
+          onRetry={() => void query.refetch()}
+          words={ACTIVITY_ERRORS}
+        />
       ) : (
         <>
           <DataTable
+            surface="card"
             label="Runs"
             columns={COLUMNS}
             rows={runs}
             rowKey={(run) => run.id}
+            rowHighlightKey={(run) => run.activity_status}
             rowHref={issueHref}
             linkColumn="issue"
             renderLink={routerLink}

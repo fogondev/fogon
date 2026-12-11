@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { type ConnectionResult, createClient } from "@fogon/fogond-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -70,7 +70,7 @@ describe("the welcome screen", () => {
       contract_version: "1.3.0",
       setup_mode: false,
     });
-    expect(await screen.findByText("Fogón's daemon is not running.")).toBeTruthy();
+    expect(await screen.findByText("Start it in a terminal:")).toBeTruthy();
     expect(screen.getByText("fogond")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Copy" }));
     expect(writeText).toHaveBeenCalledWith("fogond");
@@ -81,7 +81,7 @@ describe("the welcome screen", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let answer: ConnectionResult = { status: "not_running", reason: "missing_file" };
     const { router } = mount(async () => answer, { contract_version: "1.3.0", setup_mode: false });
-    await screen.findByText("Fogón's daemon is not running.");
+    await screen.findByText("Start it in a terminal:");
     answer = OK;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2100);
@@ -94,7 +94,7 @@ describe("the welcome screen", () => {
       async () => ({ status: "not_running", reason: "missing_file" }) as const,
     );
     mount(provider, { contract_version: "1.3.0", setup_mode: false });
-    await screen.findByText("Fogón's daemon is not running.");
+    await screen.findByText("Start it in a terminal:");
     const before = provider.mock.calls.length;
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
@@ -143,6 +143,23 @@ describe("the welcome screen", () => {
     });
     expect(await screen.findByText("Start it in a terminal:")).toBeTruthy();
     expect(screen.queryByText(/^Or /)).toBeNull();
+  });
+
+  it("says it once and lays out the way back as steps, like setup", async () => {
+    mount(async () => ({ status: "not_running", reason: "missing_file" }), {
+      contract_version: "1.3.0",
+      setup_mode: false,
+    });
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Fogón needs its daemon" }),
+    ).toBeTruthy();
+    // The title already says the daemon is not running.
+    expect(screen.queryByText("Fogón's daemon is not running.")).toBeNull();
+    const steps = within(screen.getByRole("list", { name: "Start the daemon" }));
+    const [run, wait] = steps.getAllByRole("listitem");
+    expect(run?.textContent).toContain("Start it in a terminal:");
+    expect(within(run as HTMLElement).getByText("fogond")).toBeTruthy();
+    expect(wait?.textContent).toContain("connects on its own");
   });
 
   it("explains an unsafe connection file without showing the file", async () => {
@@ -197,7 +214,7 @@ describe("the welcome screen", () => {
 
     it("shows no start button where the app cannot start anything", async () => {
       mount(async () => NONE, health);
-      await screen.findByText("Fogón's daemon is not running.");
+      await screen.findByText("Start it in a terminal:");
       expect(screen.queryByRole("button", { name: "Start fogond" })).toBeNull();
     });
   });
