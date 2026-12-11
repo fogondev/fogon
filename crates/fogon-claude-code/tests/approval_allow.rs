@@ -59,6 +59,7 @@ impl Setup {
                 .map(|station| ProjectAgent {
                     station: station.to_owned(),
                     repos: Vec::new(),
+                    limits: None,
                 })
                 .to_vec(),
             os_sandbox: true,

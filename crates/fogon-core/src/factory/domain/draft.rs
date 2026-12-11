@@ -74,6 +74,19 @@ pub struct AgentProfileDraft {
     pub effort: Option<String>,
     /// `lean` (the default) or `guided`.
     pub harness: Option<String>,
+    /// The limits of a run, when set.
+    pub limits: Option<LimitsDraft>,
+    /// `use_budget` (the default) or `finish_fast`.
+    pub pace: Option<String>,
+}
+
+/// The `limits` of an agent profile, unvalidated.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LimitsDraft {
+    /// Token budget per task run.
+    pub tokens: Option<i64>,
+    /// Wall-clock deadline per run, in minutes.
+    pub minutes: Option<i64>,
 }
 
 /// What the human allowed for one project's agent, unvalidated.

@@ -24,6 +24,7 @@ pub(crate) struct InstallArgs {
     pub(crate) guard: Option<PathBuf>,
     pub(crate) allow_group_writable_guard: bool,
     pub(crate) memory: Option<PathBuf>,
+    pub(crate) state: Option<PathBuf>,
     pub(crate) mcp_server: Option<PathBuf>,
     /// `--no-os-sandbox`: the agents run inside a microVM (D82).
     pub(crate) no_os_sandbox: bool,
@@ -104,6 +105,30 @@ fn memory_path(
     Ok(resolved)
 }
 
+/// The state database the problem reports go to: the option, then `$FOGON_STATE_PATH`, then
+/// `<home>/.fogon/state.db`, the same decision `fogond` makes. It must be absolute: the agents'
+/// servers run from other directories.
+fn state_path(
+    state: Option<PathBuf>,
+    env_state: Option<std::ffi::OsString>,
+    home: Option<&str>,
+) -> Result<PathBuf, String> {
+    let path = fogon_sqlite::resolve_state_path(
+        state,
+        env_state,
+        home.filter(|home| !home.is_empty()).map(PathBuf::from),
+    )
+    .map_err(|error| format!("--state: {error}"))?;
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(format!(
+            "--state {}: must be an absolute path",
+            path.display()
+        ))
+    }
+}
+
 /// `fogon-mcp` next to this executable unless `--mcp-server` says otherwise.
 fn mcp_server_path(chosen: Option<PathBuf>) -> Result<PathBuf, String> {
     let path = match chosen {
@@ -141,6 +166,7 @@ fn install_options(
         guard,
         mcp_server: mcp_server_path(args.mcp_server)?,
         memory: memory_path(args.memory, std::env::var("FOGON_MEMORY_PATH").ok(), home)?,
+        state: state_path(args.state, std::env::var_os("FOGON_STATE_PATH"), home)?,
         allow_group_writable_guard: args.allow_group_writable_guard,
     };
     let (os_sandbox, open_commands) = (!args.no_os_sandbox, args.open_commands);
@@ -163,6 +189,7 @@ fn install_options(
                 projects: BTreeMap::new(),
                 server: machine.mcp_server,
                 memory: machine.memory,
+                state: machine.state,
             }),
             orchestrator_host: None,
             allow: BTreeMap::new(),
@@ -284,5 +311,39 @@ pub(crate) fn check(
             say(err, &format!("error: {error}"));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod state_path_tests {
+    use super::*;
+
+    #[test]
+    fn the_state_database_is_the_option_then_the_variable_then_the_home_default() {
+        let chosen = state_path(
+            Some("/a/state.db".into()),
+            Some("/b/state.db".into()),
+            Some("/h"),
+        );
+        assert_eq!(chosen, Ok(PathBuf::from("/a/state.db")));
+        let env = state_path(None, Some("/b/state.db".into()), Some("/h"));
+        assert_eq!(env, Ok(PathBuf::from("/b/state.db")));
+        let home = state_path(None, None, Some("/h"));
+        assert_eq!(home, Ok(PathBuf::from("/h/.fogon/state.db")));
+    }
+
+    #[test]
+    fn a_relative_path_or_no_home_is_refused() {
+        assert!(
+            state_path(Some("state.db".into()), None, Some("/h"))
+                .unwrap_err()
+                .contains("absolute")
+        );
+        assert!(
+            state_path(None, None, None)
+                .unwrap_err()
+                .contains("--state")
+        );
+        assert!(state_path(None, None, Some("")).is_err());
     }
 }

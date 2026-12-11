@@ -53,6 +53,7 @@ impl Setup {
                 .map(|station| ProjectAgent {
                     station: station.to_owned(),
                     repos: Vec::new(),
+                    limits: None,
                 })
                 .to_vec(),
             os_sandbox: true,
@@ -77,6 +78,7 @@ impl Setup {
                     .into(),
                 server: self.guard.clone(),
                 memory: self.root.join("home/.fogon/brasa/memory.db"),
+                state: self.root.join("home/.fogon/state.db"),
             }),
             ..self.options()
         }
@@ -619,7 +621,9 @@ fn install_writes_an_mcp_json_for_each_station_with_a_project() {
             "--db",
             db.to_str().unwrap(),
             "--budget",
-            "8000"
+            "8000",
+            "--state-db",
+            s.root.join("home/.fogon/state.db").to_str().unwrap()
         ])
     );
     // A station with no project in the memory settings gets no file.

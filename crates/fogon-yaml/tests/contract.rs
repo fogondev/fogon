@@ -570,6 +570,33 @@ fn agent_profiles_parse_and_a_project_picks_one_with_its_done_criteria() {
 }
 
 #[test]
+fn a_profile_reads_its_limits_and_pace_and_refuses_an_undersized_budget() {
+    let with = |limits: &str| {
+        format!(
+            "{HEADER}providers:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n{limits}projects:\n  - name: shop\n    repos:\n      - url: https://github.com/acme/shop\n        home: true\n"
+        )
+    };
+    let factory = load_all(&with(
+        "    limits:\n      tokens: 400000\n      minutes: 60\n    pace: finish_fast\n",
+    ))
+    .unwrap();
+    let profile = factory.profile_of(&factory.projects()[0]).unwrap();
+    let limits = profile.limits.unwrap();
+    assert_eq!((limits.tokens, limits.minutes), (Some(400_000), Some(60)));
+    assert_eq!(profile.pace.id(), "finish_fast");
+    let Err(LoadFactoryError::Invalid(issues)) =
+        load_all(&with("    limits:\n      tokens: 1000\n"))
+    else {
+        panic!("a tiny budget must not load");
+    };
+    let text = format!("{issues:?}");
+    assert!(text.contains("agent_profiles[0].limits.tokens"), "{text}");
+    assert!(text.contains("too small"), "{text}");
+    // An unknown key under `limits` is a typo, not a silent no-op.
+    assert!(load_all(&with("    limits:\n      token: 400000\n")).is_err());
+}
+
+#[test]
 fn several_projects_share_a_factory_and_each_picks_its_profile() {
     let text = format!(
         "{}  - name: api\n    agent_profile: small\n    repos:\n      - url: https://github.com/acme/api\n        home: true\n",

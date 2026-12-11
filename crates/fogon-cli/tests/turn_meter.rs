@@ -7,8 +7,13 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 fn hook(stdin: &str) -> Output {
+    hook_with(stdin, &[])
+}
+
+fn hook_with(stdin: &str, args: &[&str]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fogon"))
         .arg("turn-meter")
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -64,6 +69,33 @@ fn it_prints_the_json_that_adds_the_meter_line() {
     );
     assert!(line.ends_with(" since the run started"), "{line}");
     assert!(String::from_utf8_lossy(&out.stderr).is_empty());
+}
+
+#[test]
+fn with_limits_it_shows_the_use_against_them_and_stops_the_run_far_over_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = transcript(dir.path());
+    let event = serde_json::json!({"hook_event_name": "PostToolUse", "transcript_path": path});
+    // The first call of the transcript is from 2020: the run is long over any deadline.
+    let out = hook_with(
+        &event.to_string(),
+        &["--tokens", "100000", "--minutes", "60"],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["continue"], false);
+    let line = json["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        line.starts_with("turn meter: call 3 · tokens 245 of 100k · "),
+        "{line}"
+    );
+    assert!(line.contains(" min of 60"), "{line}");
+    assert!(line.contains("limit reached"), "{line}");
+    // A limit that is not a number is the CLI's own usage error, never a silent no-op.
+    let out = hook_with(&event.to_string(), &["--tokens", "lots"]);
+    assert_ne!(out.status.code(), Some(0));
 }
 
 #[test]

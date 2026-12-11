@@ -346,6 +346,62 @@ pub struct AgentProfile {
     pub effort: Option<Level>,
     /// How much structure the base prompt carries.
     pub harness: HarnessProfile,
+    /// The real limits of a run, shown to the agent (D103); none when the profile sets none.
+    pub limits: Option<Limits>,
+    /// What the agent does with its limits (only said when there are limits).
+    pub pace: Pace,
+}
+
+/// The smallest token budget `limits.tokens` accepts. The meter counts every message of the
+/// session, cache reads included, so a smaller visible budget is spent in a handful of calls and
+/// makes the model stop early and write hand-off notes nobody reads (D103).
+pub const MIN_LIMIT_TOKENS: u64 = 100_000;
+/// The largest token budget `limits.tokens` accepts (a typo guard, not a policy).
+pub const MAX_LIMIT_TOKENS: u64 = 1_000_000_000;
+/// The smallest deadline `limits.minutes` accepts, for the same reason as [`MIN_LIMIT_TOKENS`].
+pub const MIN_LIMIT_MINUTES: u64 = 5;
+/// The largest deadline `limits.minutes` accepts: one day.
+pub const MAX_LIMIT_MINUTES: u64 = 1_440;
+
+/// The limits of one run of a project's agent (D103): a token budget and a wall-clock deadline,
+/// each optional. They are real: the turn meter shows them to the agent against what it used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Tokens per task run (the count `fogon eval run` records); none for no limit.
+    pub tokens: Option<u64>,
+    /// Minutes of wall-clock per run, from the first entry of its session; none for no limit.
+    pub minutes: Option<u64>,
+}
+
+/// What the agent does with the limits it can see (D103).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pace {
+    /// Finish as soon as the done criteria hold; do not spend the budget for its own sake.
+    FinishFast,
+    /// Use what the task needs, checking the work instead of stopping early (the default).
+    #[default]
+    UseBudget,
+}
+
+impl Pace {
+    /// Parses `finish_fast` or `use_budget`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "finish_fast" => Some(Self::FinishFast),
+            "use_budget" => Some(Self::UseBudget),
+            _ => None,
+        }
+    }
+
+    /// The word used in `factory.yaml`.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::FinishFast => "finish_fast",
+            Self::UseBudget => "use_budget",
+        }
+    }
 }
 
 /// A repository of a project.

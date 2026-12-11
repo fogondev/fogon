@@ -63,6 +63,14 @@ agent_profiles:
     # effort: high
     # Optional: `lean` (the default) or `guided` (more structure for smaller models; D104).
     # harness: lean
+    # Optional. The real limits of one task run, shown to the agent by the turn meter (D103). Both are
+    # advisory (the agent's prompt and the meter's lines) except that, on Claude Code, the meter stops
+    # the run at 120 % of either number. Budgets under 100000 tokens or 5 minutes are refused.
+    # limits:
+    #   tokens: 400000
+    #   minutes: 60
+    # Optional: `use_budget` (the default: spend what the task needs, on checking) or `finish_fast`.
+    # pace: use_budget
 
 # Projects the factory works on, each with its own agent (named like the project). Projects can
 # also live in their own repository: `fogon project add <folder>` opens a folder with a

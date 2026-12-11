@@ -84,6 +84,7 @@ pub(super) fn draft() -> FactoryDraft {
             model: Some("opus".into()),
             effort: Some("high".into()),
             harness: None,
+            ..AgentProfileDraft::default()
         }],
         projects: vec![project],
         human: Some(HumanDraft {

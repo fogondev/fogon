@@ -32,6 +32,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use fogon_core::factory::application::{AdoptTarget, CredentialStore, Environment, ForgetTarget};
+use fogon_core::factory::domain::Limits;
 
 /// Fogón command line: init, sync, doctor and login.
 #[derive(Debug, Parser)]
@@ -148,8 +149,18 @@ enum Command {
     /// the tokens used so far and the time since the run started, all read from the session
     /// transcript.
     ///
+    /// With `--tokens` and `--minutes` (the limits of the agent's profile, D103) the line shows
+    /// what was used against them, speaks on a cadence, and past a fifth over a limit stops the run.
+    ///
     /// Never fails a turn: anything it cannot read prints nothing and exits 0.
-    TurnMeter,
+    TurnMeter {
+        /// The token budget of the run.
+        #[arg(long)]
+        tokens: Option<u64>,
+        /// The deadline of the run, in minutes.
+        #[arg(long)]
+        minutes: Option<u64>,
+    },
     /// The permissions of the project agents, for the user that runs the command.
     ///
     /// Run them as the agent user (`sudo -u <agent> -H fogon permissions ...`): Fogón never runs
@@ -284,6 +295,11 @@ enum PermissionsCommand {
         /// `$HOME/.fogon/brasa/memory.db`). It must resolve to a place under `$HOME/.fogon/`.
         #[arg(long, value_name = "PATH")]
         memory: Option<PathBuf>,
+        /// The state database the agents' `report_problem` tool writes to (default
+        /// `$FOGON_STATE_PATH`, then `$HOME/.fogon/state.db`): the file `fogond` reads. Point
+        /// it at the daemon's file when the daemon and the agents run as different users.
+        #[arg(long, value_name = "PATH")]
+        state: Option<PathBuf>,
         /// The `fogon-mcp` executable (default: next to this executable).
         #[arg(long, value_name = "PATH")]
         mcp_server: Option<PathBuf>,
@@ -338,6 +354,7 @@ fn permissions_command(
             no_os_sandbox,
             open_commands,
             memory,
+            state,
             mcp_server,
         } => {
             let args = permissions::InstallArgs {
@@ -346,6 +363,7 @@ fn permissions_command(
                 guard,
                 allow_group_writable_guard,
                 memory,
+                state,
                 mcp_server,
                 no_os_sandbox,
                 open_commands,
@@ -474,7 +492,7 @@ fn main() -> ExitCode {
         Some(Command::Permissions(command)) => {
             return permissions_command(&mut out, &mut err, command, &config);
         }
-        Some(Command::Sandbox(_) | Command::TurnMeter | Command::Check(_)) | None => {
+        Some(Command::Sandbox(_) | Command::TurnMeter { .. } | Command::Check(_)) | None => {
             return ExitCode::SUCCESS;
         }
         Some(Command::Stats(args)) => {
@@ -546,10 +564,11 @@ fn before_keychain(cli: &mut Cli, config: &Path, home: Option<&Path>) -> Option<
     match cli.command.take() {
         Some(Command::Sandbox(args)) => Some(sandbox::run(out, err, args, config, home)),
         Some(Command::Check(args)) => Some(check::run(out, err, &args)),
-        Some(Command::TurnMeter) => Some(turn_meter::run(
+        Some(Command::TurnMeter { tokens, minutes }) => Some(turn_meter::run(
             out,
             &mut std::io::stdin().lock(),
             turn_meter::clock(),
+            (tokens.is_some() || minutes.is_some()).then_some(Limits { tokens, minutes }),
         )),
         other => {
             cli.command = other;

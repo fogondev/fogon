@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::factory::domain::{AllowRule, StackCommands};
+use crate::factory::domain::{AllowRule, Limits, StackCommands};
 
 use super::agent_policy::{AgentPolicy, agent_policy};
 use super::install::RenderedFile;
@@ -61,6 +61,8 @@ pub struct ProjectAgent {
     pub station: String,
     /// The home repositories of the project the agent's hook clones (`https://`).
     pub repos: Vec<String>,
+    /// The limits of a run, from the agent's profile (D103); the turn meter shows them.
+    pub limits: Option<Limits>,
 }
 
 /// What the generated `mcp.json` of each agent needs.
@@ -70,6 +72,9 @@ pub struct McpSettings {
     pub server: PathBuf,
     /// Brasa's database file (an absolute path under `<home>/.fogon/`).
     pub memory: PathBuf,
+    /// The state database file (an absolute path), where `report_problem` keeps its reports
+    /// (D103). Empty: the server is started without one and the tool says nothing was kept.
+    pub state: PathBuf,
     /// The project of each station, by station id (D105): its memory server and hooks get
     /// `--project <that project>`. The station's agent cannot choose another one. A station
     /// that is not here gets no `mcp.json`.
@@ -154,6 +159,8 @@ pub(super) fn policies(options: &InstallOptions) -> Vec<AgentPolicy> {
         .iter()
         .map(|agent| {
             let mut policy = agent_policy(&agent.station, &options.stack_commands);
+            policy.limits = agent.limits;
+            policy.turn_meter = agent.limits.is_some();
             for rule in options.allow.get(&agent.station).into_iter().flatten() {
                 let (list, entry) = match rule {
                     AllowRule::Command(program) => (&mut policy.commands, program),

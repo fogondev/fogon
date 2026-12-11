@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 
 use fogon_claude_code::{FsPermissionsInstaller, FsSkillInstaller};
 use fogon_core::factory::application::{
-    Drift, InstallOptions, McpSettings, ProjectAgent, check_permissions, install_permissions,
-    install_skills,
+    Drift, InstallOptions, McpSettings, PermissionsInstaller, ProjectAgent, check_permissions,
+    install_permissions, install_skills,
 };
-use fogon_core::factory::domain::{AllowRule, StackCommands};
+use fogon_core::factory::domain::{AllowRule, Limits, StackCommands};
 use fogon_yaml::EmbeddedSkillPack;
 use serde_json::Value;
 
@@ -44,6 +44,7 @@ impl Setup {
         let agent = |name: &str| ProjectAgent {
             station: name.to_owned(),
             repos: vec![format!("https://github.com/acme/{name}")],
+            limits: None,
         };
         InstallOptions {
             project_agents: vec![agent("shop"), agent("blog")],
@@ -61,6 +62,7 @@ impl Setup {
                 ]),
                 server: self.guard.clone(),
                 memory: self.memory.clone(),
+                state: self.dir.join("state.db"),
             }),
             orchestrator_host: None,
             allow: BTreeMap::new(),
@@ -100,6 +102,66 @@ fn each_project_gets_its_own_config_dir_with_policy_guard_hook_and_no_other_stat
         );
         assert_eq!(settings["sandbox"]["enabled"], true);
     }
+}
+
+#[test]
+fn the_agent_with_limits_gets_the_meter_hook_with_them_and_the_manifest_keeps_them() {
+    let Some(s) = setup() else { return };
+    let mut options = s.options();
+    options.project_agents[0].limits = Some(Limits {
+        tokens: Some(400_000),
+        minutes: Some(60),
+    });
+    install(&options);
+    let hook = |station: &str| {
+        s.json(&format!("stations/{station}/claude/settings.json"))["hooks"]["PostToolUse"][0]
+            ["hooks"][0]["command"]
+            .clone()
+    };
+    let command = hook("shop");
+    assert!(
+        command
+            .as_str()
+            .unwrap()
+            .ends_with(" turn-meter --tokens 400000 --minutes 60"),
+        "{command}"
+    );
+    assert_eq!(hook("blog"), Value::Null, "no limits, no meter");
+    let recorded = FsPermissionsInstaller.recorded_options(&s.dir).unwrap();
+    assert_eq!(
+        recorded.project_agents[0].limits,
+        options.project_agents[0].limits
+    );
+    assert_eq!(recorded.project_agents[1].limits, None);
+    assert_eq!(
+        check_permissions(&FsPermissionsInstaller, &s.dir).unwrap(),
+        []
+    );
+}
+
+#[test]
+fn the_agents_memory_server_is_told_where_the_problem_reports_go() {
+    let Some(s) = setup() else { return };
+    install(&s.options());
+    let mcp = s.json("stations/shop/mcp.json");
+    let args: Vec<&str> = mcp["mcpServers"]["fogon-memory"]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    let at = args
+        .iter()
+        .position(|a| *a == "--state-db")
+        .expect("the flag");
+    assert_eq!(args[at + 1], s.dir.join("state.db").display().to_string());
+    // The recorded options keep it, so `fogon permissions check` regenerates the same files.
+    let recorded = FsPermissionsInstaller.recorded_options(&s.dir).unwrap();
+    assert_eq!(recorded.mcp.unwrap().state, s.dir.join("state.db"));
+    assert_eq!(
+        check_permissions(&FsPermissionsInstaller, &s.dir).unwrap(),
+        []
+    );
 }
 
 #[test]

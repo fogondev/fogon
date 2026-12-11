@@ -991,6 +991,12 @@ fn start_bridge(config: &SandboxConfig, home: &Path) -> Result<PathBuf, String> 
     let served = Arc::new(Bridge {
         mcp,
         db: db.clone(),
+        state_db: fogon_sqlite::resolve_state_path(
+            None,
+            std::env::var_os("FOGON_STATE_PATH"),
+            Some(home.to_path_buf()),
+        )
+        .ok(),
         tokens,
         projects: read_tokens(&state_dir(home).join("bridge-projects.json")),
         // A project agent's policy never lets it read outside text (D67), so no station here.
