@@ -394,55 +394,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/line": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * One card per station with its last 3 action lines (screen 4).
-         * @description One card per factory agent, in the service board's burner order. `last_actions` are the last 3 lines of the
-         *     station's current run (in flight, else the latest run read since the daemon started), newest last; `[]`
-         *     when there are none (lines are not kept across restarts). No upstream call. `409 setup_required` in setup
-         *     mode. Details: `.fogon/specs/FOGO-92.md`.
-         */
-        get: operations["getLine"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/line/{agent}/actions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * The full action log of a run of the station, and the files it touched. Summarized, never raw.
-         * @description Built on demand from the run's messages in Multica (not stored). Without `run`: the agent's in-flight run
-         *     (the newest started), else its latest run; with none, `run`, `issue` null and empty lists. `actions` in
-         *     sequence order. `files_touched`: distinct paths of edit-type lines, relative to the run's work directory, in
-         *     first-touch order. Errors: `404 not_found` (agent not in the factory, `run` not a run of this agent, or the
-         *     orchestrator does not show the run), `400 invalid_query` (`run` not a UUID), `502 orchestrator_unavailable`
-         *     (upstream failure, a body over the cap, or no read slot within 10 seconds), `409 setup_required`. Details:
-         *     `.fogon/specs/FOGO-92.md`.
-         */
-        get: operations["getStationActions"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/activity": {
         parameters: {
             query?: never;
@@ -490,39 +441,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/brigade": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** The stations (screen 6), read-only. */
-        get: operations["listStations"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/brigade/{agent}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["getStation"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/issues/{key}/pass": {
         parameters: {
             query?: never;
@@ -536,7 +454,7 @@ export interface paths {
          *     per PR of the project's repositories, GitHub's pull, reviews and check runs through the human's `gh`.
          *     At most 2 pass reads run at once. Errors: `404 not_found` (a key the state does not hold, or an issue of a
          *     project outside the factory), `409 setup_required`, `502 orchestrator_unavailable` (Multica failed, or no read
-         *     slot within 10 seconds, as the line's actions endpoint). A GitHub failure is not an error:
+         *     slot within 10 seconds, as the other bounded reads). A GitHub failure is not an error:
          *     `github: unavailable` with its reason, `prs: []`, and `checks` still served. Since 1.3.0 (C7): no `memory`
          *     member (D63: memory is Brasa and has no pending proposals for the human); `github_reason`, `prs_ignored`, and
          *     `checks` from verdict comments.
@@ -988,27 +906,6 @@ export interface components {
                 burned: number;
             };
         };
-        ActionLine: {
-            /** @description The run message's sequence number. */
-            seq: number;
-            at: components["schemas"]["NullableTimestamp"];
-            /** @description Built from a fixed template and allow-listed fields (spec, "The action summarizer"); scrubbed. */
-            text: string;
-            /**
-             * @description Always `false` for now: Multica does not mark a failed tool call, and the daemon never reads tool output
-             *     to guess (FOGO-92, Decision 3). Kept for when Multica gains a mark.
-             */
-            failed: boolean;
-        };
-        LineCard: {
-            agent: string;
-            role: components["schemas"]["Role"];
-            state: components["schemas"]["StationState"];
-            issue: components["schemas"]["IssueRef"] | null;
-            /** @description `fogon/<issue key>`. */
-            branch: string | null;
-            last_actions: components["schemas"]["ActionLine"][];
-        };
         ActivityRun: components["schemas"]["Run"] & {
             issue: components["schemas"]["IssueRef"];
             /** @description `<role> on <issue key>`; the role is `unmapped` when unknown. */
@@ -1055,48 +952,6 @@ export interface components {
             runtime: string;
             /** @description The `description` of the role's `ROLE.md`. */
             tagline: string | null;
-        };
-        /** @description Read-only (D59). Permissions and `provider_config` are computed by the same code as `fogon permissions install` from the embedded pack and `factory.yaml` (including its optional `stack_commands`), never read from the agents' home. The agents' machine paths are shown as fixed placeholders: `<agents-home>/.fogon` (install dir), `<fogon>` (guard), `<fogon-mcp>` (memory server) and `<agents-home>/.fogon/brasa/memory.db`. A role with two or more agents makes every agent's detail `409 refused` (install refuses the whole factory); an agent not in `factory.yaml` is `404 not_found`. */
-        StationDetail: components["schemas"]["Station"] & {
-            personality: {
-                /** @enum {string} */
-                autonomy: "low" | "medium" | "high";
-                /** @enum {string} */
-                verbosity: "low" | "medium" | "high";
-                /** @description Not shown in v1 (FOGO-93 Decision 3); showing it is a later minor change. */
-                strictness: null;
-            };
-            /** @description The role's Brasa entries, semantic first, then episodic, each newest first; never working notes. Empty unless `memory_status` is `available`. */
-            memory: {
-                /** @description The Brasa entry id. */
-                ref: string;
-                /** @enum {string} */
-                tier: "semantic" | "episodic";
-                /** @description The first line of the text, escaped. */
-                title: string;
-                body: string;
-                agent: string | null;
-                task: string | null;
-                /** @description RFC 3339 UTC */
-                date: string | null;
-            }[];
-            /**
-             * @description Brasa's database (`fogond --memory`), opened read-only per request and never created or migrated: `missing` when there is no file, `unreadable` when it cannot be opened read-only or its migrations are not the ones this build knows.
-             * @enum {string}
-             */
-            memory_status: "available" | "missing" | "unreadable";
-            /** @description The role's `ROLE.md` from the embedded pack. */
-            recipe: string;
-            /** @description One rule per entry of the role's generated `policy.json`, in its field and list order: `write: <glob>`, `deny_write: <glob>`, `command: <program>`, `multica: <words>`, `network: true|false`, then `git_scope: workdir` and `gh: <words>` when the role has them. A command appended from the stack list has source `stack_commands`. `factory` comes with AP2 (`agents[].allow`). */
-            permissions: {
-                rule: string;
-                /** @enum {string} */
-                source: "role" | "stack_commands" | "factory";
-            }[];
-            skills: string[];
-            subagents: string[];
-            /** @description The role's generated Claude Code `settings.json`, as rendered for install with the placeholders above, without its top-level `env` object (no environment values). */
-            provider_config: Record<string, never>;
         };
         /** @description One linked PR of one of the project's repositories, as GitHub shows it now, never from a fork: GitHub's `head.repo` and `base.repo` both equal the linked repository (spec FOGO-94, CISO F1). `url` is built by the daemon as `https://github.com/<repo>/pull/<number>`, never copied from Multica or GitHub. `repo` is `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later). `ci` rolls up the check runs of `head_sha` (commit statuses are not read). `since_checks` says whether the PR moved after the gates approved it (since 1.4.0): the reference is the `head` of the newest (by `at`) entry of the pass's `checks` that names one; it is null when no check names a head, or when `head_sha` starts with it (heads are 7 to 40 hex characters). Otherwise the daemon reads GitHub's comparison of that commit with `head_sha` (one read per PR, only then), and the merge still merges exactly the `head_sha` shown. */
         PullRequest: {
@@ -1327,7 +1182,7 @@ export interface components {
         Event: {
             id: components["schemas"]["EventId"];
             /** @enum {string} */
-            type: "hello" | "resync" | "issue.added" | "issue.status_changed" | "run.started" | "run.finished" | "station.changed" | "station.action" | "kitchen.changed" | "pr.shipped" | "pass.changed" | "memory.decided" | "ticket.fired" | "issue.sent_back" | "chat.message" | "chat.cos_state" | "chat.quick_actions" | "approval.created" | "approval.decided" | "collector.failed" | "collector.recovered";
+            type: "hello" | "resync" | "issue.added" | "issue.status_changed" | "run.started" | "run.finished" | "station.changed" | "kitchen.changed" | "pr.shipped" | "pass.changed" | "memory.decided" | "ticket.fired" | "issue.sent_back" | "chat.message" | "chat.cos_state" | "chat.quick_actions" | "approval.created" | "approval.decided" | "collector.failed" | "collector.recovered";
             data: {
                 epoch: string;
                 last_event_id: string | null;
@@ -1346,10 +1201,6 @@ export interface components {
                 agent: string;
                 from: components["schemas"]["StationState"];
                 to: components["schemas"]["StationState"];
-            } | {
-                agent: string;
-                run: string;
-                line: components["schemas"]["ActionLine"];
             } | components["schemas"]["KitchenState"] | {
                 issue: components["schemas"]["IssueRef"];
                 prs: string[];
@@ -2009,62 +1860,6 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
-    getLine: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        stations: components["schemas"]["LineCard"][];
-                    };
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    getStationActions: {
-        parameters: {
-            query?: {
-                /** @description A run id of this agent; default its current or latest run. */
-                run?: string;
-            };
-            header?: never;
-            path: {
-                /** @description An agent name of `factory.yaml`. */
-                agent: components["parameters"]["Agent"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        agent: string;
-                        run: string | null;
-                        issue: string | null;
-                        actions: components["schemas"]["ActionLine"][];
-                        files_touched: string[];
-                    };
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
     listActivity: {
         parameters: {
             query?: {
@@ -2124,53 +1919,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StatsDocument"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    listStations: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        stations: components["schemas"]["Station"][];
-                    };
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    getStation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description An agent name of `factory.yaml`. */
-                agent: components["parameters"]["Agent"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["StationDetail"];
                 };
             };
             default: components["responses"]["Error"];

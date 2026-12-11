@@ -256,7 +256,7 @@ export function Decisions({
           {mergeButton}
           <div className="flex flex-col gap-3 border-t border-line-divider pt-4">
             <p className="text-body-sm text-ink-muted">
-              Or send it back to the line, with a comment saying what to change.
+              Or send it back to the agent, with a comment saying what to change.
             </p>
             {sendBack}
           </div>

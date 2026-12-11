@@ -127,7 +127,7 @@ function Hearth() {
           <Wordmark size={186} />
         </span>
         <p className="text-body-lg text-balance text-ink-muted rail:text-body-lg">
-          Your AI dev brigade. Cooking on your machine.
+          One agent per project. Cooking on your machine.
         </p>
       </div>
     </div>
@@ -309,7 +309,7 @@ export function Welcome() {
     return (
       <Frame
         media={<Ember station="chief-of-staff" face="worried" size={72} />}
-        title={`This fogond speaks API ${state.contractVersion}; this app needs 1.x`}
+        title={`This fogond speaks API ${state.contractVersion}; this app needs 2.x`}
         description="Update Fogón and its daemon to matching versions."
         checks={[
           {

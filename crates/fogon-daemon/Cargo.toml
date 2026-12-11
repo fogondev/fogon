@@ -15,8 +15,6 @@ path = "src/main.rs"
 
 [dependencies]
 axum.workspace = true
-brasa-core = { path = "../brasa/brasa-core" }
-brasa-sqlite = { path = "../brasa/brasa-sqlite" }
 clap.workspace = true
 fogon-claude-code = { path = "../fogon-claude-code" }
 fogon-core = { path = "../fogon-core" }

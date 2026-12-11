@@ -6,7 +6,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BrigadeCharacters } from "../../app/characters.tsx";
+import { RoleCharacters } from "../../app/characters.tsx";
 import { FogondProvider } from "../../app/connection.tsx";
 import { EventStreamProvider } from "../../app/events.tsx";
 import { appRoutes } from "../../app/routes.tsx";
@@ -116,7 +116,7 @@ function mount(setup: Setup = {}) {
     calls.push({ method, path: url.pathname + url.search, body, headers });
     const p = url.pathname;
     if (p === "/v1/health") {
-      return Response.json({ contract_version: "1.4.0", setup_mode: false });
+      return Response.json({ contract_version: "2.0.0", setup_mode: false });
     }
     if (p === "/v1/events") {
       return new Response(
@@ -171,9 +171,9 @@ function mount(setup: Setup = {}) {
         }
       >
         <EventStreamProvider>
-          <BrigadeCharacters>
+          <RoleCharacters>
             <RouterProvider router={router} />
-          </BrigadeCharacters>
+          </RoleCharacters>
         </EventStreamProvider>
       </QueryClientProvider>
     </FogondProvider>,

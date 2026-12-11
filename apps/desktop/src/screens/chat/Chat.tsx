@@ -19,9 +19,7 @@ import { codeOf, FogondErrorNotice, type FogondErrorWords } from "../../app/erro
 import { applyEffect } from "../../app/events.tsx";
 import { SyncDialog } from "../../app/ProjectSync.tsx";
 import { useProjects } from "../../app/projects.tsx";
-import { useWindowAtLeast } from "../service/kitchen-pill.ts";
 import { Composer } from "./Composer.tsx";
-import { LiveLine } from "./LiveLine.tsx";
 import { type ChatMessage, MessageView } from "./MessageView.tsx";
 import { threadRows } from "./thread.ts";
 
@@ -45,7 +43,7 @@ function chatErrors(refused: string | null | undefined): FogondErrorWords {
     codes: {
       not_allowed: {
         title: "The chat is not available",
-        body: refused ?? "This project has no Chief of Staff the chat can talk to yet.",
+        body: refused ?? "This project has no agent the chat can talk to yet.",
       },
       not_found: { title: "Fogón does not know this project", body: "Check the project name." },
     },
@@ -55,7 +53,7 @@ function chatErrors(refused: string | null | undefined): FogondErrorWords {
 /** A request body of `POST /v1/chat/{project}/messages` (`text` alone, or with the card answer fields). */
 type SendBody = { text: string; in_reply_to?: string; choice?: string };
 
-/** The Chief of Staff chat of one project (D57): the app's main path. */
+/** The chat of one project's agent (D57): the app's main path. */
 export function Chat() {
   const { project = "" } = useParams();
   const client = useFogond();
@@ -63,7 +61,6 @@ export function Chat() {
   const connection = useConnectionState();
   // Nothing is asked before the health check passes, and never in setup mode (the shell sends the human to setup).
   const ready = connection.kind === "connected" && !connection.setupMode;
-  const wideEnough = useWindowAtLeast(1600) && ready;
   const refused = client.health()?.chat?.refused;
   // A project the daemon lists without a chat (not synced yet) says so, instead of asking for a chat it has not.
   const projects = useProjects();
@@ -198,7 +195,7 @@ export function Chat() {
           variant="page"
           media={<Ember state="idle" station="chief-of-staff" size={72} />}
           title={`${project} is not synced to Multica yet`}
-          description="Its chat opens once the sync has created the project and its Chief of Staff in Multica."
+          description="Its chat opens once the sync has created the project and its agent in Multica."
           action={<Button onClick={() => setSyncing(true)}>Review the sync</Button>}
         />
         <SyncDialog open={syncing} onOpenChange={setSyncing} />
@@ -220,7 +217,7 @@ export function Chat() {
         variant="page"
         media={<Ember state="idle" station="chief-of-staff" size={72} />}
         title="No conversation yet"
-        description="Start it to talk with this project's Chief of Staff."
+        description="Start it to talk with this project's agent."
         action={
           <div className="flex flex-col items-center gap-4">
             <Button variant="primary" disabled={start.isPending} onClick={() => start.mutate()}>
@@ -262,7 +259,7 @@ export function Chat() {
           <EmptyState
             variant="page"
             media={<StationAvatar station="chief-of-staff" size="xl" />}
-            title="Say hello to your Chief of Staff"
+            title="Say hello to your agent"
             description="Ask for a change, a status, or a decision."
           />
         ) : null}
@@ -287,14 +284,9 @@ export function Chat() {
             className="grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 pb-6 text-body text-ink-muted"
           >
             <span className="flex justify-center">
-              <Ember
-                state="working"
-                station="chief-of-staff"
-                size={32}
-                label="Chief of Staff working"
-              />
+              <Ember state="working" station="chief-of-staff" size={32} label="Agent working" />
             </span>
-            Chief of Staff is thinking…
+            The agent is thinking…
           </p>
         ) : null}
       </div>
@@ -321,19 +313,9 @@ export function Chat() {
     );
   }
 
-  // From 1600 px the line's live feed sits beside the thread; narrower, the thread has the room alone.
-  const live = wideEnough
-    ? {
-        aside: <LiveLine />,
-        asideLabel: "Live from the line",
-        asideFrom: "ultra" as const,
-        asideBelow: "hidden" as const,
-      }
-    : {};
   return (
     <Page
       ref={page}
-      {...live}
       width="reading"
       align="center"
       onScrollCapture={onScroll}
@@ -349,7 +331,7 @@ export function Chat() {
               {...(thinking ? { status: "cooking" as const } : {})}
             />
           }
-          title="Chief of Staff"
+          title="Agent"
           // The project this chat belongs to sits beside the name; under it, what this station is for you.
           status={
             <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-body-sm text-ink-muted">
@@ -357,7 +339,7 @@ export function Chat() {
               <span className="truncate">{project}</span>
             </span>
           }
-          description="Your single point of contact. The rest of the brigade talks to you through me."
+          description="This project's agent: ask it for a change, a status, or a decision."
         />
       }
     >

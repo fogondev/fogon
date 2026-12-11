@@ -6,7 +6,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BrigadeCharacters } from "../../app/characters.tsx";
+import { RoleCharacters } from "../../app/characters.tsx";
 import { FogondProvider } from "../../app/connection.tsx";
 import { EventStreamProvider } from "../../app/events.tsx";
 import { appRoutes } from "../../app/routes.tsx";
@@ -142,7 +142,7 @@ function mount(setup: Setup = {}) {
     switch (url.pathname) {
       case "/v1/health":
         return Response.json({
-          contract_version: "1.4.0",
+          contract_version: "2.0.0",
           setup_mode: false,
           chat: { refused: null },
         });
@@ -220,9 +220,9 @@ function mount(setup: Setup = {}) {
         }
       >
         <EventStreamProvider>
-          <BrigadeCharacters>
+          <RoleCharacters>
             <RouterProvider router={router} />
-          </BrigadeCharacters>
+          </RoleCharacters>
         </EventStreamProvider>
       </QueryClientProvider>
     </FogondProvider>,
@@ -364,7 +364,7 @@ describe("the service screen", () => {
 
   it("offers the chat of the Chief of Staff in the header, the filtered project's when one is picked", async () => {
     mount({ path: "/service?project=other" });
-    const talk = await screen.findByRole("link", { name: "Talk to the Chief of Staff" });
+    const talk = await screen.findByRole("link", { name: "Talk to the agent" });
     expect(talk.getAttribute("href")).toBe("/chat/other");
   });
 

@@ -20,18 +20,11 @@ export type CacheEffect =
   | { kind: "update"; key: QueryKey; update: (old: unknown) => unknown }
   | { kind: "collector"; message: string | null };
 
-/** The most lines kept in an open action log (N4). */
-export const MAX_ACTION_LINES = 2000;
-/** The lines a line card shows. */
-const CARD_LINES = 3;
-
 type Obj = Record<string, unknown>;
-type Line = { seq: number };
 type Msg = { id: string; at: string; source: string; author: string; quick_actions: unknown };
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === "string";
-const isLine = (v: unknown): v is Line => isObj(v) && typeof v.seq === "number";
 const isMsg = (v: unknown): v is Msg =>
   isObj(v) && isStr(v.id) && isStr(v.at) && isStr(v.source) && isStr(v.author);
 
@@ -54,59 +47,6 @@ function passKey(data: Obj): CacheEffect {
  * invalidates the key.
  */
 export const SHAPE_MISMATCH = Symbol("shape mismatch");
-
-function stationAction(d: Obj): CacheEffect[] {
-  if (!isStr(d.agent) || !isStr(d.run) || !isLine(d.line)) {
-    return everything;
-  }
-  const { agent, run, line } = d as { agent: string; run: string; line: Line };
-  return [
-    {
-      kind: "update",
-      key: keys.line(),
-      update: (old) => {
-        if (old === undefined) {
-          return old;
-        }
-        if (!isObj(old) || !Array.isArray(old.stations)) {
-          return SHAPE_MISMATCH;
-        }
-        return {
-          ...old,
-          stations: old.stations.map((card: unknown) => {
-            if (!isObj(card) || card.agent !== agent || !Array.isArray(card.last_actions)) {
-              return card;
-            }
-            if (card.last_actions.some((l) => isLine(l) && l.seq === line.seq)) {
-              return card;
-            }
-            return { ...card, last_actions: [...card.last_actions, line].slice(-CARD_LINES) };
-          }),
-        };
-      },
-    },
-    {
-      kind: "update",
-      key: ["fogond", "line-actions", agent],
-      update: (old) => {
-        if (old === undefined) {
-          return old;
-        }
-        if (!isObj(old) || !Array.isArray(old.actions)) {
-          return SHAPE_MISMATCH;
-        }
-        if (old.run !== run) {
-          return old;
-        }
-        const last = old.actions.at(-1);
-        if (isLine(last) && last.seq >= line.seq) {
-          return old;
-        }
-        return { ...old, actions: [...old.actions, line].slice(-MAX_ACTION_LINES) };
-      },
-    },
-  ];
-}
 
 function compare(a: Msg, b: Msg): number {
   if (a.at !== b.at) {
@@ -264,24 +204,10 @@ export function cacheEffects(
         inv(["fogond", "chat"]),
       ];
     case "station.changed":
-      return [
-        inv(["fogond", "service"]),
-        inv(keys.line()),
-        inv(["fogond", "activity"]),
-        inv(keys.brigade()),
-        inv(["fogond", "brigade-agent"]),
-      ];
+      return [inv(["fogond", "service"]), inv(["fogond", "activity"])];
     case "run.started":
     case "run.finished":
-      return [
-        inv(["fogond", "service"]),
-        inv(keys.line()),
-        inv(["fogond", "line-actions"]),
-        inv(["fogond", "activity"]),
-        inv(["fogond", "stats"]),
-      ];
-    case "station.action":
-      return stationAction(d);
+      return [inv(["fogond", "service"]), inv(["fogond", "activity"]), inv(["fogond", "stats"])];
     case "issue.added":
     case "issue.status_changed":
     case "issue.sent_back":

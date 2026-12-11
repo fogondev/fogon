@@ -93,7 +93,7 @@ function mount(setup: Setup = {}, path = "/chat") {
     calls.push({ method, path: url.pathname, body });
     if (url.pathname === "/v1/health") {
       return Response.json({
-        contract_version: "1.5.0",
+        contract_version: "2.0.0",
         setup_mode: false,
         chat: { refused: null },
       });
@@ -244,9 +244,7 @@ describe("the sidebar projects (S1)", () => {
 describe("the chat of a project", () => {
   it("shows which project it is in its header", async () => {
     mount({ projects: [project("alpha")] }, "/chat/alpha");
-    const header = (await screen.findByRole("heading", { name: "Chief of Staff" })).closest(
-      "header",
-    );
+    const header = (await screen.findByRole("heading", { name: "Agent" })).closest("header");
     expect(within(header as HTMLElement).getByText("alpha")).toBeTruthy();
   });
 
@@ -545,12 +543,12 @@ describe("the sidebar footer: the kitchen's Ember", () => {
       "A task is blocked",
     ],
   ])(
-    "says the kitchen's state and its detail in the Ember card, and links to the line (%#)",
+    "says the kitchen's state and its detail in the Ember card, and links to the service board (%#)",
     async (state, title, detail) => {
       mount({ projects: [project("alpha")], kitchen: state }, "/chat/alpha");
       const line = await screen.findByText(detail);
       const card = line.closest("a") as HTMLElement;
-      expect(card.getAttribute("href")).toBe("/line");
+      expect(card.getAttribute("href")).toBe("/service");
       expect(within(card).getByText(title)).toBeTruthy();
       // The card holds the kitchen's Ember at 56 px, as Andrew's sidebar does.
       expect(card.querySelector('svg[width="56"]')).toBeTruthy();

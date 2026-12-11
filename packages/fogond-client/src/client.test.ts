@@ -11,7 +11,7 @@ const OK: ConnectionResult = {
   started_at: "2026-12-09T12:00:00Z",
 };
 
-function health(version = "1.3.0", setup = false): Response {
+function health(version = "2.0.0", setup = false): Response {
   return Response.json({ contract_version: version, setup_mode: setup });
 }
 
@@ -212,13 +212,13 @@ describe("holding requests after a network failure (AC16b, N1)", () => {
 });
 
 describe("the health gate (AC18)", () => {
-  it.each(["1.2.0", "1.9.0"])("connects to contract %s", async (version) => {
+  it.each(["2.0.0", "2.9.0"])("connects to contract %s", async (version) => {
     const { fn } = fakeFetch(() => health(version));
     const client = createClient({ provider: async () => OK, fetch: fn });
     expect(await client.connect()).toEqual({ kind: "connected", setupMode: false });
   });
 
-  it.each(["1.1.0", "2.0.0", "0.9.0", "garbage"])(
+  it.each(["1.9.0", "3.0.0", "0.9.0", "garbage"])(
     "reports %s as incompatible and makes no other request",
     async (version) => {
       const { fn, calls } = fakeFetch(() => health(version));
@@ -230,7 +230,7 @@ describe("the health gate (AC18)", () => {
   );
 
   it("reports setup mode", async () => {
-    const { fn } = fakeFetch(() => health("1.3.0", true));
+    const { fn } = fakeFetch(() => health("2.0.0", true));
     const client = createClient({ provider: async () => OK, fetch: fn });
     expect(await client.connect()).toEqual({ kind: "connected", setupMode: true });
   });
@@ -271,13 +271,13 @@ describe("the health gate (AC18)", () => {
     listener.mockClear();
     await client.connect();
     expect(listener).not.toHaveBeenCalled();
-    expect(client.health()?.contract_version).toBe("1.3.0");
+    expect(client.health()?.contract_version).toBe("2.0.0");
   });
 
   it("decides support from the version", () => {
-    expect(isSupportedContract("1.2.0")).toBe(true);
-    expect(isSupportedContract("1.10.3")).toBe(true);
-    expect(isSupportedContract("1.1.9")).toBe(false);
+    expect(isSupportedContract("2.0.0")).toBe(true);
+    expect(isSupportedContract("2.10.3")).toBe(true);
+    expect(isSupportedContract("1.9.9")).toBe(false);
   });
 });
 

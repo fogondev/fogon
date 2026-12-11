@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
-import { BrigadeCharacters } from "./characters.tsx";
+import { RoleCharacters } from "./characters.tsx";
 import { createAppClient, FogondProvider } from "./connection.tsx";
 import { EventStreamProvider } from "./events.tsx";
 import { GALLERY_ENABLED } from "./features.ts";
@@ -11,7 +11,7 @@ import { appRoutes } from "./routes.tsx";
 const client = createAppClient();
 const router = createBrowserRouter(appRoutes({ gallery: GALLERY_ENABLED }));
 
-/** The app: the query cache, the router and the brigade's characters. */
+/** The app: the query cache, the router and the role characters. */
 export function App() {
   // Events keep the read models fresh (a later part), so queries never go stale by time.
   const [queryClient] = useState(
@@ -21,9 +21,9 @@ export function App() {
     <FogondProvider client={client}>
       <QueryClientProvider client={queryClient}>
         <EventStreamProvider>
-          <BrigadeCharacters>
+          <RoleCharacters>
             <RouterProvider router={router} />
-          </BrigadeCharacters>
+          </RoleCharacters>
         </EventStreamProvider>
       </QueryClientProvider>
     </FogondProvider>

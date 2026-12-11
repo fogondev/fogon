@@ -19,7 +19,7 @@ function harness(path = "/service") {
   let opens = 0;
   const fetchFake = vi.fn(async (input: RequestInfo | URL) => {
     if (String(input).endsWith("/v1/health")) {
-      return Response.json({ contract_version: "1.3.0", setup_mode: false });
+      return Response.json({ contract_version: "2.0.0", setup_mode: false });
     }
     opens += 1;
     return new Response(

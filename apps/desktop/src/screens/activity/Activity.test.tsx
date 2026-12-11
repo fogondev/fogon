@@ -148,7 +148,7 @@ function mount(setup: Setup = {}) {
     const url = new URL(String(input));
     calls.push(url.pathname + url.search);
     if (url.pathname === "/v1/health") {
-      return Response.json({ contract_version: "1.4.0", setup_mode: false });
+      return Response.json({ contract_version: "2.0.0", setup_mode: false });
     }
     if (url.pathname === "/v1/events") {
       return new Response(

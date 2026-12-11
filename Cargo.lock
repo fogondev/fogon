@@ -922,8 +922,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
- "brasa-core",
- "brasa-sqlite",
  "clap",
  "fogon-claude-code",
  "fogon-core",

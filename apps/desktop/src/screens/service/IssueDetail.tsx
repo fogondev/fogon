@@ -125,7 +125,7 @@ function Where({ place }: { place: IssuePlace }) {
     return (
       <Section title="On the rail">
         <p className="text-body text-ink-muted">
-          Waiting for a burner. The Chief of Staff fires the rail oldest first.
+          Waiting for a burner. The rail fires oldest first.
         </p>
       </Section>
     );

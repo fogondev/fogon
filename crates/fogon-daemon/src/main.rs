@@ -5,16 +5,15 @@
 
 mod app;
 mod approvals;
-mod brigade;
 mod chat;
 mod connection;
 mod engine;
 mod events;
 mod factory_file;
-mod line;
 mod pass;
 mod projects;
 mod query;
+mod runs;
 mod setup;
 mod sse;
 mod store;
@@ -45,7 +44,6 @@ use tokio::sync::{Mutex, Notify, watch};
 
 use crate::app::{App, CONTRACT_VERSION, router};
 use crate::approvals::AgentsSetup;
-use crate::brigade::Brigade;
 use crate::connection::{Connection, remove};
 use crate::engine::{Engine, Routing};
 use crate::events::EventLog;
@@ -65,10 +63,6 @@ struct Cli {
     /// The state database (default `$FOGON_STATE_PATH`, then `~/.fogon/state.db`).
     #[arg(long)]
     state: Option<PathBuf>,
-    /// Brasa's memory database, read-only (default `$FOGON_MEMORY_PATH`, then
-    /// `~/.fogon/brasa/memory.db`).
-    #[arg(long)]
-    memory: Option<PathBuf>,
     /// The port to listen on; `0` lets the system pick one.
     #[arg(long, default_value_t = 0)]
     port: u16,
@@ -267,17 +261,6 @@ fn stop_signal() -> impl std::future::Future<Output = ()> {
     }
 }
 
-/// Brasa's database: `--memory`, else `$FOGON_MEMORY_PATH`, else `~/.fogon/brasa/memory.db`.
-fn memory_path(chosen: Option<PathBuf>, home: &Path) -> PathBuf {
-    chosen
-        .or_else(|| {
-            std::env::var_os("FOGON_MEMORY_PATH")
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from)
-        })
-        .unwrap_or_else(|| home.join(".fogon/brasa/memory.db"))
-}
-
 /// Starts in the order of the spec: options, factory, token, state, bind, connection file, serve.
 #[allow(clippy::too_many_lines)] // the startup, in order
 async fn run(cli: Cli) -> Result<(), String> {
@@ -287,7 +270,6 @@ async fn run(cli: Cli) -> Result<(), String> {
     let Cli {
         config,
         state,
-        memory,
         port,
         poll_interval,
         agents_dir,
@@ -327,7 +309,6 @@ async fn run(cli: Cli) -> Result<(), String> {
         .map(|(factory, token)| engine(factory, token, state, events.clone(), (&config, agents)))
         .transpose()?
         .map(Arc::new);
-    let memory = memory_path(memory, &home);
 
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
@@ -353,10 +334,6 @@ async fn run(cli: Cli) -> Result<(), String> {
                 "last_error": Value::Null,
             },
         }),
-        brigade: loaded
-            .factory
-            .clone()
-            .map(|factory| Brigade::new(factory, memory)),
         engine: engine.clone(),
         events,
         stop: stop_rx,

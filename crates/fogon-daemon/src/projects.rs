@@ -67,7 +67,7 @@ impl App {
     }
 
     /// Loads `factory.yaml` and the opened folders again and puts the result in front of every
-    /// reader: the factory itself, the brigade, the chat roster, the pass's repositories and the
+    /// reader: the factory itself, the chat roster, the pass's repositories and the
     /// routing's tables. Nothing changes when the load fails.
     ///
     /// Call it with `projects_lock` held, after changing the list of opened folders. The sync
@@ -82,13 +82,10 @@ impl App {
         )
         .map_err(|_| ReloadError)?;
         let loaded = Loaded::new(Some(loaded));
-        if let Some(factory) = &loaded.factory {
-            if let Some(engine) = &self.engine {
-                engine.reload(factory);
-            }
-            if let Some(brigade) = &self.brigade {
-                brigade.reload(factory.clone());
-            }
+        if let Some(factory) = &loaded.factory
+            && let Some(engine) = &self.engine
+        {
+            engine.reload(factory);
         }
         self.loaded.set(Arc::new(loaded));
         Ok(())

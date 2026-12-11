@@ -238,37 +238,14 @@ const BRIGADE_USER = "00000000-0000-4000-8000-0000000e0002";
 /** The id of the Chief of Staff in `handmade-brigade.json`; the scripted replies are keyed by it. */
 const CHIEF_OF_STAFF = "00000000-0000-4000-8000-00000000000a";
 
-/** The v1 brigade of the world: factory name, role and the id of the agent it adopts in the seed. */
-const AGENTS = [
-  ["chief-of-staff", CHIEF_OF_STAFF],
-  ["developer", "00000000-0000-4000-8000-00000000000c"],
-  ["qa", "00000000-0000-4000-8000-00000000000f"],
-  ["ci-gate", "00000000-0000-4000-8000-00000000000d"],
-] as const;
+/** The agent of the project `fogon` (D105): its name is the project's, and it adopts the agent the seed scripts. */
+const AGENTS = [["fogon", CHIEF_OF_STAFF]] as const;
 const PROJECT_ID = "00000000-0000-4000-8000-00000000001e";
-
-/** The agents' directory and guard the kitchen's daemon is told about, so its stations' guard lines are known. */
-export const AGENTS_DIR = "/agents/.fogon";
-export const AGENTS_GUARD = "/agents/bin/fogon-guard";
-
-/**
- * The line the guard writes when it refuses a station's Bash command, as the daemon expects it in the tool result
- * (the hook of the station's role, then the reason the guard's evaluator gives). It becomes an approval card.
- */
-export function guardRefusal(role: string, reason: string): string {
-  const hook = `${AGENTS_GUARD} guard --policy ${AGENTS_DIR}/roles/${role}/policy.json`;
-  return `PreToolUse:Bash hook error: [${hook}]: fogon policy (${role}): ${reason}\n`;
-}
 
 /** Extra parts of a {@link Kitchen}. */
 export interface KitchenOptions {
   /** A signed-in `gh` stand-in that answers from this world (without it, the HOME's `gh` is signed out). */
   github?: GithubWorld;
-  /**
-   * The daemon is told the agents' directory and guard ({@link AGENTS_DIR}, {@link AGENTS_GUARD}), so a
-   * {@link guardRefusal} in a running run's tool result becomes an approval card.
-   */
-  approvals?: boolean;
 }
 
 /**
@@ -297,10 +274,7 @@ export class Kitchen {
     if (options.github !== undefined) {
       env.PATH = `${this.ghDir()}:${process.env.PATH ?? ""}`;
     }
-    const agents = options.approvals
-      ? ["--agents-dir", AGENTS_DIR, "--agents-guard", AGENTS_GUARD]
-      : [];
-    this.daemon = new Daemon(this.home, env, ["--poll-interval", "5", ...agents]);
+    this.daemon = new Daemon(this.home, env, ["--poll-interval", "5"]);
   }
 
   /** The `gh` calls the stand-in answered, one argument line each (empty without a stand-in). */
@@ -453,9 +427,6 @@ export class Kitchen {
 }
 
 function factory(url: string): string {
-  const agents = AGENTS.map(
-    ([name]) => `  - {name: ${name}, role: ${name}, provider: claude-code, runtime: local}`,
-  ).join("\n");
   return `orchestrator:
   type: multica
   url: ${url}
@@ -468,13 +439,16 @@ runtimes:
   - name: local
     type: host
     machine: m1
-agents:
-${agents}
+agent_profiles:
+  - name: frontier
+    provider: claude-code
+    runtime: local
+    model: opus
 projects:
   - name: fogon
+    agent_profile: frontier
     repos:
       - url: https://github.com/fogondev/fogon
         home: true
-    team: [${AGENTS.map(([name]) => name).join(", ")}]
 `;
 }

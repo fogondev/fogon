@@ -13,9 +13,7 @@ export function RouteError() {
   return (
     <main className="p-8" role="alert" data-testid="route-error">
       <h1>Something went wrong</h1>
-      <p className="mt-2 text-ink-muted">
-        Reload the app. If it keeps happening, tell the Chief of Staff.
-      </p>
+      <p className="mt-2 text-ink-muted">Reload the app. If it keeps happening, tell the agent.</p>
     </main>
   );
 }
