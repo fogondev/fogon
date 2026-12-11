@@ -29,14 +29,14 @@ import {
 } from "./labels.ts";
 
 describe("stationName", () => {
-  it("names the five stations and the known extras as people read them", () => {
-    expect(stationName("chief-of-staff")).toBe("Chief of Staff");
-    expect(stationName("architect")).toBe("Architect");
-    expect(stationName("developer")).toBe("Developer");
-    expect(stationName("devops")).toBe("DevOps");
-    expect(stationName("ciso")).toBe("CISO");
+  it("names the perspectives as people read them", () => {
+    expect(stationName("agent")).toBe("Agent");
+    expect(stationName("architecture")).toBe("Architecture");
+    expect(stationName("frontend")).toBe("Frontend");
+    expect(stationName("backend")).toBe("Backend");
+    expect(stationName("infra")).toBe("Infra");
+    expect(stationName("security")).toBe("Security");
     expect(stationName("qa")).toBe("QA");
-    expect(stationName("ci-gate")).toBe("CI gate");
   });
 
   it("never shows `unmapped` or an empty name: the run has no known station", () => {

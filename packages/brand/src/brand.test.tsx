@@ -20,8 +20,8 @@ import {
   enterTransition,
   FACES,
   FogonMark,
-  STATION_RESTING_FACE,
-  STATIONS,
+  GEAR_PERSPECTIVES,
+  PERSPECTIVE_RESTING_FACE,
   Wordmark,
 } from "./index.ts";
 
@@ -47,12 +47,13 @@ function pathsOf(svg: string): string[] {
 }
 
 const KIT_FACES = { neutral, curious, focused, happy, sleepy, worried };
-const KIT_STATIONS = {
-  "chief-of-staff": chiefOfStaff,
-  architect,
-  developer,
-  devops,
-  ciso,
+const KIT_GEAR = {
+  agent: chiefOfStaff,
+  architecture: architect,
+  frontend: developer,
+  backend: developer,
+  infra: devops,
+  security: ciso,
 };
 
 describe("AC11: render from the kit's SVGs", () => {
@@ -63,10 +64,12 @@ describe("AC11: render from the kit's SVGs", () => {
     }
   });
 
-  it.each(STATIONS)("the %s station draws the kit's gear", (station) => {
-    // The kit's station SVGs wear the station's resting face, so that is the face to compare with.
-    const { container } = render(<Ember face={STATION_RESTING_FACE[station]} station={station} />);
-    for (const d of pathsOf(KIT_STATIONS[station])) {
+  it.each(GEAR_PERSPECTIVES)("the %s perspective draws the kit's gear", (perspective) => {
+    // The kit's SVGs wear the resting face, so that is the face to compare with.
+    const { container } = render(
+      <Ember face={PERSPECTIVE_RESTING_FACE[perspective]} perspective={perspective} />,
+    );
+    for (const d of pathsOf(KIT_GEAR[perspective])) {
       expect(container.innerHTML).toContain(`d="${d}"`);
     }
     expect(container.querySelector("[data-gear]")).not.toBeNull();
@@ -92,14 +95,14 @@ describe("AC11: render from the kit's SVGs", () => {
 });
 
 describe("AC12: every combination renders", () => {
-  const stations = [...STATIONS, "qa"];
-  it("6 faces x 5 stations + a custom station, in the 6 states", () => {
+  const perspectives = [...GEAR_PERSPECTIVES, "qa"];
+  it("6 faces x 7 perspectives (6 with gear, one without), in the 6 states", () => {
     let count = 0;
     for (const face of FACES) {
-      for (const station of stations) {
+      for (const perspective of perspectives) {
         for (const state of EMBER_STATES) {
           const { container, unmount } = render(
-            <Ember face={face} station={station} state={state} />,
+            <Ember face={face} perspective={perspective} state={state} />,
           );
           const svg = container.querySelector("svg");
           expect(svg?.getAttribute("data-face")).toBe(face);
@@ -110,13 +113,13 @@ describe("AC12: every combination renders", () => {
         }
       }
     }
-    expect(count).toBe(6 * 6 * 6);
+    expect(count).toBe(6 * 7 * 6);
   });
 
-  it("a custom station has no accessory", () => {
-    const { container } = render(<Ember station="qa" />);
+  it("a perspective with no gear has no accessory", () => {
+    const { container } = render(<Ember perspective="qa" />);
     expect(container.querySelector("[data-gear]")).toBeNull();
-    expect(container.querySelector("svg")?.getAttribute("data-station")).toBe("qa");
+    expect(container.querySelector("svg")?.getAttribute("data-perspective")).toBe("qa");
   });
 
   it("the face follows the state when none is given", () => {
@@ -142,7 +145,7 @@ describe("AC14: reduced motion", () => {
     reduceMotion(true);
     for (const state of EMBER_STATES) {
       const { container, unmount } = render(
-        <Ember state={state} face="neutral" station="developer" />,
+        <Ember state={state} face="neutral" perspective="frontend" />,
       );
       const root = container.querySelector("svg");
       expect(root?.getAttribute("data-motion")).toBe("reduced");

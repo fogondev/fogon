@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-// AC14b: every brand fixture (the marks, faces x stations, the six states) opens in both themes and is screenshot
+// AC14b: every brand fixture (the marks, faces x perspectives, the six states) opens in both themes and is screenshot
 // under e2e/screenshots/gallery/brand/. The fixture names come from the page itself.
 test("every brand fixture renders in both themes", async ({ page }) => {
   await page.goto("/dev/gallery/brand?theme=dark");
@@ -9,8 +9,8 @@ test("every brand fixture renders in both themes", async ({ page }) => {
   const names = await sections.evaluateAll((nodes) =>
     nodes.map((node) => node.getAttribute("data-fixture-name") ?? ""),
   );
-  // marks + 5 stations and the custom one + the characters (32, 104, reduced, sizes, celebrate) + 6 states.
-  expect(names).toHaveLength(1 + 6 + 5 + 6);
+  // marks + 6 perspectives with gear and one without + the characters (32, 104, reduced, sizes, celebrate) + 6 states.
+  expect(names).toHaveLength(1 + 7 + 5 + 6);
 
   for (const theme of ["dark", "light"] as const) {
     await page.goto(`/dev/gallery/brand?theme=${theme}`);
@@ -82,11 +82,13 @@ test("the wordmark has no text element and uses no font", async ({ page }) => {
   await expect(wordmark.locator("text")).toHaveCount(0);
 });
 
-test("a station's character moves by its state: cooking flickers, waiting bobs, a list stays calm", async ({
+test("a perspective's character moves by its state: cooking flickers, waiting bobs, a list stays calm", async ({
   page,
 }) => {
   await page.goto("/dev/gallery/brand?theme=dark&fixture=characters-104");
-  const cooking = page.locator('svg[data-character][data-role="developer"][data-state="cooking"]');
+  const cooking = page.locator(
+    'svg[data-character][data-perspective="frontend"][data-state="cooking"]',
+  );
   await expect(cooking).toHaveAttribute("data-motion", "lively");
   await expect(cooking.locator(".rc-fig")).toHaveCSS("animation-name", "rc-flick");
   await expect(cooking.locator(".rc-t:not(.rc-t2):not(.rc-t3)").first()).toHaveCSS(
@@ -94,27 +96,29 @@ test("a station's character moves by its state: cooking flickers, waiting bobs, 
     "fe-tA",
   );
   await expect(cooking.locator(".rc-sp").first()).toHaveCSS("animation-name", "rc-spark");
-  const waiting = page.locator('svg[data-character][data-role="qa"][data-state="waiting"]');
+  const waiting = page.locator('svg[data-character][data-perspective="qa"][data-state="waiting"]');
   await expect(waiting.locator(".rc-fig")).toHaveCSS("animation-name", "rc-bob");
-  const failed = page.locator('svg[data-character][data-role="developer"][data-state="failed"]');
+  const failed = page.locator(
+    'svg[data-character][data-perspective="frontend"][data-state="failed"]',
+  );
   await expect(failed.locator(".rc-smoke").first()).toHaveCSS("animation-name", "rc-smoke");
 
   // At 32 px the list budget: cooking and waiting loop, blocked and failed hold still.
   await page.goto("/dev/gallery/brand?theme=dark&fixture=characters-32");
   const row = (role: string, state: string) =>
-    page.locator(`svg[data-character][data-role="${role}"][data-state="${state}"]`);
-  await expect(row("developer", "cooking")).toHaveAttribute("data-motion", "calm");
+    page.locator(`svg[data-character][data-perspective="${role}"][data-state="${state}"]`);
+  await expect(row("frontend", "cooking")).toHaveAttribute("data-motion", "calm");
   await expect(
-    row("developer", "cooking").locator(".rc-t:not(.rc-t2):not(.rc-t3)").first(),
+    row("frontend", "cooking").locator(".rc-t:not(.rc-t2):not(.rc-t3)").first(),
   ).toHaveCSS("animation-name", "fe-tA");
   await expect(row("qa", "waiting").locator(".rc-fig")).toHaveCSS("animation-name", "rc-bob-soft");
-  await expect(row("developer", "blocked").locator(".rc-fig")).toHaveCSS("animation-name", "none");
-  await expect(row("developer", "failed").locator(".rc-fig")).toHaveCSS("animation-name", "none");
+  await expect(row("frontend", "blocked").locator(".rc-fig")).toHaveCSS("animation-name", "none");
+  await expect(row("frontend", "failed").locator(".rc-fig")).toHaveCSS("animation-name", "none");
 });
 
 test("done hops for about three seconds and settles", async ({ page }) => {
   await page.goto("/dev/gallery/brand?theme=dark&fixture=character-celebrate");
-  const done = page.locator('svg[data-character][data-role="developer"]');
+  const done = page.locator('svg[data-character][data-perspective="frontend"]');
   await expect(done).toHaveAttribute("data-celebrate", "true");
   await expect(done.locator(".rc-fig")).toHaveCSS("animation-name", "rc-hop");
   await expect(done).not.toHaveAttribute("data-celebrate", "true", { timeout: 5_000 });
@@ -138,7 +142,7 @@ test("with prefers-reduced-motion no character loops, and the state still shows"
     await expect(animated.nth(index)).toHaveCSS("animation-name", "none");
   }
   await expect(
-    page.locator('svg[data-character][data-role="developer"][data-state="failed"]'),
+    page.locator('svg[data-character][data-perspective="frontend"][data-state="failed"]'),
   ).toHaveAttribute("data-face", "dazed");
 });
 
@@ -147,8 +151,8 @@ test("with prefers-reduced-motion no character loops, and the state still shows"
 test("records a short frame sequence of cooking and done", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 700 });
   for (const [fixture, role] of [
-    ["character-sizes", "developer"],
-    ["character-celebrate", "developer"],
+    ["character-sizes", "frontend"],
+    ["character-celebrate", "frontend"],
   ] as const) {
     await page.goto(`/dev/gallery/brand?theme=dark&fixture=${fixture}`);
     const target = page.locator(

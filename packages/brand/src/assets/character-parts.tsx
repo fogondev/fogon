@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { Accessory, CharacterFace } from "./roles.ts";
+import type { Accessory, CharacterFace } from "./perspectives.ts";
 
 /*
  * The pieces of a station's character, drawn in Ember V2's coordinates (the flame spans x 21–99, y 4–116; the hands
@@ -352,7 +352,7 @@ export function Held({ accessory }: { accessory: Accessory | null }) {
   }
 }
 
-/** QA's magnifier: a lens ring in the role colour with a check inside, the handle into the right hand. */
+/** QA's magnifier: a lens ring in the perspective colour with a check inside, the handle into the right hand. */
 function Magnifier({ glyph = false }: { glyph?: boolean }) {
   const [cx, cy, r] = glyph ? [94, 80, 15] : [94, 70, 15];
   return (

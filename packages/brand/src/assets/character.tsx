@@ -23,15 +23,15 @@ import {
 } from "./character-parts.tsx";
 import {
   type CharacterFace,
-  type CharacterRole,
+  type CharacterPerspective,
   characterLabel,
-  characterRole,
-  ROLE_LOOKS,
-} from "./roles.ts";
+  characterPerspective,
+  PERSPECTIVE_LOOKS,
+} from "./perspectives.ts";
 
 /**
  * How much the character moves. `lively` runs every loop of its state (a hero, a profile tile); `calm` is the list
- * budget: only cooking and waiting loop and idle breathes, so six stations in a row never become a disco; `still`
+ * budget: only cooking and waiting loop and idle breathes, so six characters in a row never become a disco; `still`
  * runs nothing (reduced motion always means still).
  */
 export type CharacterMotion = "lively" | "calm" | "still";
@@ -47,13 +47,12 @@ export function characterDetail(size: number): CharacterDetail {
   return size < 56 ? "compact" : "full";
 }
 
-function faceFor(role: CharacterRole, state: StatusKey | undefined): CharacterFace {
+function faceFor(perspective: CharacterPerspective, state: StatusKey | undefined): CharacterFace {
   switch (state) {
     case undefined:
-      return ROLE_LOOKS[role].resting;
+      return PERSPECTIVE_LOOKS[perspective].resting;
     case "idle":
-      // The CI gate is a machine: it never dozes, it stands by.
-      return role === "ci-gate" ? "neutral" : "sleepy";
+      return "sleepy";
     case "cooking":
       return "focused";
     case "waiting":
@@ -80,7 +79,7 @@ function bodyFor(state: StatusKey | undefined): BodyKind {
   }
 }
 
-/** A small, stable phase per station, so a row of characters never moves in lockstep. */
+/** A small, stable phase per character, so a row of characters never moves in lockstep. */
 function phaseOf(key: string): string {
   let hash = 0;
   for (const char of key) {
@@ -89,13 +88,13 @@ function phaseOf(key: string): string {
   return `${-((hash % 7) * 0.13).toFixed(2)}s`;
 }
 
-/** Props of {@link RoleCharacter}. */
-export interface RoleCharacterProps {
-  /** The station's role as fogond reports it (`developer`, `qa`…), like Ember's and StationAvatar's `station`. */
-  station?: string;
-  /** The agent's name: the CI gate is chosen by it (`ci-gate`), since its role is `devops`. */
+/** Props of {@link PerspectiveCharacter}. */
+export interface PerspectiveCharacterProps {
+  /** The perspective: the agent itself (`agent`) or a skill it loads (`security`, `qa`…), like Ember's and PerspectiveAvatar's `perspective`. */
+  perspective?: string;
+  /** The agent's name; only offsets the animation phase so a row of characters never moves in lockstep. */
   agent?: string;
-  /** The state, in the status vocabulary. Without one the station rests: awake, still, its role's resting face. */
+  /** The state, in the status vocabulary. Without one the character rests: awake, still, its resting face. */
   state?: StatusKey;
   /** The width and height in px (20 to 128); the size picks the level of detail. */
   size?: number;
@@ -103,19 +102,19 @@ export interface RoleCharacterProps {
   motion?: CharacterMotion;
   /** Hop now (done only). By default done hops when the state turns to done, never on the first render. */
   celebrate?: boolean;
-  /** The accessible name; defaults to role and state ("Developer, cooking"). */
+  /** The accessible name; defaults to perspective and state ("Frontend, cooking"). */
   label?: string;
-  /** Hidden from assistive technology, when the caller already names the station. */
+  /** Hidden from assistive technology, when the caller already names the perspective. */
   decorative?: boolean;
   className?: string;
 }
 
 /**
- * A station of the brigade: Ember wearing its role's accessory in its role's colour, with the face, colour and
- * motion of its state (`design/brigade.md`). The brand's own Ember stays for brand moments.
+ * A perspective: Ember wearing its accessory in its colour, with the face, colour and motion of its state
+ * (`design/ui-design.md`). The brand's own Ember stays for brand moments.
  */
-export function RoleCharacter({
-  station,
+export function PerspectiveCharacter({
+  perspective,
   agent,
   state,
   size = 64,
@@ -124,10 +123,10 @@ export function RoleCharacter({
   label,
   decorative = false,
   className,
-}: RoleCharacterProps) {
+}: PerspectiveCharacterProps) {
   const reduced = useReducedMotion();
-  const key = characterRole(station, agent);
-  const look = ROLE_LOOKS[key];
+  const key = characterPerspective(perspective);
+  const look = PERSPECTIVE_LOOKS[key];
   const detail = characterDetail(size);
   const wanted = motion ?? (detail === "full" ? "lively" : "calm");
   const moving: CharacterMotion =
@@ -143,7 +142,7 @@ export function RoleCharacter({
   const name = label ?? characterLabel(key, state);
   const style = {
     color: `var(${look.token}, ${look.color})`,
-    "--rc-phase": phaseOf(agent ?? station ?? key),
+    "--rc-phase": phaseOf(agent ?? perspective ?? key),
   } as CSSProperties;
 
   return (
@@ -158,7 +157,7 @@ export function RoleCharacter({
       aria-label={decorative ? undefined : name}
       aria-hidden={decorative ? true : undefined}
       data-character=""
-      data-role={key}
+      data-perspective={key}
       data-state={shownState}
       data-face={face}
       data-body={body}
@@ -190,7 +189,7 @@ export function RoleCharacter({
       </g>
       {detail !== "glyph" && state === "cooking" && <Sparks detail={detail} />}
       {detail !== "glyph" && celebrating && state === "done" && <Burst detail={detail} />}
-      {detail === "full" && state === "idle" && key !== "ci-gate" && <Snore />}
+      {detail === "full" && state === "idle" && <Snore />}
       {detail === "full" && state === "failed" && <Smoke />}
     </svg>
   );

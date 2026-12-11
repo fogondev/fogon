@@ -1,42 +1,53 @@
 /**
- * The role vocabulary: the stations Fogón draws a character and a colour for. D91's v1 brigade (Chief of Staff,
- * Developer, QA), the mechanical CI gate (D76) and the legacy stations fogond can still report for old factories
- * (Architect, DevOps, CISO). Each has a `role.<key>` colour in `design/tokens.json`. Anything else is `unknown`.
+ * The perspective vocabulary (D99): the agent itself and the skills it loads while it works (security, architecture,
+ * infra, frontend, backend, qa). Fogón draws a character and a colour for each; each has a `perspective.<key>` colour in
+ * `design/tokens.json`. Anything else is `unknown`.
  */
-export const ROLE_KEYS = [
-  "chief-of-staff",
-  "developer",
+export const PERSPECTIVE_KEYS = [
+  "agent",
+  "security",
+  "architecture",
+  "infra",
+  "frontend",
+  "backend",
   "qa",
-  "ci-gate",
-  "architect",
-  "devops",
-  "ciso",
 ] as const;
 
-/** A role of the vocabulary, or `unknown`. */
-export type RoleKey = (typeof ROLE_KEYS)[number] | "unknown";
+/** A perspective of the vocabulary, or `unknown`. */
+export type PerspectiveKey = (typeof PERSPECTIVE_KEYS)[number] | "unknown";
 
 /** The name people read. */
-export const ROLE_NAMES: Readonly<Record<RoleKey, string>> = {
-  "chief-of-staff": "Chief of Staff",
-  developer: "Developer",
+export const PERSPECTIVE_NAMES: Readonly<Record<PerspectiveKey, string>> = {
+  agent: "Agent",
+  security: "Security",
+  architecture: "Architecture",
+  infra: "Infra",
+  frontend: "Frontend",
+  backend: "Backend",
   qa: "QA",
-  "ci-gate": "CI gate",
-  architect: "Architect",
-  devops: "DevOps",
-  ciso: "CISO",
-  unknown: "Station",
+  unknown: "Perspective",
 };
 
-/** The CI gate is an agent named `ci-gate` whose role fogond reports as `devops`. */
-const CI_GATE = "ci-gate";
+/** The skills that have a perspective, in the order the app shows them. */
+export const PERSPECTIVE_SKILLS = [
+  "security",
+  "architecture",
+  "infra",
+  "frontend",
+  "backend",
+  "qa",
+] as const;
 
-/** The role of a station: by agent name first (the CI gate), then by its role; anything else is `unknown`. */
-export function stationRole(station: string | undefined, agent?: string): RoleKey {
-  if (agent === CI_GATE || station === CI_GATE) {
-    return CI_GATE;
-  }
-  return ROLE_KEYS.includes(station as (typeof ROLE_KEYS)[number])
-    ? (station as RoleKey)
+/** The perspective of a skill the agent loaded (exact skill name); `undefined` for a skill with none. */
+export function perspectiveOfSkill(skill: string): PerspectiveKey | undefined {
+  return (PERSPECTIVE_SKILLS as readonly string[]).includes(skill)
+    ? (skill as PerspectiveKey)
+    : undefined;
+}
+
+/** The perspective of a station or avatar name; anything that is not in the vocabulary is `unknown`. */
+export function perspectiveOf(name: string | undefined): PerspectiveKey {
+  return PERSPECTIVE_KEYS.includes(name as (typeof PERSPECTIVE_KEYS)[number])
+    ? (name as PerspectiveKey)
     : "unknown";
 }

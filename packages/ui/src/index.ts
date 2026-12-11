@@ -5,11 +5,11 @@ export {
   type AvatarSize,
   Monogram,
   type MonogramProps,
-  StationAvatar,
-  type StationAvatarProps,
-  type StationCharacterMotion,
-  type StationCharacterProps,
-  StationCharacterProvider,
+  PerspectiveAvatar,
+  type PerspectiveAvatarProps,
+  type PerspectiveCharacterMotion,
+  type PerspectiveCharacterProps,
+  PerspectiveCharacterProvider,
 } from "./avatar.tsx";
 export {
   Breadcrumb,
@@ -92,11 +92,11 @@ export {
   type OrderUpProps,
   PassLamp,
   type PassLampProps,
+  perspectiveInk,
   Rail,
   type RailProps,
   RailTicket,
   type RailTicketProps,
-  roleInk,
   TicketLog,
   type TicketLogEntry,
   type TicketLogProps,
@@ -173,6 +173,7 @@ export {
 export { Menu, type MenuItem, type MenuProps } from "./menu.tsx";
 export { OutsideLink, type OutsideLinkProps } from "./outside-link.tsx";
 export { PathText, type PathTextProps } from "./path-text.tsx";
+export { PerspectivesRow, type PerspectivesRowProps } from "./perspectives-row.tsx";
 export {
   type DeltaTone,
   KeyValue,

@@ -7,9 +7,9 @@ import {
   Monogram,
   Page,
   PageHeader,
+  PerspectiveAvatar,
   QuickReply,
   Skeleton,
-  StationAvatar,
 } from "@fogon/ui";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -191,7 +191,7 @@ export function Chat() {
       <>
         <EmptyState
           variant="page"
-          media={<Ember state="idle" station="agent" size={72} />}
+          media={<Ember state="idle" perspective="agent" size={72} />}
           title={`${project} is not synced to Multica yet`}
           description="Its chat opens once the sync has created the project and its agent in Multica."
           action={<Button onClick={() => setSyncing(true)}>Review the sync</Button>}
@@ -213,7 +213,7 @@ export function Chat() {
     body = (
       <EmptyState
         variant="page"
-        media={<Ember state="idle" station="agent" size={72} />}
+        media={<Ember state="idle" perspective="agent" size={72} />}
         title="No conversation yet"
         description="Start it to talk with this project's agent."
         action={
@@ -256,7 +256,7 @@ export function Chat() {
         {empty ? (
           <EmptyState
             variant="page"
-            media={<StationAvatar station="agent" size="xl" />}
+            media={<PerspectiveAvatar perspective="agent" size="xl" />}
             title="Say hello to your agent"
             description="Ask for a change, a status, or a decision."
           />
@@ -282,7 +282,7 @@ export function Chat() {
             className="grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 pb-6 text-body text-ink-muted"
           >
             <span className="flex justify-center">
-              <Ember state="working" station="agent" size={32} label="Agent working" />
+              <Ember state="working" perspective="agent" size={32} label="Agent working" />
             </span>
             The agent is thinking…
           </p>
@@ -323,8 +323,8 @@ export function Chat() {
       header={
         <PageHeader
           leading={
-            <StationAvatar
-              station="agent"
+            <PerspectiveAvatar
+              perspective="agent"
               size="xl"
               {...(thinking ? { status: "cooking" as const } : {})}
             />

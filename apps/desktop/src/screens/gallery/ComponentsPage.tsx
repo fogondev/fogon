@@ -24,6 +24,7 @@ import {
   Page,
   PageHeader,
   PageTitle,
+  PerspectivesRow,
   ScrollArea,
   SearchInput,
   Section,
@@ -81,11 +82,11 @@ const STATUS_FILTER = [
 
 const STATIONS = [
   { value: "all", label: "All stations" },
-  { value: "chief-of-staff", label: "Chief of Staff" },
-  { value: "architect", label: "Architect" },
-  { value: "developer", label: "Developer" },
-  { value: "devops", label: "DevOps" },
-  { value: "ciso", label: "CISO" },
+  { value: "agent", label: "Agent" },
+  { value: "architecture", label: "Architecture" },
+  { value: "frontend", label: "Frontend" },
+  { value: "infra", label: "Infra" },
+  { value: "security", label: "Security" },
 ];
 
 function StatusFilter({ size }: { size?: "sm" | "default" }) {
@@ -173,7 +174,7 @@ function RunFilters() {
   );
 }
 
-const TRAIL = [{ label: "The line", href: "#line" }, { label: "Developer" }];
+const TRAIL = [{ label: "The line", href: "#line" }, { label: "Frontend" }];
 
 /** Every fixture of `packages/ui`: one entry per component, each showing all of its variants and sizes. */
 const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
@@ -387,7 +388,7 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
       <Card padding="none" className="flex">
         <EmptyState
           variant="page"
-          media={<Ember state="idle" station="chief-of-staff" size={72} />}
+          media={<Ember state="idle" perspective="agent" size={72} />}
           title="No projects yet"
           description="Open a folder with your project's git clone. Fogón loads its .fogon/, or creates it."
           action={<Button variant="primary">Open a folder…</Button>}
@@ -480,7 +481,7 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
       />
       <PageHeader
         breadcrumb={<Breadcrumb items={TRAIL} />}
-        title="Developer"
+        title="Frontend"
         description="Cooking FOGO-2 · Landing page hero and pricing copy"
         actions={<Button size="lg">Ask in the chat</Button>}
       />
@@ -496,13 +497,23 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
       <StatusPill status="done">Served</StatusPill>
     </div>
   ),
+  "perspectives-row": () => (
+    <div className="flex flex-col gap-4">
+      <Row>
+        <PerspectivesRow />
+      </Row>
+      <Row>
+        <PerspectivesRow lit={["security", "qa"]} />
+      </Row>
+    </div>
+  ),
   tag: () => (
     <div className="flex flex-col gap-3">
       <Row>
         {TAG_TONES.map((tone) => (
-          <Tag key={tone} tone={tone} station="chief-of-staff">
-            {tone === "role"
-              ? "asks: chief-of-staff"
+          <Tag key={tone} tone={tone} perspective="agent">
+            {tone === "perspective"
+              ? "asks: agent"
               : tone === "hot"
                 ? ".fogon/reviews/**"
                 : "gh pr view"}
@@ -513,10 +524,10 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
         <Tag>semgrep</Tag>
         <Tag>gitleaks</Tag>
         <Tag tone="hot">src/**</Tag>
-        <Tag tone="role" station="developer">
-          handoff: developer
+        <Tag tone="perspective" perspective="frontend">
+          handoff: frontend
         </Tag>
-        <Tag tone="role" station="qa">
+        <Tag tone="perspective" perspective="qa">
           verdict: pass
         </Tag>
       </Row>
@@ -529,7 +540,7 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
       <Breadcrumb
         items={[
           { label: "The brigade", href: "#brigade" },
-          { label: "Developer", href: "#developer" },
+          { label: "Frontend", href: "#developer" },
           { label: "Advanced" },
         ]}
       />

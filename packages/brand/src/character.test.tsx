@@ -4,12 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import tokens from "../../../design/tokens.json";
 import light from "../../ui-tokens/src/light.json";
 import {
-  CHARACTER_ROLES,
+  CHARACTER_PERSPECTIVES,
   characterDetail,
   characterLabel,
-  characterRole,
-  ROLE_LOOKS,
-  RoleCharacter,
+  characterPerspective,
+  PERSPECTIVE_LOOKS,
+  PerspectiveCharacter,
 } from "./index.ts";
 
 // Vite's CSS plugin empties a `.css?raw` import under vitest, so the stylesheet is read through a glob of its text.
@@ -36,67 +36,59 @@ function svgOf(container: HTMLElement): SVGSVGElement {
   return svg;
 }
 
-describe("the role picks the accessory and the colour", () => {
+describe("the perspective picks the accessory and the colour", () => {
   it.each([
-    ["chief-of-staff", "headset"],
-    ["developer", "laptop"],
+    ["agent", "headset"],
+    ["frontend", "laptop"],
+    ["backend", "laptop"],
     ["qa", "magnifier"],
-    ["architect", "glasses-pencil"],
-    ["devops", "wrench"],
-    ["ciso", "shield"],
-  ] as const)("%s wears the %s", (role, accessory) => {
-    const svg = svgOf(render(<RoleCharacter station={role} size={104} />).container);
-    expect(svg.dataset.role).toBe(role);
+    ["architecture", "glasses-pencil"],
+    ["infra", "wrench"],
+    ["security", "shield"],
+  ] as const)("%s wears the %s", (perspective, accessory) => {
+    const svg = svgOf(
+      render(<PerspectiveCharacter perspective={perspective} size={104} />).container,
+    );
+    expect(svg.dataset.perspective).toBe(perspective);
+    expect(PERSPECTIVE_LOOKS[perspective].accessory).toBe(accessory);
     expect(svg.querySelector(`[data-accessory="${accessory}"]`)).not.toBeNull();
   });
 
-  it("the CI gate is chosen by its agent name, since fogond reports its role as devops", () => {
-    expect(characterRole("devops", "ci-gate")).toBe("ci-gate");
-    expect(characterRole("devops", "deployer")).toBe("devops");
-    expect(characterRole(undefined, "ci-gate")).toBe("ci-gate");
+  it("an unknown perspective is a neutral Ember with no accessory", () => {
+    expect(characterPerspective("release-manager")).toBe("unknown");
+    expect(characterPerspective("ci-gate")).toBe("unknown");
+    expect(characterPerspective(undefined)).toBe("unknown");
+    expect(characterPerspective("")).toBe("unknown");
     const svg = svgOf(
-      render(<RoleCharacter station="devops" agent="ci-gate" size={104} />).container,
+      render(<PerspectiveCharacter perspective="release-manager" size={104} />).container,
     );
-    expect(svg.dataset.role).toBe("ci-gate");
-    expect(svg.querySelector('[data-accessory="thermometer"]')).not.toBeNull();
-    expect(svg.querySelector('[data-accessory="wrench"]')).toBeNull();
-  });
-
-  it("an unknown role is a neutral Ember with no accessory", () => {
-    expect(characterRole("release-manager")).toBe("unknown");
-    expect(characterRole(undefined)).toBe("unknown");
-    expect(characterRole("")).toBe("unknown");
-    const svg = svgOf(render(<RoleCharacter station="release-manager" size={104} />).container);
-    expect(svg.dataset.role).toBe("unknown");
+    expect(svg.dataset.perspective).toBe("unknown");
     expect(svg.querySelector("[data-accessory]")).toBeNull();
-    expect(ROLE_LOOKS.unknown.color).toBe("#BFB2A8");
+    expect(PERSPECTIVE_LOOKS.unknown.color).toBe("#BFB2A8");
   });
 
-  it("each role's colour is its token in both themes, with the brief's values for QA and the CI gate", () => {
-    for (const role of ["chief-of-staff", "architect", "developer", "devops", "ciso"] as const) {
-      expect(ROLE_LOOKS[role].color).toBe(tokens.color.role[role]);
-      expect(ROLE_LOOKS[role].light).toBe(light.color.role[role]);
+  it("each perspective's colour is its token in both themes; frontend and backend share one", () => {
+    for (const key of CHARACTER_PERSPECTIVES) {
+      expect(PERSPECTIVE_LOOKS[key].color).toBe(tokens.color.perspective[key]);
+      expect(PERSPECTIVE_LOOKS[key].light).toBe(light.color.perspective[key]);
     }
-    expect(ROLE_LOOKS.qa.color).toBe("#6EE7B7");
-    expect(ROLE_LOOKS.qa.light).toBe("#0B6F4D");
-    expect(ROLE_LOOKS["ci-gate"].color).toBe("#A9B4CC");
-    expect(ROLE_LOOKS["ci-gate"].light).toBe("#44526F");
-    expect(tokens.color.role.qa).toBe("#6EE7B7");
-    expect(tokens.color.role["ci-gate"]).toBe("#A9B4CC");
-    expect(light.color.role.qa).toBe("#0B6F4D");
-    expect(light.color.role["ci-gate"]).toBe("#44526F");
+    expect(PERSPECTIVE_LOOKS.qa.color).toBe("#6EE7B7");
+    expect(PERSPECTIVE_LOOKS.qa.light).toBe("#0B6F4D");
+    expect(PERSPECTIVE_LOOKS.backend.color).toBe(PERSPECTIVE_LOOKS.frontend.color);
   });
 
-  it("the accessory follows the theme through the role's token", () => {
-    const svg = svgOf(render(<RoleCharacter station="qa" size={104} />).container);
-    expect(svg.getAttribute("style")).toContain("--fogon-color-role-qa");
-    const unknown = svgOf(render(<RoleCharacter station="mystery" size={104} />).container);
+  it("the accessory follows the theme through the perspective's token", () => {
+    const svg = svgOf(render(<PerspectiveCharacter perspective="qa" size={104} />).container);
+    expect(svg.getAttribute("style")).toContain("--fogon-color-perspective-qa");
+    const unknown = svgOf(
+      render(<PerspectiveCharacter perspective="mystery" size={104} />).container,
+    );
     expect(unknown.getAttribute("style")).toContain("--fogon-color-ink-muted");
   });
 
-  it("covers the v1 brigade, the CI gate and the legacy stations", () => {
-    expect([...CHARACTER_ROLES].sort()).toEqual(
-      ["architect", "chief-of-staff", "ci-gate", "ciso", "developer", "devops", "qa"].sort(),
+  it("covers the agent and the six skills", () => {
+    expect([...CHARACTER_PERSPECTIVES].sort()).toEqual(
+      ["agent", "architecture", "backend", "frontend", "infra", "qa", "security"].sort(),
     );
   });
 });
@@ -121,7 +113,7 @@ describe("the state picks the face, the colour and the extras", () => {
 
   it.each(STATUS_KEYS)("%s has its own face and body", (state) => {
     const svg = svgOf(
-      render(<RoleCharacter station="developer" state={state} size={104} />).container,
+      render(<PerspectiveCharacter perspective="frontend" state={state} size={104} />).container,
     );
     expect(svg.dataset.state).toBe(state);
     expect(svg.dataset.face).toBe(FACE[state]);
@@ -131,7 +123,7 @@ describe("the state picks the face, the colour and the extras", () => {
   it("each state brings its extras at full detail", () => {
     const extras = (state: StatusKey) => {
       const svg = svgOf(
-        render(<RoleCharacter station="developer" state={state} size={104} />).container,
+        render(<PerspectiveCharacter perspective="frontend" state={state} size={104} />).container,
       );
       return [...svg.querySelectorAll("[data-extra]")].map((node) =>
         node.getAttribute("data-extra"),
@@ -146,14 +138,14 @@ describe("the state picks the face, the colour and the extras", () => {
     expect(extras("done")).not.toContain("sparks");
   });
 
-  it("without a state the station rests, awake, with its role's resting face", () => {
-    const dev = svgOf(render(<RoleCharacter station="developer" size={104} />).container);
+  it("without a state the character rests, awake, with its resting face", () => {
+    const dev = svgOf(render(<PerspectiveCharacter perspective="frontend" size={104} />).container);
     expect(dev.dataset.state).toBe("resting");
     expect(dev.dataset.face).toBe("focused");
     expect(dev.dataset.body).toBe("fire");
-    const chief = svgOf(render(<RoleCharacter station="chief-of-staff" size={104} />).container);
+    const chief = svgOf(render(<PerspectiveCharacter perspective="agent" size={104} />).container);
     expect(chief.dataset.face).toBe("neutral");
-    const qa = svgOf(render(<RoleCharacter station="qa" size={104} />).container);
+    const qa = svgOf(render(<PerspectiveCharacter perspective="qa" size={104} />).container);
     expect(qa.dataset.face).toBe("curious");
   });
 });
@@ -162,11 +154,11 @@ describe("done celebrates for about three seconds, and never on the first render
   it("hops when the state turns to done, not when it starts there", () => {
     reduceMotion(false);
     const { container, rerender } = render(
-      <RoleCharacter station="developer" state="done" size={104} />,
+      <PerspectiveCharacter perspective="frontend" state="done" size={104} />,
     );
     expect(svgOf(container).dataset.celebrate).toBeUndefined();
-    rerender(<RoleCharacter station="developer" state="cooking" size={104} />);
-    rerender(<RoleCharacter station="developer" state="done" size={104} />);
+    rerender(<PerspectiveCharacter perspective="frontend" state="cooking" size={104} />);
+    rerender(<PerspectiveCharacter perspective="frontend" state="done" size={104} />);
     expect(svgOf(container).dataset.celebrate).toBe("true");
     expect(svgOf(container).querySelector('[data-extra="sparks"]')).not.toBeNull();
   });
@@ -176,7 +168,7 @@ describe("done celebrates for about three seconds, and never on the first render
     try {
       reduceMotion(false);
       const { container } = render(
-        <RoleCharacter station="developer" state="done" size={104} celebrate />,
+        <PerspectiveCharacter perspective="frontend" state="done" size={104} celebrate />,
       );
       expect(svgOf(container).dataset.celebrate).toBe("true");
       act(() => {
@@ -202,7 +194,7 @@ describe("level of detail by size", () => {
 
   it("a glyph keeps the silhouette, the eyes and the accessory, and drops hands, cheeks and extras", () => {
     const svg = svgOf(
-      render(<RoleCharacter station="chief-of-staff" state="cooking" size={24} />).container,
+      render(<PerspectiveCharacter perspective="agent" state="cooking" size={24} />).container,
     );
     expect(svg.dataset.detail).toBe("glyph");
     expect(svg.querySelector("[data-part='body']")).not.toBeNull();
@@ -215,21 +207,21 @@ describe("level of detail by size", () => {
 
   it("the glyph keeps the one extra that says the state when the face is too small: the sweat drop", () => {
     const svg = svgOf(
-      render(<RoleCharacter station="developer" state="blocked" size={24} />).container,
+      render(<PerspectiveCharacter perspective="frontend" state="blocked" size={24} />).container,
     );
     expect(svg.querySelector('[data-extra="sweat"]')).not.toBeNull();
   });
 
   it("compact adds hands, cheeks and two sparks; full has every spark", () => {
     const compact = svgOf(
-      render(<RoleCharacter station="developer" state="cooking" size={32} />).container,
+      render(<PerspectiveCharacter perspective="frontend" state="cooking" size={32} />).container,
     );
     expect(compact.dataset.detail).toBe("compact");
     expect(compact.querySelector("[data-part='hands']")).not.toBeNull();
     expect(compact.querySelector("[data-part='cheeks']")).not.toBeNull();
     expect(compact.querySelectorAll("[data-extra='sparks'] circle")).toHaveLength(2);
     const full = svgOf(
-      render(<RoleCharacter station="developer" state="cooking" size={104} />).container,
+      render(<PerspectiveCharacter perspective="frontend" state="cooking" size={104} />).container,
     );
     expect(full.dataset.detail).toBe("full");
     expect(full.querySelectorAll("[data-extra='sparks'] circle")).toHaveLength(4);
@@ -238,20 +230,21 @@ describe("level of detail by size", () => {
   it("the waiting ticket and the idle z need room: from compact and full only", () => {
     const ticket = (size: number) =>
       svgOf(
-        render(<RoleCharacter station="developer" state="waiting" size={size} />).container,
+        render(<PerspectiveCharacter perspective="frontend" state="waiting" size={size} />)
+          .container,
       ).querySelector('[data-extra="ticket"]');
     expect(ticket(24)).toBeNull();
     expect(ticket(32)).not.toBeNull();
     const z = (size: number) =>
       svgOf(
-        render(<RoleCharacter station="developer" state="idle" size={size} />).container,
+        render(<PerspectiveCharacter perspective="frontend" state="idle" size={size} />).container,
       ).querySelector('[data-extra="z"]');
     expect(z(40)).toBeNull();
     expect(z(56)).not.toBeNull();
   });
 
   it("the size sets a square box", () => {
-    const svg = svgOf(render(<RoleCharacter station="developer" size={40} />).container);
+    const svg = svgOf(render(<PerspectiveCharacter perspective="frontend" size={40} />).container);
     expect(svg.getAttribute("width")).toBe("40");
     expect(svg.getAttribute("height")).toBe("40");
   });
@@ -260,27 +253,27 @@ describe("level of detail by size", () => {
 describe("the motion budget", () => {
   it("is lively at full detail and calm below it, unless the caller says otherwise", () => {
     reduceMotion(false);
-    expect(svgOf(render(<RoleCharacter station="qa" size={104} />).container).dataset.motion).toBe(
-      "lively",
-    );
-    expect(svgOf(render(<RoleCharacter station="qa" size={32} />).container).dataset.motion).toBe(
-      "calm",
-    );
     expect(
-      svgOf(render(<RoleCharacter station="qa" size={104} motion="calm" />).container).dataset
-        .motion,
+      svgOf(render(<PerspectiveCharacter perspective="qa" size={104} />).container).dataset.motion,
+    ).toBe("lively");
+    expect(
+      svgOf(render(<PerspectiveCharacter perspective="qa" size={32} />).container).dataset.motion,
     ).toBe("calm");
     expect(
-      svgOf(render(<RoleCharacter station="qa" size={32} motion="still" />).container).dataset
-        .motion,
+      svgOf(render(<PerspectiveCharacter perspective="qa" size={104} motion="calm" />).container)
+        .dataset.motion,
+    ).toBe("calm");
+    expect(
+      svgOf(render(<PerspectiveCharacter perspective="qa" size={32} motion="still" />).container)
+        .dataset.motion,
     ).toBe("still");
   });
 
   it("a glyph is never lively: lists stay calm", () => {
     reduceMotion(false);
     expect(
-      svgOf(render(<RoleCharacter station="qa" size={24} motion="lively" />).container).dataset
-        .motion,
+      svgOf(render(<PerspectiveCharacter perspective="qa" size={24} motion="lively" />).container)
+        .dataset.motion,
     ).toBe("calm");
   });
 
@@ -315,7 +308,7 @@ describe("reduced motion", () => {
     reduceMotion(true);
     for (const state of STATUS_KEYS) {
       const { container, unmount } = render(
-        <RoleCharacter station="developer" state={state} size={104} motion="lively" />,
+        <PerspectiveCharacter perspective="frontend" state={state} size={104} motion="lively" />,
       );
       const svg = svgOf(container);
       expect(svg.dataset.motion).toBe("still");
@@ -327,7 +320,7 @@ describe("reduced motion", () => {
   it("does not celebrate", () => {
     reduceMotion(true);
     const { container } = render(
-      <RoleCharacter station="developer" state="done" size={104} celebrate />,
+      <PerspectiveCharacter perspective="frontend" state="done" size={104} celebrate />,
     );
     expect(svgOf(container).dataset.celebrate).toBeUndefined();
   });
@@ -340,22 +333,26 @@ describe("reduced motion", () => {
 });
 
 describe("accessible name", () => {
-  it("says the role and the state", () => {
-    const { getByRole } = render(<RoleCharacter station="developer" state="cooking" size={32} />);
-    expect(getByRole("img", { name: "Developer, cooking" })).toBeDefined();
-    expect(characterLabel("chief-of-staff", "waiting")).toBe("Chief of Staff, waiting on you");
-    expect(characterLabel("ci-gate", "failed")).toBe("CI gate, failed");
+  it("says the perspective and the state", () => {
+    const { getByRole } = render(
+      <PerspectiveCharacter perspective="frontend" state="cooking" size={32} />,
+    );
+    expect(getByRole("img", { name: "Frontend, cooking" })).toBeDefined();
+    expect(characterLabel("agent", "waiting")).toBe("Agent, waiting on you");
+    expect(characterLabel("security", "failed")).toBe("Security, failed");
     expect(characterLabel("qa", undefined)).toBe("QA");
-    expect(characterLabel("unknown", "idle")).toBe("Station, idle");
+    expect(characterLabel("unknown", "idle")).toBe("Perspective, idle");
   });
 
   it("takes the caller's label", () => {
-    const { getByRole } = render(<RoleCharacter station="qa" label="Quinn" size={32} />);
+    const { getByRole } = render(<PerspectiveCharacter perspective="qa" label="Quinn" size={32} />);
     expect(getByRole("img", { name: "Quinn" })).toBeDefined();
   });
 
   it("is hidden when the caller already names it", () => {
-    const svg = svgOf(render(<RoleCharacter station="qa" decorative size={32} />).container);
+    const svg = svgOf(
+      render(<PerspectiveCharacter perspective="qa" decorative size={32} />).container,
+    );
     expect(svg.getAttribute("aria-hidden")).toBe("true");
     expect(svg.getAttribute("role")).toBeNull();
     expect(svg.getAttribute("aria-label")).toBeNull();

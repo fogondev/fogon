@@ -35,7 +35,7 @@ export function ChatHome() {
     <Page width="reading" align="center" fill>
       <EmptyState
         variant="page"
-        media={<Ember state="idle" station="chief-of-staff" size={72} />}
+        media={<Ember state="idle" perspective="agent" size={72} />}
         title="No projects yet"
         description={
           <InlineCode text="Open a folder with your project's git clone. Fogón loads its `.fogon/`, or creates it." />

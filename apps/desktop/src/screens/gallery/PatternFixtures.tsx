@@ -22,10 +22,10 @@ import {
   Page,
   PageHeader,
   PathText,
+  PerspectiveAvatar,
   Section,
   SidePanel,
   Skeleton,
-  StationAvatar,
   StatusBadge,
   StatusPill,
   Step,
@@ -105,8 +105,8 @@ function RowChanged() {
       <Card padding="list" className="w-full">
         <List label="Burners">
           <ListRow
-            leading={<StationAvatar station="developer" />}
-            title="Developer"
+            leading={<PerspectiveAvatar perspective="frontend" />}
+            title="Frontend"
             trailing={
               <StatusBadge
                 status={stationStatus(state)}
@@ -117,7 +117,7 @@ function RowChanged() {
             highlightKey={state}
           />
           <ListRow
-            leading={<StationAvatar station="qa" />}
+            leading={<PerspectiveAvatar perspective="qa" />}
             title="QA"
             trailing={<StatusBadge status="idle" label="Idle" size="sm" />}
             highlightKey="idle"
@@ -348,13 +348,13 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
         chevron
       />
       <List label="Stations" className="p-1">
-        {(["developer", "ciso"] as const).map((station) => (
+        {(["frontend", "security"] as const).map((station) => (
           <ListRow
             key={station}
             href={`#${station}`}
-            leading={<StationAvatar station={station} size="lg" />}
+            leading={<PerspectiveAvatar perspective={station} size="lg" />}
             title={stationName(station)}
-            description={station === "developer" ? "Writes the code" : "Guards the kitchen"}
+            description={station === "frontend" ? "Writes the code" : "Guards the kitchen"}
             trailing={
               <>
                 <span className="flex w-28">
