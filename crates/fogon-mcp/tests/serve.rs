@@ -34,7 +34,7 @@ fn gateway(status: u16, body: &'static str) -> FakeGateway {
                     break;
                 }
                 if first.is_empty() {
-                    first = line.trim().to_owned();
+                    line.trim().clone_into(&mut first);
                 }
                 if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                     length = value.trim().parse().unwrap();

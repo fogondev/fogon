@@ -39,15 +39,15 @@ impl ServerHandler for FogonServer {
             .with_instructions(tools::instructions())
     }
 
-    async fn list_tools(
+    fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult {
+    ) -> impl std::future::Future<Output = Result<ListToolsResult, ErrorData>> + Send + '_ {
+        std::future::ready(Ok(ListToolsResult {
             tools: self.tools.clone(),
             ..ListToolsResult::default()
-        })
+        }))
     }
 
     async fn call_tool(

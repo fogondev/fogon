@@ -36,6 +36,9 @@ pub struct ClaudeStreamDecoder {
     session: Option<String>,
     seen_tools: BTreeSet<String>,
     seen_effects: BTreeSet<String>,
+    /// What each call asked for (the command of a shell call, else the tool's name), to name the
+    /// call a refusal belongs to.
+    asked: std::collections::BTreeMap<String, String>,
     end: StreamEnd,
 }
 
@@ -117,6 +120,15 @@ impl ClaudeStreamDecoder {
                         });
                     }
                 }
+                for tool in &uses {
+                    if self.asked.len() < 500 {
+                        let command = tool.input.get("command").and_then(Value::as_str);
+                        self.asked.insert(
+                            tool.id.clone(),
+                            cut(command.unwrap_or(&tool.name), MAX_REFUSAL_BYTES),
+                        );
+                    }
+                }
                 for tool in uses {
                     if self.seen_effects.insert(tool.id.clone())
                         && let Some(effect) = tool.effect()
@@ -150,7 +162,7 @@ impl ClaudeStreamDecoder {
         self.usage_event(out);
     }
 
-    fn user(value: &Value, out: &mut Vec<Decoded>) {
+    fn user(&self, value: &Value, out: &mut Vec<Decoded>) {
         let nested = value
             .get("parent_tool_use_id")
             .is_some_and(|parent| !parent.is_null());
@@ -196,7 +208,12 @@ impl ClaudeStreamDecoder {
             if is_error && let Some(line) = refusal_line(&content) {
                 out.push(Decoded {
                     kind: EventKind::Refusal,
-                    payload: json!({"tool_use_id": id, "refusal": line}).to_string(),
+                    // The shape fogond reads: the call and the guard's line.
+                    payload: json!({
+                        "command": self.asked.get(id).map_or("", String::as_str),
+                        "output": line,
+                    })
+                    .to_string(),
                 });
             }
         }
@@ -254,7 +271,7 @@ impl StreamDecoder for ClaudeStreamDecoder {
                 self.init(&value, &mut out);
             }
             Some("assistant") => self.assistant(&value, &mut out),
-            Some("user") => Self::user(&value, &mut out),
+            Some("user") => self.user(&value, &mut out),
             Some("result") => self.result(&value, &mut out),
             _ => {}
         }

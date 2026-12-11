@@ -82,7 +82,7 @@ pub trait ToolGateway: Send + Sync {
 struct Access {
     gateway: Arc<dyn ToolGateway>,
     run: RunId,
-    access: ToolAccess,
+    grant: ToolAccess,
 }
 
 impl Drop for Access {
@@ -195,10 +195,10 @@ impl RunExecutor {
         let access = self.ports.gateway.as_ref().map(|gateway| Access {
             gateway: gateway.clone(),
             run: run.clone(),
-            access: gateway.open(&run),
+            grant: gateway.open(&run),
         });
         let process = match self
-            .spawn(&task, &workdir, resume.as_deref(), false, access.as_ref())
+            .spawn(&task, &workdir, (resume.as_deref(), false), access.as_ref())
             .await
         {
             Ok(process) => process,
@@ -242,11 +242,10 @@ impl RunExecutor {
         &self,
         task: &RunTask,
         workdir: &std::path::Path,
-        resume: Option<&str>,
-        session_lost: bool,
+        resume: (Option<&str>, bool),
         access: Option<&Access>,
     ) -> Result<Box<dyn Process>, (&'static str, String)> {
-        spawn(&self.ports, task, workdir, resume, session_lost, access).await
+        spawn(&self.ports, task, workdir, resume, access).await
     }
 }
 
@@ -254,8 +253,7 @@ async fn spawn(
     ports: &ExecutorPorts,
     task: &RunTask,
     workdir: &std::path::Path,
-    resume: Option<&str>,
-    session_lost: bool,
+    (resume, session_lost): (Option<&str>, bool),
     access: Option<&Access>,
 ) -> Result<Box<dyn Process>, (&'static str, String)> {
     let invocation = ports
@@ -265,7 +263,7 @@ async fn spawn(
             workdir,
             resume,
             session_lost,
-            access: access.map(|a| &a.access),
+            access: access.map(|a| &a.grant),
         })
         .map_err(|error| ("driver_failed", error.to_string()))?;
     ports
@@ -465,8 +463,7 @@ impl ActiveRun {
                 &self.ports,
                 &self.task,
                 &self.workdir,
-                None,
-                true,
+                (None, true),
                 self.access.as_ref(),
             )
             .await

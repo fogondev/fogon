@@ -129,6 +129,6 @@ mod tests {
             !policy.commands.iter().any(|c| c == "multica"),
             "the agent has no multica CLI"
         );
-        assert!(policy.multica.is_empty());
+        assert_eq!(policy.multica, [] as [std::string::String; 0]);
     }
 }

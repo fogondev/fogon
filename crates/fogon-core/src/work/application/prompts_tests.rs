@@ -153,7 +153,7 @@ fn the_memory_pack_goes_in_the_pack_and_a_broken_memory_never_stops_the_turn() {
     let with = source(HarnessProfile::Lean).with_memory(Arc::new(Packs(Ok(Some(
         "the build needs node 22".to_owned(),
     )))));
-    let pack = block_on(with.pack(&ticket, &project, &[message.clone()])).unwrap();
+    let pack = block_on(with.pack(&ticket, &project, std::slice::from_ref(&message))).unwrap();
     assert_eq!(pack.memory.as_deref(), Some("the build needs node 22"));
     let broken = source(HarnessProfile::Lean).with_memory(Arc::new(Packs(Err(
         WorkError::Unavailable("db".to_owned()),

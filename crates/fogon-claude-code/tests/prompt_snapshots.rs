@@ -2,7 +2,7 @@
 //! of the turn (first turn with the ticket and the memory pack as data; a follow-up with only the
 //! new message). `UPDATE_SNAPSHOTS=1` rewrites the files in `snapshots/`.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test code
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code
 
 use std::path::Path;
 use std::sync::Arc;

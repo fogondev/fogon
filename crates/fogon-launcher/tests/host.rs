@@ -156,7 +156,7 @@ async fn a_dropped_read_loses_no_line() {
 
 fn bypass(program: &str) -> fogon_core::work::runtime::Invocation {
     let mut invocation = sh("echo ran", &[], None);
-    invocation.program = program.to_owned();
+    program.clone_into(&mut invocation.program);
     invocation.args = vec![
         "--permission-mode".to_owned(),
         "bypassPermissions".to_owned(),

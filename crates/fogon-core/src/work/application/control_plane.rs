@@ -960,8 +960,7 @@ impl ControlPlane {
         let mut prs: Vec<String> = ticket
             .result
             .as_ref()
-            .map(|r| r.pull_requests.clone())
-            .unwrap_or_default();
+            .map_or_default(|r| r.pull_requests.clone());
         for url in pull_requests {
             if !prs.contains(url) {
                 prs.push(url.clone());

@@ -111,14 +111,11 @@ fn text_of(result: &rmcp::model::CallToolResult) -> String {
 #[async_trait]
 impl MemoryTools for BrasaTools {
     async fn call(&self, ticket: &Ticket, call: &ToolCall) -> Option<ToolReply> {
-        let arguments = match serde_json::from_str::<Value>(&call.arguments) {
-            Ok(Value::Object(map)) => map,
-            Ok(_) | Err(_) => {
-                return Some(ToolReply {
-                    content: "the arguments of a tool are a JSON object".to_owned(),
-                    is_error: true,
-                });
-            }
+        let Ok(Value::Object(arguments)) = serde_json::from_str::<Value>(&call.arguments) else {
+            return Some(ToolReply {
+                content: "the arguments of a tool are a JSON object".to_owned(),
+                is_error: true,
+            });
         };
         let host = match self.host(ticket) {
             Ok(host) => host,

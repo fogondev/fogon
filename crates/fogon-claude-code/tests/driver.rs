@@ -433,10 +433,13 @@ fn a_blocked_call_becomes_a_refusal_event_with_the_guards_line() {
         .collect();
     assert_eq!(refusal.len(), 1, "{events:?}");
     let payload: serde_json::Value = serde_json::from_str(&refusal[0].payload).unwrap();
-    assert_eq!(payload["tool_use_id"], "toolu_01A");
+    // The shape fogond reads, and nothing else.
     assert_eq!(
-        payload["refusal"],
-        "fogon policy (fogon): command not allowed for this agent: curl"
+        payload,
+        serde_json::json!({
+            "command": "git status --short && echo secret-token",
+            "output": "fogon policy (fogon): command not allowed for this agent: curl"
+        })
     );
     // The tool result is still reported, as before.
     assert!(events.iter().any(|e| e.kind == EventKind::ToolResult));
@@ -472,6 +475,16 @@ fn report_problem_and_deliver_result_calls_become_problem_and_result_events() {
         .filter(|e| e.kind == EventKind::Result)
         .collect();
     assert_eq!(problems.len(), 1, "once per call id: {events:?}");
+    let shape: serde_json::Value = serde_json::from_str(&problems[0].payload).unwrap();
+    let mut keys: Vec<&str> = shape
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["details", "kind", "summary"]);
+    assert_eq!(shape["kind"], "tool_failure");
     assert!(
         !problems[0]
             .payload

@@ -7,9 +7,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use brasa_core::Brasa;
+use brasa_core::application::ports::{NoEvidence, SystemClock as BrasaClock};
+use brasa_core::domain::Policy;
+use brasa_sqlite::SqliteStore;
+use fogon_brasa::{BrasaTools, WorkTools};
 use fogon_core::work::application::{
-    AuthError, AuthService, Clock, ControlPlane, EmptyPromptSource, NoTools, Ports, TokenKind,
-    ToolHost, WorkError,
+    AuthError, AuthService, Clock, ControlPlane, EmptyPromptSource, HarnessCatalog,
+    HarnessPromptSource, MemoryPacks, NoTools, Ports, PromptSource, TokenKind, ToolHost, WorkError,
 };
 use fogon_orchestrator_http::{EventHub, OrchestratorApi, Sha256Tokens, TokioWaker};
 use fogon_sqlite::SqliteWorkStore;
@@ -70,6 +75,38 @@ impl ServerTuning {
     }
 }
 
+/// What the orchestrator needs to talk to the agents: the harness of each project (the base prompt
+/// and the profile) and, optionally, the memory of the projects (Brasa, D128).
+pub struct AgentWiring {
+    /// The harness each project's agent runs with.
+    pub catalog: Arc<dyn HarnessCatalog>,
+    /// Brasa's database. `None`: the agents have the work tools and no memory.
+    pub memory_db: Option<std::path::PathBuf>,
+    /// Projects whose agent reads outside text (D67): what it remembers is tainted.
+    pub reading_outside: Vec<String>,
+}
+
+/// The prompt source and the tool host the orchestrator serves agents with.
+async fn agent_ports(
+    wiring: &AgentWiring,
+    plane: &ControlPlane,
+) -> Result<(Arc<dyn PromptSource>, Arc<dyn ToolHost>), WorkError> {
+    let mut prompts = HarnessPromptSource::new(wiring.catalog.clone());
+    let mut tools = WorkTools::new(plane.clone());
+    if let Some(path) = &wiring.memory_db {
+        let store = SqliteStore::open(path)
+            .await
+            .map_err(|error| WorkError::Unavailable(format!("the memory database: {error}")))?;
+        let brasa = Brasa::new(store, NoEvidence, BrasaClock, Policy::default());
+        let memory = Arc::new(
+            BrasaTools::new(Arc::new(brasa)).reading_outside(wiring.reading_outside.clone()),
+        );
+        prompts = prompts.with_memory(memory.clone() as Arc<dyn MemoryPacks>);
+        tools = tools.with_memory(memory);
+    }
+    Ok((Arc::new(prompts), Arc::new(tools)))
+}
+
 /// A built orchestrator server, not yet listening.
 #[derive(Clone)]
 pub struct OrchestratorServer {
@@ -104,6 +141,32 @@ pub async fn build_orchestrator_server_tuned(
     tools: Option<Arc<dyn ToolHost>>,
     tuning: ServerTuning,
 ) -> Result<OrchestratorServer, WorkError> {
+    build_server(state_path, Agents::Given(tools), tuning).await
+}
+
+/// The orchestrator with the agents' own prompt and work tools: the prompt comes from the
+/// harness function, the tools run on the control plane and memory goes through Brasa.
+///
+/// # Errors
+/// As [`build_orchestrator_server`], and when the memory database cannot be opened.
+pub async fn build_orchestrator_server_for_agents(
+    state_path: &Path,
+    wiring: AgentWiring,
+    tuning: ServerTuning,
+) -> Result<OrchestratorServer, WorkError> {
+    build_server(state_path, Agents::Wired(wiring), tuning).await
+}
+
+enum Agents {
+    Given(Option<Arc<dyn ToolHost>>),
+    Wired(AgentWiring),
+}
+
+async fn build_server(
+    state_path: &Path,
+    agents: Agents,
+    tuning: ServerTuning,
+) -> Result<OrchestratorServer, WorkError> {
     let store = Arc::new(SqliteWorkStore::open(state_path).await?);
     let hub = Arc::new(EventHub::new().map_err(WorkError::Unavailable)?);
     let waker = Arc::new(TokioWaker::default());
@@ -113,17 +176,37 @@ pub async fn build_orchestrator_server_tuned(
         Arc::new(SystemClock)
     };
     let ids = Arc::new(UuidIds);
+    // The tools need the control plane, and the control plane needs the prompt source: the work
+    // tools are made over a plane with no prompts (they never claim a run) and the real one is
+    // built with the prompt source after.
+    let (prompts, tools) = match agents {
+        Agents::Given(tools) => (
+            Arc::new(EmptyPromptSource) as Arc<dyn PromptSource>,
+            tools.unwrap_or_else(|| Arc::new(NoTools)),
+        ),
+        Agents::Wired(wiring) => {
+            let bare = ControlPlane::new(Ports {
+                store: store.clone(),
+                clock: clock.clone(),
+                ids: ids.clone(),
+                bus: hub.clone(),
+                waker: waker.clone(),
+                prompts: Arc::new(EmptyPromptSource),
+            });
+            agent_ports(&wiring, &bare).await?
+        }
+    };
     let control_plane = ControlPlane::new(Ports {
         store: store.clone(),
         clock: clock.clone(),
         ids: ids.clone(),
         bus: hub.clone(),
         waker: waker.clone(),
-        prompts: Arc::new(EmptyPromptSource),
+        prompts,
     });
     let auth = AuthService::new(store, Arc::new(Sha256Tokens), clock, ids);
     let api = OrchestratorApi::new(control_plane.clone(), auth.clone(), waker, hub.clone())
-        .with_tools(tools.unwrap_or_else(|| Arc::new(NoTools)));
+        .with_tools(tools);
     Ok(OrchestratorServer {
         control_plane,
         auth,

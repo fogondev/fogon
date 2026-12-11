@@ -113,7 +113,7 @@ impl WorkTools {
             "title": ticket.title,
             "description": ticket.description,
             "status": ticket.status.as_str(),
-            "pull_requests": ticket.result.as_ref().map(|r| r.pull_requests.clone()).unwrap_or_default(),
+            "pull_requests": ticket.result.as_ref().map_or_default(|r| r.pull_requests.clone()),
             "messages": messages,
         }))
     }
@@ -173,7 +173,7 @@ impl WorkTools {
         match self.plane.link_pull_request(run, input.url.trim()).await {
             Ok(ticket) => ok(&json!({
                 "key": ticket.key.to_string(),
-                "pull_requests": ticket.result.map(|r| r.pull_requests).unwrap_or_default(),
+                "pull_requests": ticket.result.map_or_default(|r| r.pull_requests),
             })),
             Err(e) => error(&e.to_string()),
         }

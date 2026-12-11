@@ -60,7 +60,7 @@ Fogón gets its own orchestrator (control plane) and runtimes (execution plane, 
 - [x] R1: domain and store: tickets, messages, runs, run events, queue, leases (`fogon-core::work`, `WorkStore`, SQLite), `fogon-app`, `make arch` rules
 - [x] R2: runtime and local mode: `RunExecutor`, `Launcher` (host, sbx), Claude Code `ProviderDriver`, in-process link (`LocalLink`), `fogon-launcher` (absorbed `fogon-sandbox`), `fogon-app::build_local`; end-to-end with the provider emulator; a real `sbx` turn in the project's sandbox
 - [x] R3: HTTP API and remote runtime: `orchestrator.yaml`, server and client crates, tokens, `fogon orchestrator serve`, `fogon runtime serve` (contract, auth, server, client, `build_orchestrator_server`; part 2: the CLI commands and the cross-process e2e, `crates/fogon-cli/tests/orchestrator_remote.rs`)
-- [ ] R4: own prompt, agent tools in `fogon-mcp` through the runtime gateway, memory on the orchestrator, reduced hooks
+- [x] R4: own prompt (`HarnessPromptSource`), agent tools (`get_ticket`, `deliver_result`, `report_problem`, `link_pr` + memory) in `fogon-mcp` through the runtime gateway (`fogon-launcher::gateway`, per-run secret), memory on the orchestrator (`fogon-brasa`), guard and turn meter without the multica CLI, token limit cut at 120%, host launcher refuses a real provider with bypassed permissions (`crates/fogon-app/tests/agent_tools.rs`, ignored real probe `sbx_real.rs`)
 - [ ] R5: `fogond` and the desktop on the orchestrator: `ControlPlane` port, chat, Pass, activity, approvals, stats, push events
 - [ ] R6: config and onboarding: `factory.yaml`, `fogon init`, `login`, `doctor`, `sync` as apply
 - [ ] R7: deploy: orchestrator image and compose, `docker` launcher, Linux runtime, topology docs

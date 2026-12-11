@@ -30,7 +30,8 @@ use fogon_sqlite::SqliteWorkStore;
 use uuid::Uuid;
 
 pub use orchestrator::{
-    OrchestratorServer, SERVER_SWEEP_EVERY, ScaledClock, ServerTuning, build_orchestrator_server,
+    AgentWiring, OrchestratorServer, SERVER_SWEEP_EVERY, ScaledClock, ServerTuning,
+    build_orchestrator_server, build_orchestrator_server_for_agents,
     build_orchestrator_server_tuned,
 };
 
