@@ -15,7 +15,8 @@ const DEVELOPER = "00000000-0000-4000-8000-00000000000c";
 const DEVOPS = "00000000-0000-4000-8000-00000000000d";
 const QA = "00000000-0000-4000-8000-00000000000f";
 const PROJECT = "00000000-0000-4000-8000-00000000001e";
-const HOUR = 3_600_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -174,9 +175,11 @@ function serviceSeed(seed: Record<string, unknown>): void {
     },
   ];
 
+  // Each action a few minutes after the previous one, the last one 2 minutes ago: the station page shows when.
   const tool = (run: string, seq: number, name: string, input: Record<string, unknown>) => ({
     task_id: run,
     seq,
+    created_at: iso(now - (12 - 2 * seq) * MINUTE),
     type: "tool_use",
     call_id: `c${seq}`,
     tool: name,
