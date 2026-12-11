@@ -260,8 +260,11 @@ fogon sandbox down       # stop them (they keep their disks); --remove deletes t
 Everything is optional in `~/.fogon/sandbox.yaml`: memory and CPUs per agent, published ports, extra network rules and
 mounts, the Multica profile, the token files. [`sandbox/sandbox.example.yaml`](sandbox/sandbox.example.yaml) lists
 every key with its default. `up` is safe to run again: it creates what is missing and reinstalls the settings, so run
-it after `fogon sync` changes the agents. The Claude token reaches the sandboxes through `sbx exec --env-file`; the
-GitHub token goes to `sbx`'s credential proxy and never enters a microVM.
+it after `fogon sync` changes the agents. Give each agent that `fogon sync` creates an MCP configuration once
+(`multica agent update <id> --mcp-config-file <file>`, any `fogon-memory` server): the daemon then passes
+`--mcp-config` and the sandbox swaps in the station's own memory server (`fogon-mcp serve --project <project>`).
+`sync` cannot send it (D106), and without it the agent runs with no memory. The Claude token reaches the sandboxes
+through `sbx exec --env-file`; the GitHub token goes to `sbx`'s credential proxy and never enters a microVM.
 
 Run `service install` from the `fogon` that should serve (for example a copy in `~/.fogon/bin`, not a build directory)
 and from a shell whose `PATH` finds `sbx`, `multica` and `docker`: the agent keeps both. Its log is

@@ -9,6 +9,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 COPY templates ./templates
+COPY skills ./skills
 RUN cargo build --release --locked -p fogon-cli -p fogon-agent-cli-emulator
 
 # Stage 2: the runtime. Same toolchain as the project, because two cases run `cargo test` on the fixture.
