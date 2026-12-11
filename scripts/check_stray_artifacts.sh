@@ -3,7 +3,7 @@
 # Checks the index, so it also catches files staged but not yet committed.
 set -euo pipefail
 
-pattern='(^|/)(.*\.profraw|.*\.profdata|lcov\.info|mutants\.out[^/]*/.*|target/.*|\.fogon/tmp/.*|\.env|\.env\.[^/]*|.*\.rs\.bk|\.DS_Store)$'
+pattern='(^|/)(.*\.profraw|.*\.profdata|lcov\.info|target/.*|\.fogon/tmp/.*|\.env|\.env\.[^/]*|.*\.rs\.bk|\.DS_Store)$'
 
 found=$(git ls-files | grep -E "$pattern" | grep -vE '(^|/)\.env\.example$' || true)
 

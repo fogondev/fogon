@@ -1,5 +1,7 @@
 # Progress
 
+- [x] MVP cleanup (D115): the evals, the QA runner, the separate-user host mode, mutants, the history docs and the unused brand art are deleted; they stay in git history
+
 ## Phase 0: validations
 
 - [x] Register fogon.dev

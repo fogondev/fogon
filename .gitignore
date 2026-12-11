@@ -5,9 +5,8 @@ build/
 
 # Rust
 target/
-# Coverage and mutation reports
+# Coverage reports
 lcov.info
-mutants.out*/
 
 # Agent scratch files
 .fogon/tmp/

@@ -281,7 +281,7 @@ Requirements: [rustup](https://rustup.rs) (the toolchain is pinned in `rust-tool
 (Phase 1 tooling), and the quality tools:
 
 ```sh
-cargo install --locked cargo-nextest cargo-llvm-cov cargo-deny cargo-machete typos-cli cargo-mutants
+cargo install --locked cargo-nextest cargo-llvm-cov cargo-deny cargo-machete typos-cli
 ```
 
 Run every quality gate, the same ones CI runs:
@@ -292,7 +292,7 @@ make check
 
 `make check` runs formatting, clippy (warnings are errors), tests (nextest and doctests), coverage (at least 80%
 of lines), cargo-deny (advisories, licenses, sources), unused dependencies, spelling, the architecture rules and
-the docs. Mutation testing (`make mutants`) runs weekly in CI.
+the docs.
 
 ## License
 
