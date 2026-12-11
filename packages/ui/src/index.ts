@@ -76,6 +76,23 @@ export { Input, type InputProps, Textarea, type TextareaProps } from "./input.ts
 export { IssueLink, type IssueLinkProps } from "./issue-link.tsx";
 export { Kbd, type KbdProps } from "./kbd.tsx";
 export {
+  BurnerCard,
+  type BurnerCardProps,
+  OrderUp,
+  type OrderUpProps,
+  PassLamp,
+  type PassLampProps,
+  Rail,
+  type RailProps,
+  RailTicket,
+  type RailTicketProps,
+  roleInk,
+  type TerminalLine,
+  TerminalTail,
+  type TerminalTailProps,
+  useArrivals,
+} from "./kitchen.tsx";
+export {
   billingLabel,
   ciLabel,
   dayLabel,

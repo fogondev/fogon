@@ -226,3 +226,109 @@ html {
     animation-timing-function: steps(1, jump-none);
   }
 }
+
+/*
+ * The kitchen's pieces (kitchen.tsx; design/critique/reference-study.md, 5.5). Arrivals rise once (`rise`, a card
+ * coming in 6 px up); the lit burner's petals flicker out of phase (the flame tongues' curve); the pass lamp's light
+ * breathes (`lamp`); the bell of the first order up rings (`ring`); a cooking station's cursor blinks (`pulse`).
+ * Reduced motion: no loops, and arrivals only fade.
+ */
+@keyframes fogon-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fogon-petal {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  40% {
+    transform: scale(0.92, 1.16);
+  }
+  70% {
+    transform: scale(1.04, 0.9);
+  }
+}
+
+@keyframes fogon-lamp {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes fogon-bell-ring {
+  0%,
+  78%,
+  100% {
+    transform: rotate(0deg);
+  }
+  82% {
+    transform: rotate(14deg);
+  }
+  87% {
+    transform: rotate(-12deg);
+  }
+  92% {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes fogon-cursor {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}
+
+.fogon-rise {
+  animation: fogon-rise 0.5s var(--fogon-ease-out) both;
+}
+
+.fogon-petal-lit {
+  transform-box: fill-box;
+  transform-origin: 50% 90%;
+  animation: fogon-petal 1.3s var(--fogon-ease-in-out) infinite;
+  animation-delay: calc(var(--fogon-petal, 0) * -0.13s);
+}
+
+.fogon-lamp-glow {
+  animation: fogon-lamp 2.8s var(--fogon-ease-in-out) infinite;
+}
+
+.fogon-bell-ring {
+  transform-origin: 50% 20%;
+  animation: fogon-bell-ring 2.4s var(--fogon-ease-in-out) infinite;
+}
+
+.fogon-cursor {
+  animation: fogon-cursor 1.2s steps(2, jump-none) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fogon-rise {
+    animation: fogon-fade-in var(--fogon-duration-slow) var(--fogon-ease-out) both;
+  }
+
+  .fogon-petal-lit,
+  .fogon-lamp-glow,
+  .fogon-bell-ring,
+  .fogon-cursor {
+    animation: none;
+  }
+}

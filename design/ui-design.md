@@ -390,6 +390,22 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 | `Steps` · `Step` | A short numbered setup of two to four steps; a longer procedure belongs in the docs. | `Steps label`; `Step title` and its content (a command, a button) | `steps` |
 | `Skeleton` | A block that holds the shape of loading content that is not a list or a table. | `className` (its size) | `skeleton` |
 
+### Kitchen
+
+The service board's and the line's own pieces, from Andrew's KitchenV2 and LiveLine boards. Each stands for real
+data fogond serves; none invents a number.
+
+| Export | Use it for (not for) | Key props | Gallery |
+| --- | --- | --- | --- |
+| `Rail` | The ticket rail: a steel bar the tickets hang from, oldest first; it scrolls sideways inside itself when they do not fit, never the page. | `label` (the list's name, "The rail"), `RailTicket`s as children | `rail` |
+| `RailTicket` | One issue waiting on the rail, as paper on a clip: the key in heavy mono, the title, when it was fired, where it goes. Tilted by its position from 1100 px (static, so reduced motion keeps it). Not for issues already on a burner. | `issueKey`, `title`, `meta` (a `Timestamp`), `footer`, `index`, `selected`, `arriving`, `onSelect` (then a button; `data-*` go to it) | `rail` |
+| `BurnerCard` | A station on the service board: a panel with its state in words, its stove with the character standing on it (all eight petals lit in its colour while cooking, three in Core while waiting on you, none otherwise), its name in its colour, the issue and how long it has been on. Items of a `repeat(auto-fill, minmax(184px, 1fr))` grid. | `station`, `agent`, `name`, `state` (the character's), `status` + `statusLabel` (the badge), `issue`, `time`, `onSelect` + `buttonProps` (the whole card is the button), `selected`, `highlightKey` | `burner-card` |
+| `PassLamp` | The lamp over the pass at the top of the service board's aside: lit, its light breathes while an order is up; off, nothing moves. Decorative. | `lit` | `pass-lamp` |
+| `OrderUp` | An issue waiting at the pass, under the lamp: the hot card with its bell (ringing for the first order only), the call, the issue, a line about it and "Taste it". The first order's action is the view's primary, the next ones secondary. | `title`, `issue`, `children`, `action`, `ringing`, `arriving`, `onSelect` + `buttonProps`, `selected` | `order-up` |
+| `TerminalTail` | The tail of a station's log in the well: the last actions after a `›` (a line card), or numbered with a blinking cursor while it cooks (the Watching panel). Lines that arrive later rise in once. A file's text is a `CodeBlock`. | `label`, `lines` (`TerminalLine`: `id`, `text`, `failed`), `numbered`, `live` | `terminal-tail` |
+| `useArrivals` | Which items of a list arrived after it first showed (a ticket fired, an order up), so only those rise in: a screen loads still. | `useArrivals(ids)` returns the set of new ids | `rail` |
+| `roleInk` | A station's name in its role's colour (`text-role-developer`; the CI gate by its name), on a burner or a line card. Not for text that is not the station's name. | `(station, agent)` | `burner-card` |
+
 ### Overlays and disclosure
 
 | Export | Use it for (not for) | Key props | Gallery |
