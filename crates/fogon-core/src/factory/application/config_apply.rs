@@ -14,7 +14,7 @@ use super::skills::{Skill, SkillError, SkillPack};
 use crate::chat::control::ControlApi;
 use crate::factory::domain::{AgentProfile, Factory, Project};
 use crate::shared::domain::quote;
-use crate::work::application::WorkError;
+use crate::work::application::{TicketFilter, WorkError};
 use crate::work::domain::{
     AgentProfile as WorkProfile, KeyPrefix, Project as WorkProject, Repo as WorkRepo,
 };
@@ -34,6 +34,15 @@ pub trait ConfigTarget: Send + Sync {
     /// [`WorkError::Conflict`] when its key prefix is taken or cannot change; [`WorkError`] when
     /// the orchestrator cannot be written.
     async fn apply_project(&self, project: WorkProject) -> Result<(), WorkError>;
+
+    /// Whether the project already has tickets: its key prefix is then fixed (`PREFIX-N` keys are
+    /// in use). A target that cannot tell says no and the orchestrator refuses the change itself.
+    ///
+    /// # Errors
+    /// [`WorkError`] when the orchestrator cannot be read.
+    async fn has_tickets(&self, _project: &str) -> Result<bool, WorkError> {
+        Ok(false)
+    }
 }
 
 /// The control port of the app is the target of a sync: local or remote, it is the same.
@@ -45,6 +54,14 @@ impl<T: ControlApi + ?Sized> ConfigTarget for T {
 
     async fn apply_project(&self, project: WorkProject) -> Result<(), WorkError> {
         ControlApi::apply_project(self, project).await
+    }
+
+    async fn has_tickets(&self, project: &str) -> Result<bool, WorkError> {
+        let filter = TicketFilter {
+            project: Some(project.to_owned()),
+            status: None,
+        };
+        Ok(!ControlApi::tickets(self, &filter, 1).await?.is_empty())
     }
 }
 
@@ -208,6 +225,24 @@ pub async fn plan_sync(ctx: &SyncContext<'_>) -> Result<SyncPlan, SyncError> {
                 project,
             }),
             Some(existing) => {
+                // The prefix of a project with tickets cannot change: say so in the plan, not
+                // as a conflict halfway through the apply.
+                if existing.key_prefix != project.key_prefix
+                    && ctx
+                        .target
+                        .has_tickets(&project.name)
+                        .await
+                        .map_err(SyncError::Target)?
+                {
+                    blockers.push(format!(
+                        "project {} has tickets, so its key prefix cannot change from {} to {}: set key_prefix back to {} or remove it from factory.yaml",
+                        safe(&project.name),
+                        existing.key_prefix.as_str(),
+                        project.key_prefix.as_str(),
+                        existing.key_prefix.as_str()
+                    ));
+                    continue;
+                }
                 let fields = differences(existing, &project);
                 if !fields.is_empty() {
                     changes.push(PlannedChange {

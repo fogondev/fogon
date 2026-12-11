@@ -161,6 +161,14 @@ impl ConfigTarget for ControlTarget {
     ) -> Result<(), WorkError> {
         self.0.apply_project(project).await
     }
+
+    async fn has_tickets(&self, project: &str) -> Result<bool, WorkError> {
+        let filter = fogon_core::work::application::TicketFilter {
+            project: Some(project.to_owned()),
+            status: None,
+        };
+        Ok(!self.0.tickets(&filter, 1).await?.is_empty())
+    }
 }
 
 /// The control port, the state and what they need to answer the board.
