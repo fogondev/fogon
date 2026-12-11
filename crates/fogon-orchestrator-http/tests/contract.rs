@@ -74,6 +74,7 @@ fn concrete(path: &str) -> String {
         .replace("{project}", "fogon")
         .replace("{key}", "FOGO-1")
         .replace("{id}", "id-9")
+        .replace("{runtime}", "id-9")
 }
 
 /// A body that parses for the route (it may still be refused by a rule).
@@ -199,6 +200,101 @@ fn the_error_codes_of_the_server_are_in_the_contract() {
         "too_many_streams",
     ] {
         assert!(text.contains(code), "{code} is not documented");
+    }
+}
+
+/// The statuses the shared `Error` response documents (its prose lists `400 ... 503`).
+fn documented_error_statuses(contract: &Value) -> BTreeSet<u16> {
+    let text = contract["components"]["responses"]["Error"]["description"]
+        .as_str()
+        .expect("the Error description");
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter(|word| word.len() == 3)
+        .filter_map(|word| word.parse::<u16>().ok())
+        .filter(|status| (400..600).contains(status))
+        .collect()
+}
+
+/// The path of every `.route("...")` of the router, read from its source.
+fn served_paths() -> BTreeSet<String> {
+    let source = include_str!("../src/server.rs");
+    let mut paths = BTreeSet::new();
+    let mut rest = source;
+    while let Some(at) = rest.find(".route(") {
+        rest = &rest[at + ".route(".len()..];
+        let literal = rest.trim_start();
+        if let Some(inner) = literal.strip_prefix('"')
+            && let Some(end) = inner.find('"')
+        {
+            paths.insert(inner[..end].to_owned());
+        }
+    }
+    paths
+}
+
+#[tokio::test]
+async fn the_router_serves_no_route_or_status_the_contract_lacks() {
+    let contract = contract();
+    let documented: BTreeSet<(String, String)> = operations(&contract)
+        .into_iter()
+        .map(|(method, path, _)| (method.to_string(), path))
+        .collect();
+    let errors = documented_error_statuses(&contract);
+    assert!(errors.contains(&401) && errors.contains(&503), "{errors:?}");
+    let paths = served_paths();
+    assert!(
+        paths.len() >= 20,
+        "the router's routes were not read: {paths:?}"
+    );
+    for path in &paths {
+        for method in [
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ] {
+            let operation = contract["paths"][path][method.as_str().to_ascii_lowercase()].clone();
+            for kind in ["none", "registration", "runtime", "user", "admin"] {
+                // A fresh world per probe: some calls spend a token or remove a runtime.
+                let w = world().await;
+                let t = tokens(&w).await;
+                let token = match kind {
+                    "none" => None,
+                    "registration" => Some(t.registration.as_str()),
+                    "runtime" => Some(t.runtime.as_str()),
+                    "user" => Some(t.user.as_str()),
+                    _ => Some(t.admin.as_str()),
+                };
+                if path == "/v1/events" && token.is_some() && method == Method::GET {
+                    continue; // a stream never ends here
+                }
+                let body = body_for(path);
+                let reply = w
+                    .send(build(
+                        method.clone(),
+                        &concrete(path),
+                        token,
+                        Some("1"),
+                        body.as_ref(),
+                    ))
+                    .await;
+                if reply.status == StatusCode::METHOD_NOT_ALLOWED {
+                    continue; // the router does not serve this method here
+                }
+                let name = format!("{method} {path} as {kind} -> {}", reply.status);
+                assert!(
+                    documented.contains(&(method.to_string(), path.clone())),
+                    "{name}: served but not in the contract"
+                );
+                let status = reply.status.as_u16();
+                let own = operation["responses"][status.to_string()].is_object();
+                assert!(
+                    own || (status >= 400 && errors.contains(&status)),
+                    "{name}: a status the contract does not document for this operation"
+                );
+            }
+        }
     }
 }
 

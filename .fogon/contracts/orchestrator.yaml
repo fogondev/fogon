@@ -321,6 +321,25 @@ paths:
               schema: { $ref: "#/components/schemas/RuntimeList" }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/runtimes/{runtime}:
+    delete:
+      tags: [runtime]
+      operationId: revokeRuntime
+      x-fogon-who: admin
+      summary: "Removes a runtime by id (or name): its tokens stop working at once and the runs it holds are released."
+      description: |
+        Same effect as the runtime leaving with `DELETE /v1/runtime`: a claimed run returns to the queue (one attempt
+        later, or `failed` after three), a running one is `lost`. A request the runtime has waiting (a claim) ends with
+        `401`, and no run is leased to it afterwards. `404 not_found` when no registered runtime has that id or name.
+      parameters:
+        - name: runtime
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        "204": { description: Removed. }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/projects/{project}/tickets:
     post:
       tags: [tickets]
@@ -519,7 +538,8 @@ paths:
         `hello`; a good resume point replays what came after it and then goes live; an id of another epoch, or one the
         server no longer holds, starts with `resync` (the client reads everything again). A client that falls behind
         is sent `resync` and goes on. Event types: `ticket.created`, `ticket.status_changed`, `message.added`,
-        `run.queued`, `run.started`, `run.finished`, `problem.reported`. At most 32 streams are open at once
+        `run.queued`, `run.started`, `run.finished`, `problem.reported`, `runtime.online`, `runtime.offline`. A stream
+        ends when its token is revoked (checked every second). At most 32 streams are open at once
         (`503 too_many_streams`). A comment line `keep-alive` is sent every 15 s.
       parameters:
         - name: Last-Event-ID
@@ -1031,10 +1051,11 @@ components:
       properties:
         type:
           type: string
-          enum: [ticket.created, ticket.status_changed, message.added, run.queued, run.started, run.finished, problem.reported]
+          enum: [ticket.created, ticket.status_changed, message.added, run.queued, run.started, run.finished, problem.reported, runtime.online, runtime.offline]
         ticket: { type: string, description: "A ticket key." }
         from: { $ref: "#/components/schemas/TicketStatus" }
         to: { $ref: "#/components/schemas/TicketStatus" }
         seq: { type: integer, description: "A message's place in its thread." }
         run: { type: string }
+        runtime: { type: string, description: "A runtime's name (`runtime.online`, `runtime.offline`)." }
         status: { $ref: "#/components/schemas/RunStatus" }

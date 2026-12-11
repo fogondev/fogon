@@ -396,6 +396,24 @@ impl UserClient {
         .await
     }
 
+    /// Removes a runtime by id or name: its tokens stop working and its runs are released.
+    /// Needs an admin token.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when no registered runtime has that id or name.
+    pub async fn revoke_runtime(&self, runtime: &str) -> Result<(), WorkError> {
+        self.conn
+            .send(
+                Method::DELETE,
+                &format!("/v1/runtimes/{runtime}"),
+                None::<&()>,
+                Wait::Request,
+                Subject::default(),
+            )
+            .await
+            .map(|_| ())
+    }
+
     /// Revokes a token by id. Needs an admin token.
     ///
     /// # Errors

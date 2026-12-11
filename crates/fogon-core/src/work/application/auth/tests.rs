@@ -119,6 +119,7 @@ fn a_runtime_token_is_the_runtimes_and_only_reaches_the_runtime_routes() {
     assert_eq!(
         principal,
         Principal::Runtime {
+            token: done.token.record.id.clone(),
             runtime_id: done.runtime.id.clone(),
             name: "mac".to_owned()
         }

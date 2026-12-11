@@ -232,6 +232,9 @@ pub(crate) fn event_json(event: &DomainEvent) -> Value {
         DomainEvent::RunStarted { run } | DomainEvent::ProblemReported { run } => {
             json!({"type": kind, "run": run.to_string()})
         }
+        DomainEvent::RuntimeOnline { runtime } | DomainEvent::RuntimeOffline { runtime } => {
+            json!({"type": kind, "runtime": runtime})
+        }
     }
 }
 
@@ -289,6 +292,21 @@ mod tests {
         assert!(hub.open_stream().is_none());
         drop(guards);
         assert!(hub.open_stream().is_some());
+    }
+
+    #[test]
+    fn runtime_events_name_the_runtime() {
+        let json = event_json(&DomainEvent::RuntimeOnline {
+            runtime: "mac".to_owned(),
+        });
+        assert_eq!(
+            (json["type"].as_str(), json["runtime"].as_str()),
+            (Some("runtime.online"), Some("mac"))
+        );
+        let json = event_json(&DomainEvent::RuntimeOffline {
+            runtime: "mac".to_owned(),
+        });
+        assert_eq!(json["type"], "runtime.offline");
     }
 
     #[test]

@@ -715,6 +715,199 @@ async fn deregistering_returns_the_claimed_runs_and_ends_the_token() {
     assert_eq!(again.body["run"]["attempt"], 2);
 }
 
+#[tokio::test]
+async fn an_inflight_claim_never_hands_a_run_to_a_deregistered_or_revoked_runtime() {
+    for revoke_token in [false, true] {
+        let w = world_with(10_000).await;
+        let (runtime, _) = w.register("mac").await;
+        let waiting = {
+            let router = w.router.clone();
+            let runtime = runtime.clone();
+            tokio::spawn(async move {
+                let request = build(
+                    Method::POST,
+                    "/v1/runtime/claim",
+                    Some(&runtime),
+                    Some("1"),
+                    Some(&json!({"free_slots": 1})),
+                );
+                tower::ServiceExt::oneshot(router, request)
+                    .await
+                    .expect("response")
+                    .status()
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if revoke_token {
+            let hash = fogon_core::work::application::TokenCrypto::hash(
+                &fogon_orchestrator_http::Sha256Tokens,
+                &runtime,
+            );
+            let record = fogon_core::work::application::AuthStore::token_by_hash(
+                w.auth_store.as_ref(),
+                &hash,
+            )
+            .await
+            .unwrap()
+            .expect("record");
+            w.auth.revoke(&record.id).await.expect("revoke");
+        } else {
+            let gone = w.call(Method::DELETE, "/v1/runtime", &runtime, None).await;
+            assert_eq!(gone.status, StatusCode::NO_CONTENT);
+        }
+        let key = w.post_first_message("wake up").await;
+        let status = within(3_000, waiting).await.expect("task");
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "revoke_token={revoke_token}"
+        );
+        let runs = w
+            .call(
+                Method::GET,
+                &format!("/v1/tickets/{key}/runs"),
+                &w.user,
+                None,
+            )
+            .await;
+        assert_eq!(
+            runs.body["runs"][0]["status"], "queued",
+            "the run was never leased to the gone runtime"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_registration_token_is_not_spent_when_the_name_is_taken_concurrently() {
+    let w = world().await;
+    let mut tokens = Vec::new();
+    for _ in 0..6 {
+        tokens.push(w.registration_token().await);
+    }
+    let attempts: Vec<_> = tokens
+        .iter()
+        .map(|token| {
+            let router = w.router.clone();
+            let token = token.clone();
+            tokio::spawn(async move {
+                let request = build(
+                    Method::POST,
+                    "/v1/runtimes/register",
+                    Some(&token),
+                    Some("1"),
+                    Some(&json!({"name": "mac", "providers": ["claude-code"], "capacity": 1})),
+                );
+                tower::ServiceExt::oneshot(router, request)
+                    .await
+                    .expect("response")
+                    .status()
+            })
+        })
+        .collect();
+    let mut won = 0;
+    let mut losers = Vec::new();
+    for (token, attempt) in tokens.iter().zip(attempts) {
+        match attempt.await.expect("task") {
+            StatusCode::CREATED => won += 1,
+            StatusCode::CONFLICT => losers.push(token.clone()),
+            other => panic!("unexpected {other}"),
+        }
+    }
+    assert_eq!(won, 1, "exactly one registration takes the name");
+    for (n, token) in losers.iter().enumerate() {
+        let reply = w
+            .call(
+                Method::POST,
+                "/v1/runtimes/register",
+                token,
+                Some(json!({"name": format!("other-{n}"), "providers": ["claude-code"], "capacity": 1})),
+            )
+            .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::CREATED,
+            "a token that lost the name is still good: {:?}",
+            reply.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn register_authenticates_before_it_reads_the_body() {
+    let w = world().await;
+    let big = "x".repeat(2 * 1024 * 1024);
+    let reply = w
+        .call(
+            Method::POST,
+            "/v1/runtimes/register",
+            "fgr_nope",
+            Some(json!({"name": big})),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn bad_query_values_get_the_stable_json_error() {
+    let w = world().await;
+    for uri in [
+        "/v1/tickets/FOGO-1/messages?after=abc",
+        "/v1/projects/fogon/tickets?limit=many",
+        "/v1/runs/id-1/events?after=-1",
+    ] {
+        let reply = w.call(Method::GET, uri, &w.user, None).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(reply.code(), "invalid_request", "{uri}");
+        assert!(
+            reply.headers["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("application/json"),
+            "{uri}"
+        );
+        assert!(
+            !reply.body["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("u64"),
+            "no serde internals: {uri}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_admin_can_revoke_a_runtime_and_its_token() {
+    let w = world().await;
+    let (runtime, id) = w.register("mac").await;
+    let key = w.post_first_message("hello").await;
+    let task = w.claim(&runtime).await;
+    assert_eq!(task.status, StatusCode::OK);
+    let uri = format!("/v1/runtimes/{id}");
+    let denied = w.call(Method::DELETE, &uri, &w.user, None).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let own = w.call(Method::DELETE, &uri, &runtime, None).await;
+    assert_eq!(own.status, StatusCode::FORBIDDEN);
+    let gone = w.call(Method::DELETE, &uri, &w.admin, None).await;
+    assert_eq!(gone.status, StatusCode::NO_CONTENT);
+    assert_eq!(w.claim(&runtime).await.status, StatusCode::UNAUTHORIZED);
+    let listed = w.call(Method::GET, "/v1/runtimes", &w.user, None).await;
+    assert_eq!(listed.body["runtimes"], json!([]));
+    let runs = w
+        .call(
+            Method::GET,
+            &format!("/v1/tickets/{key}/runs"),
+            &w.user,
+            None,
+        )
+        .await;
+    assert_eq!(
+        runs.body["runs"][0]["status"], "queued",
+        "its run went back"
+    );
+    let again = w.call(Method::DELETE, &uri, &w.admin, None).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+}
+
 // ---- tools
 
 struct Recording(std::sync::Mutex<Vec<(String, String, String)>>);

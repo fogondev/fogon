@@ -5,7 +5,9 @@ use super::model::{
     ONLINE_WINDOW_MS, Principal, RegisterRuntime, RuntimeRecord, TokenKind, TokenRecord,
 };
 use super::ports::{AuthStore, TokenCrypto};
-use crate::work::application::{Clock, ControlPlane, IdSource, WorkError};
+use crate::work::application::{
+    Clock, ControlPlane, DomainEvent, EventBus, IdSource, NoopEventBus, WorkError,
+};
 use crate::work::domain::{HEARTBEAT_MS, LEASE_TTL_MS};
 
 /// The longest a claim waits for work (the long-poll's cap).
@@ -60,6 +62,7 @@ pub struct AuthService {
     crypto: Arc<dyn TokenCrypto>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
+    bus: Arc<dyn EventBus>,
 }
 
 impl AuthService {
@@ -76,7 +79,15 @@ impl AuthService {
             crypto,
             clock,
             ids,
+            bus: Arc::new(NoopEventBus),
         }
+    }
+
+    /// Announces `runtime.online` and `runtime.offline` on `bus`.
+    #[must_use]
+    pub fn with_events(mut self, bus: Arc<dyn EventBus>) -> Self {
+        self.bus = bus;
+        self
     }
 
     /// Issues a token of any kind but a runtime's (that one comes from [`register`](Self::register)).
@@ -151,11 +162,37 @@ impl AuthService {
                     .filter(|runtime| runtime.deregistered_at.is_none())
                     .ok_or(AuthError::Unauthorized)?;
                 Ok(Principal::Runtime {
+                    token: record.id,
                     runtime_id: runtime.id,
                     name: runtime.name,
                 })
             }
         }
+    }
+
+    /// Whether the principal's token (and, for a runtime, its registration) is still good: the
+    /// check a long request makes again while it waits.
+    ///
+    /// # Errors
+    /// [`AuthError::Unauthorized`] once the token was revoked or expired, or the runtime left.
+    pub async fn still_valid(&self, principal: &Principal) -> Result<(), AuthError> {
+        let (Principal::Admin { token }
+        | Principal::User { token }
+        | Principal::Registration { token }
+        | Principal::Runtime { token, .. }) = principal;
+        self.store
+            .token(token)
+            .await?
+            .filter(|record| record.usable(self.clock.now_ms()))
+            .ok_or(AuthError::Unauthorized)?;
+        if let Principal::Runtime { runtime_id, .. } = principal {
+            self.store
+                .runtime(runtime_id)
+                .await?
+                .filter(|runtime| runtime.deregistered_at.is_none())
+                .ok_or(AuthError::Unauthorized)?;
+        }
+        Ok(())
     }
 
     /// Revokes a token by id.
@@ -188,19 +225,7 @@ impl AuthService {
             return Err(AuthError::Unauthorized);
         };
         request.validate()?;
-        if self
-            .store
-            .runtimes()
-            .await?
-            .iter()
-            .any(|runtime| runtime.name == request.name)
-        {
-            return Err(WorkError::Conflict("the runtime name is taken".to_owned()).into());
-        }
         let now = self.clock.now_ms();
-        if !self.store.consume_registration(&token, now).await? {
-            return Err(AuthError::Unauthorized);
-        }
         let runtime = RuntimeRecord {
             id: self.ids.next_id(),
             name: request.name.clone(),
@@ -212,7 +237,10 @@ impl AuthService {
             last_seen_at: now,
             deregistered_at: None,
         };
-        self.store.insert_runtime(&runtime).await?;
+        // The name and the token are settled together: a taken name never spends the token.
+        if !self.store.register_runtime(&token, &runtime, now).await? {
+            return Err(AuthError::Unauthorized);
+        }
         let token = self
             .issue_for(
                 TokenKind::Runtime,
@@ -221,6 +249,9 @@ impl AuthService {
                 Some(runtime.id.clone()),
             )
             .await?;
+        self.bus.publish(DomainEvent::RuntimeOnline {
+            runtime: runtime.name.clone(),
+        });
         Ok(Registered {
             runtime,
             token,
@@ -247,7 +278,33 @@ impl AuthService {
         self.store.revoke_runtime_tokens(runtime_id, now).await?;
         self.store.deregister_runtime(runtime_id, now).await?;
         plane.release_runtime(&runtime.name).await?;
+        self.bus.publish(DomainEvent::RuntimeOffline {
+            runtime: runtime.name,
+        });
         Ok(())
+    }
+
+    /// An administrator removes a runtime (by id or by name): its tokens stop working and the
+    /// runs it holds are released, as when it deregisters itself.
+    ///
+    /// # Errors
+    /// [`AuthError::Work`] with `NotFound` when no registered runtime has that id or name.
+    pub async fn revoke_runtime(
+        &self,
+        plane: &ControlPlane,
+        id_or_name: &str,
+    ) -> Result<(), AuthError> {
+        let found = self
+            .store
+            .runtimes()
+            .await?
+            .into_iter()
+            .find(|runtime| runtime.id == id_or_name || runtime.name == id_or_name)
+            .ok_or_else(|| WorkError::NotFound {
+                kind: "runtime",
+                id: id_or_name.to_owned(),
+            })?;
+        self.deregister(plane, &found.id).await
     }
 
     /// The registry entry of a runtime that is calling, by id; notes that it was heard from.

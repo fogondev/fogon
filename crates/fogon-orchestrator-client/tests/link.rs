@@ -389,3 +389,29 @@ async fn an_unreachable_server_is_unavailable_and_says_nothing_secret() {
     assert!(matches!(error, WorkError::Unavailable(_)));
     assert!(!format!("{error}").contains("topsecret"));
 }
+
+#[tokio::test]
+async fn an_admin_removes_a_runtime_and_it_can_no_longer_call() {
+    let s = serve().await;
+    let admin = UserClient::new(&s.url, &s.admin).unwrap();
+    let registration = admin.create_registration_token("boot", None).await.unwrap();
+    let (runtime, _) = RuntimeClient::register(
+        &s.url,
+        &registration.token,
+        &spec("gone"),
+        Timeouts::default(),
+    )
+    .await
+    .unwrap();
+    let listed = admin.runtimes().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    assert!(user.revoke_runtime(&listed[0].id).await.is_err());
+    admin.revoke_runtime(&listed[0].id).await.unwrap();
+    assert_eq!(admin.runtimes().await.unwrap().len(), 0);
+    assert!(runtime.deregister().await.is_err(), "its token is dead");
+    assert!(matches!(
+        admin.revoke_runtime("gone").await,
+        Err(WorkError::NotFound { .. })
+    ));
+}
