@@ -27,6 +27,14 @@ export {
   type IconButtonProps,
 } from "./button.tsx";
 export { useChangeFlash } from "./change-flash.ts";
+export {
+  AnswerOption,
+  type AnswerOptionProps,
+  Bubble,
+  type BubbleProps,
+  QuickReply,
+  type QuickReplyProps,
+} from "./chat.tsx";
 export { CodeBlock, type CodeBlockProps } from "./code-block.tsx";
 export { CodeSnippet, type CodeSnippetProps } from "./code-snippet.tsx";
 export {

@@ -399,12 +399,22 @@ data fogond serves; none invents a number.
 | --- | --- | --- | --- |
 | `Rail` | The ticket rail: a steel bar the tickets hang from, oldest first; it scrolls sideways inside itself when they do not fit, never the page. | `label` (the list's name, "The rail"), `RailTicket`s as children | `rail` |
 | `RailTicket` | One issue waiting on the rail, as paper on a clip: the key in heavy mono, the title, when it was fired, where it goes. Tilted by its position from 1100 px (static, so reduced motion keeps it). Not for issues already on a burner. | `issueKey`, `title`, `meta` (a `Timestamp`), `footer`, `index`, `selected`, `arriving`, `onSelect` (then a button; `data-*` go to it) | `rail` |
-| `BurnerCard` | A station on the service board: a panel with its state in words, its stove with the character standing on it (all eight petals lit in its colour while cooking, three in Core while waiting on you, none otherwise), its name in its colour, the issue and how long it has been on. Items of a `repeat(auto-fill, minmax(184px, 1fr))` grid. | `station`, `agent`, `name`, `state` (the character's), `status` + `statusLabel` (the badge), `issue`, `time`, `onSelect` + `buttonProps` (the whole card is the button), `selected`, `highlightKey` | `burner-card` |
+| `BurnerCard` | A station on the service board: a panel with its state in words, its stove with the character standing on it (all eight petals lit in its colour while cooking, three in Core while waiting on you, none otherwise), its name in its colour, the issue and how long it has been on. Items of a `repeat(auto-fit, minmax(184px, 1fr))` grid, capped so a small brigade does not stretch. | `station`, `agent`, `name`, `state` (the character's), `status` + `statusLabel` (the badge), `issue`, `time`, `onSelect` + `buttonProps` (the whole card is the button), `selected`, `highlightKey` | `burner-card` |
 | `PassLamp` | The lamp over the pass at the top of the service board's aside: lit, its light breathes while an order is up; off, nothing moves. Decorative. | `lit` | `pass-lamp` |
 | `OrderUp` | An issue waiting at the pass, under the lamp: the hot card with its bell (ringing for the first order only), the call, the issue, a line about it and "Taste it". The first order's action is the view's primary, the next ones secondary. | `title`, `issue`, `children`, `action`, `ringing`, `arriving`, `onSelect` + `buttonProps`, `selected` | `order-up` |
 | `TerminalTail` | The tail of a station's log in the well: the last actions after a `›` (a line card), or numbered with a blinking cursor while it cooks (the Watching panel). Lines that arrive later rise in once. A file's text is a `CodeBlock`. | `label`, `lines` (`TerminalLine`: `id`, `text`, `failed`), `numbered`, `live` | `terminal-tail` |
 | `useArrivals` | Which items of a list arrived after it first showed (a ticket fired, an order up), so only those rise in: a screen loads still. | `useArrivals(ids)` returns the set of new ids | `rail` |
 | `roleInk` | A station's name in its role's colour (`text-role-developer`; the CI gate by its name), on a burner or a line card. Not for text that is not the station's name. | `(station, agent)` | `burner-card` |
+
+### Chat
+
+The Chief of Staff's chat, from Andrew's ChiefChat board.
+
+| Export | Use it for (not for) | Key props | Gallery |
+| --- | --- | --- | --- |
+| `Bubble` | What the human said: the bubble fill, Andrew's 16 16 4 16 shape, the thread's message size. Everyone else's messages are plain text beside their avatar. | `children` (`BubbleProps`: any `div` attribute) | `bubble` |
+| `AnswerOption` | One answer a Chief of Staff card offers, tinted with the fire: one click answers the question. Not for actions that are not an answer (those are `Button`s). | `onClick`, `disabled` (`AnswerOptionProps`) | `answer-option` |
+| `QuickReply` | A reply ready to send over the composer: a quiet outline pill. | `onClick`, `disabled` (`QuickReplyProps`) | `quick-reply` |
 
 ### Overlays and disclosure
 

@@ -1,5 +1,13 @@
 import type { components } from "@fogon/fogond-client";
-import { HOVER_GROUP, HoverTime, IssueLink, StationAvatar, Timestamp } from "@fogon/ui";
+import {
+  Bubble,
+  HOVER_GROUP,
+  HoverTime,
+  IssueLink,
+  roleInk,
+  StationAvatar,
+  Timestamp,
+} from "@fogon/ui";
 import { CircleAlert } from "lucide-react";
 import { routerLink } from "../../app/links.tsx";
 import { AgentText } from "./AgentText.tsx";
@@ -63,8 +71,9 @@ function Body({
 
 /**
  * One message of the thread. The first message of a run names its author once (avatar, name, the issue of a note,
- * the time); the rest of the run sits under it and shows its time on hover. The human's messages are filled and on
- * the right; everyone else's are plain text on the left, so the two read apart without loud bubbles.
+ * the time); the rest of the run sits under it and shows its time on hover. The human's messages are bubbles on the
+ * right (Andrew's 16 16 4 16 shape); everyone else's are plain text beside the avatar, the Chief of Staff named in
+ * its role's colour.
  */
 export function MessageView({
   message,
@@ -88,9 +97,9 @@ export function MessageView({
         {first ? <span className="sr-only">{AUTHORS.human}</span> : null}
         <div className="flex max-w-[85%] min-w-0 items-end gap-2">
           <HoverTime at={message.at} />
-          <div className="flex min-w-0 flex-col gap-2 rounded-card bg-surface-raised px-3 py-2">
+          <Bubble>
             <Body message={message} onAnswer={onAnswer} disabled={disabled} />
-          </div>
+          </Bubble>
         </div>
       </li>
     );
@@ -99,15 +108,19 @@ export function MessageView({
   return (
     <li
       data-author={author}
-      className={`${HOVER_GROUP} grid min-w-0 grid-cols-[2rem_minmax(0,1fr)_auto] gap-x-3 ${first ? RUN_GAP : "mt-1"}`}
+      className={`${HOVER_GROUP} grid min-w-0 grid-cols-[2.5rem_minmax(0,1fr)_auto] gap-x-3 ${first ? RUN_GAP : "mt-1"}`}
     >
       <div className="flex justify-center">
-        {first ? <StationAvatar station={AVATARS[author]} size="lg" /> : null}
+        {first ? <StationAvatar station={AVATARS[author]} size="xl" /> : null}
       </div>
       <div className="flex min-w-0 flex-col gap-2">
         {first ? (
           <p className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-body">
-            <span className="font-medium text-ink-foreground">{AUTHORS[author]}</span>
+            <span
+              className={`font-semibold ${author === "chief_of_staff" ? roleInk(AVATARS[author], AVATARS[author]) : "text-ink-foreground"}`}
+            >
+              {AUTHORS[author]}
+            </span>
             {note === null ? null : (
               <span className="flex min-w-0 items-baseline gap-1 text-ink-muted">
                 on

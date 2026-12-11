@@ -1,9 +1,12 @@
 import {
+  AnswerOption,
+  Bubble,
   BurnerCard,
   Button,
   IssueLink,
   OrderUp,
   PassLamp,
+  QuickReply,
   Rail,
   RailTicket,
   stationName,
@@ -167,6 +170,38 @@ export function TerminalTailFixture() {
         live
         lines={ACTIONS.map((text, i) => ({ id: i, text, failed: i === 3 }))}
       />
+    </div>
+  );
+}
+
+/** The chat's own pieces: the human's bubble, the Chief of Staff's answer options, the quick replies. */
+export function BubbleFixture() {
+  return (
+    <div className="flex max-w-xl flex-col items-end gap-2">
+      <Bubble>Add Google sign-in to the waitlist</Bubble>
+      <Bubble>
+        Everyone, and keep the email login as it is. Two lines, so the bubble wraps its text.
+      </Bubble>
+    </div>
+  );
+}
+
+export function AnswerOptionFixture() {
+  return (
+    <div className="flex flex-wrap gap-2">
+      <AnswerOption>Free and Pro</AnswerOption>
+      <AnswerOption>Free, Pro and Team</AnswerOption>
+      <AnswerOption disabled>Answered elsewhere</AnswerOption>
+    </div>
+  );
+}
+
+export function QuickReplyFixture() {
+  return (
+    <div className="flex flex-wrap gap-2">
+      <QuickReply>What is blocking FOGO-14?</QuickReply>
+      <QuickReply>Summarize yesterday</QuickReply>
+      <QuickReply disabled>Sending…</QuickReply>
     </div>
   );
 }

@@ -41,7 +41,7 @@ export function AgentText({ text }: { text: string }) {
   }
   blocks.push({ code: false, text: text.slice(last) });
   return (
-    <div className="flex min-w-0 max-w-prose flex-col gap-2 text-body text-ink-foreground">
+    <div className="flex min-w-0 max-w-prose flex-col gap-2 text-body-lg leading-relaxed text-ink-foreground">
       {blocks.map((block, index) => {
         // The line breaks around a fence belong to the fence, not to the prose.
         const prose = block.code ? block.text : block.text.replace(/^\n+|\n+$/g, "");

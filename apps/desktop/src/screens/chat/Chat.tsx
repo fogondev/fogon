@@ -7,6 +7,7 @@ import {
   Monogram,
   Page,
   PageHeader,
+  QuickReply,
   Skeleton,
   StationAvatar,
 } from "@fogon/ui";
@@ -18,7 +19,9 @@ import { codeOf, FogondErrorNotice, type FogondErrorWords } from "../../app/erro
 import { applyEffect } from "../../app/events.tsx";
 import { SyncDialog } from "../../app/ProjectSync.tsx";
 import { useProjects } from "../../app/projects.tsx";
+import { useWindowAtLeast } from "../service/kitchen-pill.ts";
 import { Composer } from "./Composer.tsx";
+import { LiveLine } from "./LiveLine.tsx";
 import { type ChatMessage, MessageView } from "./MessageView.tsx";
 import { threadRows } from "./thread.ts";
 
@@ -60,6 +63,7 @@ export function Chat() {
   const connection = useConnectionState();
   // Nothing is asked before the health check passes, and never in setup mode (the shell sends the human to setup).
   const ready = connection.kind === "connected" && !connection.setupMode;
+  const wideEnough = useWindowAtLeast(1600) && ready;
   const refused = client.health()?.chat?.refused;
   // A project the daemon lists without a chat (not synced yet) says so, instead of asking for a chat it has not.
   const projects = useProjects();
@@ -302,13 +306,12 @@ export function Chat() {
           <ul className="flex flex-wrap gap-2" aria-label="Quick replies">
             {chips.map((chip) => (
               <li key={chip.label}>
-                <Button
-                  size="sm"
+                <QuickReply
                   disabled={send.isPending}
                   onClick={() => void sendMessage({ text: chip.label })}
                 >
                   {chip.label}
-                </Button>
+                </QuickReply>
               </li>
             ))}
           </ul>
@@ -318,9 +321,19 @@ export function Chat() {
     );
   }
 
+  // From 1600 px the line's live feed sits beside the thread; narrower, the thread has the room alone.
+  const live = wideEnough
+    ? {
+        aside: <LiveLine />,
+        asideLabel: "Live from the line",
+        asideFrom: "ultra" as const,
+        asideBelow: "hidden" as const,
+      }
+    : {};
   return (
     <Page
       ref={page}
+      {...live}
       width="reading"
       align="center"
       onScrollCapture={onScroll}
