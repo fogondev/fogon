@@ -303,7 +303,7 @@ skills/security/
 └─ SKILL.md         # cuándo usarla, qué mirar, qué entregar
 ```
 
-Las skills iniciales son `security`, `architecture`, `infra`, `frontend`, `backend` y `qa`. Se instalan en el formato nativo de cada provider (en Claude Code, `skills/`), así que el provider las descubre y las carga solo; Fogón no decide cuándo. Pueden ser oficiales, del proyecto o de la comunidad.
+Las skills iniciales son `security`, `architecture`, `infra`, `frontend`, `backend` y `qa`. Se instalan en el formato nativo de cada provider (en Claude Code, `skills/`), así que el provider las descubre y las carga solo; Fogón no decide cuándo. El pack va compilado en el binario (`SkillPack`, adapter en `fogon-yaml`) y `fogon permissions install` lo escribe en `<config del provider>/skills/<nombre>/SKILL.md` de cada agente, de forma idempotente: Fogón anota lo que instaló y solo retira lo que él puso y salió del pack, sin tocar skills ajenas. No se usa el campo `skills` de Multica: el directorio nativo funciona igual con cualquier orquestador. Pueden ser oficiales, del proyecto o de la comunidad.
 
 **Perspectivas:** la interfaz sigue mostrando los personajes de la marca, pero como perspectivas: el personaje de una skill se ilumina cuando el agente la carga en la sesión. Es información para el humano, no un agente aparte.
 

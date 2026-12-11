@@ -20,6 +20,7 @@ mod project_folders;
 mod role_policy;
 mod runtime_port;
 mod runtime_resolution;
+mod skills;
 mod state_store;
 mod substitution;
 mod sync_port;
@@ -86,6 +87,9 @@ pub use runtime_port::{
     RoleLogin, RuntimeProvider,
 };
 pub use runtime_resolution::{Known, RuntimeResolution, resolve_runtime};
+pub use skills::{
+    Skill, SkillError, SkillInstallReport, SkillInstaller, SkillPack, install_skills,
+};
 pub use state_store::{StateError, StateStore};
 pub use sync_port::{
     AgentSpec, Clock, LiveAgent, LiveProject, LiveResource, LiveRuntime, LiveWorkflow,
