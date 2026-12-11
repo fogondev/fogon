@@ -167,10 +167,20 @@ pub(super) const CI_GATE_ROLE: &str = "ci-gate";
 /// connect Unix sockets besides the two above, and write there. No TCP, loopback or LAN opening.
 const QA_SOCKETS: &str = "~/.fogon/run/qa-sockets";
 
+/// Whether this policy starts the emulators: the QA role, or a project agent.
+pub(super) fn runs_qa(policy: &RolePolicy, options: &InstallOptions) -> bool {
+    policy.role == QA_ROLE
+        || options
+            .project_agents
+            .iter()
+            .any(|agent| agent.station == policy.role)
+}
+
 /// `os_sandbox` is false only for the eval container (D75): Claude Code's OS sandbox needs user
 /// namespaces, which that container forbids on purpose, and the container itself is the boundary.
 /// Only `enabled` and `failIfUnavailable` change; every other field stays as D68 renders it.
-fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>, os_sandbox: bool) -> Sandbox {
+fn sandbox(policy: &RolePolicy, options: &InstallOptions, os_sandbox: bool) -> Sandbox {
+    let orchestrator_host = options.orchestrator_host.as_deref();
     let mut allowed_domains: Vec<String> = ALLOWED_DOMAINS.map(str::to_owned).into();
     allowed_domains.extend(orchestrator_host.map(str::to_owned));
     let mut allow_unix_sockets = vec![SCCACHE_SOCKET];
@@ -179,7 +189,8 @@ fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>, os_sandbox: boo
         allow_unix_sockets.push(DOCKER_SOCKET);
     }
     let mut allow_write = vec!["~/.cargo/registry", "~/.cargo/git", "~/.npm"];
-    if policy.role == QA_ROLE {
+    // The project agent also runs the QA tests of its project, so it gets the same sockets.
+    if runs_qa(policy, options) {
         allow_unix_sockets.push(QA_SOCKETS);
         allow_write.push(QA_SOCKETS);
     }
@@ -378,7 +389,7 @@ pub(super) fn settings_json(
                 }]
             }),
         },
-        sandbox: sandbox(policy, options.orchestrator_host.as_deref(), os_sandbox),
+        sandbox: sandbox(policy, options, os_sandbox),
         env: GIT_ENV.into_iter().collect(),
         attribution: options.attribution.then_some(FOGON_ATTRIBUTION),
     })
@@ -459,7 +470,7 @@ fn ci_gate_settings_json(
             user_prompt_submit,
             stop: Vec::new(),
         },
-        sandbox: sandbox(policy, options.orchestrator_host.as_deref(), os_sandbox),
+        sandbox: sandbox(policy, options, os_sandbox),
         env: GIT_ENV.into_iter().collect(),
         attribution: None,
     })

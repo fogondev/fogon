@@ -8,7 +8,8 @@ use super::role_policy::RolePolicy;
 /// What the agent of a project may write: the repository, except the files that gate the work
 /// (CI, linters, the toolchain, the scripts the gates run). A change there goes through the
 /// guard's refusal and the human's approval card (D59, D80, D81).
-const DENY_WRITE: [&str; 19] = [
+const DENY_WRITE: [&str; 20] = [
+    ".fogon/scope.md",
     ".github/**",
     "Makefile",
     "deny.toml",
@@ -102,6 +103,15 @@ mod tests {
             assert!(policy.deny_write.iter().any(|g| g == gate), "{gate}");
         }
         assert!(!policy.network);
+    }
+
+    #[test]
+    fn the_agent_cannot_edit_the_project_rules_but_writes_its_own_specs_adrs_and_contracts() {
+        let policy = agent_policy("shop", &StackCommands::default());
+        assert!(policy.deny_write.iter().any(|g| g == ".fogon/scope.md"));
+        for open in [".fogon/specs/**", ".fogon/adr/**", ".fogon/contracts/**"] {
+            assert!(!policy.deny_write.iter().any(|g| g == open), "{open}");
+        }
     }
 
     #[test]

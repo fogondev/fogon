@@ -218,3 +218,24 @@ fn check_reads_the_recorded_project_agents_and_finds_no_drift_until_a_file_chang
     let found = drift(&s);
     assert!(found.iter().any(|line| line.contains("shop")), "{found:?}");
 }
+
+#[test]
+fn the_project_agent_gets_the_qa_sockets_and_the_install_makes_their_directory() {
+    let Some(setup) = setup() else { return };
+    install(&setup.options());
+    for station in ["shop", "blog"] {
+        let settings = setup.json(&format!("roles/{station}/claude/settings.json"));
+        let sandbox = &settings["sandbox"];
+        let sockets = "~/.fogon/run/qa-sockets";
+        let has = |value: &Value| {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry == sockets)
+        };
+        assert!(has(&sandbox["network"]["allowUnixSockets"]), "{station}");
+        assert!(has(&sandbox["filesystem"]["allowWrite"]), "{station}");
+    }
+    assert!(setup.dir.join("run/qa-sockets").is_dir());
+}

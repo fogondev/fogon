@@ -20,7 +20,7 @@ use fogon_core::shared::domain::valid_branch;
 
 use self::render::{
     AllowRecord, CI_GATE_ROLE, CiGateRecord, MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks,
-    ProjectAgentRecord, QA_ROLE, hook_command, mcp_json, policy_json, settings_json,
+    ProjectAgentRecord, hook_command, mcp_json, policy_json, runs_qa, settings_json,
 };
 
 /// Largest manifest or generated file read back, in bytes.
@@ -168,7 +168,7 @@ fn layout_with(
     }
     // QA's sandbox may bind sockets here and nowhere else (ADR 0016). The install makes it, outside
     // every sandbox, so the runner finds a private directory of this user and never has to create it.
-    if policies.iter().any(|policy| policy.role == QA_ROLE) {
+    if policies.iter().any(|policy| runs_qa(policy, options)) {
         dirs.push(dir.join("run"));
         dirs.push(dir.join("run").join("qa-sockets"));
     }
