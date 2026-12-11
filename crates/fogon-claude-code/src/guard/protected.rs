@@ -186,6 +186,13 @@ impl<'a> Protected<'a> {
         {
             return true;
         }
+        // The environment of a process holds the run's secret: `/proc/<pid>/environ` (and the
+        // per-thread copies) is never read.
+        if comps.first().map(String::as_str) == Some("proc")
+            && comps.iter().skip(2).any(|c| c == "environ")
+        {
+            return true;
+        }
         let generic = matches!(comps.first().map(String::as_str), Some("users" | "home"));
         let mut home_len = if generic && comps.len() >= 2 { 2 } else { 0 };
         for home in &self.homes {
@@ -349,6 +356,17 @@ impl<'a> Protected<'a> {
             if literal >= 4 && TOKENS.iter().any(|token| fnmatch(token, &folded)) {
                 return Err(credentials());
             }
+        }
+        // A glob path under `/proc/<pid>/` that can name `environ` reads it on the systems that have
+        // `/proc`, and is refused on every system.
+        let normalized = normalize(&format!("/{}", comps.join("/")));
+        if normalized.first().map(String::as_str) == Some("proc")
+            && comps
+                .iter()
+                .skip(2)
+                .any(|c| fnmatch("environ", &fold(c)))
+        {
+            return Err(credentials());
         }
         self.expand(Path::new(&prefix), &comps[at..], bash)
     }
