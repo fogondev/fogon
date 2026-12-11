@@ -196,26 +196,32 @@ impl WorkStore for InMemoryWorkStore {
             .map(|p| (p.name.clone(), p.max_concurrent_runs))
             .collect();
         let context = ClaimContext::new(limits, &active);
-        let Some(id) = plan(request, &queued, &context) else {
-            return Ok(None);
+        let mut queued = queued;
+        // A run whose ticket cannot take the claim is skipped: it never blocks the others.
+        let (mut run, mut ticket) = loop {
+            let Some(id) = plan(request, &queued, &context) else {
+                return Ok(None);
+            };
+            let run = state
+                .runs
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| not_found("run", id.as_str()))?;
+            let ticket = state
+                .tickets
+                .get(&run.ticket)
+                .cloned()
+                .ok_or_else(|| not_found("ticket", run.ticket.as_str()))?;
+            let stamp = ClaimStamp {
+                now,
+                ttl_ms: lease_ttl_ms,
+                messages_to: thread_len(&state.messages, &ticket.id),
+            };
+            if let Ok(claimed) = apply_claim(run, ticket, request, stamp) {
+                break claimed;
+            }
+            queued.retain(|r| r.id != id);
         };
-        let run = state
-            .runs
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| not_found("run", id.as_str()))?;
-        let ticket = state
-            .tickets
-            .get(&run.ticket)
-            .cloned()
-            .ok_or_else(|| not_found("ticket", run.ticket.as_str()))?;
-        let messages_to = thread_len(&state.messages, &ticket.id);
-        let stamp = ClaimStamp {
-            now,
-            ttl_ms: lease_ttl_ms,
-            messages_to,
-        };
-        let (mut run, mut ticket) = apply_claim(run, ticket, request, stamp)?;
         run.rev += 1;
         ticket.rev += 1;
         state.runs.insert(run.id.clone(), run.clone());

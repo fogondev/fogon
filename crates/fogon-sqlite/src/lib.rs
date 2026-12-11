@@ -13,6 +13,7 @@ mod problems;
 mod schema;
 mod store;
 mod work;
+mod work_auth;
 
 #[cfg(test)]
 mod hardening_tests;

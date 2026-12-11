@@ -766,3 +766,75 @@ fn applying_a_project_rejects_a_taken_prefix_and_a_changed_one_with_tickets() {
         Err(WorkError::Conflict(_))
     ));
 }
+
+#[test]
+fn complete_after_a_manual_move_closes_the_run() {
+    for moved in [TicketStatus::Done, TicketStatus::Blocked] {
+        let harness = Harness::new();
+        let key = first_message(&harness, "hello", None).ticket.key;
+        let (run, _) = claimed_and_started(&harness);
+        block_on(harness.plane.move_ticket(&key, moved)).expect("a human moves it");
+        let closed = block_on(
+            harness
+                .plane
+                .complete(&run.id, "rt", Completion::succeeded()),
+        )
+        .expect("the run closes");
+        assert_eq!(closed.status, RunStatus::Succeeded);
+        let ticket = block_on(harness.plane.ticket(&key)).expect("ticket");
+        assert_eq!(ticket.status, moved, "the human's move stands");
+    }
+}
+
+#[test]
+fn a_run_lost_with_a_queued_follow_up_leaves_the_ticket_claimable() {
+    let harness = Harness::new();
+    let posted = first_message(&harness, "hello", None);
+    let key = posted.ticket.key;
+    let (run, _) = claimed_and_started(&harness);
+    let follow_up = PostMessage {
+        project: "fogon".to_owned(),
+        ticket: Some(key.clone()),
+        text: "and also this".to_owned(),
+        submission_id: None,
+        origin: Origin::Chat,
+    };
+    let queued = block_on(harness.plane.post_message(follow_up))
+        .expect("post")
+        .run
+        .expect("a follow-up run");
+    harness.clock.advance(LEASE_TTL_MS);
+    let report = block_on(harness.plane.sweep_leases()).expect("sweep");
+    assert_eq!(report.lost, vec![run.id]);
+    let ticket = block_on(harness.plane.ticket(&key)).expect("ticket");
+    assert_eq!(ticket.status, TicketStatus::Todo);
+    let task = block_on(harness.plane.claim_once(&claim("rt2")))
+        .expect("the claim does not fail")
+        .expect("the follow-up is claimable");
+    assert_eq!(task.run.id, queued.id);
+}
+
+#[test]
+fn a_claim_skips_a_run_whose_ticket_cannot_take_it() {
+    let harness = Harness::new();
+    let stuck = first_message(&harness, "stuck", None).ticket;
+    harness.clock.advance(10);
+    let next = first_message(&harness, "next", None);
+    // A ticket left `done` by a human while its run still waits: the claim cannot start it.
+    let mut broken = stuck.clone();
+    broken.status = TicketStatus::Done;
+    block_on(harness.store.commit(Changes {
+        tickets: vec![broken],
+        ..Changes::default()
+    }))
+    .expect("poison");
+    let task = block_on(harness.plane.claim_once(&claim("rt")))
+        .expect("one bad run never fails the claim")
+        .expect("the next run");
+    assert_eq!(task.ticket.key, next.ticket.key);
+    assert!(
+        block_on(harness.plane.claim_once(&claim("rt2")))
+            .expect("claim")
+            .is_none()
+    );
+}

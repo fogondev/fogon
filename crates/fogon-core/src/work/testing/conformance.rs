@@ -34,6 +34,7 @@ where
     events_are_unique_ordered_and_ranged(&make().await).await;
     claims_follow_the_policy(&make().await).await;
     a_claim_is_atomic(&make().await).await;
+    a_claim_skips_a_run_whose_ticket_cannot_take_it(&make().await).await;
 }
 
 fn project(name: &str, prefix: &str) -> Project {
@@ -632,6 +633,32 @@ async fn a_claim_is_atomic(store: &impl WorkStore) {
         .expect("some");
     assert_eq!(run.status, RunStatus::Claimed);
     assert_eq!(run.rev, 1);
+}
+
+async fn a_claim_skips_a_run_whose_ticket_cannot_take_it(store: &impl WorkStore) {
+    store
+        .put_project(&project("alpha", "ALF"))
+        .await
+        .expect("alpha");
+    let mut stuck = open_ticket(store, "a1", "alpha", NOW).await;
+    let next = open_ticket(store, "a2", "alpha", NOW + 1).await;
+    put_run(store, queued("r1", &stuck, NOW)).await;
+    put_run(store, queued("r2", &next, NOW + 1)).await;
+    // The first ticket is `done` while its run still waits: it cannot go to `in_progress`.
+    stuck.status = TicketStatus::Done;
+    store
+        .commit(Changes {
+            tickets: vec![stuck],
+            ..Changes::default()
+        })
+        .await
+        .expect("poison");
+    let claimed = store
+        .claim_next(&request("rt-1"), NOW + 2, TTL)
+        .await
+        .expect("one bad run never fails the claim")
+        .expect("the next run");
+    assert_eq!(claimed.run.id, RunId::new("r2"));
 }
 
 /// Polls two futures together on the caller's task.

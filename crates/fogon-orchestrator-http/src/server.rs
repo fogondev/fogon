@@ -1,0 +1,750 @@
+//! The router: every route of `.fogon/contracts/orchestrator.yaml` over the control plane and the
+//! auth use cases. Handlers translate and delegate; the rules live in `fogon-core`.
+
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware;
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use fogon_core::work::application::wire::{
+    ClaimBody, CompletionDto, CreateRegistrationBody, CreateTicketBody, CreateTokenBody, EventDto,
+    EventsAckDto, EventsBatchDto, HeartbeatDto, MessageDto, MoveTicketBody, PostMessageBody,
+    PostedDto, ProjectDto, ProjectStatsDto, RegisterBody, RegisteredDto, RunDto, RuntimeDto,
+    TaskDto, TicketDto, TokenDto,
+};
+use fogon_core::work::application::{
+    AuthService, Completion, ControlPlane, CreateTicket, NoTools, PostMessage, QueueWaker,
+    RegisterRuntime, TicketFilter, TokenKind, ToolHost,
+};
+use fogon_core::work::domain::{ClaimRequest, Origin, Project, RunId, TicketKey, TicketStatus};
+use fogon_core::work::runtime::ToolCall;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_stream::StreamExt as _;
+use tokio_stream::wrappers::ReceiverStream;
+
+use crate::caller::{AsAdmin, AsRuntime, AsUser, Caller, PROTOCOL, check_protocol, json_body};
+use crate::error::ApiError;
+use crate::hub::{EventHub, Start};
+
+/// The contract version this server implements (`info.version` of `orchestrator.yaml`).
+pub const CONTRACT_VERSION: &str = "1.0.0";
+
+/// A JSON body of most routes.
+const BODY_MAX: usize = 1024 * 1024;
+/// The routes that carry a person's text (a ticket, a message).
+const TEXT_MAX: usize = 16 * 1024;
+/// The default and the largest page of a list.
+const PAGE_DEFAULT: u32 = 100;
+const PAGE_MAX: u32 = 500;
+/// A registration token lives an hour unless asked, a week at most.
+const REGISTRATION_TTL_DEFAULT_S: u32 = 3600;
+const REGISTRATION_TTL_MAX_S: u32 = 7 * 24 * 3600;
+/// The long-poll's cap (D117), and how long a claim sleeps between looks when nothing wakes it.
+pub const LONG_POLL_MAX_MS: u64 = 30_000;
+
+/// What the routes run over.
+pub(crate) struct Shared {
+    pub(crate) plane: ControlPlane,
+    pub(crate) auth: AuthService,
+    pub(crate) waker: Arc<dyn QueueWaker>,
+    pub(crate) tools: Arc<dyn ToolHost>,
+    pub(crate) hub: Arc<EventHub>,
+    pub(crate) long_poll_max_ms: u64,
+}
+
+/// The orchestrator's HTTP face: the use cases it serves and the hub its streams read.
+#[derive(Clone)]
+pub struct OrchestratorApi {
+    shared: Arc<Shared>,
+}
+
+impl OrchestratorApi {
+    /// The API over a control plane, the auth use cases, the waker the control plane wakes and the
+    /// hub it publishes to (pass the same waker and hub in the control plane's ports).
+    #[must_use]
+    pub fn new(
+        plane: ControlPlane,
+        auth: AuthService,
+        waker: Arc<dyn QueueWaker>,
+        hub: Arc<EventHub>,
+    ) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                plane,
+                auth,
+                waker,
+                tools: Arc::new(NoTools),
+                hub,
+                long_poll_max_ms: LONG_POLL_MAX_MS,
+            }),
+        }
+    }
+
+    /// Serves the agent's work tools with `tools` (R4); until then every tool is an error.
+    #[must_use]
+    pub fn with_tools(self, tools: Arc<dyn ToolHost>) -> Self {
+        self.rebuilt(|shared| shared.tools = tools)
+    }
+
+    /// Caps the long-poll lower than the protocol's 30 s (tests use a short one).
+    #[must_use]
+    pub fn with_long_poll_ms(self, max_ms: u64) -> Self {
+        self.rebuilt(|shared| shared.long_poll_max_ms = max_ms.min(LONG_POLL_MAX_MS))
+    }
+
+    fn rebuilt(self, change: impl FnOnce(&mut Shared)) -> Self {
+        let mut shared = Shared {
+            plane: self.shared.plane.clone(),
+            auth: self.shared.auth.clone(),
+            waker: self.shared.waker.clone(),
+            tools: self.shared.tools.clone(),
+            hub: self.shared.hub.clone(),
+            long_poll_max_ms: self.shared.long_poll_max_ms,
+        };
+        change(&mut shared);
+        Self {
+            shared: Arc::new(shared),
+        }
+    }
+
+    /// The router of the whole API.
+    pub fn router(&self) -> Router {
+        router(self.shared.clone())
+    }
+}
+
+fn router(shared: Arc<Shared>) -> Router {
+    Router::new()
+        .route("/v1/health", get(health))
+        .route("/v1/version", get(version))
+        .route("/v1/runtimes/register", post(register))
+        .route("/v1/runtime", delete(deregister))
+        .route("/v1/runtime/claim", post(claim))
+        .route("/v1/runtime/heartbeat", post(heartbeat))
+        .route("/v1/runs/{run}/start", post(start_run))
+        .route(
+            "/v1/runs/{run}/events",
+            post(append_events).get(list_run_events),
+        )
+        .route("/v1/runs/{run}/tools/{tool}", post(call_tool))
+        .route("/v1/runs/{run}/complete", post(complete_run))
+        .route("/v1/projects", get(list_projects))
+        .route("/v1/projects/{project}", axum::routing::put(apply_project))
+        .route("/v1/runtimes", get(list_runtimes))
+        .route(
+            "/v1/projects/{project}/tickets",
+            post(create_ticket).get(list_tickets),
+        )
+        .route("/v1/projects/{project}/messages", post(start_thread))
+        .route("/v1/tickets/{key}", get(get_ticket).patch(move_ticket))
+        .route(
+            "/v1/tickets/{key}/messages",
+            post(post_message).get(list_messages),
+        )
+        .route("/v1/tickets/{key}/cancel", post(cancel_ticket))
+        .route("/v1/tickets/{key}/runs", get(list_runs))
+        .route("/v1/stats", get(stats))
+        .route("/v1/events", get(stream_events))
+        .route("/v1/tokens", post(create_token))
+        .route("/v1/runtimes/tokens", post(create_registration_token))
+        .route("/v1/tokens/{id}", delete(revoke_token))
+        .fallback(|| async { ApiError::not_found() })
+        .method_not_allowed_fallback(|| async {
+            ApiError::new(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+                "this route does not take that method",
+            )
+        })
+        .layer(middleware::map_response(headers))
+        .with_state(shared)
+}
+
+/// The headers every response carries.
+async fn headers(mut response: Response) -> Response {
+    let map = response.headers_mut();
+    map.insert("fogon-protocol", HeaderValue::from_static(PROTOCOL));
+    map.insert("cache-control", HeaderValue::from_static("no-store"));
+    map.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+type Reply = Result<Response, ApiError>;
+
+#[allow(clippy::unnecessary_wraps)] // one shape for every handler
+fn ok(body: &impl serde::Serialize) -> Reply {
+    Ok(Json(body).into_response())
+}
+
+#[allow(clippy::unnecessary_wraps)] // one shape for every handler
+fn with_status(status: StatusCode, body: &impl serde::Serialize) -> Reply {
+    Ok((status, Json(body)).into_response())
+}
+
+#[allow(clippy::unnecessary_wraps)] // one shape for every handler
+fn no_content() -> Reply {
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn key_of(text: &str) -> Result<TicketKey, ApiError> {
+    Ok(text.parse::<TicketKey>()?)
+}
+
+fn page(limit: Option<u32>) -> u32 {
+    limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX)
+}
+
+fn origin_of(text: Option<&str>, default: Origin) -> Result<Origin, ApiError> {
+    text.map_or(Ok(default), |name| Ok(Origin::parse(name)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct Paging {
+    after: Option<u64>,
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TicketQuery {
+    status: Option<String>,
+    limit: Option<u32>,
+}
+
+// ---- public
+
+async fn health() -> Reply {
+    ok(&json!({"status": "ok"}))
+}
+
+async fn version(headers: HeaderMap) -> Reply {
+    check_protocol(&headers, false)?;
+    ok(&json!({
+        "version": CONTRACT_VERSION,
+        "protocol_min": 1,
+        "protocol_max": 1,
+    }))
+}
+
+// ---- the runtime's routes
+
+async fn register(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+    request: Request,
+) -> Reply {
+    check_protocol(&headers, true)?;
+    let secret = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|secret| !secret.is_empty())
+        .ok_or_else(ApiError::unauthorized)?
+        .to_owned();
+    let body: RegisterBody = json_body(request, BODY_MAX).await?;
+    let registered = shared
+        .auth
+        .register(
+            &secret,
+            &RegisterRuntime {
+                name: body.name,
+                labels: body.labels,
+                providers: body.providers,
+                launchers: body.launchers,
+                capacity: body.capacity,
+            },
+        )
+        .await?;
+    with_status(
+        StatusCode::CREATED,
+        &RegisteredDto {
+            runtime_id: registered.runtime.id,
+            name: registered.runtime.name,
+            token: registered.token.secret,
+            lease_ttl_ms: registered.lease_ttl_ms,
+            heartbeat_ms: registered.heartbeat_ms,
+            long_poll_max_ms: registered.long_poll_max_ms,
+        },
+    )
+}
+
+async fn deregister(State(shared): State<Arc<Shared>>, caller: Caller<AsRuntime>) -> Reply {
+    let (id, _) = caller.runtime()?;
+    shared.auth.deregister(&shared.plane, id).await?;
+    no_content()
+}
+
+/// Polls a future once, so what it registers is registered; `true` when it already finished.
+fn poll_once(future: &mut std::pin::Pin<Box<impl std::future::Future<Output = ()>>>) -> bool {
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    matches!(future.as_mut().poll(&mut cx), Poll::Ready(()))
+}
+
+async fn claim(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsRuntime>,
+    request: Request,
+) -> Reply {
+    let (id, name) = caller.runtime()?;
+    let body: ClaimBody = json_body(request, BODY_MAX).await?;
+    let record = shared.auth.seen(id).await?;
+    let claim = ClaimRequest {
+        runtime: name.to_owned(),
+        free_slots: body.free_slots.min(record.capacity),
+        providers: record.providers,
+        labels: record.labels,
+    };
+    if claim.free_slots == 0 {
+        return no_content();
+    }
+    let deadline = Instant::now() + Duration::from_millis(shared.long_poll_max_ms);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let left_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+        // Register for the wake-up before looking at the queue: a run queued in between rouses us.
+        let mut wait = Box::pin(shared.waker.wait(left_ms));
+        let woken = poll_once(&mut wait);
+        if let Some(task) = shared.plane.claim_once(&claim).await? {
+            return ok(&TaskDto::from(&task));
+        }
+        if left_ms == 0 {
+            return no_content();
+        }
+        if !woken {
+            wait.await;
+        }
+    }
+}
+
+async fn heartbeat(State(shared): State<Arc<Shared>>, caller: Caller<AsRuntime>) -> Reply {
+    let (id, name) = caller.runtime()?;
+    shared.auth.seen(id).await?;
+    let reply = shared.plane.heartbeat(name).await?;
+    ok(&HeartbeatDto::from(&reply))
+}
+
+async fn start_run(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsRuntime>,
+    Path(run): Path<String>,
+) -> Reply {
+    let (_, name) = caller.runtime()?;
+    let run = shared.plane.start(&RunId::new(run), name).await?;
+    ok(&RunDto::from(&run))
+}
+
+async fn append_events(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsRuntime>,
+    Path(run): Path<String>,
+    request: Request,
+) -> Reply {
+    let (_, name) = caller.runtime()?;
+    let run = RunId::new(run);
+    let batch: EventsBatchDto = json_body(request, BODY_MAX).await?;
+    let events = batch
+        .events
+        .into_iter()
+        .map(|event| event.into_event(&run))
+        .collect::<Result<Vec<_>, _>>()?;
+    let ack = shared.plane.append_events(&run, name, &events).await?;
+    ok(&EventsAckDto::from(&ack))
+}
+
+async fn call_tool(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsRuntime>,
+    Path((run, tool)): Path<(String, String)>,
+    request: Request,
+) -> Reply {
+    let (_, name) = caller.runtime()?;
+    let valid = (1..=64).contains(&tool.len())
+        && tool.starts_with(|c: char| c.is_ascii_lowercase())
+        && tool
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if !valid {
+        return Err(ApiError::invalid(
+            "a tool name is lowercase letters, digits and '_'",
+        ));
+    }
+    let body: Value = json_body(request, BODY_MAX).await?;
+    let arguments = body
+        .get("arguments")
+        .ok_or_else(|| ApiError::invalid("the body needs `arguments`"))?;
+    let held = shared.plane.held_run(&RunId::new(run), name).await?;
+    let reply = shared
+        .tools
+        .call(
+            &held,
+            &ToolCall {
+                tool,
+                arguments: arguments.to_string(),
+            },
+        )
+        .await;
+    ok(&json!({"content": reply.content, "is_error": reply.is_error}))
+}
+
+async fn complete_run(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsRuntime>,
+    Path(run): Path<String>,
+    request: Request,
+) -> Reply {
+    let (_, name) = caller.runtime()?;
+    let body: CompletionDto = json_body(request, BODY_MAX).await?;
+    let completion = Completion::try_from(body)?;
+    let run = shared
+        .plane
+        .complete(&RunId::new(run), name, completion)
+        .await?;
+    ok(&RunDto::from(&run))
+}
+
+// ---- the user's routes
+
+async fn list_projects(State(shared): State<Arc<Shared>>, _: Caller<AsUser>) -> Reply {
+    let projects = shared.plane.projects().await?;
+    ok(&json!({"projects": projects.iter().map(ProjectDto::from).collect::<Vec<_>>()}))
+}
+
+async fn apply_project(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsUser>,
+    Path(name): Path<String>,
+    request: Request,
+) -> Reply {
+    let body: ProjectDto = json_body(request, BODY_MAX).await?;
+    if body.name != name {
+        return Err(ApiError::invalid("the project name must be the path's"));
+    }
+    let project = Project::try_from(body)?;
+    shared.plane.apply_project(project.clone()).await?;
+    ok(&ProjectDto::from(&project))
+}
+
+async fn list_runtimes(State(shared): State<Arc<Shared>>, _: Caller<AsUser>) -> Reply {
+    let runtimes = shared.auth.runtimes().await?;
+    ok(&json!({"runtimes": runtimes.iter().map(RuntimeDto::from).collect::<Vec<_>>()}))
+}
+
+fn posted(post: &fogon_core::work::application::Posted) -> PostedDto {
+    PostedDto {
+        ticket: TicketDto::from(&post.ticket),
+        message: Some(MessageDto::from(&post.message)),
+        run: post.run.as_ref().map(RunDto::from),
+        created: post.created,
+        replayed: post.replayed,
+    }
+}
+
+async fn create_ticket(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsUser>,
+    Path(project): Path<String>,
+    request: Request,
+) -> Reply {
+    let body: CreateTicketBody = json_body(request, TEXT_MAX).await?;
+    let made = shared
+        .plane
+        .create_ticket(CreateTicket {
+            project,
+            title: body.title,
+            description: body.description,
+            origin: origin_of(body.origin.as_deref(), Origin::Cli)?,
+            send_to_work: body.send_to_work,
+        })
+        .await?;
+    with_status(StatusCode::CREATED, &posted(&made))
+}
+
+async fn list_tickets(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsUser>,
+    Path(project): Path<String>,
+    Query(query): Query<TicketQuery>,
+) -> Reply {
+    let status = query
+        .status
+        .as_deref()
+        .map(str::parse::<TicketStatus>)
+        .transpose()?;
+    let tickets = shared
+        .plane
+        .tickets(
+            &TicketFilter {
+                project: Some(project),
+                status,
+            },
+            page(query.limit),
+        )
+        .await?;
+    ok(&json!({"tickets": tickets.iter().map(TicketDto::from).collect::<Vec<_>>()}))
+}
+
+async fn start_thread(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsUser>,
+    Path(project): Path<String>,
+    request: Request,
+) -> Reply {
+    let body: PostMessageBody = json_body(request, TEXT_MAX).await?;
+    let made = shared
+        .plane
+        .post_message(PostMessage {
+            project,
+            ticket: None,
+            text: body.text,
+            submission_id: body.submission_id,
+            origin: origin_of(body.origin.as_deref(), Origin::Chat)?,
+        })
+        .await?;
+    let status = if made.replayed {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    with_status(status, &posted(&made))
+}
+
+async fn get_ticket(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsUser>,
+    Path(key): Path<String>,
+) -> Reply {
+    ok(&TicketDto::from(
+        &shared.plane.ticket(&key_of(&key)?).await?,
+    ))
+}
+
+async fn move_ticket(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsUser>,
+    Path(key): Path<String>,
+    request: Request,
+) -> Reply {
+    let body: MoveTicketBody = json_body(request, BODY_MAX).await?;
+    let to = body.status.parse::<TicketStatus>()?;
+    ok(&TicketDto::from(
+        &shared.plane.move_ticket(&key_of(&key)?, to).await?,
+    ))
+}
+
+async fn post_message(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsUser>,
+    Path(key): Path<String>,
+    request: Request,
+) -> Reply {
+    let key = key_of(&key)?;
+    let body: PostMessageBody = json_body(request, TEXT_MAX).await?;
+    let ticket = shared.plane.ticket(&key).await?;
+    let made = shared
+        .plane
+        .post_message(PostMessage {
+            project: ticket.project,
+            ticket: Some(key),
+            text: body.text,
+            submission_id: body.submission_id,
+            origin: origin_of(body.origin.as_deref(), Origin::Chat)?,
+        })
+        .await?;
+    let status = if made.replayed {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    with_status(status, &posted(&made))
+}
+
+async fn list_messages(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsUser>,
+    Path(key): Path<String>,
+    Query(paging): Query<Paging>,
+) -> Reply {
+    let after = u32::try_from(paging.after.unwrap_or(0)).unwrap_or(u32::MAX);
+    let messages = shared
+        .plane
+        .thread(&key_of(&key)?, after, page(paging.limit))
+        .await?;
+    ok(&json!({"messages": messages.iter().map(MessageDto::from).collect::<Vec<_>>()}))
+}
+
+async fn cancel_ticket(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsUser>,
+    Path(key): Path<String>,
+) -> Reply {
+    ok(&TicketDto::from(
+        &shared.plane.cancel_ticket(&key_of(&key)?).await?,
+    ))
+}
+
+async fn list_runs(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsUser>,
+    Path(key): Path<String>,
+) -> Reply {
+    let runs = shared.plane.runs(&key_of(&key)?).await?;
+    ok(&json!({"runs": runs.iter().map(RunDto::from).collect::<Vec<_>>()}))
+}
+
+async fn list_run_events(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsUser>,
+    Path(run): Path<String>,
+    Query(paging): Query<Paging>,
+) -> Reply {
+    let run = RunId::new(run);
+    shared.plane.run(&run).await?;
+    let events = shared
+        .plane
+        .run_events(&run, paging.after.unwrap_or(0), page(paging.limit))
+        .await?;
+    ok(&json!({"events": events.iter().map(EventDto::from).collect::<Vec<_>>()}))
+}
+
+async fn stats(State(shared): State<Arc<Shared>>, _: Caller<AsUser>) -> Reply {
+    let stats = shared.plane.stats().await?;
+    ok(&json!({"projects": stats.iter().map(ProjectStatsDto::from).collect::<Vec<_>>()}))
+}
+
+// ---- events
+
+async fn stream_events(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsUser>,
+    headers: HeaderMap,
+) -> Reply {
+    let hub = shared.hub.clone();
+    let Some(guard) = hub.open_stream() else {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too_many_streams",
+            "too many event streams are open",
+        ));
+    };
+    let resume = headers
+        .get("last-event-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let subscription = hub.subscribe(resume.as_deref());
+    let (tx, rx) = mpsc::channel::<SseEvent>(16);
+    let mut stop = hub.stopped();
+    tokio::spawn(async move {
+        let _guard = guard;
+        let epoch = json!({"epoch": hub.epoch()}).to_string();
+        let first = match subscription.start {
+            Start::Hello => Some(("hello", subscription.newest.clone())),
+            Start::Resync => Some(("resync", subscription.newest.clone())),
+            Start::Replay => None,
+        };
+        let frame =
+            |id: String, kind: &str, data: &str| SseEvent::default().id(id).event(kind).data(data);
+        if let Some((kind, id)) = first
+            && tx.send(frame(id, kind, &epoch)).await.is_err()
+        {
+            return;
+        }
+        for event in &subscription.replay {
+            if tx
+                .send(frame(hub.id(event.seq), event.kind, &event.data))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        let mut live = subscription.live;
+        loop {
+            let next = tokio::select! {
+                _ = stop.wait_for(|stopping| *stopping) => return,
+                () = tx.closed() => return,
+                received = live.recv() => received,
+            };
+            let sent = match next {
+                Ok(event) => {
+                    tx.send(frame(hub.id(event.seq), event.kind, &event.data))
+                        .await
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    tx.send(frame(hub.newest(), "resync", &epoch)).await
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            };
+            if sent.is_err() {
+                return;
+            }
+        }
+    });
+    let frames = ReceiverStream::new(rx).map(Ok::<_, Infallible>);
+    Ok(Sse::new(frames)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("keep-alive"),
+        )
+        .into_response())
+}
+
+// ---- tokens
+
+async fn create_token(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsAdmin>,
+    request: Request,
+) -> Reply {
+    let body: CreateTokenBody = json_body(request, BODY_MAX).await?;
+    let kind = if body.admin {
+        TokenKind::Admin
+    } else {
+        TokenKind::User
+    };
+    let issued = shared.auth.issue(kind, &body.label, None).await?;
+    with_status(StatusCode::CREATED, &TokenDto::from(&issued))
+}
+
+async fn create_registration_token(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsAdmin>,
+    request: Request,
+) -> Reply {
+    let body: CreateRegistrationBody = json_body(request, BODY_MAX).await?;
+    let seconds = body.ttl_seconds.unwrap_or(REGISTRATION_TTL_DEFAULT_S);
+    if !(1..=REGISTRATION_TTL_MAX_S).contains(&seconds) {
+        return Err(ApiError::invalid("ttl_seconds is 1 to 604800"));
+    }
+    let issued = shared
+        .auth
+        .issue(
+            TokenKind::Registration,
+            &body.label,
+            Some(i64::from(seconds) * 1000),
+        )
+        .await?;
+    with_status(StatusCode::CREATED, &TokenDto::from(&issued))
+}
+
+async fn revoke_token(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsAdmin>,
+    Path(id): Path<String>,
+) -> Reply {
+    shared.auth.revoke(&id).await?;
+    no_content()
+}

@@ -97,6 +97,8 @@ async fn the_chat_a_project_had_before_migration_19_is_still_its_chat() {
         "DROP TABLE chat_tasks",
         "DROP TABLE skill_loads",
         "DROP TABLE work_run_events",
+        "DROP TABLE auth_tokens",
+        "DROP TABLE orch_runtimes",
         "DROP TABLE work_runs",
         "DROP TABLE work_messages",
         "DROP TABLE work_tickets",

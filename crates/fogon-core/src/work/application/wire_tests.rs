@@ -1,0 +1,75 @@
+//! The wire shapes round-trip through JSON back to the domain values.
+
+use super::wire::*;
+use super::*;
+use crate::work::domain::*;
+use crate::work::testing::{Harness, block_on};
+
+fn through_json<T: serde::Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
+    serde_json::from_str(&serde_json::to_string(value).expect("to json")).expect("from json")
+}
+
+#[test]
+fn a_claimed_task_survives_the_wire() {
+    let harness = Harness::new();
+    block_on(harness.plane.post_message(PostMessage {
+        project: "fogon".to_owned(),
+        ticket: None,
+        text: "hello\nbody".to_owned(),
+        submission_id: Some("s-1".to_owned()),
+        origin: Origin::Chat,
+    }))
+    .expect("post");
+    let task = block_on(harness.plane.claim_once(&ClaimRequest {
+        runtime: "rt".to_owned(),
+        free_slots: 1,
+        providers: vec!["claude-code".to_owned()],
+        labels: vec![],
+    }))
+    .expect("claim")
+    .expect("task");
+    let back = RunTask::try_from(through_json(&TaskDto::from(&task))).expect("domain");
+    assert_eq!(back, task);
+}
+
+#[test]
+fn a_completion_survives_the_wire_and_a_wrong_status_is_refused() {
+    let done = Completion::succeeded().delivering(TicketOutcome::Blocked, "need input", &["pr/1"]);
+    let back = Completion::try_from(through_json(&CompletionDto::from(&done))).expect("domain");
+    assert_eq!(back, done);
+    let failed = Completion::failed("boom", "it broke");
+    assert_eq!(
+        Completion::try_from(through_json(&CompletionDto::from(&failed))).expect("domain"),
+        failed
+    );
+    let mut bad = CompletionDto::from(&done);
+    bad.status = "running".to_owned();
+    assert!(Completion::try_from(bad).is_err());
+}
+
+#[test]
+fn an_event_without_a_run_takes_the_run_of_the_path() {
+    let dto: EventDto =
+        serde_json::from_str(r#"{"seq":1,"at":5,"kind":"text","payload":"hi"}"#).expect("json");
+    let event = dto.into_event(&RunId::new("r-1")).expect("event");
+    assert_eq!(
+        (event.run.as_str(), event.seq, event.kind),
+        ("r-1", 1, EventKind::Text)
+    );
+    let bad: EventDto =
+        serde_json::from_str(r#"{"seq":1,"at":5,"kind":"nope","payload":""}"#).expect("json");
+    assert!(bad.into_event(&RunId::new("r-1")).is_err());
+}
+
+#[test]
+fn a_project_with_a_bad_prefix_is_refused() {
+    let project = Project::new(
+        "fogon",
+        KeyPrefix::new("FOGO").expect("p"),
+        AgentProfile::new("claude-code"),
+    );
+    let mut dto = through_json(&ProjectDto::from(&project));
+    assert_eq!(Project::try_from(dto.clone()).expect("domain"), project);
+    dto.key_prefix = "x".to_owned();
+    assert!(Project::try_from(dto).is_err());
+}

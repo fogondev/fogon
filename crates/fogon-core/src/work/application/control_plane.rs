@@ -6,10 +6,10 @@ use super::ports::{
     QueueWaker, TicketFilter, WorkStore,
 };
 use crate::work::domain::{
-    Author, CancelEffect, ClaimRequest, EventKind, Expiry, Failure, LEASE_TTL_MS, Lease, Message,
-    MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent, RunId, RunStatus, RunUsage,
-    Ticket, TicketDraft, TicketId, TicketKey, TicketResult, TicketSession, TicketStatus,
-    accept_events, expiry,
+    Author, CancelEffect, ClaimRequest, EventKind, Expiry, Failure, LEASE_TTL_MS, Lease,
+    MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent, RunId,
+    RunStatus, RunUsage, Ticket, TicketDraft, TicketId, TicketKey, TicketResult, TicketSession,
+    TicketStatus, accept_events, expiry,
 };
 
 /// Messages a task carries at most.
@@ -198,6 +198,19 @@ pub struct SweepReport {
     pub cancel_requested: Vec<RunId>,
 }
 
+/// The runs and tokens of one project, by state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectStats {
+    /// The project.
+    pub project: String,
+    /// Its runs.
+    pub runs: u64,
+    /// How many are in each state (`succeeded`, `failed`, ...).
+    pub by_status: std::collections::BTreeMap<String, u64>,
+    /// The tokens of all of them.
+    pub usage: RunUsage,
+}
+
 /// The ports a [`ControlPlane`] runs over.
 #[derive(Clone)]
 pub struct Ports {
@@ -286,6 +299,7 @@ impl ControlPlane {
     /// # Errors
     /// [`WorkError::NotFound`] for an unknown project or ticket; [`WorkError::Domain`] for an
     /// empty or long text, or a cancelled ticket.
+    #[allow(clippy::too_many_lines)] // one story: replay, create or reopen, queue, commit, announce
     pub async fn post_message(&self, post: PostMessage) -> Result<Posted, WorkError> {
         let project = self.project(&post.project).await?;
         if let Some(replay) = self.replay(&project.name, &post).await? {
@@ -343,7 +357,17 @@ impl ControlPlane {
         });
         changes.new_messages.push(message);
         changes.new_runs.extend(run.clone());
-        let committed = self.store.commit(changes).await?;
+        let committed = match self.store.commit(changes).await {
+            Ok(committed) => committed,
+            // Another post with the same submission id won the race: answer with its result.
+            Err(WorkError::Conflict(_)) if post.submission_id.is_some() => {
+                return self
+                    .replay(&project.name, &post)
+                    .await?
+                    .ok_or_else(|| WorkError::Conflict("the submission is taken".to_owned()));
+            }
+            Err(error) => return Err(error),
+        };
         let stored =
             committed.messages.into_iter().next().ok_or_else(|| {
                 WorkError::Corrupt("the store did not return the message".to_owned())
@@ -807,7 +831,8 @@ impl ControlPlane {
         held.finish(completion.outcome, now)?;
         let from = ticket.status;
         let mut moved = Vec::new();
-        if from != TicketStatus::Cancelled {
+        // Only a ticket still in progress follows the run: a human may have moved it meanwhile.
+        if from == TicketStatus::InProgress {
             let to = match (held.status, completion.delivered) {
                 (RunStatus::Succeeded, Some(TicketOutcome::Done)) => TicketStatus::Done,
                 (RunStatus::Succeeded, Some(TicketOutcome::Blocked)) => TicketStatus::Blocked,
@@ -877,45 +902,19 @@ impl ControlPlane {
             .runs_in(&[RunStatus::Claimed, RunStatus::Running])
             .await?
         {
-            let mut ticket = self.required_ticket_by_id(&run.ticket).await?;
-            let mut step = Step::default();
-            match expiry(&run, now) {
-                Some(Expiry::Requeue) => {
-                    run.requeue()?;
-                    report.requeued.push(run.id.clone());
-                }
-                Some(Expiry::Exhausted) => {
-                    run.exhaust(now)?;
-                    self.block(&mut step, &mut ticket, &run, now).await?;
-                    report.failed.push(run.id.clone());
-                }
-                Some(Expiry::Lost { retry }) => {
-                    run.lose(now)?;
-                    if retry {
-                        let next = run.retry(RunId::new(self.ids.next_id()), now);
-                        report.retried.push(next.id.clone());
-                        step.changes.new_runs.push(next);
-                        let seq = self.store.last_event_seq(&run.id).await? + 1;
-                        step.changes.events.push(RunEvent::new(
-                            run.id.clone(),
-                            seq,
-                            now,
-                            EventKind::Problem,
-                            "the runtime was lost; the run is queued again",
-                        ));
-                    } else {
-                        self.block(&mut step, &mut ticket, &run, now).await?;
-                    }
-                    step.announce.push(DomainEvent::ProblemReported {
-                        run: run.id.clone(),
-                    });
-                    report.lost.push(run.id.clone());
-                }
+            let verdict = match expiry(&run, now) {
+                Some(verdict) => Some(verdict),
                 None if run.past_watchdog(now) => {
                     run.cancel(now)?;
                     report.cancel_requested.push(run.id.clone());
+                    None
                 }
                 None => continue,
+            };
+            let mut step = Step::default();
+            if let Some(verdict) = verdict {
+                self.settle(&mut run, verdict, &mut step, &mut report)
+                    .await?;
             }
             if run.status.is_final() {
                 step.announce.push(DomainEvent::RunFinished {
@@ -935,6 +934,125 @@ impl ControlPlane {
         Ok(report)
     }
 
+    /// Applies one expiry verdict to a run: requeue, exhaust, or lose it (and block or retry).
+    async fn settle(
+        &self,
+        run: &mut Run,
+        verdict: Expiry,
+        step: &mut Step,
+        report: &mut SweepReport,
+    ) -> Result<(), WorkError> {
+        let now = self.clock.now_ms();
+        let mut ticket = self.required_ticket_by_id(&run.ticket).await?;
+        match verdict {
+            Expiry::Requeue => {
+                run.requeue()?;
+                report.requeued.push(run.id.clone());
+            }
+            Expiry::Exhausted => {
+                run.exhaust(now)?;
+                self.block(step, &mut ticket, run, now).await?;
+                report.failed.push(run.id.clone());
+            }
+            Expiry::Lost { retry } => {
+                run.lose(now)?;
+                if retry {
+                    let next = run.retry(RunId::new(self.ids.next_id()), now);
+                    report.retried.push(next.id.clone());
+                    step.changes.new_runs.push(next);
+                    let seq = self.store.last_event_seq(&run.id).await? + 1;
+                    step.changes.events.push(RunEvent::new(
+                        run.id.clone(),
+                        seq,
+                        now,
+                        EventKind::Problem,
+                        "the runtime was lost; the run is queued again",
+                    ));
+                } else {
+                    self.block(step, &mut ticket, run, now).await?;
+                }
+                step.announce.push(DomainEvent::ProblemReported {
+                    run: run.id.clone(),
+                });
+                report.lost.push(run.id.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// A runtime leaves (deregisters): the runs it holds stop being its own, as if their leases had
+    /// lapsed now. A claimed run returns to the queue (or fails after three attempts); a running
+    /// one is lost, as the sweep does it.
+    ///
+    /// # Errors
+    /// [`WorkError::Conflict`] when a run changed under it.
+    pub async fn release_runtime(&self, runtime: &str) -> Result<SweepReport, WorkError> {
+        let mut report = SweepReport::default();
+        for mut run in self.store.runs_leased_by(runtime).await? {
+            let verdict = match run.status {
+                RunStatus::Claimed if run.attempt < MAX_ATTEMPTS => Expiry::Requeue,
+                RunStatus::Claimed => Expiry::Exhausted,
+                _ => Expiry::Lost {
+                    retry: run.retry_lost && run.attempt < MAX_ATTEMPTS,
+                },
+            };
+            let mut step = Step::default();
+            self.settle(&mut run, verdict, &mut step, &mut report)
+                .await?;
+            if run.status.is_final() {
+                step.announce.push(DomainEvent::RunFinished {
+                    run: run.id.clone(),
+                    status: run.status,
+                });
+            }
+            step.changes.runs.push(run);
+            self.store.commit(step.changes).await?;
+            for event in step.announce {
+                self.bus.publish(event);
+            }
+        }
+        if !report.requeued.is_empty() || !report.retried.is_empty() {
+            self.waker.wake();
+        }
+        Ok(report)
+    }
+
+    /// The run, when `runtime` holds its lease now: the check of every runtime call.
+    ///
+    /// # Errors
+    /// [`WorkError::LeaseLost`] when it does not.
+    pub async fn held_run(&self, run: &RunId, runtime: &str) -> Result<Run, WorkError> {
+        self.held(run, runtime).await
+    }
+
+    /// Runs and tokens by project and state, the source of `GET /v1/stats`.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn stats(&self) -> Result<Vec<ProjectStats>, WorkError> {
+        let runs = self.store.runs_in(&RunStatus::ALL).await?;
+        let mut by_project: std::collections::BTreeMap<String, ProjectStats> =
+            std::collections::BTreeMap::new();
+        for run in runs {
+            let entry = by_project
+                .entry(run.project.clone())
+                .or_insert_with(|| ProjectStats {
+                    project: run.project.clone(),
+                    ..ProjectStats::default()
+                });
+            entry.runs += 1;
+            *entry
+                .by_status
+                .entry(run.status.as_str().to_owned())
+                .or_default() += 1;
+            entry.usage.input_tokens += run.usage.input_tokens;
+            entry.usage.output_tokens += run.usage.output_tokens;
+            entry.usage.cache_read_tokens += run.usage.cache_read_tokens;
+            entry.usage.cache_creation_tokens += run.usage.cache_creation_tokens;
+        }
+        Ok(by_project.into_values().collect())
+    }
+
     /// Blocks the ticket of a run that ended without a person's say, with a `problem` event.
     async fn block(
         &self,
@@ -952,6 +1070,24 @@ impl ControlPlane {
                 from,
                 to: TicketStatus::Blocked,
             });
+            // A follow-up already waits in the queue: the ticket goes back to `todo` for it, or
+            // no runtime could ever claim that run.
+            let queued = self
+                .store
+                .runs_of_ticket(&ticket.id)
+                .await?
+                .iter()
+                .any(|r| r.status == RunStatus::Queued);
+            if queued {
+                ticket.transition(TicketStatus::Todo, now)?;
+                step.changes.tickets.clear();
+                step.changes.tickets.push(ticket.clone());
+                step.announce.push(DomainEvent::TicketStatusChanged {
+                    ticket: ticket.key.clone(),
+                    from: TicketStatus::Blocked,
+                    to: TicketStatus::Todo,
+                });
+            }
         }
         let seq = self.store.last_event_seq(&run.id).await? + 1;
         let text = run

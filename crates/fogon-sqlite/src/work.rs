@@ -48,18 +48,22 @@ impl SqliteWorkStore {
     pub fn on(state: SqliteStateStore) -> Self {
         Self { state }
     }
+
+    pub(crate) fn state(&self) -> &SqliteStateStore {
+        &self.state
+    }
 }
 
 // ---- errors and column readers
 
-fn from_state(error: StateError) -> WorkError {
+pub(crate) fn from_state(error: StateError) -> WorkError {
     match error {
         StateError::Corrupt(text) => WorkError::Corrupt(text),
         other => WorkError::Unavailable(other.to_string()),
     }
 }
 
-fn driver(error: &sqlx::Error) -> WorkError {
+pub(crate) fn driver(error: &sqlx::Error) -> WorkError {
     match error {
         sqlx::Error::Database(db) if db.is_unique_violation() => {
             WorkError::Conflict("a unique value is already taken".to_owned())
@@ -68,11 +72,14 @@ fn driver(error: &sqlx::Error) -> WorkError {
     }
 }
 
-fn corrupt(error: &impl std::fmt::Display) -> WorkError {
+pub(crate) fn corrupt(error: &impl std::fmt::Display) -> WorkError {
     WorkError::Corrupt(quote(&error.to_string()))
 }
 
-async fn exec(conn: &mut SqliteConnection, statement: &impl SqlxBinder) -> Result<u64, WorkError> {
+pub(crate) async fn exec(
+    conn: &mut SqliteConnection,
+    statement: &impl SqlxBinder,
+) -> Result<u64, WorkError> {
     let (sql, values) = statement.build_sqlx(SqliteQueryBuilder);
     sqlx::query_with(AssertSqlSafe(sql), values)
         .execute(&mut *conn)
@@ -81,7 +88,7 @@ async fn exec(conn: &mut SqliteConnection, statement: &impl SqlxBinder) -> Resul
         .map_err(|e| driver(&e))
 }
 
-async fn fetch(
+pub(crate) async fn fetch(
     conn: &mut SqliteConnection,
     statement: &impl SqlxBinder,
 ) -> Result<Vec<SqliteRow>, WorkError> {
@@ -92,25 +99,25 @@ async fn fetch(
         .map_err(|e| driver(&e))
 }
 
-fn text(row: &SqliteRow, column: &str) -> Result<String, WorkError> {
+pub(crate) fn text(row: &SqliteRow, column: &str) -> Result<String, WorkError> {
     row.try_get::<String, _>(column).map_err(|e| corrupt(&e))
 }
 
-fn opt_text(row: &SqliteRow, column: &str) -> Result<Option<String>, WorkError> {
+pub(crate) fn opt_text(row: &SqliteRow, column: &str) -> Result<Option<String>, WorkError> {
     row.try_get::<Option<String>, _>(column)
         .map_err(|e| corrupt(&e))
 }
 
-fn int(row: &SqliteRow, column: &str) -> Result<i64, WorkError> {
+pub(crate) fn int(row: &SqliteRow, column: &str) -> Result<i64, WorkError> {
     row.try_get::<i64, _>(column).map_err(|e| corrupt(&e))
 }
 
-fn opt_int(row: &SqliteRow, column: &str) -> Result<Option<i64>, WorkError> {
+pub(crate) fn opt_int(row: &SqliteRow, column: &str) -> Result<Option<i64>, WorkError> {
     row.try_get::<Option<i64>, _>(column)
         .map_err(|e| corrupt(&e))
 }
 
-fn small(row: &SqliteRow, column: &str) -> Result<u32, WorkError> {
+pub(crate) fn small(row: &SqliteRow, column: &str) -> Result<u32, WorkError> {
     u32::try_from(int(row, column)?).map_err(|e| corrupt(&e))
 }
 
@@ -118,7 +125,7 @@ fn big(row: &SqliteRow, column: &str) -> Result<u64, WorkError> {
     u64::try_from(int(row, column)?).map_err(|e| corrupt(&e))
 }
 
-fn flag(row: &SqliteRow, column: &str) -> Result<bool, WorkError> {
+pub(crate) fn flag(row: &SqliteRow, column: &str) -> Result<bool, WorkError> {
     Ok(int(row, column)? != 0)
 }
 
@@ -436,7 +443,7 @@ async fn insert_run(conn: &mut SqliteConnection, run: &Run) -> Result<(), WorkEr
     exec(conn, &insert).await.map(|_| ())
 }
 
-async fn exists(
+pub(crate) async fn exists(
     conn: &mut SqliteConnection,
     table: impl sea_query::Iden + 'static,
     id_column: impl sea_query::Iden + 'static,
@@ -758,21 +765,29 @@ async fn claim_in(
         .iter()
         .map(|row| project_from(row).map(|p| (p.name, p.max_concurrent_runs)))
         .collect::<Result<_, _>>()?;
-    let Some(id) = plan(request, &queued, &ClaimContext::new(limits, &active)) else {
-        return Ok(None);
+    let context = ClaimContext::new(limits, &active);
+    let mut queued = queued;
+    // A run whose ticket cannot take the claim is skipped: it never blocks the others.
+    let (mut run, mut ticket) = loop {
+        let Some(id) = plan(request, &queued, &context) else {
+            return Ok(None);
+        };
+        let run = queued
+            .iter()
+            .find(|run| run.id == id)
+            .cloned()
+            .ok_or_else(|| not_found("run", id.as_str()))?;
+        let ticket = one_ticket(conn, &run.ticket).await?;
+        let stamp = ClaimStamp {
+            now,
+            ttl_ms: lease_ttl_ms,
+            messages_to: thread_len(conn, &ticket.id).await?,
+        };
+        if let Ok(claimed) = apply_claim(run, ticket, request, stamp) {
+            break claimed;
+        }
+        queued.retain(|r| r.id != id);
     };
-    let run = queued
-        .into_iter()
-        .find(|run| run.id == id)
-        .ok_or_else(|| not_found("run", id.as_str()))?;
-    let ticket = one_ticket(conn, &run.ticket).await?;
-    let messages_to = thread_len(conn, &ticket.id).await?;
-    let stamp = ClaimStamp {
-        now,
-        ttl_ms: lease_ttl_ms,
-        messages_to,
-    };
-    let (mut run, mut ticket) = apply_claim(run, ticket, request, stamp)?;
     update_run(conn, &run).await?;
     update_ticket(conn, &ticket).await?;
     run.rev += 1;
