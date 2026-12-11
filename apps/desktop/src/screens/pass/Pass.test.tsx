@@ -316,7 +316,7 @@ describe("the pass screen", () => {
     const user = userEvent.setup();
     let fail = true;
     mount({ pass: () => (fail ? error(502, "orchestrator_unavailable") : Response.json(pass())) });
-    expect(await screen.findByText("Multica did not answer")).toBeTruthy();
+    expect(await screen.findByText("The orchestrator did not answer")).toBeTruthy();
     fail = false;
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Add the waitlist")).toBeTruthy();

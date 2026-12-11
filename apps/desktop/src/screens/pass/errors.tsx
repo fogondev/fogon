@@ -24,7 +24,11 @@ export function ActionError({ error, what }: { error: unknown; what: string }) {
         </Notice>
       );
     case "orchestrator_unavailable":
-      return <Notice title="Multica did not answer">{what} did not go through; try again.</Notice>;
+      return (
+        <Notice title="The orchestrator did not answer">
+          {what} did not go through; try again.
+        </Notice>
+      );
     default:
       return (
         <Notice title={`${what} failed`}>

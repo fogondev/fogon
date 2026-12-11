@@ -61,7 +61,7 @@ Fogón gets its own orchestrator (control plane) and runtimes (execution plane, 
 - [x] R2: runtime and local mode: `RunExecutor`, `Launcher` (host, sbx), Claude Code `ProviderDriver`, in-process link (`LocalLink`), `fogon-launcher` (absorbed `fogon-sandbox`), `fogon-app::build_local`; end-to-end with the provider emulator; a real `sbx` turn in the project's sandbox
 - [x] R3: HTTP API and remote runtime: `orchestrator.yaml`, server and client crates, tokens, `fogon orchestrator serve`, `fogon runtime serve` (contract, auth, server, client, `build_orchestrator_server`; part 2: the CLI commands and the cross-process e2e, `crates/fogon-cli/tests/orchestrator_remote.rs`)
 - [ ] R4: own prompt, agent tools in `fogon-mcp` through the runtime gateway, memory on the orchestrator, reduced hooks
-- [ ] R5: `fogond` and the desktop on the orchestrator: `ControlPlane` port, chat, Pass, activity, approvals, stats, push events
+- [x] R5: `fogond` and the desktop on the orchestrator: `ControlApi` port with in-process and HTTP adapters, chat as the ticket thread, Pass, activity, approvals, problems, stats, `fireTicket`, push events instead of the collector (contract 2.1.0; the e2e kitchen runs a real orchestrator). Sync, doctor and setup still read Multica until R6
 - [ ] R6: config and onboarding: `factory.yaml`, `fogon init`, `login`, `doctor`, `sync` as apply
 - [ ] R7: deploy: orchestrator image and compose, `docker` launcher, Linux runtime, topology docs
 - [ ] R8: removal: `fogon-multica`, the emulator, contracts, `MULTICA_*`, docs (`git grep -i multica` empty)
