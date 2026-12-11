@@ -1,9 +1,30 @@
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { useChangeFlash } from "./change-flash.ts";
 import { MISSING } from "./labels.ts";
 import { cn } from "./lib/cn.ts";
 import { plainLink, type RenderLink } from "./lib/link.tsx";
 import { Skeleton } from "./surface.tsx";
+
+/** A body row that takes the ember fill when its state changes (a hook needs a component per row). */
+function ChangeRow({
+  changeKey,
+  className,
+  children,
+  "data-current": dataCurrent,
+}: {
+  changeKey: string | undefined;
+  className: string;
+  children: ReactNode;
+  "data-current": "true" | undefined;
+}) {
+  const { className: flashClass, ...flash } = useChangeFlash(changeKey);
+  return (
+    <tr data-current={dataCurrent} {...flash} className={cn(className, flashClass)}>
+      {children}
+    </tr>
+  );
+}
 
 /** Which way a column is sorted. */
 export type SortDirection = "ascending" | "descending";
@@ -62,6 +83,8 @@ export interface DataTableProps<Row> {
   renderLink?: RenderLink;
   /** The key of the current row (the open run): a quiet fill and `aria-current`. */
   selectedKey?: string;
+  /** Each row's state as a string: a row whose state changes takes a short ember fill (`ListRow`'s `highlightKey`). */
+  rowHighlightKey?: (row: Row) => string;
   /** A controlled sort; without it the table keeps its own, starting at `defaultSort`. */
   sort?: DataTableSort | null;
   defaultSort?: DataTableSort | null;
@@ -184,6 +207,7 @@ export function DataTable<Row>({
   linkColumn,
   renderLink = plainLink,
   selectedKey,
+  rowHighlightKey,
   sort: controlled,
   defaultSort = null,
   onSortChange,
@@ -323,8 +347,9 @@ export function DataTable<Row>({
               const href = rowHref?.(row);
               const current = selectedKey === key;
               return (
-                <tr
+                <ChangeRow
                   key={key}
+                  changeKey={rowHighlightKey?.(row)}
                   data-current={current ? "true" : undefined}
                   className={cn(
                     "h-(--fogon-row-height) border-b border-surface-border/60 text-ink-foreground transition-colors last:border-b-0",
@@ -355,7 +380,7 @@ export function DataTable<Row>({
                       </td>
                     );
                   })}
-                </tr>
+                </ChangeRow>
               );
             })
           )}

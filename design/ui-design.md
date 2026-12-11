@@ -192,6 +192,11 @@ A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ la
 - **Fogón's deliberate difference:** Ember, the burners and the pass moments animate to carry state (see
   `design/brigade.md`): the flame says a station is cooking, the lamp says an order is up. Nothing else loops.
 - `prefers-reduced-motion` stops every loop; the UI keeps its fades only (popovers fade without moving).
+- State changes are seen: a row whose state changes (`ListRow` `highlightKey`, `DataTable` `rowHighlightKey`,
+  `useChangeFlash`) takes an ember fill that fades out over three slow durations (600 ms); never on a row's first
+  render. With reduced motion the fill holds still for that time, then goes.
+- A `SidePanel` enters with a fade and an 8 px slide from its edge (150 ms; a `Sheet` slides 16 px). With reduced
+  motion it only fades.
 
 ## Component catalog
 
@@ -248,11 +253,12 @@ of cards.
 | Export | Use it for (not for) | Key props | Gallery |
 | --- | --- | --- | --- |
 | `List` | Compact rows in one surface, inside a `Card padding="list"`; one tab stop, arrow keys between rows. A listbox when it holds a choice. | `label`, `value` + `onValueChange` (a listbox) | `list` |
-| `ListRow` | One row: 32 px, 48 px with a second line; leading, trailing, actions on hover, a quiet selected fill. A link (`href`), a button (`onSelect`) or an option (`value`). | `title`, `description`, `leading`, `trailing`, `actions`, `href` + `renderLink`, `selected`, `chevron`, `body` (content under the title: a warning, an outcome, a command; `null` keeps a row as tall as its neighbours), `data-*` (go to its link or button) | `list`, `list-row-body` |
+| `ListRow` | One row: 32 px, 48 px with a second line; leading, trailing, actions on hover, a quiet selected fill. A link (`href`), a button (`onSelect`) or an option (`value`). | `title`, `description`, `leading`, `trailing`, `actions`, `href` + `renderLink`, `selected`, `chevron`, `highlightKey` (the row's state: a change gives it a short ember fill), `body` (content under the title: a warning, an outcome, a command; `null` keeps a row as tall as its neighbours), `data-*` (go to its link or button) | `list`, `list-row-body` |
+| `useChangeFlash` | The ember fill of a custom row whose state just changed (The line's station rows). A `ListRow` takes `highlightKey`, a `DataTable` `rowHighlightKey`; this is the same fill for a row neither draws. | `useChangeFlash(key)` returns `className`, `data-changed` and `onAnimationEnd`, spread on the row; nothing on the first render | `row-changed` |
 | `ListGroup` | A labeled run of rows inside a `List` ("Today", "At the pass"); its heading sticks. | `title`, `count` | `list` |
 | `ListColumns` | The column names over a list whose rows line up their trailing items (provider, runtime). | `title`, `columns` (`ListColumn`: `label`, `width` the rows use too), `leading`, `chevron` | `list-columns` |
 | `ListSkeleton` | A list's shape while it loads. | `label`, `rows`, `twoLine`, `leading` | `list-skeleton` |
-| `DataTable` | A real table: aligned columns, numbers right-aligned and tabular, sorting with `aria-sort`, a sticky header, row links, empty and loading rows, low-priority columns that hide in a narrow container. | `label`, `columns` (`DataTableColumn`: `key`, `header`, `cell`, `align`, `priority` as a `ColumnPriority`, `grow`, `width`, `sortValue`), `rows`, `rowKey`, `rowHref` + `linkColumn` + `renderLink`, `selectedKey`, `sort`/`defaultSort` (`DataTableSort`: `key` and a `SortDirection`), `loading`, `empty`, `title` (visible), `hideBelow` (`TableBreakpoint`s for `medium` and `low`), `surface` (`page` bare, or `card`: boxed like a `List` in a `Card`, with its header strip inside; a screen's tables use `card`) | `data-table`, `data-table-states`, `data-table-title` |
+| `DataTable` | A real table: aligned columns, numbers right-aligned and tabular, sorting with `aria-sort`, a sticky header, row links, empty and loading rows, low-priority columns that hide in a narrow container. | `label`, `columns` (`DataTableColumn`: `key`, `header`, `cell`, `align`, `priority` as a `ColumnPriority`, `grow`, `width`, `sortValue`), `rows`, `rowKey`, `rowHref` + `linkColumn` + `renderLink`, `selectedKey`, `rowHighlightKey` (each row's state: a change gives it a short ember fill), `sort`/`defaultSort` (`DataTableSort`: `key` and a `SortDirection`), `loading`, `empty`, `title` (visible), `hideBelow` (`TableBreakpoint`s for `medium` and `low`), `surface` (`page` bare, or `card`: boxed like a `List` in a `Card`, with its header strip inside; a screen's tables use `card`) | `data-table`, `data-table-states`, `data-table-title` |
 | `CellValue` | A table cell's value, or a faint dash when there is none, so nothing never reads as a zero. | `value` | `labels` |
 
 ### Status and identity
@@ -292,7 +298,7 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 | `Dialog` · `DialogTrigger` · `DialogContent` · `DialogFooter` · `DialogClose` | An interruption for a decision that needs one; traps focus, returns it to the trigger. | `DialogContent title` (the decision), `description`, `confirm` (a confirm dialog: cancel first). It opens on its first field, else (confirm) on Cancel; never set `autoFocus` yourself. | `dialog`, `confirm-dialog` |
 | `ConfirmScope` | The context a confirm dialog sets so a `destructive` button inside it turns red; `DialogContent confirm` provides it, a screen never does. | — | `confirm-dialog` |
 | `Sheet` · `SheetTrigger` | A detail from the right edge that keeps its list (an issue, a station); the full width below 960 px. | `title`, `description`, `actions`, `footer`, `modal`, `width` (`default` 420, `wide` 560 px), `open`/`onOpenChange` | `sheet` |
-| `SidePanel` | The sheet docked beside its list on a wide window (from 1100 px; below it the screen shows a `Sheet`). Its title sits on the page title's line and wraps to two lines. | `label`, `title`, `description`, `actions`, `footer`, `onClose`, `width` | `side-panel` |
+| `SidePanel` | The sheet docked beside its list on a wide window (from 1100 px; below it the screen shows a `Sheet`). Its title sits on the page title's line and wraps to two lines; it slides 8 px in as it opens. | `label`, `title`, `description`, `actions`, `footer`, `onClose`, `width` | `side-panel` |
 | `Menu` | Overflow actions behind one "…" button (a row's, a header's). A destructive item opens a confirm dialog. | `label`, `items` (`MenuItem`: `label`, `onSelect`, `icon`, `shortcut`, `disabled`, or a `separator`), `trigger`, `size` (`xs` in rows) | `menu` |
 | `Tooltip` | A short hint on hover or focus; never the only copy of something the human needs. | `content`, `side` | `tooltip` |
 | `TooltipProvider` | Wraps the app once and sets the delay every tooltip shares. | — | `tooltip` |

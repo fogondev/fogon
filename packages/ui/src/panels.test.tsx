@@ -125,4 +125,13 @@ describe("SidePanel", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(onClose).toHaveBeenCalledOnce();
   });
+
+  it("slides in from its edge when it opens", () => {
+    render(
+      <SidePanel label="FOGO-1" title="Waitlist" onClose={() => {}}>
+        detail
+      </SidePanel>,
+    );
+    expect(screen.getByRole("region", { name: "FOGO-1" }).className).toContain("fogon-panel");
+  });
 });

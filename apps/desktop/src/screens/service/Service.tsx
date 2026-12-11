@@ -266,6 +266,7 @@ export function Service() {
                     return (
                       <ListRow
                         key={burner.agent}
+                        highlightKey={burner.state}
                         leading={
                           <Ember
                             state={stationEmberState(burner.state)}

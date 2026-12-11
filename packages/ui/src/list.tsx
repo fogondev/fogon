@@ -10,6 +10,7 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
+import { useChangeFlash } from "./change-flash.ts";
 import { cn } from "./lib/cn.ts";
 import { plainLink, type RenderLink } from "./lib/link.tsx";
 import { useRovingFocus } from "./lib/roving.ts";
@@ -192,6 +193,11 @@ export interface ListRowProps {
    * with nothing under it, so a row without a warning matches its neighbours.
    */
   body?: ReactNode;
+  /**
+   * The row's state as a string (`cooking`, `failed`): when it changes the row takes a short ember fill that fades
+   * out, so a live board shows what just changed. Not on the row's first render.
+   */
+  highlightKey?: string;
   className?: string;
   /** `data-*` markers go on the row's link, button or option (a screen finds its row again with them). */
   [data: `data-${string}`]: string | undefined;
@@ -223,10 +229,12 @@ export function ListRow({
   disabled = false,
   chevron = false,
   body: under,
+  highlightKey,
   className,
   ...data
 }: ListRowProps) {
   const list = useContext(Context);
+  const { className: flashClass, ...flash } = useChangeFlash(highlightKey);
   const isOption = list.listbox && value !== undefined;
   const current = isOption ? list.value === value : selected;
   const tall = under !== undefined;
@@ -349,6 +357,7 @@ export function ListRow({
       data-list-row
       data-current={current ? "true" : undefined}
       data-body={tall ? "true" : undefined}
+      {...flash}
       className={cn(
         "group/row relative min-w-0 rounded-control transition-colors",
         tall
@@ -365,6 +374,7 @@ export function ListRow({
                 : "h-(--fogon-row-height-two-line)",
             ),
         current ? "bg-surface-raised" : !disabled && "hover:bg-ui-hover",
+        flashClass,
         className,
       )}
     >

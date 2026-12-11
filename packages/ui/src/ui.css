@@ -169,3 +169,60 @@ html {
     animation: none;
   }
 }
+
+/*
+ * A docked side panel enters like the sheet, shorter: 8 px from its edge while it fades in. It enters once, when a
+ * row opens it; picking another row keeps it in place.
+ */
+@keyframes fogon-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.fogon-panel {
+  animation: fogon-panel-in var(--fogon-duration-base) var(--fogon-ease-out);
+}
+
+/*
+ * A row whose state just changed (a burner starts cooking, a run fails) takes an ember fill that fades out to the
+ * row's own fill. Two names for one keyframes, so a second change restarts it. Three slow durations: long enough to
+ * be seen across the board, still a state change and not a loop.
+ */
+@keyframes fogon-row-changed {
+  from {
+    background-color: color-mix(in oklab, var(--fogon-color-primary) 16%, transparent);
+  }
+}
+
+@keyframes fogon-row-changed-again {
+  from {
+    background-color: color-mix(in oklab, var(--fogon-color-primary) 16%, transparent);
+  }
+}
+
+.fogon-row-changed {
+  animation: fogon-row-changed calc(var(--fogon-duration-slow) * 3) var(--fogon-ease-out);
+}
+
+.fogon-row-changed[data-changed-again] {
+  animation-name: fogon-row-changed-again;
+}
+
+/* Reduced motion: the panel only fades; the changed row holds its fill, still, for the same time, then drops it. */
+@media (prefers-reduced-motion: reduce) {
+  .fogon-panel {
+    animation-name: fogon-fade-in;
+    animation-duration: var(--fogon-duration-fast);
+  }
+
+  .fogon-row-changed,
+  .fogon-row-changed[data-changed-again] {
+    animation-timing-function: steps(1, jump-none);
+  }
+}

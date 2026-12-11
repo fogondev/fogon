@@ -1,4 +1,5 @@
 /** The shared components of the app: shadcn/ui copied as source and restyled with the tokens. */
+
 export {
   AVATAR_SIZES,
   type AvatarSize,
@@ -22,6 +23,7 @@ export {
   IconButton,
   type IconButtonProps,
 } from "./button.tsx";
+export { useChangeFlash } from "./change-flash.ts";
 export { CodeBlock, type CodeBlockProps } from "./code-block.tsx";
 export { CodeSnippet, type CodeSnippetProps } from "./code-snippet.tsx";
 export {

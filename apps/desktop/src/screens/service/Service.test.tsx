@@ -501,6 +501,32 @@ describe("the service screen", () => {
     expect(calls.filter((c) => c.startsWith("/v1/service")).length).toBe(before + 1);
   });
 
+  it("marks the burner whose state just changed, and only that one", async () => {
+    let n = 0;
+    const architect = (state: string) => ({
+      agent: "architect",
+      role: "architect",
+      state,
+      issue: null,
+      on_burner_seconds: null,
+    });
+    const { push } = mount({
+      service: () => {
+        const base = service() as { burners: Obj[] };
+        const [developer] = base.burners;
+        return Response.json(
+          service({ burners: [developer, architect(n++ === 0 ? "idle" : "blocked")] }),
+        );
+      },
+    });
+    const burners = await screen.findByRole("list", { name: "Burners" });
+    const row = (name: string) => within(burners).getByText(name).closest("li") as HTMLElement;
+    expect(row("Architect").hasAttribute("data-changed")).toBe(false);
+    await push("station.changed", { agent: "architect" });
+    await waitFor(() => expect(row("Architect").getAttribute("data-changed")).toBe("1"));
+    expect(row("Developer").hasAttribute("data-changed")).toBe(false);
+  });
+
   it("renders agent text as text, not markup", async () => {
     mount({
       service: () =>

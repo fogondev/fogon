@@ -188,6 +188,9 @@ describe("the line board", () => {
     await push("station.changed", { agent: "developer", from: "cooking", to: "idle" });
     await waitFor(() => expect(screen.queryByText("Cooking")).toBeNull());
     expect(fetched).toBe(2);
+    // The station that changed says so with a short fill.
+    const developer = screen.getByRole("listitem", { name: "developer station" });
+    expect(developer.getAttribute("data-changed")).toBe("1");
   });
 
   it("leads with what needs a look: cooking, then waiting, then the quiet stations", async () => {

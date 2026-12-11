@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Button, List, ListGroup, ListRow, ListSkeleton } from "./index.ts";
@@ -158,5 +158,34 @@ describe("ListSkeleton", () => {
     const list = screen.getByRole("list", { name: "The rail" });
     expect(list.getAttribute("aria-busy")).toBe("true");
     expect(within(list).getAllByRole("listitem")).toHaveLength(4);
+  });
+});
+
+describe("ListRow highlightKey", () => {
+  const row = (state: string) => (
+    <List label="Burners">
+      <ListRow title="Developer" trailing={state} highlightKey={state} />
+    </List>
+  );
+
+  it("marks the row that just changed, not the row that just appeared", () => {
+    const { rerender } = render(row("idle"));
+    const item = () => screen.getByRole("listitem");
+    expect(item().hasAttribute("data-changed")).toBe(false);
+    rerender(row("cooking"));
+    expect(item().getAttribute("data-changed")).toBe("1");
+    expect(item().className).toContain("fogon-row-changed");
+    // A second change restarts the fill (the other keyframes name), and the fill clears when it ends.
+    rerender(row("waiting"));
+    expect(item().getAttribute("data-changed")).toBe("2");
+    // jsdom has no CSS animations, so React listens for the WebKit-prefixed event name.
+    fireEvent(item(), new Event("webkitAnimationEnd", { bubbles: true }));
+    expect(item().hasAttribute("data-changed")).toBe(false);
+  });
+
+  it("stays quiet when the key is the same", () => {
+    const { rerender } = render(row("idle"));
+    rerender(row("idle"));
+    expect(screen.getByRole("listitem").hasAttribute("data-changed")).toBe(false);
   });
 });

@@ -230,7 +230,7 @@ export function SidePanel({
       aria-label={label}
       aria-describedby={description === undefined ? undefined : descriptionId}
       className={cn(
-        "flex h-full shrink-0 flex-col border-l border-surface-border bg-surface-background",
+        "fogon-panel flex h-full shrink-0 flex-col border-l border-surface-border bg-surface-background",
         DOCKED_WIDTH[width],
         className,
       )}

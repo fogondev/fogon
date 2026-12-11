@@ -187,3 +187,26 @@ describe("DataTable on a card", () => {
     expect(header.className).not.toContain("bg-surface-background");
   });
 });
+
+describe("DataTable rowHighlightKey", () => {
+  it("marks a row whose key changed between renders", () => {
+    const table = (runs: Run[]) => (
+      <DataTable
+        label="Runs"
+        columns={COLUMNS}
+        rows={runs}
+        rowKey={(run) => run.id}
+        rowHighlightKey={(run) => run.station}
+      />
+    );
+    const { rerender } = render(table(RUNS));
+    const rows = () => within(screen.getByRole("table")).getAllByRole("row").slice(1);
+    expect(rows().some((r) => r.hasAttribute("data-changed"))).toBe(false);
+    const [first, ...rest] = RUNS as [Run, ...Run[]];
+    rerender(table([{ ...first, station: "qa" }, ...rest]));
+    const [changed, ...others] = rows();
+    expect(changed?.getAttribute("data-changed")).toBe("1");
+    expect(changed?.className).toContain("fogon-row-changed");
+    expect(others.some((r) => r.hasAttribute("data-changed"))).toBe(false);
+  });
+});

@@ -225,6 +225,7 @@ function Runs() {
             columns={COLUMNS}
             rows={runs}
             rowKey={(run) => run.id}
+            rowHighlightKey={(run) => run.activity_status}
             rowHref={issueHref}
             linkColumn="issue"
             renderLink={routerLink}
