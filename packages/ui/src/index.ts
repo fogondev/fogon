@@ -84,8 +84,10 @@ export { Input, type InputProps, Textarea, type TextareaProps } from "./input.ts
 export { IssueLink, type IssueLinkProps } from "./issue-link.tsx";
 export { Kbd, type KbdProps } from "./kbd.tsx";
 export {
+  Burner,
   BurnerCard,
   type BurnerCardProps,
+  type BurnerProps,
   OrderUp,
   type OrderUpProps,
   PassLamp,
@@ -98,6 +100,11 @@ export {
   type TerminalLine,
   TerminalTail,
   type TerminalTailProps,
+  TicketLog,
+  type TicketLogEntry,
+  type TicketLogProps,
+  TicketPaper,
+  type TicketPaperProps,
   useArrivals,
 } from "./kitchen.tsx";
 export {

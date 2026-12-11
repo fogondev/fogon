@@ -1,6 +1,7 @@
 import {
   AnswerOption,
   Bubble,
+  Burner,
   BurnerCard,
   Button,
   IssueLink,
@@ -11,6 +12,8 @@ import {
   RailTicket,
   stationName,
   TerminalTail,
+  TicketLog,
+  TicketPaper,
   Timestamp,
 } from "@fogon/ui";
 import type { StatusKey } from "@fogon/ui-tokens/status";
@@ -219,6 +222,84 @@ export function QuickReplyFixture() {
       <QuickReply>What is blocking FOGO-14?</QuickReply>
       <QuickReply>Summarize yesterday</QuickReply>
       <QuickReply disabled>Sending…</QuickReply>
+    </div>
+  );
+}
+
+/** The ticket panel's head: the paper taken off the rail, in a panel's width on the aside surface. */
+export function TicketPaperFixture() {
+  return (
+    <div className="flex w-96 flex-col gap-6 rounded-card bg-surface-aside p-5">
+      <TicketPaper
+        issueKey="FOGO-2"
+        title="Landing page hero and pricing copy"
+        meta={
+          <>
+            lit <Timestamp at={at(40)} now={Date.parse(NOW)} timeZone={ZONE} />
+          </>
+        }
+        footer="for fogondev/fogon"
+      />
+      <TicketPaper
+        issueKey="FOGO-6"
+        title="Privacy notice for the waitlist form, with a title long enough to need a third line"
+        meta="waiting 5d 13h"
+      />
+    </div>
+  );
+}
+
+/** A ticket's runs, newest first: one cooking, one done, one failed, one with no station. */
+export function TicketLogFixture() {
+  const when = (minutesAgo: number) => (
+    <Timestamp at={at(minutesAgo)} now={Date.parse(NOW)} timeZone={ZONE} />
+  );
+  return (
+    <div className="w-96 rounded-card bg-surface-aside p-5">
+      <TicketLog
+        label="Runs"
+        entries={[
+          {
+            id: "4",
+            station: "qa",
+            agent: "qa",
+            name: "QA",
+            status: "cooking",
+            at: when(3),
+            detail: "3m · 8.1k tokens",
+          },
+          {
+            id: "3",
+            station: "developer",
+            agent: "developer",
+            name: "Developer",
+            status: "done",
+            at: when(40),
+            detail: "34m · 99.4k tokens",
+          },
+          {
+            id: "2",
+            station: "devops",
+            agent: "ci-gate",
+            name: "CI gate",
+            status: "failed",
+            at: when(90),
+            detail: "2m",
+          },
+          { id: "1", station: "unmapped", name: "No station", status: "failed", at: when(300) },
+        ]}
+      />
+    </div>
+  );
+}
+
+/** The stove on its own (the ticket panel's burner), per state. */
+export function BurnerFixture() {
+  return (
+    <div className="flex flex-wrap gap-6">
+      <Burner station="developer" agent="developer" state="cooking" />
+      <Burner station="devops" agent="ci-gate" state="waiting" />
+      <Burner station="qa" agent="qa" />
     </div>
   );
 }
