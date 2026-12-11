@@ -4,7 +4,7 @@
 //! [`domain`] is pure: state machines, the claim policy, lease expiry and event ordering as
 //! functions. [`application`] holds the control-plane use cases as steps (`claim_once`,
 //! `sweep_leases`) over the output ports; loops and timers belong to the entry points, never here.
-//! [`testing`] has the in-memory doubles and the store conformance suite, behind the `testing`
+//! `testing` has the in-memory doubles and the store conformance suite, behind the `testing`
 //! feature so no production build carries them.
 
 pub mod application;
