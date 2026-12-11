@@ -459,10 +459,14 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       );
     });
 
-    await page.goto("/brigade/developer");
-    await capture(page, "brigade-developer", async () => {
-      await expect(page.getByRole("region", { name: "Personality" })).toBeVisible();
-    });
+    // The profile of a station, one capture per tab (the tab is in the address). From a 1500 px pane (2560) the
+    // recipe stays open beside the other tabs, so `?tab=recipe` shows the permissions there.
+    for (const tab of ["recipe", "permissions", "personality", "skills", "memory"] as const) {
+      await page.goto(`/brigade/developer?tab=${tab}`);
+      await capture(page, `brigade-developer-${tab}`, async () => {
+        await expect(page.getByRole("tabpanel")).toBeVisible({ timeout: 30_000 });
+      });
+    }
 
     await captureStates(page);
   } finally {

@@ -140,9 +140,11 @@ export {
   ListSkeleton,
   type ListSkeletonProps,
 } from "./list.tsx";
+export { MasterDetail, type MasterDetailProps } from "./master-detail.tsx";
 export { Menu, type MenuItem, type MenuProps } from "./menu.tsx";
 export { OutsideLink, type OutsideLinkProps } from "./outside-link.tsx";
 export { PathText, type PathTextProps } from "./path-text.tsx";
+export { ProfileHeader, type ProfileHeaderProps } from "./profile-header.tsx";
 export {
   type DeltaTone,
   KeyValue,
