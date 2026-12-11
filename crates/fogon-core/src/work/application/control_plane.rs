@@ -14,7 +14,7 @@ use crate::work::domain::{
 
 /// How many times a use case reads and writes again after a conflicting writer got in between.
 /// The title of a chat before anything is said in it; the first message replaces it.
-pub const PLACEHOLDER_TITLE: &str = "New chat";
+pub(crate) const PLACEHOLDER_TITLE: &str = "New chat";
 const CONFLICT_TRIES: u32 = 5;
 
 /// Messages a task carries at most.
