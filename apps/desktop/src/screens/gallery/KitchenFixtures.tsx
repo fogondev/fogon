@@ -70,34 +70,50 @@ const BURNERS: {
 /** A burner per state: cooking, waiting on you, blocked, resting and failed. */
 export function BurnerCardFixture() {
   return (
-    <ul className="grid max-w-5xl grid-cols-[repeat(auto-fill,minmax(184px,1fr))] gap-3">
-      {BURNERS.map((burner) => (
+    <div className="flex flex-col gap-6">
+      <ul className="grid max-w-5xl grid-cols-[repeat(auto-fill,minmax(184px,1fr))] gap-3">
+        {BURNERS.map((burner) => (
+          <BurnerCard
+            key={burner.agent}
+            station={burner.role}
+            agent={burner.agent}
+            name={stationName(burner.agent)}
+            state={burner.state}
+            status={burner.status}
+            issue={
+              burner.issue === undefined ? (
+                "Nothing on the burner"
+              ) : (
+                <IssueLink
+                  issueKey={burner.issue}
+                  title="Landing page hero and pricing copy"
+                  wrap
+                />
+              )
+            }
+            time={
+              burner.issue === undefined ? undefined : (
+                <>
+                  lit <Timestamp at={at(40)} now={Date.parse(NOW)} timeZone={ZONE} />
+                </>
+              )
+            }
+            {...(burner.issue === undefined ? {} : { onSelect: () => undefined })}
+            selected={burner.agent === "qa"}
+          />
+        ))}
+      </ul>
+      {/* An ultrawide's card (320 px): the stove and the character grow by 30 %. */}
+      <ul aria-label="A wide burner" className="grid w-80 grid-cols-1">
         <BurnerCard
-          key={burner.agent}
-          station={burner.role}
-          agent={burner.agent}
-          name={stationName(burner.agent)}
-          state={burner.state}
-          status={burner.status}
-          issue={
-            burner.issue === undefined ? (
-              "Nothing on the burner"
-            ) : (
-              <IssueLink issueKey={burner.issue} title="Landing page hero and pricing copy" wrap />
-            )
-          }
-          time={
-            burner.issue === undefined ? undefined : (
-              <>
-                lit <Timestamp at={at(40)} now={Date.parse(NOW)} timeZone={ZONE} />
-              </>
-            )
-          }
-          {...(burner.issue === undefined ? {} : { onSelect: () => undefined })}
-          selected={burner.agent === "qa"}
+          station="developer"
+          agent="developer"
+          name="Developer"
+          state="cooking"
+          issue={<IssueLink issueKey="FOGO-2" title="Landing page hero and pricing copy" wrap />}
         />
-      ))}
-    </ul>
+      </ul>
+    </div>
   );
 }
 
@@ -105,11 +121,12 @@ export function BurnerCardFixture() {
 export function PassLampFixture() {
   return (
     <div className="grid max-w-xl grid-cols-2 gap-4">
+      {/* The lamp hangs from the panel's top edge: up through its padding, as in the service board's aside. */}
       <div className="rounded-card bg-surface-aside p-4">
-        <PassLamp lit />
+        <PassLamp lit className="-mt-4" />
       </div>
       <div className="rounded-card bg-surface-aside p-4">
-        <PassLamp lit={false} />
+        <PassLamp lit={false} className="-mt-4" />
       </div>
     </div>
   );

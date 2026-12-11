@@ -1,6 +1,6 @@
 import { PathText } from "@fogon/ui";
 import { FilePen, FileText, Plug, Search, Terminal, Users } from "lucide-react";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 /** What kind of step an action line is, from its template's verb. */
 export type ActionKind = "read" | "edit" | "run" | "search" | "helper" | "tool" | "other";
@@ -124,6 +124,29 @@ export function ActionSummary({ text, failed = false }: { text: string; failed?:
 }
 
 /**
+ * A path that may wrap at its folders: a break is offered after every `/`, so a long path in a narrow well wraps as
+ * `site/src/components/` + `Pricing.astro`, never inside a name. Still plain text (D58).
+ */
+function PathBreaks({ text }: { text: string }) {
+  const parts = text.split("/");
+  return (
+    <>
+      {parts.map((part, at) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a segment is its position in the path.
+        <Fragment key={at}>
+          {part}
+          {at < parts.length - 1 ? (
+            <>
+              /<wbr />
+            </>
+          ) : null}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+/**
  * An action line as a terminal prints it (a card's tail, the Watching log): the verb, then its object in mono, on
  * one line inside the well. Agent text stays plain text (D58).
  */
@@ -135,7 +158,9 @@ export function TerminalAction({ text, failed = false }: { text: string; failed?
       {parts.object === null ? null : (
         <>
           {" "}
-          <code className="font-mono text-ink-foreground">{parts.object}</code>
+          <code className="font-mono text-ink-foreground">
+            <PathBreaks text={parts.object} />
+          </code>
         </>
       )}
     </span>

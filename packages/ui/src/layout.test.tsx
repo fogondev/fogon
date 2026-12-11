@@ -129,6 +129,22 @@ describe("Page aside", () => {
     expect(aside.className).toContain("ultra:flex");
   });
 
+  it("stacks the aside before the content when asked: the human's call comes first on a narrow window", () => {
+    const { container } = render(
+      <Page aside="the pass" asideLabel="The pass" asideBelow="before">
+        body
+      </Page>,
+    );
+    const aside = screen.getByRole("complementary", { name: "The pass" });
+    const body = container.querySelector("[data-page-body]") as HTMLElement;
+    // First in reading order and on a narrow window; back to the right of the body from the rail breakpoint.
+    expect(body.compareDocumentPosition(aside) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(screen.getByRole("main").dataset.asideBelow).toBe("before");
+    for (const name of ["border-b", "rail:order-last", "rail:border-l"]) {
+      expect(aside.className).toContain(name);
+    }
+  });
+
   it("has no aside unless one is given", () => {
     render(<Page>body</Page>);
     expect(screen.queryByRole("complementary")).toBeNull();

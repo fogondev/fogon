@@ -290,7 +290,7 @@ test("a long thread stays in its reading column and the composer stays pinned an
 
     for (const theme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: theme });
-      for (const width of [1440, 1100, 820] as const) {
+      for (const width of [2560, 1440, 1100, 820] as const) {
         await page.setViewportSize({ width, height: 900 });
         await page.mouse.move(width - 1, 899);
         await body.evaluate((el) => {

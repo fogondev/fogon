@@ -155,6 +155,16 @@ describe("number formats", () => {
     expect(formatDuration(null)).toBeNull();
   });
 
+  it("says a wait coarsely: whole minutes up to an hour, no zero tail", () => {
+    expect(formatDuration(600, { coarse: true })).toBe("10m");
+    expect(formatDuration(744, { coarse: true })).toBe("12m");
+    expect(formatDuration(30, { coarse: true })).toBe("under 1m");
+    expect(formatDuration(7_200, { coarse: true })).toBe("2h");
+    expect(formatDuration(7_530, { coarse: true })).toBe("2h 5m");
+    expect(formatDuration(507_600, { coarse: true })).toBe("5d 21h");
+    expect(formatDuration(432_000, { coarse: true })).toBe("5d");
+  });
+
   it("formats token counts compactly", () => {
     expect(formatTokens(999)).toBe("999");
     expect(formatTokens(1_000)).toBe("1k");

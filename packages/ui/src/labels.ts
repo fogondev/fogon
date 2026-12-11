@@ -164,22 +164,31 @@ export function formatCost(micros: unknown): string | null {
   return DOLLARS.format(micros / 1_000_000);
 }
 
-/** A duration in seconds with its two largest units: "45s", "12m 24s", "2h 5m", "3d 4h". */
-export function formatDuration(seconds: unknown): string | null {
+/**
+ * A duration in seconds with its two largest units: "45s", "12m 24s", "2h 5m", "3d 4h". `coarse` says a wait the way
+ * a person does ("waiting 12m"): whole minutes below an hour ("under 1m" before the first), and no zero tail
+ * ("2h", "5d").
+ */
+export function formatDuration(
+  seconds: unknown,
+  options: { coarse?: boolean } = {},
+): string | null {
   if (!finite(seconds) || seconds < 0) {
     return null;
   }
   const s = Math.floor(seconds);
+  const pair = (big: number, bigUnit: string, small: number, smallUnit: string): string =>
+    options.coarse && small === 0 ? `${big}${bigUnit}` : `${big}${bigUnit} ${small}${smallUnit}`;
   if (s < 60) {
-    return `${s}s`;
+    return options.coarse ? "under 1m" : `${s}s`;
   }
   if (s < 3_600) {
-    return `${Math.floor(s / 60)}m ${s % 60}s`;
+    return options.coarse ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 60)}m ${s % 60}s`;
   }
   if (s < 86_400) {
-    return `${Math.floor(s / 3_600)}h ${Math.floor((s % 3_600) / 60)}m`;
+    return pair(Math.floor(s / 3_600), "h", Math.floor((s % 3_600) / 60), "m");
   }
-  return `${Math.floor(s / 86_400)}d ${Math.floor((s % 86_400) / 3_600)}h`;
+  return pair(Math.floor(s / 86_400), "d", Math.floor((s % 86_400) / 3_600), "h");
 }
 
 /** One decimal, without a trailing ".0". */

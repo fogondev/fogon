@@ -7,7 +7,10 @@ import {
   type HTMLAttributes,
   type ReactNode,
   type Ref,
+  useCallback,
+  useEffect,
   useRef,
+  useState,
 } from "react";
 import { StationAvatar } from "./avatar.tsx";
 import { useChangeFlash } from "./change-flash.ts";
@@ -66,19 +69,74 @@ export interface RailProps extends HTMLAttributes<HTMLUListElement> {
 }
 
 /**
+ * Whether a sideways scroller hides content past its end: true while it can still scroll right. Measured on scroll,
+ * whenever its box or an item changes size, and when items come or go.
+ */
+function useHiddenEnd(): [boolean, (node: HTMLElement | null) => void] {
+  const [hidden, setHidden] = useState(false);
+  const [node, setNode] = useState<HTMLElement | null>(null);
+  const measure = useCallback((el: HTMLElement) => {
+    setHidden(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+  }, []);
+  useEffect(() => {
+    if (node === null) {
+      return;
+    }
+    measure(node);
+    const onScroll = () => measure(node);
+    node.addEventListener("scroll", onScroll, { passive: true });
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => measure(node));
+    const watchChildren = () => {
+      observer?.disconnect();
+      observer?.observe(node);
+      for (const child of node.children) {
+        observer?.observe(child);
+      }
+      measure(node);
+    };
+    watchChildren();
+    // A ticket fired onto the rail (or taken off it) changes what overflows without resizing the rail.
+    const tickets =
+      typeof MutationObserver === "undefined" ? null : new MutationObserver(watchChildren);
+    tickets?.observe(node, { childList: true });
+    return () => {
+      node.removeEventListener("scroll", onScroll);
+      observer?.disconnect();
+      tickets?.disconnect();
+    };
+  }, [node, measure]);
+  return [hidden, setNode];
+}
+
+/**
  * The ticket rail: a steel bar the {@link RailTicket}s hang from, oldest first. It shows every ticket a wide window
- * holds and scrolls sideways inside itself when they do not fit (never the page).
+ * holds and scrolls sideways inside itself when they do not fit (never the page); while tickets hide past its end,
+ * its last 32 px fade out, so a ticket cut by the edge reads as "more this way", not as a clipping bug.
  */
 export function Rail({ label, className, children, ref, ...props }: RailProps) {
+  const [more, track] = useHiddenEnd();
+  const refs = useCallback(
+    (node: HTMLUListElement | null) => {
+      track(node);
+      if (typeof ref === "function") {
+        ref(node);
+      } else if (ref) {
+        ref.current = node;
+      }
+    },
+    [ref, track],
+  );
   return (
     <div data-rail className={cn("relative min-w-0", className)}>
       {/* The bar: the clips hang from it, so it is drawn first, behind them. */}
       <div aria-hidden className="absolute inset-x-0 top-1 h-2 rounded-full bg-line-control" />
       <ul
-        ref={ref}
+        ref={refs}
         aria-label={label}
+        data-more={more ? "end" : undefined}
         // Room under the paper for its shadow and its tilt; the scrollbar sits under the shadow.
-        className="relative flex min-w-0 gap-3 overflow-x-auto px-2 pb-6"
+        className="fogon-rail-scroller relative flex min-w-0 gap-3 overflow-x-auto px-2 pb-6"
         {...props}
       >
         {children}
@@ -214,7 +272,12 @@ function Burner({ station, agent, state }: { station: string; agent?: string; st
       data-burner
       data-burner-state={state ?? "resting"}
       data-lit={flame.lit.length}
-      className={cn("relative grid size-30 shrink-0 place-items-center", roleInk(station, agent))}
+      className={cn(
+        // A wide card (from 16 rem inside, an ultrawide's board) gets a stove and a character 30 % bigger: the room
+        // goes to what the human wants to see. `zoom` scales the drawing and its layout box together.
+        "relative grid size-30 shrink-0 place-items-center @min-[16rem]:[zoom:1.3]",
+        roleInk(station, agent),
+      )}
     >
       {flame.lit.length === 0 ? null : (
         <div
@@ -303,7 +366,8 @@ export interface BurnerCardProps extends HTMLAttributes<HTMLLIElement> {
 /**
  * One burner of the line on the service board: a panel card with the station's state, its stove with the character
  * standing on it, its name in its colour, what it is cooking and for how long. A list item of a grid that adds
- * columns as the window widens (`repeat(auto-fill, minmax(184px, 1fr))`).
+ * columns as the window widens (`repeat(auto-fit, minmax(184px, 1fr))`); a card wider than 16 rem inside (an
+ * ultrawide) draws its stove and character 30 % bigger.
  */
 export function BurnerCard({
   station,
@@ -328,7 +392,7 @@ export function BurnerCard({
       data-selected={selected ? "true" : undefined}
       {...changed}
       className={cn(
-        "relative flex min-w-0 flex-col items-center gap-3 rounded-panel border px-3 pt-4 pb-4 text-center transition-colors",
+        "@container relative flex min-w-0 flex-col items-center gap-3 rounded-panel border px-3 pt-4 pb-4 text-center transition-colors",
         selected
           ? "border-primary bg-surface-raised"
           : "border-surface-border bg-surface-card has-[button:hover]:border-line-control has-[button:hover]:bg-surface-raised",
@@ -376,8 +440,10 @@ export interface PassLampProps extends HTMLAttributes<HTMLDivElement> {
 }
 
 /**
- * The lamp over the pass: a shade hanging from its cord and the warm light it throws (`--fogon-glow-lamp`), which
- * breathes while an order is up (the `lamp` curve, 2.8 s; still under reduced motion). Decorative.
+ * The lamp over the pass: a shade hanging from its cord, which starts at the top of the lamp's box (place it so that
+ * edge is the aside's ceiling), and the warm light it throws (`--fogon-glow-lamp`), centred on the bulb so the shade
+ * hides its upper half and the light falls on what is under it. The light breathes while an order is up (the `lamp`
+ * curve, 2.8 s; still under reduced motion). Decorative.
  */
 export function PassLamp({ lit, className, ...props }: PassLampProps) {
   return (
@@ -389,18 +455,19 @@ export function PassLamp({ lit, className, ...props }: PassLampProps) {
       {...props}
     >
       {lit ? (
-        <div className="fogon-lamp-glow absolute top-12 left-1/2 h-28 w-72 -translate-x-1/2 bg-(image:--fogon-glow-lamp)" />
+        // 128 px tall from 8 px above the box: its centre is the bulb (56 px down), under the shade.
+        <div className="fogon-lamp-glow absolute -top-2 left-1/2 h-32 w-72 -translate-x-1/2 bg-(image:--fogon-glow-lamp)" />
       ) : null}
-      <svg aria-hidden="true" viewBox="0 0 220 72" className="relative h-18 w-55">
-        <line x1="110" y1="0" x2="110" y2="18" className="stroke-line-control" strokeWidth="3" />
+      <svg aria-hidden="true" viewBox="0 0 220 80" className="relative h-20 w-55">
+        <line x1="110" y1="0" x2="110" y2="26" className="stroke-line-control" strokeWidth="3" />
         <path
-          d="M80 44 L94 18 H126 L140 44 Z"
+          d="M80 52 L94 26 H126 L140 52 Z"
           className="fill-surface-raised stroke-line-control"
         />
-        <rect x="72" y="43" width="76" height="6" rx="3" className="fill-line-control" />
+        <rect x="72" y="51" width="76" height="6" rx="3" className="fill-line-control" />
         <rect
           x="82"
-          y="49"
+          y="57"
           width="56"
           height="4"
           rx="2"
@@ -554,7 +621,7 @@ export function TerminalTail({
           >
             {numbered ? String(index + 1).padStart(digits, "0") : "›"}
           </span>
-          <span className={cn("min-w-0 flex-1", numbered ? "wrap-anywhere" : "truncate")}>
+          <span className={cn("min-w-0 flex-1", numbered ? "break-words" : "truncate")}>
             {line.text}
             {live && index === lines.length - 1 ? (
               <span

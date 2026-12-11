@@ -350,12 +350,14 @@ export function Chat() {
             />
           }
           title="Chief of Staff"
-          description={
-            <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 align-middle">
+          // The project this chat belongs to sits beside the name; under it, what this station is for you.
+          status={
+            <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-body-sm text-ink-muted">
               <Monogram name={project} size="xs" />
               <span className="truncate">{project}</span>
             </span>
           }
+          description="Your single point of contact. The rest of the brigade talks to you through me."
         />
       }
     >
