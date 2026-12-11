@@ -1,4 +1,4 @@
-# Contract of the Fogón orchestrator API (R3 of the Multica exit; design: docs/DESIGN.md, "Orquestador y runtimes",
+# Contract of the Fogón orchestrator API (R3 of the exit from the previous orchestrator; design: docs/DESIGN.md, "Orquestador y runtimes",
 # D116-D131).
 #
 # The orchestrator is the control plane: projects, tickets, threads, runs, ordered run events, the queue with its

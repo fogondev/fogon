@@ -25,7 +25,7 @@ import { ActionError } from "./errors.tsx";
 type ApprovalCard = components["schemas"]["ApprovalCard"];
 type Allowed = {
   card: ApprovalCard;
-  rule: { command?: string; multica?: string };
+  rule: { command: string };
   reinstall_command: string;
 };
 /** What the human decided about a card, kept here because the open list stops holding it. */
@@ -42,12 +42,6 @@ function WarningLines({ card }: { card: ApprovalCard }) {
       card.runs_code_reason === "project_runner"
         ? "It runs the repository's build scripts."
         : "Unknown program, it may run code.",
-    ]);
-  }
-  if (card.affects_workflow) {
-    lines.push([
-      "This can move issues.",
-      "The station could move issues between gates or reset their review counters.",
     ]);
   }
   if (lines.length === 0) {
@@ -75,11 +69,6 @@ function Warnings({ card }: { card: ApprovalCard }) {
           {card.runs_code_reason === "project_runner"
             ? "It runs the repository's build scripts."
             : "Unknown program, it may run code."}
-        </Notice>
-      ) : null}
-      {card.affects_workflow ? (
-        <Notice tone="warning" title="This can move issues">
-          The station could move issues between gates or reset their review counters.
         </Notice>
       ) : null}
     </>
