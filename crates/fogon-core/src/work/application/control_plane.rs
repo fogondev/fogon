@@ -12,6 +12,9 @@ use crate::work::domain::{
     TicketSession, TicketStatus, accept_events, expiry,
 };
 
+/// How many times a use case reads and writes again after a conflicting writer got in between.
+const CONFLICT_TRIES: u32 = 5;
+
 /// Messages a task carries at most.
 const TASK_MESSAGES: u32 = 200;
 
@@ -706,6 +709,24 @@ impl ControlPlane {
         }))
     }
 
+    /// Runs a read-modify-write use case again while another writer got between its read and its
+    /// commit. The runtime's heartbeat renews the same run rows the executor starts, appends to
+    /// and closes: without the retry a heartbeat landing in that gap failed the use case, and a
+    /// run whose start failed sat claimed (its agent already killed) until its lease lapsed.
+    async fn retrying<T, F, Fut>(&self, mut attempt: F) -> Result<T, WorkError>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<T, WorkError>>,
+    {
+        let mut tries = 1;
+        loop {
+            match attempt().await {
+                Err(WorkError::Conflict(_)) if tries < CONFLICT_TRIES => tries += 1,
+                other => return other,
+            }
+        }
+    }
+
     async fn held(&self, run: &RunId, runtime: &str) -> Result<Run, WorkError> {
         let lost = || WorkError::LeaseLost {
             run: run.to_string(),
@@ -724,6 +745,10 @@ impl ControlPlane {
     /// # Errors
     /// [`WorkError::Conflict`] when a run changed under it (retry).
     pub async fn heartbeat(&self, runtime: &str) -> Result<HeartbeatReply, WorkError> {
+        self.retrying(|| self.heartbeat_once(runtime)).await
+    }
+
+    async fn heartbeat_once(&self, runtime: &str) -> Result<HeartbeatReply, WorkError> {
         let now = self.clock.now_ms();
         let mut reply = HeartbeatReply::default();
         let mut changes = Changes::default();
@@ -748,6 +773,10 @@ impl ControlPlane {
     /// # Errors
     /// [`WorkError::LeaseLost`] unless `runtime` holds the run.
     pub async fn start(&self, run: &RunId, runtime: &str) -> Result<Run, WorkError> {
+        self.retrying(|| self.start_once(run, runtime)).await
+    }
+
+    async fn start_once(&self, run: &RunId, runtime: &str) -> Result<Run, WorkError> {
         let mut held = self.held(run, runtime).await?;
         let mut ticket = self.required_ticket_by_id(&held.ticket).await?;
         held.start(self.clock.now_ms())?;
@@ -772,6 +801,16 @@ impl ControlPlane {
     /// [`WorkError::LeaseLost`] unless `runtime` holds the run; [`WorkError::Domain`] with
     /// `SeqGap { expected_seq }` for a hole; a batch with a hole stores nothing.
     pub async fn append_events(
+        &self,
+        run: &RunId,
+        runtime: &str,
+        batch: &[RunEvent],
+    ) -> Result<EventsAck, WorkError> {
+        self.retrying(|| self.append_events_once(run, runtime, batch))
+            .await
+    }
+
+    async fn append_events_once(
         &self,
         run: &RunId,
         runtime: &str,
@@ -830,6 +869,16 @@ impl ControlPlane {
     /// # Errors
     /// [`WorkError::LeaseLost`] unless `runtime` holds the run.
     pub async fn complete(
+        &self,
+        run: &RunId,
+        runtime: &str,
+        completion: Completion,
+    ) -> Result<Run, WorkError> {
+        self.retrying(|| self.complete_once(run, runtime, completion.clone()))
+            .await
+    }
+
+    async fn complete_once(
         &self,
         run: &RunId,
         runtime: &str,

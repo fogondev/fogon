@@ -838,3 +838,75 @@ fn a_claim_skips_a_run_whose_ticket_cannot_take_it() {
             .is_none()
     );
 }
+
+/// A clock that, once armed, lets a heartbeat of the same runtime commit at the n-th reading: the
+/// instant between a use case reading a run and writing it back.
+struct RacingClock {
+    plane: std::sync::OnceLock<ControlPlane>,
+    reads: std::sync::atomic::AtomicUsize,
+    fire_at: std::sync::atomic::AtomicUsize,
+    inside: std::sync::atomic::AtomicBool,
+}
+
+impl Clock for RacingClock {
+    fn now_ms(&self) -> i64 {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.inside.load(SeqCst) {
+            let at = self.fire_at.load(SeqCst);
+            if at != 0 && self.reads.fetch_add(1, SeqCst) + 1 == at {
+                self.inside.store(true, SeqCst);
+                if let Some(plane) = self.plane.get() {
+                    block_on(plane.heartbeat("rt")).expect("the racing heartbeat");
+                }
+                self.inside.store(false, SeqCst);
+            }
+        }
+        1_000_000
+    }
+}
+
+#[test]
+fn a_heartbeat_that_commits_between_the_read_and_the_write_of_a_run_does_not_fail_the_use_case() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let clock = std::sync::Arc::new(RacingClock {
+        plane: std::sync::OnceLock::new(),
+        reads: 0.into(),
+        fire_at: 0.into(),
+        inside: false.into(),
+    });
+    let store = std::sync::Arc::new(crate::work::testing::InMemoryWorkStore::default());
+    let plane = ControlPlane::new(Ports {
+        store,
+        clock: clock.clone(),
+        ids: std::sync::Arc::new(crate::work::testing::SequentialIds::default()),
+        bus: std::sync::Arc::new(crate::work::testing::RecordingBus::default()),
+        waker: std::sync::Arc::new(crate::work::testing::CountingWaker::default()),
+        prompts: std::sync::Arc::new(EmptyPromptSource),
+    });
+    let _ = clock.plane.set(plane.clone());
+    block_on(plane.apply_project(Project::new(
+        "fogon",
+        KeyPrefix::new("FOGO").expect("prefix"),
+        AgentProfile::new("claude-code"),
+    )))
+    .expect("project");
+    block_on(plane.post_message(PostMessage {
+        project: "fogon".to_owned(),
+        ticket: None,
+        text: "go".to_owned(),
+        submission_id: None,
+        origin: Origin::Chat,
+    }))
+    .expect("post");
+    let task = block_on(plane.claim_once(&claim("rt")))
+        .expect("claim")
+        .expect("task");
+
+    // The heartbeat of the runtime lands after `start` read the run and before it wrote it.
+    clock.reads.store(0, SeqCst);
+    clock.fire_at.store(2, SeqCst);
+    let started = block_on(plane.start(&task.run.id, "rt"));
+    clock.fire_at.store(0, SeqCst);
+    assert!(started.is_ok(), "start lost the race: {started:?}");
+    assert_eq!(started.expect("started").status, RunStatus::Running);
+}
