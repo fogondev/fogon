@@ -370,3 +370,51 @@ a 3-day-old run still reads Cooking (L12); runs have no per-action time.
    says? Or Ember faces in the live boards (Service, The line) on purpose?
 3. Scope of the next PR: the fix list A–C only (P1 + P2), or also the two motion items (state-change highlight,
    side-panel transition) now, leaving the rest of section 5 for round 3?
+
+## Fixed in this PR
+
+Re-captured with `pnpm --filter desktop e2e` (34 passed) and looked at every capture in `screens/`, `states/` and
+`shell/`, both themes, at 1440, 1100 and 820. The fix list of section 6, by number:
+
+| # | Fix | Evidence |
+| --- | --- | --- |
+| 1 | Two-line rows 48 px (`row-height-two-line`); list skeletons and columns follow the token | `service-dark-1440`, `service-loading-light-1440` |
+| 2 | `IssueLink` key and `Chip` use proportional figures, reset even inside a tabular row or cell: `FOGO-7` and `claude-code` read tight | `activity-dark-1100`, `brigade-hover-dark-1440` |
+| 3 | `ui-hover` and `ui-skeleton` fills, one step stronger in dark; a token test checks their contrast in both themes | `brigade-hover-dark-1440`, `service-loading-dark-1440` |
+| 4 | `Page width="reading"` starts on the content edge; the chat thread is `align="center"` | `brigade-dark-1440` vs `brigade-developer-dark-1440` (x=312 on both), `chat-dark-1440` |
+| 5 | The sticky `PageHeader` ends in a fade over the pane instead of a border | `shell/fade-dark-1100x560` |
+| 6 | Composer focus: 1 px primary border and a soft ring | `chat-long-dark-820` |
+| 7 | `SidePanel`/`Sheet` header on the page title's line, title clamped to two lines (also with a description under it) | `service-issue-dark-1440`, `service-issue-light-1100` |
+| 8 | `Dialog` focuses its first field, else Cancel of a confirm dialog; `Textarea` has no grip | `pass-send-back-dark-820`, `pass-merge-dark-1440` |
+| 9 | `DateRangePicker` says "Pick the first day" instead of a second "Any date" | `activity-dates-dark-1440` |
+| 10 | Gallery fixtures for `InlineCode`, `safeHttpsUrl`, `pullRequests`, `githubProblem`, `FieldHint`, the confirm dialog; the catalog's Gallery column names them | `/dev/gallery/components` (design-rules catalog test) |
+| 11 | Motion: a row whose state changes takes an ember fill fading over 600 ms (`ListRow highlightKey`, `DataTable rowHighlightKey`, `useChangeFlash`), used by Service, The line and Activity; `SidePanel` enters with a fade and an 8 px slide; reduced motion holds the fill still and only fades the panel | gallery `row-changed`; unit tests (list, data-table, Service, Line) and the `ui.css` motion test |
+| 12 | Kitchen nav above Projects; only the project list scrolls | `shell/expanded-dark-1440`, `shell/overlay-dark-820` |
+| 13 | Overlay scrim over the page | `shell/overlay-dark-820`, `states/overlay-light-820` |
+| 14 | Setup and offline: Kitchen rows disabled with the reason in a tooltip, Projects "+" hidden, the footer's Ember goes to `/welcome` | `welcome-setup-dark-1440`, `welcome-offline-light-1100` |
+| 15 | "Open a folder" row hidden where the page shows the empty state, left-aligned elsewhere | `chat-home-dark-1440` |
+| 16 | One `app/errors.tsx` (`FogondErrorNotice`, `codeOf`) for every screen; Not found and the station row link through `Button asChild`/`routerLink` | unit tests (`errors.test.tsx`, screens) |
+| 17 | The line sorted cooking → waiting → idle; Service burner time trailing beside the state; Service keeps two columns from a 48rem board (1100 px window) | `line-light-820`, `service-dark-1100` |
+| 18 | Station detail header: `StatusBadge` and `IssueLink` with the title; "Files touched" in a card, no fixed cut | `line-developer-dark-1440` |
+| 19 | IssueDetail offers "Open the pass" only for an issue at the pass; its body keeps the reading width; the title wraps | `service-issue-dark-820` |
+| 20 | Activity, Stats, IssueDetail and Brigade permissions tables boxed (`DataTable surface="card"`, header inside, corners clipped) | `activity-dark-1100`, `service-issue-light-1440` |
+| 21 | Pass verdict rows lead with `StationAvatar`; Send back shows its hint under the comment | `pass-dark-1440`, `pass-send-back-dark-820` |
+| 22 | `InlineCode` for `factory.yaml` and `.fogon/`; Brigade detail hides "Role" when it repeats the name; Welcome offline says it once and lays out the way back as `Steps` | `brigade-dark-1440`, `brigade-developer-dark-1440`, `chat-home-dark-1440`, `welcome-offline-light-1100` |
+
+Round-1 items left partly done above are closed by 4 (page edge), 18 (station state and the issue's title) and 14
+(Welcome's live Kitchen links).
+
+Open, with the reason:
+
+- Item 17, station identity in the Service and The line rows (`StationAvatar` instead of Ember): left as is by
+  Andrew's decision; Ember stays on the live boards.
+- Merge stays enabled while CI runs on a moved head (section 7, question 1): unchanged by Andrew's decision; the
+  dialog warns.
+- Item 11, the reverse motion when the `SidePanel` closes and the 150 ms cross-fade of a `StatusBadge`: the panel
+  unmounts on close, so a reverse needs presence handling in each screen; the row's fill already carries the change.
+- Station detail header: the state and the issue's title come from what the app already holds (no new fetch, by the
+  brief): the state from the sidebar's kitchen state, the title from The line's board. A deep link to `/line/<agent>`
+  that never passed through The line shows the state and the key without the title; the capture opens the station
+  from the board, as a human does.
+- Out of the UI's reach (S5): "Ran pnpm" and "Searched the code" drop their arguments by fogond's design; a 3-day-old
+  run still reads Cooking; runs have no per-action time, so the station log has no time or grouping by run.
