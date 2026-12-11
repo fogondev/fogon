@@ -208,7 +208,8 @@ A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ la
   eased out (`ease-out` is `--fogon-ease-out`; it is also the default of every `transition-*` utility). Nothing else
   in the UI moves on its own.
 - **Fogón's deliberate difference:** Ember, the burners and the pass moments animate to carry state (see
-  `design/brigade.md`): the flame says a station is cooking, the lamp says an order is up. Nothing else loops.
+  `design/brigade.md`): the flame says the kitchen is cooking, a burner's state dot pulses while its station cooks,
+  the lamp says an order is up. Nothing else loops.
 - `prefers-reduced-motion` stops every loop; the UI keeps its fades only (popovers fade without moving).
 - State changes are seen: a row whose state changes (`ListRow` `highlightKey`, `DataTable` `rowHighlightKey`,
   `useChangeFlash`) takes an ember fill that fades out over three slow durations (600 ms); never on a row's first
@@ -288,9 +289,9 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 | --- | --- | --- | --- |
 | `StatusBadge` | A state next to text: its dot and its label, in ink on a light tint (not a colored `Chip`). | `status`, `label` (a more precise word in the same color), `size` (`sm` in rows and tables) | `status-badge`, `station-state` |
 | `StatusDot` | A state as a dot in rows, the sidebar and on avatars; only Cooking pulses. Next to its words, a `StatusBadge`. | `status`, `label`, `decorative`, `pulse` | `status-dot` |
-| `StationAvatar` | A station in its role color and gear, fixed size, in rows, tables and chat authors (Ember stays for brand moments). | `station` (the slug), `size` (`AvatarSize`, never below 20 px), `variant` (`icon`, `initials`), `status`, `label` | `station-avatar` |
+| `StationAvatar` | A station in its role color and gear, fixed size: the burners, The line, the pass's checks, tables and chat authors (Ember stays for brand moments: the header, empty states, Welcome, the sidebar footer). `lg` (32 px, an 18 px gear) leads a two-line row, `sm` a table cell or a one-line row, `xs` a line of text. | `station` (the slug), `size` (`AvatarSize`, never below 20 px), `variant` (`icon`, `initials`), `status`, `label` | `station-avatar` |
 | `Monogram` | A project's initial in a rounded square (the sidebar, the chat header). | `name`, `size`, `active`, `label` | `monogram` |
-| `AVATAR_SIZES` | Every `AvatarSize` (20, 24, 28, 32, 40 px), for the gallery and tests. | — | `station-avatar` |
+| `AVATAR_SIZES` | Every `AvatarSize` (20, 24, 28, 32, 40 px; the gear 12, 14, 16, 18, 22 px), for the gallery and tests. | — | `station-avatar` |
 
 ### Data display
 

@@ -138,7 +138,7 @@ function CardRow({
 
   return (
     <ListRow
-      leading={<StationAvatar station={card.role} size="sm" />}
+      leading={<StationAvatar station={card.role} size="lg" />}
       title={
         <span className="font-medium">
           {`${station} was refused `}

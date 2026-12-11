@@ -193,7 +193,7 @@ const RUN_COLUMNS: DataTableColumn<GalleryRun>[] = [
     header: "Station",
     cell: (run) => (
       <span className="inline-flex items-center gap-2">
-        <StationAvatar station={run.station} size="xs" />
+        <StationAvatar station={run.station} size="sm" />
         {stationName(run.station)}
       </span>
     ),
@@ -241,7 +241,7 @@ function StationPicker() {
           key={station}
           value={station}
           title={stationName(station)}
-          leading={<StationAvatar station={station} size="xs" />}
+          leading={<StationAvatar station={station} size="sm" />}
           disabled={station === "devops"}
         />
       ))}
@@ -311,6 +311,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
               key={station}
               station={station}
               variant={variant}
+              size="lg"
               label={stationName(station)}
             />
           ))}
@@ -386,7 +387,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
               key={issue.key}
               href={`#${issue.key}`}
               selected={index === 1}
-              leading={<StationAvatar station={issue.station} size="xs" />}
+              leading={<StationAvatar station={issue.station} size="sm" />}
               title={<IssueLink issueKey={issue.key} title={issue.title} />}
               trailing={<Timestamp at={minutesAgo(issue.waited)} now={NOW} timeZone={ZONE} />}
               actions={
@@ -402,7 +403,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
             <ListRow
               key={burner.station}
               href={`#${burner.station}`}
-              leading={<StationAvatar station={burner.station} size="sm" />}
+              leading={<StationAvatar station={burner.station} size="lg" />}
               title={stationName(burner.station)}
               description={
                 burner.issue === null

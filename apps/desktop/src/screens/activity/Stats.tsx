@@ -208,7 +208,7 @@ const ROLE_COLUMNS: DataTableColumn<Row>[] = [
     header: "Role",
     cell: (r) => (
       <span className="inline-flex items-center gap-2">
-        <StationAvatar station={text(r.role) ?? "unmapped"} size="xs" />
+        <StationAvatar station={text(r.role) ?? "unmapped"} size="sm" />
         {stationName(text(r.role))}
       </span>
     ),

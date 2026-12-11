@@ -429,7 +429,9 @@ export function ListSkeleton({
             twoLine ? "h-(--fogon-row-height-two-line)" : "h-(--fogon-row-height)",
           )}
         >
-          {leading && <Skeleton className="size-5 shrink-0 rounded-full" />}
+          {leading && (
+            <Skeleton className={cn("shrink-0 rounded-full", twoLine ? "size-8" : "size-5")} />
+          )}
           <span className="flex flex-1 flex-col gap-1.5">
             <Skeleton className={cn("h-2.5", index % 2 === 0 ? "w-2/5" : "w-1/3")} />
             {twoLine && <Skeleton className="h-2 w-1/4" />}

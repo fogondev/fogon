@@ -35,7 +35,7 @@ const RUN_LIMIT = 50;
 function Station({ slug }: { slug: string | null }) {
   return (
     <span className="inline-flex max-w-full min-w-0 items-center gap-2">
-      <StationAvatar station={slug ?? "unmapped"} size="xs" />
+      <StationAvatar station={slug ?? "unmapped"} size="sm" />
       <span className="truncate">{stationName(slug)}</span>
     </span>
   );

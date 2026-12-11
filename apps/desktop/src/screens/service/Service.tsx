@@ -1,4 +1,3 @@
-import { Ember, stationEmberState } from "@fogon/brand";
 import { buildPath, type components, isIssueKey, isName, keys } from "@fogon/fogond-client";
 import {
   Button,
@@ -15,6 +14,7 @@ import {
   Select,
   Skeleton,
   StatCard,
+  StationAvatar,
   StatusBadge,
   stationName,
   stationStateLabel,
@@ -267,14 +267,8 @@ export function Service() {
                       <ListRow
                         key={burner.agent}
                         highlightKey={burner.state}
-                        leading={
-                          <Ember
-                            state={stationEmberState(burner.state)}
-                            station={burner.role}
-                            size={28}
-                            label={`${stationName(burner.agent)}: ${stationStateLabel(burner.state)}`}
-                          />
-                        }
+                        // The role's avatar; the badge says the state, and its dot pulses while cooking.
+                        leading={<StationAvatar station={burner.role} size="lg" />}
                         title={stationName(burner.agent)}
                         description={
                           on === null ? "Nothing on the burner" : <IssueTitle issue={on} />

@@ -259,7 +259,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           <ListRow
             key={station}
             href={`#${station}`}
-            leading={<StationAvatar station={station} />}
+            leading={<StationAvatar station={station} size="lg" />}
             title={stationName(station)}
             description={station === "developer" ? "Writes the code" : "Guards the kitchen"}
             trailing={

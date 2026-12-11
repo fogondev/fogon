@@ -163,6 +163,13 @@ describe("the line board", () => {
     expect(within(idle).getByText("Nothing on this station")).toBeTruthy();
   });
 
+  it("leads each station with its role's avatar at the 32 px row size, not Ember", async () => {
+    mount("/line");
+    const dev = await screen.findByRole("listitem", { name: "developer station" });
+    expect(dev.querySelector('[data-station="developer"]')?.className).toContain("size-8");
+    expect(dev.querySelector("svg[data-face]")).toBeNull();
+  });
+
   it("appends a station.action to the card, keeping 3, without asking again", async () => {
     const { calls, push } = mount("/line");
     await screen.findByText("step 3");

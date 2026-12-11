@@ -1,12 +1,11 @@
-import { Ember, stationEmberState } from "@fogon/brand";
-import { IssueLink, stationName, Timestamp, useChangeFlash } from "@fogon/ui";
+import { IssueLink, StationAvatar, stationName, Timestamp, useChangeFlash } from "@fogon/ui";
 import { GitBranch } from "lucide-react";
 import { routerLink } from "../../app/links.tsx";
 import { ActionSummary } from "./actions.tsx";
 import { type LineCard, StationBadge } from "./shared.tsx";
 
 /**
- * One station of the line, as one row of the board: Ember and the station's name with its state, what it is
+ * One station of the line, as one row of the board: its role's avatar and its name with its state, what it is
  * cooking, and its last action lines. The whole row opens the station.
  *
  * The row is a grid over its list's width (a container query, so the sidebar's width counts): below 48rem the
@@ -31,10 +30,8 @@ export function Station({ card }: { card: LineCard }) {
         .join(" ")}
     >
       <div className="flex min-w-0 items-start gap-3">
-        {/* The badge says the state in words; Ember carries it in motion. */}
-        <span aria-hidden className="flex shrink-0">
-          <Ember station={role} state={stationEmberState(state)} size={36} />
-        </span>
+        {/* The badge says the state in words, and its dot pulses while the station cooks. */}
+        <StationAvatar station={role} size="lg" />
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex h-6 min-w-0 items-center gap-2">
             {/* The name is the row's link, stretched over the whole row; its accessible name is the name shown. */}
@@ -67,7 +64,7 @@ export function Station({ card }: { card: LineCard }) {
       {actions.length === 0 ? null : (
         <ul
           aria-label={`Last actions of ${agent}`}
-          className="col-span-2 row-start-2 flex min-w-0 flex-col pl-12 @3xl:col-span-1 @3xl:col-start-2 @3xl:row-start-1 @3xl:pt-0.5 @3xl:pl-0"
+          className="col-span-2 row-start-2 flex min-w-0 flex-col pl-11 @3xl:col-span-1 @3xl:col-start-2 @3xl:row-start-1 @3xl:pt-0.5 @3xl:pl-0"
         >
           {actions.map((a) => (
             <li key={a.seq} className="min-w-0">
