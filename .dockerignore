@@ -9,3 +9,5 @@
 !crates
 !templates
 !skills
+!deploy/emulator-script.json
+!deploy/orchestrator-entrypoint.sh

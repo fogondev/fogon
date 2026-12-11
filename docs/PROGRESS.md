@@ -63,7 +63,7 @@ Fogón gets its own orchestrator (control plane) and runtimes (execution plane, 
 - [x] R4: own prompt (`HarnessPromptSource`), agent tools (`get_ticket`, `deliver_result`, `report_problem`, `link_pr` + memory) in `fogon-mcp` through the runtime gateway (`fogon-launcher::gateway`, per-run secret), memory on the orchestrator (`fogon-brasa`), guard and turn meter without the multica CLI, token limit cut at 120%, host launcher refuses a real provider with bypassed permissions (`crates/fogon-app/tests/agent_tools.rs`, ignored real probe `sbx_real.rs`)
 - [x] R5: `fogond` and the desktop on the orchestrator: `ControlApi` port with in-process and HTTP adapters, chat as the ticket thread, Pass, activity, approvals, problems, stats, `fireTicket`, push events instead of the collector (contract 2.1.0; the e2e kitchen runs a real orchestrator). Sync, doctor and setup still read Multica until R6
 - [ ] R6: config and onboarding: `factory.yaml`, `fogon init`, `login`, `doctor`, `sync` as apply
-- [ ] R7: deploy: orchestrator image and compose, `docker` launcher, Linux runtime, topology docs
+- [ ] R7: deploy: orchestrator image and compose (`deploy/`), `docker` launcher (`fogon-launcher::docker`, `fogon runtime serve --launcher docker`), `deploy/smoke-local.sh` (docker and host launchers against the compose orchestrator), topology docs (`docs/usage/deploy.md`). Open: real server (Andrew), Linux gateway bind, headless runtime token
 - [ ] R8: removal: `fogon-multica`, the emulator, contracts, `MULTICA_*`, docs (`git grep -i multica` empty)
 - [ ] R9: live cutover on the Mac, smoke chat to PR, local Multica daemon stopped
 

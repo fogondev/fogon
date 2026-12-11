@@ -1,0 +1,149 @@
+# Deploy the orchestrator
+
+Fogón runs as one process on your machine, or as an **orchestrator** on a server with **runtimes** that
+connect to it from anywhere (see [Orchestrator and runtimes](orchestrator-and-runtimes.md) for the commands). This
+guide shows the three topologies step by step. Everything under `deploy/` is for them:
+
+| File | What it is |
+| --- | --- |
+| `deploy/orchestrator.Dockerfile` | The server image: `fogon orchestrator serve`, non-root, state on the `/data` volume, health check on `/v1/health` |
+| `deploy/compose.yaml`, `deploy/Caddyfile` | The orchestrator service (loopback port, volume, read-only root) and an optional Caddy service for TLS |
+| `deploy/agent.Dockerfile` | The agent image of the `docker` launcher: Claude Code, `fogon-mcp` and the usual tools; no secret baked in |
+| `deploy/fogon-runtime.service` | A systemd user unit for a runtime on a Linux server |
+| `deploy/smoke-local.sh` | Proves topologies 2 and 3 on one machine, with the emulated provider |
+
+## 1. All local
+
+Nothing to deploy: `fogond` runs the orchestrator and a runtime in one process and the desktop app talks to it.
+
+## 2. Orchestrator on a server, runtime on a Mac or another server
+
+Try it first on your own machine: `deploy/smoke-local.sh` builds the image, starts it with compose, registers a runtime
+over `http://127.0.0.1:<port>` and runs a ticket with the `docker` and then the `host` launcher. It touches no
+other machine and removes what it created.
+
+### On the server
+
+You need Docker with compose v2 and a name that points at the server (for TLS).
+
+```sh
+git clone https://github.com/fogondev/fogon && cd fogon
+docker compose -f deploy/compose.yaml build
+FOGON_INIT_TOKEN=1 docker compose -f deploy/compose.yaml up -d
+docker compose -f deploy/compose.yaml logs --no-log-prefix orchestrator   # the admin token, once
+docker compose -f deploy/compose.yaml up -d --force-recreate              # again, without the variable
+```
+
+The first start with `FOGON_INIT_TOKEN=1` runs `fogon orchestrator serve --init-token`: it prints an **admin token**
+alone on stdout and keeps only its hash. Copy it somewhere safe (a password manager), then recreate the container
+without the variable so the token leaves the logs and no new one is made at every restart. To get back in later,
+start once more with `FOGON_INIT_TOKEN=1` (every start with it adds a token).
+
+The service publishes `127.0.0.1:7410` only (`FOGON_PORT`, `FOGON_PUBLISH`). The orchestrator speaks plain HTTP and
+runtimes and clients refuse plain `http` to anything but loopback, so put TLS in front of it:
+
+```sh
+FOGON_DOMAIN=fogon.example.com docker compose -f deploy/compose.yaml --profile tls up -d
+```
+
+The `tls` profile runs Caddy on ports 80 and 443: the name must resolve to the server and both ports must be
+reachable, because Caddy asks Let's Encrypt for the certificate and renews it. With your own proxy (nginx, a cloud load
+balancer) point it at `127.0.0.1:7410`; it must not buffer responses (long polls of up to 30 s and a server-sent event
+stream) and must keep the `Authorization` header.
+
+### Register a runtime
+
+On the machine that will run the agents (a Mac, or another server) install `fogon`, then:
+
+```sh
+# Create a one-time registration token with the admin token (on any machine that has `fogon`).
+printf '%s\n' "$ADMIN_TOKEN" | fogon orchestrator token create \
+  --orchestrator https://fogon.example.com --kind registration --expires 1h --token-stdin
+# On the runtime's machine: trade it for the runtime's own token (kept in the system keychain).
+printf '%s\n' "$REGISTRATION_TOKEN" | fogon runtime register \
+  --orchestrator https://fogon.example.com --name mac-mini --launcher sbx --token-stdin
+fogon runtime serve --sandbox fogon-fogon          # --launcher sbx, the project's Docker Sandbox
+```
+
+The runtime only connects out: it opens no port, so it can sit behind a NAT. Registration tokens are single use and
+expire; the admin token never leaves your hands. A runtime's token is revoked from the admin side
+(`fogon orchestrator token revoke <id> --orchestrator <url>`). Check the result with `fogon runtime status`.
+
+For the users of the orchestrator (the app, the CLI) create a `user` token the same way (`--kind user`).
+
+## 3. Runtime on the same server
+
+The runtime is **a host process managed by systemd**, next to the orchestrator container. It reaches the orchestrator
+on `http://127.0.0.1:7410` (loopback is allowed without TLS).
+
+```sh
+fogon runtime register --orchestrator http://127.0.0.1:7410 --name server-1 --launcher docker --token-stdin
+# build the agent image once, on this machine (Claude Code is never pushed to a registry):
+docker build -f deploy/agent.Dockerfile -t fogon-agent:latest .
+cp deploy/fogon-runtime.service ~/.config/systemd/user/ && systemctl --user enable --now fogon-runtime
+loginctl enable-linger "$USER"
+```
+
+- **Why not a container for the runtime?** To start agent containers it would need the Docker socket, and whoever can
+  reach the socket is root on the machine: the agents' hardening would protect nothing. A host process under a
+  dedicated user keeps the socket out of every container. If you still want it in compose, mount `/var/run/docker.sock`
+  only into a runtime-only host you are willing to treat as a single trust domain, never next to other services.
+- **The token needs a keychain.** `fogon runtime register` keeps the runtime's token in the system keychain (D129), which
+  on Linux is the Secret Service: the user running the runtime needs a session with a running keyring (for example
+  `gnome-keyring-daemon`). A headless server without one cannot register today; a token file would be a new decision.
+- **The provider credential** (`CLAUDE_CODE_OAUTH_TOKEN`) is the runtime's own configuration, in
+  `~/.config/fogon/runtime.env` (mode 0600), passed with `--pass-env`; it never goes through the orchestrator.
+
+### The `docker` launcher
+
+`--launcher docker --image fogon-agent:latest` starts one container per run, then removes it:
+
+- a non-root user, `--cap-drop ALL`, `--security-opt no-new-privileges`, a read-only root with `tmpfs` for `/tmp` and the
+  home, `--init`;
+- CPU, memory (no swap beyond it) and process limits: `--docker-cpus 2`, `--docker-memory 4g`, `--docker-pids 512`;
+- no Docker socket and no other host path: only the ticket's workspace and a named volume with the provider login
+  (`fogon-agent-login`, mounted at `~/.claude`) are mounted;
+- only the `FOGON_*` variables of the run and the names given with `--pass-env` reach the agent, through a private env
+  file, never a command line;
+- `--docker-runtime runsc` runs it under gVisor when the daemon has it;
+- network: Docker's default bridge (`--docker-network` names another). Restricting egress to an allow-list through a
+  proxy is the follow-up; until then the agent can reach the internet.
+
+The agent's tools reach the runtime's gateway as `host.docker.internal`. Today the gateway listens on the host's
+loopback, which Docker Desktop and OrbStack forward to; on a Linux engine the name resolves to the bridge address and
+the loopback is not reachable, so tools do not work there until the gateway can bind the bridge address (tracked in
+the R7 report).
+
+## TLS, tokens and what to protect
+
+- Admin token: shown once; only its hash is stored. Losing it means starting the orchestrator with `FOGON_INIT_TOKEN=1`.
+- Registration token: single use, expires (`--expires`); the runtime's token is made at registration and revocable.
+- The agent has no credential of the orchestrator, only a per-run secret of the runtime's gateway that dies with the run.
+- Do not publish port 7410 on a public address without TLS: tokens would travel in clear.
+
+## Upgrades
+
+```sh
+git pull
+docker compose -f deploy/compose.yaml build
+docker compose -f deploy/compose.yaml up -d          # recreates the container; the volume stays
+```
+
+The database migrates itself when the new version starts, and migrations are additive. Runtimes keep retrying while
+it restarts and their leases (60 s) cover short gaps. Upgrade the runtimes' `fogon` too (the protocol is versioned:
+an unsupported one is refused with `426`). To roll back, restore the backup you took before upgrading.
+
+## Backups
+
+Everything the orchestrator keeps is on the `fogon-state` volume (the SQLite database and the memory). Stop it for a
+consistent copy (a minute of downtime; runtimes retry):
+
+```sh
+docker compose -f deploy/compose.yaml stop orchestrator
+docker run --rm -v fogon_fogon-state:/data:ro -v "$PWD":/backup alpine:3.20 \
+  tar czf /backup/fogon-state-$(date +%F).tgz -C /data .
+docker compose -f deploy/compose.yaml start orchestrator
+```
+
+(`fogon_fogon-state` is the compose project name `fogon` plus the volume name.) To restore, stop the service, untar into
+an empty volume and start it. Test a restore once. The workspaces of the tickets live on the runtimes, not here.

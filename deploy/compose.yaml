@@ -1,0 +1,66 @@
+# Fogón's orchestrator on a server (R7). Step by step: docs/usage/deploy.md.
+#
+#   docker compose -f deploy/compose.yaml build
+#   FOGON_INIT_TOKEN=1 docker compose -f deploy/compose.yaml up -d      # first start: prints the admin token
+#   docker compose -f deploy/compose.yaml logs orchestrator             # copy it, then:
+#   docker compose -f deploy/compose.yaml up -d --force-recreate        # again, without the variable
+#
+# The orchestrator speaks plain HTTP and is published on loopback only. Runtimes and clients refuse
+# plain http to anything but loopback, so a runtime on another machine reaches it through the TLS
+# proxy of the `tls` profile (FOGON_DOMAIN=fogon.example.com ... --profile tls up -d) or your own.
+#
+# A runtime is not a service here: it runs on the host (deploy/fogon-runtime.service). A runtime
+# inside a container would need the Docker socket, which is root on the machine; see the guide.
+
+name: ${COMPOSE_PROJECT_NAME:-fogon}
+
+services:
+  orchestrator:
+    image: fogon-orchestrator:${FOGON_VERSION:-local}
+    build:
+      context: ..
+      dockerfile: deploy/orchestrator.Dockerfile
+    restart: unless-stopped
+    environment:
+      # "1" adds --init-token to this start: the admin token is printed once on stdout.
+      FOGON_INIT_TOKEN: ${FOGON_INIT_TOKEN:-}
+    ports:
+      # Loopback by default. FOGON_PUBLISH=0.0.0.0 exposes plain HTTP to the network: do not.
+      - "${FOGON_PUBLISH:-127.0.0.1}:${FOGON_PORT:-7410}:7410"
+    volumes:
+      - fogon-state:/data
+    # The server writes only to /data.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1g
+
+  # TLS in front of the orchestrator: `docker compose --profile tls up -d` with FOGON_DOMAIN set to a
+  # name that points at this server. Caddy gets and renews the certificate by itself.
+  caddy:
+    profiles: ["tls"]
+    image: caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    restart: unless-stopped
+    depends_on:
+      orchestrator:
+        condition: service_healthy
+    environment:
+      FOGON_DOMAIN: ${FOGON_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  # The orchestrator's SQLite database. Back it up: docs/usage/deploy.md.
+  fogon-state:
+  caddy-data:
+  caddy-config:
