@@ -127,6 +127,7 @@ export {
   MISSING,
   mergeabilityLabel,
   mergeLabel,
+  problemKindLabel,
   prStateLabel,
   pullRequests,
   refusalReasonLabel,

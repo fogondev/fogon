@@ -34,6 +34,7 @@ import { useKitchenState } from "../../app/KitchenEmber.tsx";
 import { useNarrowWindow } from "../../app/sidebar-layout.ts";
 import { IssueDetail, type IssuePlace } from "./IssueDetail.tsx";
 import { kitchenPill, useWindowAtMost } from "./kitchen-pill.ts";
+import { Problems } from "./Problems.tsx";
 
 type ServiceBoard = components["schemas"]["Service"];
 type IssueRef = components["schemas"]["IssueRef"];
@@ -541,6 +542,7 @@ export function Service() {
           ? { aside, asideLabel: "The pass under the lamps", asideBelow: "before" as const }
           : {})}
       >
+        <Problems project={project} />
         {railSection}
         {burnerSection}
       </Page>

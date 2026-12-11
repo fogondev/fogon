@@ -478,3 +478,19 @@ const BILLINGS: Readonly<Record<string, string>> = {
 export function billingLabel(billing: string): string {
   return BILLINGS[billing] ?? words(billing);
 }
+
+// Problems: what an unattended agent reported as broken.
+
+const PROBLEM_KINDS: Readonly<Record<string, string>> = {
+  credential: "Credential",
+  missing_file: "Missing file",
+  tool_failure: "Tool failing",
+  environment: "Environment",
+  task_unclear: "Task unclear",
+  other: "Other",
+};
+
+/** The kind of a problem an agent reported, in words; an unknown kind reads as its words. */
+export function problemKindLabel(kind: string): string {
+  return PROBLEM_KINDS[kind] ?? words(kind);
+}

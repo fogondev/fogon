@@ -582,3 +582,38 @@ test("captures the pass with pull requests and checks", async ({ page }) => {
     kitchen.stop();
   }
 });
+
+test("shows the problems the agents reported on Service and resolves one", async ({ page }) => {
+  test.setTimeout(180_000);
+  const kitchen = new Kitchen([], {}, serviceSeed);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await page.goto("/service");
+    await expect(page.getByRole("list", { name: "The rail" }).getByText("FOGO-4")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.getByRole("list", { name: "Problems" })).toHaveCount(0);
+
+    kitchen.reportProblem("credential", "GitHub token rejected by gh", 3);
+    kitchen.reportProblem("missing_file", "The .env the tests read is missing");
+    const problems = page.getByRole("list", { name: "Problems" });
+    await expect(problems.getByText("GitHub token rejected by gh")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(problems.getByText("reported 3 times")).toBeVisible();
+    await expect(
+      page.getByRole("navigation", { name: "Kitchen" }).getByText(/2 open problems/),
+    ).toBeAttached();
+    await capture(page, "service-problems", async () => {
+      await expect(problems.getByText("The .env the tests read is missing")).toBeVisible();
+    });
+
+    await page.getByRole("button", { name: /Resolve: GitHub token rejected/ }).click();
+    await expect(problems.getByText("GitHub token rejected by gh")).toHaveCount(0);
+    await expect(problems.getByText("The .env the tests read is missing")).toBeVisible();
+  } finally {
+    kitchen.stop();
+  }
+});

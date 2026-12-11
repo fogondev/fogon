@@ -16,6 +16,7 @@ import {
   issueStatusLabel,
   mergeabilityLabel,
   mergeLabel,
+  problemKindLabel,
   prStateLabel,
   pullRequests,
   refusalReasonLabel,
@@ -268,5 +269,15 @@ describe("guard and billing labels", () => {
     expect(billingLabel("api")).toBe("API");
     expect(billingLabel("subscription")).toBe("Subscription");
     expect(billingLabel("enterprise_plan")).toBe("Enterprise plan");
+  });
+});
+
+describe("problemKindLabel", () => {
+  it("names the kinds an agent can report, an unknown one as its words", () => {
+    expect(problemKindLabel("credential")).toBe("Credential");
+    expect(problemKindLabel("missing_file")).toBe("Missing file");
+    expect(problemKindLabel("tool_failure")).toBe("Tool failing");
+    expect(problemKindLabel("task_unclear")).toBe("Task unclear");
+    expect(problemKindLabel("disk_full")).toBe("Disk full");
   });
 });

@@ -239,6 +239,10 @@ export function cacheEffects(
     case "approval.created":
     case "approval.decided":
       return [inv(["fogond", "approvals"]), inv(["fogond", "chat-messages"])];
+    case "problem.created":
+    case "problem.repeated":
+    case "problem.resolved":
+      return [inv(["fogond", "problems"])];
     case "collector.failed":
       return isStr(d.message) ? [{ kind: "collector", message: d.message }] : everything;
     case "collector.recovered":

@@ -331,6 +331,28 @@ export class Kitchen {
     await this.daemon.start();
   }
 
+  /**
+   * Files a problem as `fogon-mcp`'s `report_problem` would, straight into the state database (the agent's tool and
+   * fogond share that file); fogond announces it on its next collector cycle. Needs the `sqlite3` command.
+   */
+  reportProblem(kind: string, summary: string, count = 1, project = "fogon"): void {
+    const state = join(this.home, ".fogon", "state.db");
+    const now = Date.now();
+    const quote = (text: string) => `'${text.replaceAll("'", "''")}'`;
+    execFileSync(
+      "sqlite3",
+      [
+        state,
+        `INSERT INTO problems (id, project, kind, summary, key, details, run, count, first_seen_at, last_seen_at, status, resolved_at) VALUES (${quote(
+          `00000000-0000-4000-8000-${Math.floor(Math.random() * 2 ** 40)
+            .toString(16)
+            .padStart(12, "0")}`,
+        )}, ${quote(project)}, ${quote(kind)}, ${quote(summary)}, ${quote(summary.toLowerCase())}, NULL, NULL, ${count}, ${now - 3_600_000}, ${now - 120_000}, 'open', NULL);`,
+      ],
+      { stdio: "ignore" },
+    );
+  }
+
   /** Waits until the daemon has read the messages of the chat session from Multica at least once. */
   async waitForFirstPoll(): Promise<void> {
     for (let attempt = 0; attempt < 200; attempt += 1) {
