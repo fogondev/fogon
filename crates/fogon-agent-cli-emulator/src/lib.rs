@@ -77,13 +77,16 @@ pub fn run(inv: &Invocation<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8
         );
         return 98;
     };
-    let mut state = match State::load(&path) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = writeln!(err, "{tool}: {e}");
-            return 98;
-        }
-    };
+    // Callers run calls at once (fogond reads `gh` from several threads): one call reads, changes
+    // and writes the state at a time, so none fails on another's write or loses its record.
+    let (_held, mut state) =
+        match lock_beside(&path).and_then(|held| Ok((held, State::load(&path)?))) {
+            Ok(locked) => locked,
+            Err(e) => {
+                let _ = writeln!(err, "{tool}: {e}");
+                return 98;
+            }
+        };
     // File flags may only name files inside the run root: the directory of the state file.
     let root = path.parent().unwrap_or(Path::new("/"));
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -132,4 +135,19 @@ pub fn run(inv: &Invocation<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8
         return 98;
     }
     code
+}
+
+/// Takes the exclusive lock of `<state>.lock`, held until the returned file is dropped.
+fn lock_beside(state: &Path) -> Result<std::fs::File, String> {
+    let mut name = state.as_os_str().to_owned();
+    name.push(".lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&name)
+        .map_err(|e| format!("cannot open the state lock: {e}"))?;
+    file.lock()
+        .map_err(|e| format!("cannot lock the state: {e}"))?;
+    Ok(file)
 }
