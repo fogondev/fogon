@@ -180,12 +180,16 @@ fn the_registration_token_is_never_an_argument() {
             "--name",
             "mac",
             "--launcher",
-            "docker",
+            "podman",
             "--token-stdin",
         ],
         "tok\n",
     );
-    assert_eq!(bad.status.code(), Some(2), "only sbx and host exist");
+    assert_eq!(
+        bad.status.code(),
+        Some(2),
+        "only sbx, docker and host exist"
+    );
 }
 
 #[test]

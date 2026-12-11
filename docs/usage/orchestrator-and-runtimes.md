@@ -11,7 +11,8 @@ orchestrator: it listens on no port, so it can sit behind a NAT or on a laptop.
 | Orchestrator on a server, runtime elsewhere | The orchestrator behind a TLS proxy; the runtime on another machine | The same, with the runtime using the proxy's `https://` URL |
 
 Plain `http` is accepted only for `localhost`, `127.0.0.1` and `::1`; anything else must be `https`. The orchestrator
-speaks plain HTTP, so to reach it from another machine put a TLS proxy in front of it.
+speaks plain HTTP, so to reach it from another machine put a TLS proxy in front of it. To deploy it as a container
+with TLS, tokens, upgrades and backups, see [Deploy the orchestrator](deploy.md).
 
 ## 1. Run the orchestrator (on the server)
 
@@ -50,7 +51,9 @@ printed and never written to a file. `~/.fogon/runtime.json` keeps what is not s
 launcher, the labels). If the keychain cannot keep the token, `register` stops before spending the registration token.
 
 `serve` claims runs and runs each agent until SIGTERM or SIGINT. `--launcher host` runs the agent as a plain process;
-`--launcher sbx` (the default) runs it in the project's Docker Sandbox and needs `--sandbox <name>`. Other options:
+`--launcher sbx` (the default) runs it in the project's Docker Sandbox and needs `--sandbox <name>`;
+`--launcher docker` runs each agent in a hardened container of `--image` (default `fogon-agent:latest`, built from
+`deploy/agent.Dockerfile`), for servers without KVM: see [Deploy the orchestrator](deploy.md). Other options:
 `--claude-program <path>`, `--root <dir>` (workspaces; default `~/.fogon/work`) and `--pass-env <NAME>` (a variable
 of this process the agents inherit, such as a provider credential). `status` prints the registration, whether the
 token is in the keychain and whether the orchestrator answers; it never prints the token.
