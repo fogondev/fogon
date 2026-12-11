@@ -91,25 +91,34 @@ pub(crate) fn test_time_scale() -> u32 {
 }
 
 /// Waits for SIGTERM or SIGINT (Ctrl-C elsewhere).
-pub(crate) async fn shutdown_signal() {
+/// The stop signal of a server or a runtime: SIGTERM or SIGINT (Ctrl-C elsewhere).
+///
+/// The handlers are installed when this is called, not when the future is first polled, so a
+/// signal that arrives right after the caller says it is listening still stops it cleanly.
+pub(crate) fn shutdown_signal() -> impl std::future::Future<Output = ()> + Send + 'static {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let (Ok(mut term), Ok(mut int)) = (
+        let handlers = (
             signal(SignalKind::terminate()),
             signal(SignalKind::interrupt()),
-        ) else {
-            std::future::pending::<()>().await;
-            return;
-        };
-        tokio::select! {
-            _ = term.recv() => {}
-            _ = int.recv() => {}
+        );
+        async move {
+            let (Ok(mut term), Ok(mut int)) = handlers else {
+                std::future::pending::<()>().await;
+                return;
+            };
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = int.recv() => {}
+            }
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = tokio::signal::ctrl_c().await;
+        async move {
+            let _ = tokio::signal::ctrl_c().await;
+        }
     }
 }
 
