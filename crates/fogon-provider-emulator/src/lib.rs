@@ -138,12 +138,11 @@ fn script_path(argv0: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<Stri
         .then(|| sibling.to_string_lossy().into_owned())
 }
 
-/// The sorted names of the environment variables that belong to an orchestrator (`FOGON_*` and the
-/// old `MULTICA_*`), so a test can see what reached the agent without the log holding a value.
+/// The sorted names of the environment variables that belong to an orchestrator (`FOGON_*`), so a test can see what reached the agent without the log holding a value.
 fn orchestration_names() -> Vec<String> {
     let mut names: Vec<String> = std::env::vars_os()
         .filter_map(|(name, _)| name.into_string().ok())
-        .filter(|name| name.starts_with("FOGON_") || name.starts_with("MULTICA_"))
+        .filter(|name| name.starts_with("FOGON_"))
         .collect();
     names.sort();
     names

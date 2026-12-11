@@ -22,7 +22,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 clap = { version = "4.6.10", features = ["derive"] }
 # Linear-time patterns for the role guard, with Unicode `\b`, `\s` and `\w`; `fogon-claude-code` alone (ADR 0005).
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode-perl"] }
-# HTTP client; rustls TLS without a bundled crypto provider: `fogon-multica` selects `ring` through `rustls` (ADR 0002).
+# HTTP client; rustls TLS without a bundled crypto provider: `fogon-orchestrator-client` selects `ring` through `rustls` (ADR 0002).
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 # MCP server over stdio for the memory server (D9, D30, ADR 0007); `fogon-mcp` alone.

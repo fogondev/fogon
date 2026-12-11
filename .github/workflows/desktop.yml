@@ -154,8 +154,8 @@ jobs:
           node-version: 24.11.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
-      # The E2E harness starts a real fogond and the Multica emulator, and brings the state to synced with `fogon`.
-      - run: cargo build --locked -p fogon-daemon -p fogon-cli -p fogon-multica-emulator
+      # The E2E harness starts a real fogond (local orchestrator) and brings the state to synced with `fogon`.
+      - run: cargo build --locked -p fogon-daemon -p fogon-cli
       - run: pnpm --filter desktop exec playwright install --with-deps chromium
       # A pull request renders and checks every screen once per theme (1440); a push to develop or master also
       # captures the full width matrix of the design loop (apps/desktop/e2e/captures.ts).

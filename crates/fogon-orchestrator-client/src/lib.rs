@@ -3,7 +3,7 @@
 //! of the user routes that `fogond` and the CLI use. Both speak `.fogon/contracts/orchestrator.yaml`
 //! with the wire shapes of `fogon_core::work::application::wire`.
 //!
-//! The rules of the Multica adapter carry over:
+//! The rules of an HTTP adapter of Fogón:
 //!
 //! - The token goes only in a sensitive `Authorization` header and is never printed, logged or put
 //!   in an error (not even in `Debug`).

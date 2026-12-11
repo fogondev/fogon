@@ -242,7 +242,7 @@ mod env_tests {
             ("GH_CONFIG_DIR", "/tmp/x"),
             ("GITHUB_TOKEN", "x"),
             ("GH_ENTERPRISE_TOKEN", "x"),
-            ("MULTICA_TOKEN", "mat_x"),
+            ("FOGON_RUN_SECRET", "x"),
             ("SSL_CERT_FILE", "/tmp/ca.pem"),
         ];
         let lookup = |name: &str| {

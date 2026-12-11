@@ -20,8 +20,8 @@ class ViolationsTest(unittest.TestCase):
     def test_the_intended_layout_passes(self):
         ws = workspace(**{
             "fogon-core": [("async-trait", None), ("thiserror", None), ("tokio", "dev")],
-            "fogon-multica": [("fogon-core", None), ("reqwest", None)],
-            "fogon-cli": [("fogon-core", None), ("fogon-multica", None), ("clap", None)],
+            "fogon-github": [("fogon-core", None), ("reqwest", None)],
+            "fogon-cli": [("fogon-core", None), ("fogon-github", None), ("clap", None)],
         })
         self.assertEqual(violations(ws), [])
 
@@ -31,16 +31,16 @@ class ViolationsTest(unittest.TestCase):
         self.assertIn("the core cannot depend on sqlx", violations(ws)[0])
 
     def test_core_cannot_depend_on_an_adapter(self):
-        ws = workspace(**{"fogon-core": [("fogon-multica", None)], "fogon-multica": []})
-        self.assertIn("fogon-core: the core cannot depend on fogon-multica", violations(ws))
+        ws = workspace(**{"fogon-core": [("fogon-github", None)], "fogon-github": []})
+        self.assertIn("fogon-core: the core cannot depend on fogon-github", violations(ws))
 
     def test_adapters_cannot_depend_on_each_other(self):
-        ws = workspace(**{"fogon-core": [], "fogon-sqlite": [], "fogon-multica": [("fogon-sqlite", None)]})
-        self.assertEqual(violations(ws), ["fogon-multica: an adapter cannot depend on another adapter (fogon-sqlite)"])
+        ws = workspace(**{"fogon-core": [], "fogon-sqlite": [], "fogon-github": [("fogon-sqlite", None)]})
+        self.assertEqual(violations(ws), ["fogon-github: an adapter cannot depend on another adapter (fogon-sqlite)"])
 
     def test_nobody_depends_on_an_entry_point(self):
-        ws = workspace(**{"fogon-core": [], "fogon-cli": [], "fogon-multica": [("fogon-cli", None)]})
-        self.assertEqual(violations(ws), ["fogon-multica: depends on the entry point fogon-cli"])
+        ws = workspace(**{"fogon-core": [], "fogon-cli": [], "fogon-github": [("fogon-cli", None)]})
+        self.assertEqual(violations(ws), ["fogon-github: depends on the entry point fogon-cli"])
 
     def test_workspace_crates_are_named_fogon(self):
         ws = workspace(**{"fogon-core": [], "helpers": []})
@@ -73,8 +73,8 @@ class CompositionTest(unittest.TestCase):
         self.assertEqual(violations(ws), ["fogon-app: depends on the entry point fogon-cli"])
 
     def test_adapters_still_never_depend_on_each_other_next_to_the_composition_crate(self):
-        ws = workspace(**{"fogon-core": [], "fogon-sqlite": [], "fogon-multica": [("fogon-sqlite", None)], "fogon-app": [("fogon-sqlite", None), ("fogon-multica", None)]})
-        self.assertEqual(violations(ws), ["fogon-multica: an adapter cannot depend on another adapter (fogon-sqlite)"])
+        ws = workspace(**{"fogon-core": [], "fogon-sqlite": [], "fogon-github": [("fogon-sqlite", None)], "fogon-app": [("fogon-sqlite", None), ("fogon-github", None)]})
+        self.assertEqual(violations(ws), ["fogon-github: an adapter cannot depend on another adapter (fogon-sqlite)"])
 
     def test_the_launcher_is_an_adapter_that_the_composition_crate_may_wire(self):
         ws = workspace(**{
