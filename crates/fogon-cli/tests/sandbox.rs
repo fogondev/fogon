@@ -85,18 +85,20 @@ fn up_makes_one_sandbox_per_project_named_with_the_prefix() {
         String::from_utf8_lossy(&output.stderr)
     );
     let calls = calls(&scene);
-    for name in ["fogon-web", "fogon-api"] {
+    for (name, project, other) in [("fogon-web", "web", "api"), ("fogon-api", "api", "web")] {
         let create = calls
             .iter()
             .find(|call| call.starts_with("create --name ") && call.contains(name))
             .unwrap_or_else(|| panic!("{calls:?}"));
-        // The runtime's work folder is the workspace mounted in the sandbox.
-        assert!(
-            create.contains(&format!("{}/.fogon/work", scene.home.display())),
-            "{create}"
-        );
+        // Only the project's own workspace folder is mounted: another project's checkouts, and
+        // the work folder as a whole, stay out of its sandbox.
+        let work = format!("{}/.fogon/work", scene.home.display());
+        let words: Vec<&str> = create.split_whitespace().collect();
+        assert!(words.contains(&format!("{work}/{project}").as_str()), "{create}");
+        assert!(!words.contains(&work.as_str()), "the whole root is mounted: {create}");
+        assert!(!create.contains(&format!("{work}/{other}")), "{create}");
+        assert!(scene.home.join(".fogon/work").join(project).is_dir());
     }
-    assert!(scene.home.join(".fogon/work").is_dir());
 }
 
 #[test]
