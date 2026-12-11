@@ -1,5 +1,15 @@
 use crate::factory::domain::FactoryDraft;
 
+/// Port to a Multica workspace. Legacy: only `fogon-multica` implements it, and it goes with it.
+#[async_trait::async_trait]
+pub trait Orchestrator: Send + Sync {
+    /// Version reported by the orchestrator.
+    async fn version(&self) -> Result<String, OrchestratorError>;
+
+    /// The runtimes of the workspace.
+    async fn runtimes(&self) -> Result<Vec<super::sync_port::LiveRuntime>, OrchestratorError>;
+}
+
 /// Failure talking to an orchestrator (the metrics and pass contexts still read it, until they go).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OrchestratorError {
