@@ -35,9 +35,10 @@ test("the brigade lists the v1 stations beside a read-only profile (AC46)", asyn
       for (const role of ["textbox", "switch", "checkbox", "combobox"] as const) {
         await expect(main.getByRole(role)).toHaveCount(0);
       }
-      for (const button of await main.getByRole("button").all()) {
-        await expect(button).toHaveAccessibleName(/^Copy/);
-      }
+      // One retrying assertion, not a loop over a snapshot of the buttons (a tab switch replaces them).
+      await expect(main.locator('button:not([role="tab"]):not([aria-label^="Copy"])')).toHaveCount(
+        0,
+      );
     }
     await page.getByRole("tab", { name: "Permissions" }).click();
     await expect(page.getByRole("region", { name: /Can write/ })).toBeVisible();
