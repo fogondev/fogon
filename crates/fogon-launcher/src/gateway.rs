@@ -59,6 +59,31 @@ impl Gateway {
         advertise: &str,
     ) -> io::Result<Self> {
         let listener = TcpListener::bind(bind).await?;
+        Self::serve(link, listener, advertise)
+    }
+
+    /// Like [`Gateway::start`] for a caller that is not async: binds at once, serves on the
+    /// current tokio runtime.
+    ///
+    /// # Errors
+    /// The I/O error of binding the listener, or of there being no tokio runtime.
+    pub fn start_now(
+        link: Arc<dyn RuntimeLink>,
+        bind: SocketAddr,
+        advertise: &str,
+    ) -> io::Result<Self> {
+        let listener = std::net::TcpListener::bind(bind)?;
+        listener.set_nonblocking(true)?;
+        let _enter = tokio::runtime::Handle::try_current()
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        Self::serve(link, TcpListener::from_std(listener)?, advertise)
+    }
+
+    fn serve(
+        link: Arc<dyn RuntimeLink>,
+        listener: TcpListener,
+        advertise: &str,
+    ) -> io::Result<Self> {
         let addr = listener.local_addr()?;
         let inner = Arc::new(Inner {
             link,

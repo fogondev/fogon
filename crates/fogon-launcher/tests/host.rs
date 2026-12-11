@@ -153,3 +153,61 @@ async fn a_dropped_read_loses_no_line() {
     assert!(early.is_err(), "nothing yet");
     assert_eq!(process.next_line().await.as_deref(), Some("late"));
 }
+
+fn bypass(program: &str) -> fogon_core::work::runtime::Invocation {
+    let mut invocation = sh("echo ran", &[], None);
+    invocation.program = program.to_owned();
+    invocation.args = vec![
+        "--permission-mode".to_owned(),
+        "bypassPermissions".to_owned(),
+    ];
+    invocation
+}
+
+/// The host launcher runs a process of the user with no isolation: a provider told to bypass its
+/// permissions must never be the real one, unless the developer says so by name.
+#[tokio::test]
+async fn the_host_never_runs_a_real_provider_with_bypassed_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    // A stand-in that is not the emulator: it would run, so only the launcher can refuse it.
+    let real = dir.path().join("claude");
+    std::fs::write(&real, "#!/bin/sh\necho ran\n").unwrap();
+    std::fs::set_permissions(&real, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let refused = HostLauncher::default()
+        .launch(&bypass(real.to_str().unwrap()))
+        .await
+        .err()
+        .expect("refused");
+    assert!(refused.0.contains("bypassPermissions"), "{}", refused.0);
+    // The same launcher with the explicit development flag runs it.
+    let allowed = HostLauncher {
+        allow_real_provider: true,
+        ..HostLauncher::default()
+    };
+    let mut process = allowed
+        .launch(&bypass(real.to_str().unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(lines(&mut process).await, vec!["ran"]);
+    // And the emulator, even called `claude` through a link, runs with the default launcher.
+    let emulator = dir.path().join("fogon-provider-emulator");
+    std::fs::write(&emulator, "#!/bin/sh\necho emulated\n").unwrap();
+    std::fs::set_permissions(
+        &emulator,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let link = dir.path().join("claude-link");
+    std::os::unix::fs::symlink(&emulator, &link).unwrap();
+    let mut process = HostLauncher::default()
+        .launch(&bypass(link.to_str().unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(lines(&mut process).await, vec!["emulated"]);
+    // A turn that does not bypass permissions is not touched by the rule.
+    let mut process = HostLauncher::default()
+        .launch(&sh("echo plain", &[], None))
+        .await
+        .unwrap();
+    assert_eq!(lines(&mut process).await, vec!["plain"]);
+}
