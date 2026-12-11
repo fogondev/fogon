@@ -84,8 +84,52 @@ function card(over: Obj = {}): Obj {
   };
 }
 
+function verdict(over: Obj = {}): Obj {
+  return {
+    outcome: "pass",
+    repo: "fogondev/fogon",
+    number: 7,
+    url: "https://github.com/fogondev/fogon/pull/7",
+    title: "Add the waitlist",
+    head_sha: SHA,
+    checks: [
+      { name: "test", state: "passing" },
+      { name: "lint", state: "passing" },
+    ],
+    mergeability: "clean",
+    criteria: [
+      {
+        id: "AC1",
+        text: null,
+        evidence: { kind: "test", text: "fogon-core check::all_green" },
+        result: "passed",
+      },
+      {
+        id: "DC1",
+        text: "CI is green",
+        evidence: { kind: "check", text: "lint" },
+        result: "passed",
+      },
+    ],
+    problems: [],
+    waiting_on: [],
+    ...over,
+  };
+}
+
+function checkOf(verdicts: Obj[], over: Obj = {}): Response {
+  return Response.json({
+    issue: { key: "FOGO-7", title: "Waitlist", project: "fogon", status: "ready_for_human" },
+    github: "available",
+    github_reason: null,
+    verdicts,
+    ...over,
+  });
+}
+
 interface Setup {
   pass?: Response | (() => Response);
+  check?: Response;
   approvals?: Response | Obj[];
   merge?: (body: Obj, headers: Headers) => Response;
   allow?: (body: Obj, headers: Headers) => Response;
@@ -118,6 +162,9 @@ function mount(setup: Setup = {}) {
     if (p === "/v1/issues/FOGO-7/pass" && method === "GET") {
       const s = setup.pass ?? Response.json(pass());
       return typeof s === "function" ? s() : s.clone();
+    }
+    if (p === "/v1/issues/FOGO-7/check" && method === "GET" && setup.check) {
+      return setup.check.clone();
     }
     if (p === "/v1/approvals" && method === "GET") {
       const a = setup.approvals ?? [];
@@ -545,5 +592,124 @@ describe("your call, beside the facts on a wide window", () => {
     const aside = await screen.findByRole("complementary", { name: "Your call" });
     const merge = within(aside).getByRole("button", { name: "Merge" }) as HTMLButtonElement;
     expect(merge.disabled).toBe(false);
+  });
+});
+
+describe("the final check on the pass", () => {
+  it("shows a passing verdict with its checks, its criteria and a link to merge on GitHub", async () => {
+    const user = userEvent.setup();
+    mount({ check: checkOf([verdict()]) });
+    const card = await screen.findByRole("listitem", { name: "Final check of fogondev/fogon #7" });
+    const inside = within(card);
+    expect(inside.getByText("Check passed")).toBeTruthy();
+    const checks = within(inside.getByRole("list", { name: "Checks of fogondev/fogon #7" }));
+    expect(checks.getByText("test")).toBeTruthy();
+    expect(checks.getAllByText("Passing")).toHaveLength(2);
+    expect(checks.getByText("No conflict")).toBeTruthy();
+    const table = within(inside.getByRole("table", { name: "Criteria of fogondev/fogon #7" }));
+    expect(table.getByText("AC1")).toBeTruthy();
+    expect(table.getByText("CI is green")).toBeTruthy();
+    expect(table.getByText("Test fogon-core check::all_green")).toBeTruthy();
+    expect(table.getByText("Check lint")).toBeTruthy();
+    expect(table.getAllByText("Passed")).toHaveLength(2);
+    // The app does not merge from the verdict: it links to the pull request.
+    await user.click(inside.getByRole("link", { name: /Merge on GitHub/ }));
+    expect(openUrl).toHaveBeenCalledWith("https://github.com/fogondev/fogon/pull/7");
+  });
+
+  it("shows what to fix on a failing verdict, a criterion without evidence included", async () => {
+    mount({
+      check: checkOf([
+        verdict({
+          outcome: "fail",
+          checks: [
+            { name: "test", state: "failing" },
+            { name: "lint", state: "passing" },
+          ],
+          mergeability: "conflict",
+          criteria: [
+            { id: "AC1", text: null, evidence: null, result: "invalid" },
+            {
+              id: "AC2",
+              text: null,
+              evidence: { kind: "not_run", text: "a human tastes it" },
+              result: "not_run",
+            },
+          ],
+          problems: [
+            { issue: "required check test failed", fix: "make the check pass" },
+            { issue: "conflict with develop", fix: "rebase" },
+          ],
+        }),
+      ]),
+    });
+    const card = await screen.findByRole("listitem", { name: "Final check of fogondev/fogon #7" });
+    const inside = within(card);
+    expect(inside.getByText("Needs a fix")).toBeTruthy();
+    expect(inside.getByText(/2 things need a fix/)).toBeTruthy();
+    expect(inside.getByText("required check test failed")).toBeTruthy();
+    expect(inside.getByText("conflict with develop")).toBeTruthy();
+    expect(inside.getByText("Failing")).toBeTruthy();
+    expect(inside.getByText("Conflict with the base")).toBeTruthy();
+    expect(inside.getByText("No evidence")).toBeTruthy();
+    expect(inside.getByText("Nothing named")).toBeTruthy();
+    expect(inside.getByText("You confirm")).toBeTruthy();
+    expect(inside.getByText("Not run: a human tastes it")).toBeTruthy();
+    expect(inside.getByRole("link", { name: /Open on GitHub/ })).toBeTruthy();
+    expect(inside.queryByRole("link", { name: /Merge on GitHub/ })).toBeNull();
+  });
+
+  it("shows a pending verdict with what it waits for", async () => {
+    mount({
+      check: checkOf([
+        verdict({
+          outcome: "pending",
+          checks: [
+            { name: "test", state: "pending" },
+            { name: "lint", state: "missing" },
+          ],
+          mergeability: "unknown",
+          waiting_on: ["check test is running", "check lint has not reported"],
+          criteria: [
+            { id: "AC1", text: null, evidence: { kind: "test", text: "a b" }, result: "pending" },
+          ],
+        }),
+      ]),
+    });
+    const card = await screen.findByRole("listitem", { name: "Final check of fogondev/fogon #7" });
+    const inside = within(card);
+    expect(inside.getByText("Check running")).toBeTruthy();
+    const waiting = within(inside.getByRole("list", { name: "Waiting on" }));
+    expect(waiting.getByText("check test is running")).toBeTruthy();
+    expect(inside.getByText("Not reported")).toBeTruthy();
+    expect(inside.getByText("GitHub is checking")).toBeTruthy();
+    expect(inside.getByText("Waiting")).toBeTruthy();
+  });
+
+  it("says when there is nothing to check, when GitHub is out of reach and when the check fails to load", async () => {
+    mount({ check: checkOf([]) });
+    expect(await screen.findByText("Nothing to check yet")).toBeTruthy();
+    cleanup();
+    mount({ check: checkOf([], { github: "unavailable", github_reason: "gh_signed_out" }) });
+    expect(await screen.findByText("The final check waits for GitHub")).toBeTruthy();
+    cleanup();
+    mount({ check: error(502, "orchestrator_unavailable") });
+    expect(await screen.findByText("Add the waitlist")).toBeTruthy();
+    expect(screen.queryByText("Final check")).toBeNull();
+  });
+
+  it("renders the text of the verdict inert", async () => {
+    mount({
+      check: checkOf([
+        verdict({
+          outcome: "fail",
+          problems: [{ issue: "<img src=x onerror=alert(1)> failed", fix: "x" }],
+          criteria: [{ id: "DC1", text: "<b>bold</b>", evidence: null, result: "invalid" }],
+        }),
+      ]),
+    });
+    expect(await screen.findByText(/<img src=x onerror=alert\(1\)> failed/)).toBeTruthy();
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.querySelector("b")).toBeNull();
   });
 });

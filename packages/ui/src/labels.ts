@@ -389,14 +389,52 @@ export function prStateLabel(state: string): Labeled | null {
 }
 
 const VERDICTS: Readonly<Record<string, Labeled>> = {
-  approved: { label: "Approved", status: "done" },
-  rejected: { label: "Rejected", status: "failed" },
-  unknown: { label: "Unclear", status: "waiting" },
+  pass: { label: "Check passed", status: "done" },
+  fail: { label: "Needs a fix", status: "failed" },
+  pending: { label: "Check running", status: "cooking" },
 };
 
-/** A gate's newest verdict. `unknown` is a result Fogón cannot read, or a thread that may miss a newer one. */
+/** The final check's verdict of a pull request (`fogon check`, D102): `pass`, `fail` or `pending`. */
 export function verdictLabel(verdict: string): Labeled {
-  return VERDICTS[verdict] ?? VERDICTS.unknown ?? unknown("Unclear");
+  return VERDICTS[verdict] ?? unknown("Unclear");
+}
+
+const CHECK_STATES: Readonly<Record<string, Labeled>> = {
+  passing: { label: "Passing", status: "done" },
+  failing: { label: "Failing", status: "failed" },
+  pending: { label: "Running", status: "cooking" },
+  missing: { label: "Not reported", status: "waiting" },
+};
+
+/** One required check of the head in the final check. */
+export function checkStateLabel(state: string): Labeled {
+  return CHECK_STATES[state] ?? unknown("Unknown");
+}
+
+const CRITERIA: Readonly<Record<string, Labeled>> = {
+  passed: { label: "Passed", status: "done" },
+  failed: { label: "Failed", status: "failed" },
+  missing: { label: "Did not run", status: "failed" },
+  pending: { label: "Waiting", status: "cooking" },
+  unverified: { label: "Not verified", status: "blocked" },
+  not_run: { label: "You confirm", status: "waiting" },
+  invalid: { label: "No evidence", status: "failed" },
+};
+
+/** What the evidence of one criterion showed in the final check. */
+export function criterionLabel(result: string): Labeled {
+  return CRITERIA[result] ?? unknown("Unknown");
+}
+
+const MERGEABILITY: Readonly<Record<string, Labeled>> = {
+  clean: { label: "No conflict", status: "done" },
+  conflict: { label: "Conflict with the base", status: "failed" },
+  unknown: { label: "GitHub is checking", status: "cooking" },
+};
+
+/** Whether the head merges cleanly into the base. */
+export function mergeabilityLabel(state: string): Labeled {
+  return MERGEABILITY[state] ?? unknown("Unknown");
 }
 
 const MERGES: Readonly<Record<string, Labeled>> = {

@@ -5,7 +5,9 @@ import {
   Card,
   CellValue,
   CodeSnippet,
+  checkStateLabel,
   ciLabel,
+  criterionLabel,
   DataTable,
   type DataTableColumn,
   Disclosure,
@@ -24,6 +26,7 @@ import {
   ListSkeleton,
   Menu,
   Monogram,
+  mergeabilityLabel,
   mergeLabel,
   prStateLabel,
   pullRequests,
@@ -706,9 +709,18 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         raw="pr: merged"
         shown={<StatusBadge size="sm" {...(prStateLabel("merged") ?? ciLabel("none"))} />}
       />
+      <Pair raw="verdict: fail" shown={<StatusBadge size="sm" {...verdictLabel("fail")} />} />
       <Pair
-        raw="verdict: rejected"
-        shown={<StatusBadge size="sm" {...verdictLabel("rejected")} />}
+        raw="check: failing"
+        shown={<StatusBadge size="sm" {...checkStateLabel("failing")} />}
+      />
+      <Pair
+        raw="criterion: not_run"
+        shown={<StatusBadge size="sm" {...criterionLabel("not_run")} />}
+      />
+      <Pair
+        raw="mergeability: conflict"
+        shown={<StatusBadge size="sm" {...mergeabilityLabel("conflict")} />}
       />
       <Pair
         raw="merge: already_merged"

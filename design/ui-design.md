@@ -477,7 +477,7 @@ no helper fits, add one here with a test.
 | `stationCharacterState` | A station's state for its character (`StationAvatar`'s `state`): the vocabulary's state, or none when it listens or handed off, so it rests awake instead of dozing like idle. | `(state)` | `station-avatar` |
 | `runStatus` | A run's state (`running`, `waiting_on_you`, `failed`, `completed`) as a `StatusKey`. | `(state)` | `status-badge` |
 | `stationName` | A station's display name from its slug; a run without one reads "No station". | `(slug)` | `labels` |
-| `ciLabel` · `reviewLabel` · `prStateLabel` · `verdictLabel` · `mergeLabel` | The pass's pull request CI, review, state, a gate's verdict and a merge result, each a `Labeled` (`label` and `status`) to spread on a `StatusBadge`. | `(value)` | `labels` |
+| `ciLabel` · `reviewLabel` · `prStateLabel` · `verdictLabel` · `checkStateLabel` · `criterionLabel` · `mergeabilityLabel` · `mergeLabel` | The pass's pull request CI, review and state, the final check's verdict, one check's state, one criterion's result and the conflict state (`fogon check`, D102), and a merge result, each a `Labeled` (`label` and `status`) to spread on a `StatusBadge`. | `(value)` | `labels` |
 | `pullRequests` | "1 pull request", "2 pull requests". | `(count)` | `labels` |
 | `refusalReasonLabel` · `billingLabel` | Machine values in words: why the guard refused, how a model is billed. | `(value)` | `labels` |
 | `githubProblem` | What is wrong with GitHub and how to fix it (a `GithubProblem`: the fix may hold backticks for `InlineCode`); `null` when GitHub is fine. | `(reason)` | `labels`, `feedback` |

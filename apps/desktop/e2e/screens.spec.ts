@@ -482,6 +482,9 @@ const CHECKED = "9c41e0b7d2f86a35c1e4b09d7a62f38e15c0d4a2";
 const MOVED = "e73b5a90c18d42f6b3a07e5d91c26f84ab03d7e1";
 const EARLIER = "2b7d90e4c15a3f68d0b1e7c49a25f36d81e0c7b5";
 
+/** A pull request description with the `criteria` block the final check reads (D102). */
+const criteria = (block: string) => `Done.\n\n\`\`\`criteria\n${block}\n\`\`\`\n`;
+
 /** GitHub as the `gh` stand-in serves it: FOGO-1's two pull requests, one approved and green, one still running CI. */
 const FOGO1_GITHUB: GithubWorld = {
   pulls: [
@@ -495,6 +498,8 @@ const FOGO1_GITHUB: GithubWorld = {
         { name: "lint", status: "completed", conclusion: "success" },
       ],
       reviews: ["APPROVED"],
+      mergeable: true,
+      description: criteria("- ac: AC1\n  check: test\n- ac: AC2\n  check: lint"),
     },
     {
       repo: "fogondev/fogon",
@@ -505,6 +510,10 @@ const FOGO1_GITHUB: GithubWorld = {
         { name: "test", status: "in_progress", conclusion: null },
         { name: "lint", status: "completed", conclusion: "success" },
       ],
+      mergeable: true,
+      description: criteria(
+        "- ac: AC1\n  check: test\n- ac: AC2\n  not_run: the copy is read by a person",
+      ),
     },
   ],
   comparisons: [
@@ -570,8 +579,17 @@ test("captures the pass with pull requests and checks", async ({ page }) => {
     });
     await expect(prs.getByText("Confirmation email template and copy")).toBeVisible();
     expect(kitchen.ghCalls()).toContain("auth status --hostname github.com");
+    // The final check (D102): one verdict per open pull request, read through the same `gh`.
+    const green = page.getByRole("listitem", { name: "Final check of fogondev/fogon #41" });
+    const running = page.getByRole("listitem", { name: "Final check of fogondev/fogon #42" });
+    await expect(green.getByText("Check passed")).toBeVisible({ timeout: 30_000 });
+    await expect(green.getByRole("link", { name: /Merge on GitHub/ })).toBeVisible();
+    await expect(running.getByText("Check running")).toBeVisible();
+    await expect(running.getByText("check test is running")).toBeVisible();
+    await expect(running.getByText("You confirm")).toBeVisible();
     await capture(page, "pass", async () => {
       await expect(prs.getByText("Waitlist API: double opt-in endpoint")).toBeVisible();
+      await expect(green.getByText("Check passed")).toBeVisible();
     });
 
     // The decision's dialog, open: only opened and closed, nothing is sent.

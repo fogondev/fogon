@@ -137,6 +137,10 @@ export interface GithubPull {
   }>;
   /** The reviews, oldest first, each by a different reviewer: `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`. */
   reviews?: string[];
+  /** The pull request's description: the final check reads its `criteria` block. */
+  description?: string;
+  /** What GitHub says of the merge: `null` while it computes it (the default). */
+  mergeable?: boolean | null;
 }
 
 /** A comparison of two commits (the pass's "changed after the checks"), as GitHub's compare answers it. */
@@ -164,8 +168,9 @@ export function githubAnswers(world: GithubWorld): Record<string, unknown> {
       title: pull.title,
       state: pull.state ?? "open",
       merged: pull.merged ?? false,
-      mergeable: null,
+      mergeable: pull.mergeable ?? null,
       mergeable_state: "clean",
+      body: pull.description ?? null,
       head: { ref: `fogon/pr-${pull.number}`, sha: pull.head, repo: { full_name: pull.repo } },
       base: { ref: "develop", sha: "0".repeat(40), repo: { full_name: pull.repo } },
     };
