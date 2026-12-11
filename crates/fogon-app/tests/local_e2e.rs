@@ -204,10 +204,9 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    // The condition is polled, never slept on: what bounds the wait is the slowest legitimate path,
-    // a claim that missed its wake and answers when the long-poll cap (25 s) runs out. The deadline
-    // leaves two of those, so a loaded machine cannot turn a slow claim into a failure.
-    let deadline = Instant::now() + Duration::from_secs(70);
+    // The condition is polled, never slept on. A healthy run takes well under a second, so the
+    // deadline is tight: a claim or a start that stalls is a bug to catch, not slowness to absorb.
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if check().await {
             return;
