@@ -1,6 +1,7 @@
 //! Use cases of the factory context and the ports they need.
 
 mod adopt;
+mod agent_policy;
 mod apply;
 mod brigade;
 mod desired;
@@ -41,6 +42,7 @@ mod state_store_tests;
 pub(crate) mod test_support;
 
 pub use adopt::{AdoptTarget, ForgetTarget, adopt, forget};
+pub use agent_policy::agent_policy;
 pub use apply::{ApplyReport, apply_sync};
 pub use brigade::{
     DEFAULT_MEMORY_PROJECT, MEMORY_PROFILE, MachinePaths, PermissionRule, RenderedFile, RuleSource,
@@ -71,8 +73,8 @@ pub use load::{ConfigIssue, LoadFactoryError, load_factory};
 pub use pack::{BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate};
 pub use permissions::{
     CiGateProject, CiGateSettings, Drift, InstallOptions, InstallReport, McpSettings,
-    PermissionsError, PermissionsInstaller, check_role_permissions, install_role_permissions,
-    role_agents,
+    PermissionsError, PermissionsInstaller, ProjectAgent, check_role_permissions,
+    install_role_permissions, role_agents,
 };
 pub use plan::{
     AgentChange, ChangeData, FieldChange, PlanAction, PlannedChange, ProjectChange, SyncContext,

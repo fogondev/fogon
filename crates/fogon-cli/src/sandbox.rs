@@ -270,12 +270,49 @@ fn factory_roles(
             crate::config::Failure::Source(text) => text,
             crate::config::Failure::Issues(lines) => lines.join("; "),
         })?;
+    // The agent of each project has a sandbox of its own, named like the project (D105).
     let roles: BTreeSet<String> = factory
         .agents()
         .iter()
         .map(|agent| agent.role.id().to_owned())
+        .chain(project_stations(&factory))
         .collect();
     Ok((factory, roles.into_iter().collect()))
+}
+
+/// The stations of the projects that have an agent: the project's name.
+fn project_stations(factory: &fogon_core::factory::domain::Factory) -> Vec<String> {
+    factory
+        .projects()
+        .iter()
+        .filter(|project| factory.profile_of(project).is_some())
+        .map(|project| project.name.as_str().to_owned())
+        .collect()
+}
+
+/// The project each station's memory is, decided by the host and kept in `bridge-projects.json`
+/// (D105): a project's agent has its project; a role of the old brigade has the factory's only
+/// project, or the shared `default` space. The bridge never takes it from the sandbox.
+fn bound_projects(
+    factory: &fogon_core::factory::domain::Factory,
+    stations: &[String],
+) -> BTreeMap<String, String> {
+    let own = project_stations(factory);
+    let shared = match factory.projects() {
+        [one] => one.name.as_str().to_owned(),
+        _ => fogon_core::factory::application::DEFAULT_MEMORY_PROJECT.to_owned(),
+    };
+    stations
+        .iter()
+        .map(|station| {
+            let project = if own.contains(station) {
+                station.clone()
+            } else {
+                shared.clone()
+            };
+            (station.clone(), project)
+        })
+        .collect()
 }
 
 fn chosen_roles(factory_file: &Path, roles: Vec<String>) -> Result<Vec<String>, String> {
@@ -338,6 +375,14 @@ fn up(
     write_private(
         &tokens_file,
         &serde_json::to_string_pretty(&tokens).map_err(|e| e.to_string())?,
+    )?;
+    // The project of each station, bound here by the host (D105), added to what earlier runs bound.
+    let projects_file = dir.join("bridge-projects.json");
+    let mut projects = read_tokens(&projects_file);
+    projects.extend(bound_projects(&factory, &roles));
+    write_private(
+        &projects_file,
+        &serde_json::to_string_pretty(&projects).map_err(|e| e.to_string())?,
     )?;
     let wrapper = write_wrapper(&dir)?;
     say(
@@ -984,6 +1029,7 @@ fn start_bridge(config: &SandboxConfig, home: &Path) -> Result<PathBuf, String> 
         mcp,
         db: db.clone(),
         tokens,
+        projects: read_tokens(&state_dir(home).join("bridge-projects.json")),
         base_env,
     });
     let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|line: &str| {

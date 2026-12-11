@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::factory::domain::{Agent, AllowRule, Role, StackCommands};
 use crate::workflow::domain::transitions::WorkflowPolicy;
 
+use super::agent_policy::agent_policy;
 use super::brigade::RenderedFile;
 use super::pack::{BrigadePack, PackError};
 use super::role_policy::{RolePolicy, role_policy};
@@ -48,6 +49,31 @@ pub struct InstallOptions {
     /// What each role's agent was allowed from an approval card (`agents[].allow`, D59), by role
     /// id. It reaches the role's `policy.json`; the install re-checks every entry (CISO F2).
     pub allow: BTreeMap<String, Vec<AllowRule>>,
+    /// The projects that have an agent (D105): the install writes one station for each, named like
+    /// the project, with the policy of [`agent_policy`]. Empty installs the roles of the old
+    /// brigade; E4 drops that path.
+    pub project_agents: Vec<ProjectAgent>,
+}
+
+impl InstallOptions {
+    /// The repositories the hook before each turn of station `station` clones: the project's
+    /// own when the station is a project's agent, else the factory's.
+    #[must_use]
+    pub fn repos_of(&self, station: &str) -> &[String] {
+        self.project_agents
+            .iter()
+            .find(|agent| agent.station == station)
+            .map_or(self.repos.as_slice(), |agent| agent.repos.as_slice())
+    }
+}
+
+/// The agent of one project in an install (D105).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectAgent {
+    /// The station id: the project's name. It names the agent's directory under `roles/`.
+    pub station: String,
+    /// The home repositories of the project the agent's hook clones (`https://`).
+    pub repos: Vec<String>,
 }
 
 /// The inputs of the `ci-gate` role's `fogon gate integration` hook (D76).
@@ -84,6 +110,18 @@ pub struct McpSettings {
     pub project: String,
     /// The one agent of each role, by role id. A role with no agent gets no `mcp.json`.
     pub agents: BTreeMap<String, String>,
+    /// The project of each station that has its own, by station id (D105): its memory server and
+    /// hooks get `--project <that project>` and never `project`. The station's agent cannot
+    /// choose another one.
+    pub projects: BTreeMap<String, String>,
+}
+
+impl McpSettings {
+    /// The project whose memory the station `station` reads and writes.
+    #[must_use]
+    pub fn project_of(&self, station: &str) -> &str {
+        self.projects.get(station).map_or(&self.project, |p| p)
+    }
 }
 
 /// The one agent of each role of the factory, by role id.
@@ -185,6 +223,13 @@ pub(super) fn policies(
     pack: &dyn BrigadePack,
     options: &InstallOptions,
 ) -> Result<Vec<RolePolicy>, PermissionsError> {
+    if !options.project_agents.is_empty() {
+        return Ok(options
+            .project_agents
+            .iter()
+            .map(|agent| agent_policy(&agent.station, &options.stack_commands))
+            .collect());
+    }
     Role::ALL
         .into_iter()
         .map(|role| {
@@ -319,6 +364,7 @@ mod tests {
 
     fn options(stack: &[&str]) -> InstallOptions {
         InstallOptions {
+            project_agents: Vec::new(),
             os_sandbox: true,
             open_commands: false,
             dir: PathBuf::from("/d"),

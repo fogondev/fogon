@@ -161,7 +161,7 @@ fn the_non_interactive_onboarding_goes_from_an_empty_home_to_a_passing_doctor() 
     let steps = [
         "2. Orchestrator and token",
         "Token stored in the test keychain.",
-        "3. factory.yaml: the default brigade",
+        "3. factory.yaml: one agent profile",
         "5. Usage data",
         "6. Plan",
         "  create   ",
@@ -178,21 +178,10 @@ fn the_non_interactive_onboarding_goes_from_an_empty_home_to_a_passing_doctor() 
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(!text.contains("token:"), "{text}");
     assert!(text.contains("telemetry: false"), "{text}");
-    // 1 runtime + one agent per role.
-    assert_eq!(text.matches("  - name: ").count(), 1 + 4, "{text}");
-    // D91: the v1 brigade is the Chief of Staff, the Developer, QA and the CI gate.
-    for role in ["architect", "ciso", "devops"] {
-        assert!(!text.contains(&format!("role: \"{role}\"")), "{text}");
-    }
-    // AC21: the QA is an agent of the brigade, and it is in every project's team (D53).
-    assert!(
-        text.contains("  - name: \"qa\"\n    role: \"qa\"\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains("  - name: \"ci-gate\"\n    role: \"ci-gate\"\n"),
-        "{text}"
-    );
+    // 1 runtime + one agent profile, and no role agent (D105).
+    assert_eq!(text.matches("  - name: ").count(), 1 + 1, "{text}");
+    assert!(text.contains("agent_profiles:"), "{text}");
+    assert!(!text.contains("role: "), "{text}");
     assert_eq!(setup.stored(), [TOKEN]);
     // Written by init, loaded by every other command.
     let again = setup.run(&["doctor"], "", &[]);
@@ -446,7 +435,7 @@ const CLAUDE_TOKEN: &str = "sk-dummy-DISTINCTIVE-claude-login";
 const ORIGIN_SECRET: &str = "ghp_dummyDISTINCTIVEoriginSecret";
 
 #[test]
-fn a_local_clone_becomes_a_home_project_with_the_whole_brigade() {
+fn a_local_clone_becomes_a_home_project_with_the_default_profile() {
     let setup = Setup::new();
     let clone = clone_of(Some("https://github.com/acme/Web.git"), true);
     let path = clone.path().to_str().unwrap();
@@ -475,16 +464,16 @@ fn a_local_clone_becomes_a_home_project_with_the_whole_brigade() {
     let positions: Vec<usize> = steps.iter().map(|s| position(&run.stdout, s)).collect();
     assert!(positions.is_sorted(), "{}", run.stdout);
     assert!(
-        run.stdout.contains("4 agents; 1 project)"),
+        run.stdout.contains("1 agent profile; 1 project)"),
         "{}",
         run.stdout
     );
     let text = std::fs::read_to_string(setup.file()).unwrap();
     assert!(text.contains("home: true"), "{text}");
     assert!(text.contains(MEMORY), "{text}");
-    for role in ["chief-of-staff", "developer", "qa", "ci-gate"] {
-        assert!(text.matches(&format!("\"{role}\"")).count() >= 2, "{text}");
-    }
+    // The project points at the one profile; there is no team.
+    assert!(text.contains("agent_profile: \"default\""), "{text}");
+    assert!(!text.contains("team:"), "{text}");
     let again = setup.run(&["doctor"], "", &[]);
     assert_eq!(again.code, Some(0), "{}", again.stderr);
 }

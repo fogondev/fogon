@@ -40,7 +40,7 @@ Fogón moves from a role brigade with gates to a lean harness: the project is th
 - [~] E0: `docs/DESIGN.md` describes the new model and why we changed (D98 to D105, replaced decisions marked), PROGRESS, the desktop v1 plan closed
 - [ ] E1: memory per project (Brasa `space=<project>`); `fogon-mcp` takes the project instead of the role
 - [ ] E2: `roles/*/ROLE.md` become `skills/<name>/SKILL.md` (security, architecture, infra, frontend, backend, qa); `SkillPack` replaces `BrigadePack`
-- [ ] E3: one agent per project: `Role` leaves the core, `factory.yaml`/`project.yaml`, SQLite and the Multica sync; agent profile and base harness prompt
+- [~] E3: one agent per project: `agent_profiles`/`agent_profile`/`done_criteria` in `factory.yaml`/`project.yaml`, the base prompt, SQLite (`agents.project`) and the Multica sync, the install per project agent, the chat to the project's agent, the bridge bound to the project (D106, D107). `Role` itself leaves the code in E4
 - [ ] E4: delete workflow, gates, handoff, transitions, routing, the ci-gate agent, per-role permissions, `/brigade` and `/line`, per-role evals cases, the experiments flow
 - [ ] E5: `fogon check`, the final deterministic check, shown on The Pass
 - [ ] E6: turn meter with real limits and the `report_problem` MCP tool

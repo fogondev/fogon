@@ -56,6 +56,7 @@ impl Setup {
                 .push(rule.clone());
         }
         InstallOptions {
+            project_agents: Vec::new(),
             os_sandbox: true,
             open_commands: false,
             dir: self.dir.clone(),

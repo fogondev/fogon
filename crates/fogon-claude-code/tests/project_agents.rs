@@ -1,0 +1,220 @@
+//! The install of project agents (D105): one station per project, with its own settings, policy,
+//! memory binding and clone hook. Temporary directories only; never a real home directory.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)] // test code may panic
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use fogon_claude_code::{FsPermissionsInstaller, FsSkillInstaller};
+use fogon_core::factory::application::{
+    Drift, InstallOptions, McpSettings, ProjectAgent, check_role_permissions,
+    install_role_permissions, install_skills,
+};
+use fogon_core::factory::domain::StackCommands;
+use fogon_yaml::{EmbeddedBrigadePack, EmbeddedSkillPack};
+use serde_json::Value;
+
+struct Setup {
+    _tmp: tempfile::TempDir,
+    dir: PathBuf,
+    guard: PathBuf,
+    memory: PathBuf,
+}
+
+fn setup() -> Option<Setup> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    if fs::metadata(&root).unwrap().uid() == 0 {
+        println!("skipped: running as root, the guard would count as owned by the installer");
+        return None;
+    }
+    Some(Setup {
+        dir: root.join("fogon-home"),
+        guard: Path::new("/bin/ls").canonicalize().unwrap(),
+        memory: root.join("home/.fogon/brasa/memory.db"),
+        _tmp: tmp,
+    })
+}
+
+impl Setup {
+    fn options(&self) -> InstallOptions {
+        let agent = |name: &str| ProjectAgent {
+            station: name.to_owned(),
+            repos: vec![format!("https://github.com/acme/{name}")],
+        };
+        InstallOptions {
+            project_agents: vec![agent("shop"), agent("blog")],
+            os_sandbox: true,
+            open_commands: false,
+            dir: self.dir.clone(),
+            guard: self.guard.clone(),
+            stack_commands: StackCommands::new(vec!["cargo".to_owned()]),
+            allow_group_writable_guard: false,
+            attribution: true,
+            mcp: Some(McpSettings {
+                projects: BTreeMap::from([
+                    ("shop".to_owned(), "shop".to_owned()),
+                    ("blog".to_owned(), "blog".to_owned()),
+                ]),
+                server: self.guard.clone(),
+                memory: self.memory.clone(),
+                project: "default".to_owned(),
+                agents: BTreeMap::from([
+                    ("shop".to_owned(), "shop".to_owned()),
+                    ("blog".to_owned(), "blog".to_owned()),
+                ]),
+            }),
+            orchestrator_host: None,
+            repos: Vec::new(),
+            ci_gate: None,
+            workflow: None,
+            allow: BTreeMap::new(),
+        }
+    }
+
+    fn json(&self, relative: &str) -> Value {
+        serde_json::from_str(&fs::read_to_string(self.dir.join(relative)).unwrap()).unwrap()
+    }
+}
+
+fn install(options: &InstallOptions) {
+    install_role_permissions(&EmbeddedBrigadePack, &FsPermissionsInstaller, options).unwrap();
+}
+
+#[test]
+fn each_project_gets_its_own_config_dir_with_policy_guard_hook_and_no_other_stations() {
+    let Some(s) = setup() else { return };
+    install(&s.options());
+    let mut stations: Vec<String> = fs::read_dir(s.dir.join("roles"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    stations.sort_unstable();
+    assert_eq!(stations, ["blog", "shop"], "no role station is written");
+    for station in ["shop", "blog"] {
+        let settings = s.json(&format!("roles/{station}/claude/settings.json"));
+        let guard = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(
+            guard.ends_with(&format!(
+                "guard --policy {}/roles/{station}/policy.json",
+                s.dir.display()
+            )),
+            "{guard}"
+        );
+        assert_eq!(settings["sandbox"]["enabled"], true);
+    }
+}
+
+#[test]
+fn the_policy_writes_the_repo_but_denies_the_gate_files_and_has_the_stack_commands() {
+    let Some(s) = setup() else { return };
+    install(&s.options());
+    let policy = s.json("roles/shop/policy.json");
+    assert_eq!(policy["write"], serde_json::json!(["**"]));
+    let denied: Vec<&str> = policy["deny_write"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for gate in [
+        ".github/**",
+        "Makefile",
+        "deny.toml",
+        ".cargo/**",
+        "scripts/**",
+        "package.json",
+    ] {
+        assert!(
+            denied.contains(&gate),
+            "{gate} must stay denied: {denied:?}"
+        );
+    }
+    let commands: Vec<&str> = policy["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for program in ["git", "gh", "docker", "make", "fogon qa run", "cargo"] {
+        assert!(commands.contains(&program), "{program}: {commands:?}");
+    }
+    // Claude Code's own deny rules carry the same files, so the model is stopped before the hook.
+    let settings = s.json("roles/shop/claude/settings.json");
+    let deny = settings["permissions"]["deny"].to_string();
+    assert!(deny.contains(".github/**"), "{deny}");
+}
+
+#[test]
+fn memory_and_the_clone_hook_are_bound_to_the_stations_own_project() {
+    let Some(s) = setup() else { return };
+    install(&s.options());
+    for station in ["shop", "blog"] {
+        let mcp = s.json(&format!("roles/{station}/mcp.json"));
+        let args: Vec<String> = mcp["mcpServers"]["fogon-memory"]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        let at = args.iter().position(|a| a == "--project").unwrap();
+        assert_eq!(args[at + 1], station, "{args:?}");
+        assert_eq!(args.iter().filter(|a| *a == "--project").count(), 1);
+
+        let settings = s.json(&format!("roles/{station}/claude/settings.json"));
+        let hooks = settings["hooks"]["UserPromptSubmit"].to_string();
+        assert!(hooks.contains(&format!("--project {station} ")), "{hooks}");
+        // Only the station's own repository is cloned.
+        assert!(
+            hooks.contains(&format!("https://github.com/acme/{station}")),
+            "{hooks}"
+        );
+        let other = if station == "shop" { "blog" } else { "shop" };
+        assert!(
+            !hooks.contains(&format!("https://github.com/acme/{other}")),
+            "{hooks}"
+        );
+        assert!(!hooks.contains(&format!("--project {other}")), "{hooks}");
+    }
+}
+
+#[test]
+fn the_skills_are_installed_into_each_project_agents_config_dir() {
+    let Some(s) = setup() else { return };
+    install(&s.options());
+    let dirs: Vec<PathBuf> = ["shop", "blog"]
+        .iter()
+        .map(|station| s.dir.join("roles").join(station).join("claude"))
+        .collect();
+    install_skills(&EmbeddedSkillPack, &FsSkillInstaller, &dirs).unwrap();
+    for dir in &dirs {
+        let skills: Vec<_> = fs::read_dir(dir.join("skills")).unwrap().collect();
+        assert!(!skills.is_empty(), "{}", dir.display());
+    }
+}
+
+#[test]
+fn check_reads_the_recorded_project_agents_and_finds_no_drift_until_a_file_changes() {
+    let Some(s) = setup() else { return };
+    install(&s.options());
+    let drift = |s: &Setup| -> Vec<String> {
+        check_role_permissions(&EmbeddedBrigadePack, &FsPermissionsInstaller, &s.dir)
+            .unwrap()
+            .into_iter()
+            .map(|Drift(line)| line)
+            .collect()
+    };
+    assert_eq!(drift(&s), Vec::<String>::new());
+    let path = s.dir.join("roles/shop/policy.json");
+    let edited = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"network\": false", "\"network\": true");
+    fs::write(&path, edited).unwrap();
+    let found = drift(&s);
+    assert!(found.iter().any(|line| line.contains("shop")), "{found:?}");
+}

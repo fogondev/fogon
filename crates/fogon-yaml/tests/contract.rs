@@ -87,7 +87,10 @@ fn the_documented_example_loads_into_the_expected_factory() {
     assert_eq!(project.repos.len(), 1);
     assert!(project.repos[0].home);
     assert_eq!(
-        project.agent_profile.as_ref().map(|n| n.as_str()),
+        project
+            .agent_profile
+            .as_ref()
+            .map(fogon_core::shared::domain::Name::as_str),
         Some("default")
     );
     assert_eq!(project.done_criteria.len(), 2);
@@ -566,7 +569,10 @@ fn agent_profiles_parse_and_a_project_picks_one_with_its_done_criteria() {
     let profile = factory.profile_of(&factory.projects()[0]).unwrap();
     assert_eq!(profile.name.as_str(), "frontier");
     assert_eq!(profile.model.as_deref(), Some("opus"));
-    assert_eq!(profile.effort.map(|level| level.id()), Some("high"));
+    assert_eq!(
+        profile.effort.map(fogon_core::factory::domain::Level::id),
+        Some("high")
+    );
     assert_eq!(profile.harness.id(), "guided");
     assert_eq!(factory.projects()[0].done_criteria, ["CI is green"]);
     assert_eq!(factory.agent_profiles().len(), 2);
