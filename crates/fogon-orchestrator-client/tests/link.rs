@@ -415,3 +415,26 @@ async fn an_admin_removes_a_runtime_and_it_can_no_longer_call() {
         Err(WorkError::NotFound { .. })
     ));
 }
+
+/// What a project carries (the repos, the limits, the model, the effort, the system prompt)
+/// survives the HTTP round trip through the client and the real router.
+#[tokio::test]
+async fn a_project_with_its_repos_and_full_profile_round_trips() {
+    let s = serve().await;
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    let mut profile = AgentProfile::new("claude-code");
+    profile.limits_minutes = Some(30);
+    profile.limits_tokens = Some(200_000);
+    profile.model = Some("opus".to_owned());
+    profile.effort = Some("high".to_owned());
+    profile.system_prompt = Some("You are the agent of shop.".to_owned());
+    let mut project = Project::new("shop", KeyPrefix::new("SHOP").unwrap(), profile);
+    project.repos = vec![fogon_core::work::domain::Repo {
+        url: "https://github.com/acme/shop".to_owned(),
+        home: true,
+    }];
+    let applied = user.apply_project(&project).await.unwrap();
+    assert_eq!(applied, project);
+    let listed = user.projects().await.unwrap();
+    assert!(listed.contains(&project), "{listed:?}");
+}
