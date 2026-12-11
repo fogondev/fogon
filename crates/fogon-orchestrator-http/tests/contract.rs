@@ -1,7 +1,12 @@
 //! The router against `.fogon/contracts/orchestrator.yaml`: the version, every operation served
 //! with the scope the contract names, the error codes, and real responses valid against their
 //! schemas.
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
 
 mod common;
 

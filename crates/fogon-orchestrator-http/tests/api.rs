@@ -1,6 +1,11 @@
 //! The API through the router, in process: scopes, protocol, limits, the claim, the ordered
 //! events, the leases and the user routes.
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
 
 mod common;
 

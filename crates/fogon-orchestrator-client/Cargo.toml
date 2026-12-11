@@ -19,6 +19,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 fogon-core = { path = "../fogon-core", features = ["testing"] }
 fogon-orchestrator-http = { path = "../fogon-orchestrator-http" }
 fogon-sqlite = { path = "../fogon-sqlite" }

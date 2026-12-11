@@ -1,5 +1,10 @@
 //! `GET /v1/events`: hello, live frames, resume with `Last-Event-ID`, resync and the cap.
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
 
 mod common;
 

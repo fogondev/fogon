@@ -1030,6 +1030,7 @@ name = "fogon-orchestrator-client"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "fogon-core",
  "fogon-orchestrator-http",
  "fogon-sqlite",

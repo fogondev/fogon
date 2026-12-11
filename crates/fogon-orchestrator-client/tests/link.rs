@@ -1,0 +1,391 @@
+//! The clients against the real router on a loopback port: the whole path a remote runtime and
+//! the CLI take, and the rules of the client.
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use fogon_core::work::application::{
+    AuthService, Completion, ControlPlane, CreateTicket, EmptyPromptSource, Ports, PostMessage,
+    TokenKind, WorkError,
+};
+use fogon_core::work::domain::{
+    AgentProfile, ClaimRequest, DomainError, EventKind, KeyPrefix, Origin, Project, RunEvent,
+    RunId, RunStatus, TicketStatus,
+};
+use fogon_core::work::runtime::RuntimeLink;
+use fogon_core::work::testing::{FixedClock, InMemoryAuthStore, InMemoryWorkStore, SequentialIds};
+use fogon_orchestrator_client::{
+    ConfigError, RegisterError, RuntimeClient, RuntimeSpec, Timeouts, UrlProblem, UserClient,
+};
+use fogon_orchestrator_http::{EventHub, OrchestratorApi, Sha256Tokens, TokioWaker};
+
+struct Server {
+    url: String,
+    admin: String,
+    user: String,
+    clock: Arc<FixedClock>,
+    auth: AuthService,
+}
+
+async fn serve() -> Server {
+    let clock = Arc::new(FixedClock::new(1_000_000));
+    let hub = Arc::new(EventHub::with_epoch("0badcafe"));
+    let waker = Arc::new(TokioWaker::default());
+    let ids = Arc::new(SequentialIds::default());
+    let plane = ControlPlane::new(Ports {
+        store: Arc::new(InMemoryWorkStore::default()),
+        clock: clock.clone(),
+        ids: ids.clone(),
+        bus: hub.clone(),
+        waker: waker.clone(),
+        prompts: Arc::new(EmptyPromptSource),
+    });
+    let auth = AuthService::new(
+        Arc::new(InMemoryAuthStore::default()),
+        Arc::new(Sha256Tokens),
+        clock.clone(),
+        ids,
+    );
+    let admin = auth
+        .issue(TokenKind::Admin, "root", None)
+        .await
+        .unwrap()
+        .secret;
+    let user = auth
+        .issue(TokenKind::User, "app", None)
+        .await
+        .unwrap()
+        .secret;
+    plane
+        .apply_project(Project::new(
+            "fogon",
+            KeyPrefix::new("FOGO").unwrap(),
+            AgentProfile::new("claude-code"),
+        ))
+        .await
+        .unwrap();
+    let router = OrchestratorApi::new(plane, auth.clone(), waker, hub)
+        .with_long_poll_ms(200)
+        .router();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    Server {
+        url,
+        admin,
+        user,
+        clock,
+        auth,
+    }
+}
+
+fn spec(name: &str) -> RuntimeSpec {
+    RuntimeSpec {
+        name: name.to_owned(),
+        labels: vec!["mac".to_owned()],
+        providers: vec!["claude-code".to_owned()],
+        launchers: vec!["host".to_owned()],
+        capacity: 2,
+    }
+}
+
+async fn runtime(s: &Server, name: &str) -> RuntimeClient {
+    let admin = UserClient::new(&s.url, &s.admin).unwrap();
+    let registration = admin.create_registration_token("boot", None).await.unwrap();
+    let (client, _) = RuntimeClient::register(
+        &s.url,
+        &registration.token,
+        &spec(name),
+        Timeouts::default(),
+    )
+    .await
+    .unwrap();
+    client
+}
+
+fn claim() -> ClaimRequest {
+    ClaimRequest {
+        runtime: "mac".to_owned(),
+        free_slots: 1,
+        providers: vec!["claude-code".to_owned()],
+        labels: vec![],
+    }
+}
+
+fn say(project: &str, text: &str) -> PostMessage {
+    PostMessage {
+        project: project.to_owned(),
+        ticket: None,
+        text: text.to_owned(),
+        submission_id: None,
+        origin: Origin::Api,
+    }
+}
+
+fn text(run: &RunId, seq: u64, body: &str) -> RunEvent {
+    RunEvent::new(run.clone(), seq, 5, EventKind::Text, body)
+}
+
+#[tokio::test]
+async fn a_remote_runtime_takes_a_run_from_claim_to_complete() {
+    let s = serve().await;
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    let link = runtime(&s, "mac").await;
+    assert!(
+        link.claim(&claim()).await.unwrap().is_none(),
+        "nothing yet: 204"
+    );
+
+    let posted = user
+        .post_message(&say("fogon", "do the thing"))
+        .await
+        .unwrap();
+    let task = link.claim(&claim()).await.unwrap().expect("a task");
+    assert_eq!(task.run.status, RunStatus::Claimed);
+    assert_eq!(task.ticket.key, posted.ticket.key);
+    assert_eq!(task.messages[0].text, "do the thing");
+
+    let run = link.start(&task.run.id).await.unwrap();
+    assert_eq!(run.status, RunStatus::Running);
+    let events = [text(&task.run.id, 1, "a"), text(&task.run.id, 2, "b")];
+    let ack = link.events(&task.run.id, &events).await.unwrap();
+    assert_eq!((ack.acked_seq, ack.cancel), (2, false));
+    let gap = link
+        .events(&task.run.id, &[text(&task.run.id, 9, "z")])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        gap,
+        WorkError::Domain(DomainError::SeqGap { expected_seq: 3 })
+    );
+    let beat = link.heartbeat().await.unwrap();
+    assert_eq!(beat.renewed, vec![task.run.id.clone()]);
+    let done = link
+        .complete(&task.run.id, Completion::succeeded())
+        .await
+        .unwrap();
+    assert_eq!(done.status, RunStatus::Succeeded);
+
+    let ticket = user.ticket(&posted.ticket.key).await.unwrap();
+    assert_ne!(ticket.status, TicketStatus::InProgress);
+    assert_eq!(user.runs(&posted.ticket.key).await.unwrap().len(), 1);
+    assert_eq!(user.run_events(&task.run.id, 0, 10).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_lost_lease_is_lease_lost_and_the_registry_is_visible() {
+    let s = serve().await;
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    let link = runtime(&s, "mac").await;
+    user.post_message(&say("fogon", "go")).await.unwrap();
+    let task = link.claim(&claim()).await.unwrap().unwrap();
+    link.start(&task.run.id).await.unwrap();
+    s.clock.advance(60_001);
+    let lost = link.heartbeat().await.unwrap();
+    assert_eq!(lost.lost, vec![task.run.id.clone()]);
+    let error = link
+        .complete(&task.run.id, Completion::succeeded())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, WorkError::LeaseLost { ref run } if run == task.run.id.as_str()),
+        "{error:?}"
+    );
+    assert_eq!(user.runtimes().await.unwrap().len(), 1);
+    link.deregister().await.unwrap();
+    assert_eq!(user.runtimes().await.unwrap().len(), 0);
+    assert!(matches!(
+        link.heartbeat().await,
+        Err(WorkError::Unavailable(_))
+    ));
+}
+
+#[tokio::test]
+async fn the_user_routes_through_the_client() {
+    let s = serve().await;
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    assert_eq!(user.projects().await.unwrap()[0].name, "fogon");
+    let created = user
+        .create_ticket(&CreateTicket {
+            project: "fogon".to_owned(),
+            title: "Fix it".to_owned(),
+            description: String::new(),
+            origin: Origin::Api,
+            send_to_work: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(created.ticket.status, TicketStatus::Backlog);
+    let moved = user
+        .move_ticket(&created.ticket.key, TicketStatus::Todo)
+        .await
+        .unwrap();
+    assert_eq!(moved.status, TicketStatus::Todo);
+    assert_eq!(
+        user.tickets("fogon", Some(TicketStatus::Todo), 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let cancelled = user.cancel_ticket(&created.ticket.key).await.unwrap();
+    assert_eq!(cancelled.status, TicketStatus::Cancelled);
+    assert!(matches!(
+        user.move_ticket(&created.ticket.key, TicketStatus::Done)
+            .await,
+        Err(WorkError::Conflict(_))
+    ));
+    assert_eq!(user.stats().await.unwrap().len(), 1);
+    let empty = user.post_message(&say("fogon", "  ")).await.unwrap_err();
+    assert_eq!(empty, WorkError::Domain(DomainError::EmptyMessage));
+}
+
+#[tokio::test]
+async fn tokens_are_admin_only_and_a_registration_token_is_single_use() {
+    let s = serve().await;
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    assert!(matches!(
+        user.create_token("x", false).await,
+        Err(WorkError::Unavailable(_))
+    ));
+    let admin = UserClient::new(&s.url, &s.admin).unwrap();
+    let made = admin.create_token("cli", false).await.unwrap();
+    let cli = UserClient::new(&s.url, &made.token).unwrap();
+    cli.check().await.unwrap();
+    admin.revoke_token(&made.id).await.unwrap();
+    assert!(cli.check().await.is_err());
+    let registration = admin.create_registration_token("boot", None).await.unwrap();
+    RuntimeClient::register(&s.url, &registration.token, &spec("a"), Timeouts::default())
+        .await
+        .unwrap();
+    let again =
+        RuntimeClient::register(&s.url, &registration.token, &spec("b"), Timeouts::default()).await;
+    assert!(matches!(
+        again,
+        Err(RegisterError::Work(WorkError::Unavailable(_)))
+    ));
+    let _ = &s.auth;
+}
+
+#[tokio::test]
+async fn the_event_stream_resumes_with_the_last_id() {
+    let s = serve().await;
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    let mut stream = user.events(None).await.unwrap();
+    let hello = stream.next().await.unwrap().unwrap();
+    assert_eq!(hello.event, "hello");
+    user.post_message(&say("fogon", "one")).await.unwrap();
+    let first = stream.next().await.unwrap().unwrap();
+    assert_eq!(first.event, "ticket.created");
+    drop(stream);
+    user.post_message(&say("fogon", "two")).await.unwrap();
+    let mut resumed = user.events(Some(&first.id)).await.unwrap();
+    let next = tokio::time::timeout(Duration::from_secs(3), resumed.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.event, "message.added", "what came after the last id");
+}
+
+// ---- the rules of the client
+
+#[tokio::test]
+async fn a_redirect_is_never_followed_and_a_token_never_shows_in_an_error() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = hits.clone();
+    let target = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let counter = counter.clone();
+            tokio::spawn(async move {
+                let mut buffer = [0u8; 4096];
+                let n = socket.read(&mut buffer).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buffer[..n]).to_string();
+                if text.starts_with("GET /elsewhere") {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                let reply = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{target}/elsewhere\r\nContent-Length: 0\r\n\r\n"
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    let secret = "fgu_supersecrettoken0123456789";
+    let client = UserClient::new(&url, secret).unwrap();
+    let error = client.projects().await.unwrap_err();
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the redirect was not followed"
+    );
+    let shown = format!("{error} {error:?} {client:?}");
+    assert!(
+        !shown.contains(secret) && !format!("{error}").contains("127.0.0.1"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn https_is_required_except_for_loopback_and_bad_input_is_rejected_without_echo() {
+    for (url, problem) in [
+        ("http://example.com", UrlProblem::InsecureScheme),
+        ("ftp://example.com", UrlProblem::InsecureScheme),
+        ("https://user:pw@example.com", UrlProblem::UserInfo),
+        ("https://example.com?x=1", UrlProblem::QueryOrFragment),
+        ("nonsense", UrlProblem::NotAnUrl),
+    ] {
+        assert!(
+            matches!(UserClient::new(url, "tok"), Err(ConfigError::InvalidUrl(p)) if p == problem),
+            "{url}"
+        );
+        assert!(
+            matches!(
+                RuntimeClient::new(url, "tok"),
+                Err(ConfigError::InvalidUrl(_))
+            ),
+            "{url}"
+        );
+    }
+    assert!(UserClient::new("https://orch.example.com", "tok").is_ok());
+    assert!(UserClient::new("http://localhost:1", "tok").is_ok());
+    assert!(UserClient::new("http://[::1]:1", "tok").is_ok());
+    assert!(matches!(
+        UserClient::new("https://orch.example.com", "  "),
+        Err(ConfigError::InvalidToken)
+    ));
+    assert!(matches!(
+        UserClient::new("https://orch.example.com", "a\nb"),
+        Err(ConfigError::InvalidToken)
+    ));
+}
+
+#[tokio::test]
+async fn an_unreachable_server_is_unavailable_and_says_nothing_secret() {
+    let client = UserClient::with_timeouts(
+        "http://127.0.0.1:1",
+        "fgu_topsecret",
+        Timeouts {
+            connect: Duration::from_millis(300),
+            request: Duration::from_millis(300),
+            claim: Duration::from_millis(300),
+        },
+    )
+    .unwrap();
+    let error = client.projects().await.unwrap_err();
+    assert!(matches!(error, WorkError::Unavailable(_)));
+    assert!(!format!("{error}").contains("topsecret"));
+}
