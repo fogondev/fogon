@@ -204,7 +204,7 @@ impl Validator<'_> {
                     return None;
                 };
                 let url = self.substituted("orchestrator.url", raw)?;
-                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                if !(url.starts_with("https://") || is_loopback_http(&url)) {
                     self.issue(
                         "orchestrator.url",
                         "must start with https:// (http:// only for localhost)",
@@ -963,4 +963,26 @@ impl Validator<'_> {
         }
         tag.map(|language| Human { language })
     }
+}
+
+/// Whether `url` is plain `http://` to this machine: `localhost`, `127.x.y.z` or `[::1]`, with an
+/// optional port and path. Anything else must use https, so the token never crosses the network
+/// in the clear.
+fn is_loopback_http(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(inner) => inner.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }

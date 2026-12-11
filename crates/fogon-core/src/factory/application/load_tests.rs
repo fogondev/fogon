@@ -460,6 +460,14 @@ fn the_orchestrator_rules_fail_with_the_field_path() {
             Box::new(|d| d.orchestrator = remote("ftp://x.example").orchestrator),
             "orchestrator.url: must start with https:// (http:// only for localhost)",
         ),
+        (
+            Box::new(|d| d.orchestrator = remote("http://fogon.example.com").orchestrator),
+            "orchestrator.url: must start with https:// (http:// only for localhost)",
+        ),
+        (
+            Box::new(|d| d.orchestrator = remote("http://localhost.evil.example").orchestrator),
+            "orchestrator.url: must start with https:// (http:// only for localhost)",
+        ),
     ];
     check_cases(cases);
     let mut draft = remote("https://fogon.example.com");
@@ -875,4 +883,20 @@ fn an_omitted_harness_follows_the_default_rule_and_an_explicit_one_always_wins()
         .map(|p| p.harness.id())
         .collect();
     assert_eq!(harness, ["guided", "lean", "lean", "guided"]);
+}
+
+#[test]
+fn http_is_accepted_for_the_loopback_only() {
+    let env = FakeEnv::standard();
+    for url in [
+        "http://localhost:8080",
+        "http://127.0.0.1:47831/",
+        "http://[::1]:8080",
+        "https://fogon.example.com",
+    ] {
+        assert!(
+            load(remote(url), &env).is_ok(),
+            "{url} should load"
+        );
+    }
 }
