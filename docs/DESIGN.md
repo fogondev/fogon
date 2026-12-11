@@ -99,15 +99,15 @@ Daemon, CLI y app comparten el mismo núcleo en Rust. La interfaz habla con `fog
 
 ## Decisiones tomadas
 
-Las primeras decisiones salen de la sesión de diseño inicial del 4 de diciembre de 2026; las demás indican su fecha o su origen. D98 a D112 son del harness v2 (2026-12-11). Una marca "Reemplazada por" o "Enmendada por" al inicio de una celda dice qué decisión posterior cambió esa fila; ninguna fila se borra.
+Las primeras decisiones salen de la sesión de diseño inicial del 4 de diciembre de 2026; las demás indican su fecha o su origen. D98 a D112 son del harness v2 (2026-12-11) y D116 a D131, del orquestador propio (2026-12-11). Una marca "Reemplazada por" o "Enmendada por" al inicio de una celda dice qué decisión posterior cambió esa fila; ninguna fila se borra.
 
 | # | Decisión | Motivo |
 | --- | --- | --- |
 | D1 | Validar el concepto desarrollando lo mínimo: Multica como orquestador y la suscripción de Claude Code como motor | Probar la tesis antes de invertir en interfaz propia |
 | D2 | Interfaz propia solo cuando el flujo funcione; mientras tanto, la de Multica o un chat simple | La interfaz no es el diferencial |
 | D3 | Monorepo que se levanta con `docker compose` (reemplazada en parte por D26: compose queda como modo servidor) | Onboarding de un comando para quien lo clone |
-| D4 | Multica NO viene dentro del repo: Fogón se conecta a un Multica externo ya levantado (URL + token) | Evita el tema de licencia, versiones independientes, compose más chico |
-| D5 | Multica se usa detrás de un puerto `Orchestrator` con un `MulticaAdapter` | Que Multica sea reemplazable (otro orquestador o uno propio) |
+| D4 | **Reemplazada por D116:** Multica NO viene dentro del repo: Fogón se conecta a un Multica externo ya levantado (URL + token) | Evita el tema de licencia, versiones independientes, compose más chico |
+| D5 | **Reemplazada por D116:** Multica se usa detrás de un puerto `Orchestrator` con un `MulticaAdapter` | Que Multica sea reemplazable (otro orquestador o uno propio) |
 | D6 | **Enmendada por D98:** se configuran agentes de proyecto, perfiles de agente, runtimes y proyectos; ya no hay roles ni workflow propio. Toda la configuración (agentes, runtimes, roles, workflow, proyectos) se hace desde Fogón, nunca a mano en Multica | El usuario no depende de Multica directamente |
 | D7 | Módulo `AgentRuntime`: cada agente referencia un runtime; si no existe, se crea y su ID queda fijo para ese agente (default: host, ver D29) | Hoy un runtime, mañana varios con distintos requerimientos |
 | D8 | Estado propio en SQLite, detrás de una capa que permita pasar a una base remota | Simple para el MVP, migrable a cloud |
@@ -129,7 +129,7 @@ Las primeras decisiones salen de la sesión de diseño inicial del 4 de diciembr
 | D24 | Producto en inglés; Fogón es el único sello en español; documentación en español más adelante | Llegar a la audiencia global de un proyecto open source |
 | D25 | Prueba en dos etapas: fogon.dev en las semanas 1 y 2, y desde la semana 3 el mismo equipo construye Fogón | Calibrar el proceso sin riesgo y después usarlo en el proyecto que más importa, con contenido para el devlog |
 | D26 | Producto final: app de escritorio + CLI (+ móvil más adelante), todos clientes de un daemon local `fogond`; `docker compose` queda como modo servidor | Instalación fácil, como los productos profesionales; el daemon también corre headless en un servidor |
-| D27 | Multica para el piloto y el MVP con los primeros usuarios (URL y token en el onboarding); después, orquestador propio inspirado en Multica dentro de `fogond` | Validar sin construir un orquestador; el producto final no exige instalar nada aparte |
+| D27 | **Reemplazada por D116:** Multica para el piloto y el MVP con los primeros usuarios (URL y token en el onboarding); después, orquestador propio inspirado en Multica dentro de `fogond` | Validar sin construir un orquestador; el producto final no exige instalar nada aparte |
 | D28 | Configuración en dos niveles: máquina (`~/.fogon/`, personal) y proyecto (`.fogon/` en el repo hogar, versionado) | Agregar el repo hogar trae todo el proyecto; las credenciales nunca van a git |
 | D29 | Runtime por defecto: host (máquina del usuario, git worktree por tarea, sesión del CLI ya iniciada); `RuntimeProvider` preparado para sumar remoto (SSH, E2B, Daytona) y Docker | Cero configuración en la app de escritorio; elimina el riesgo del login dentro de contenedores |
 | D30 | Stack: núcleo en Rust (`fogond`, CLI, MCP de memoria con rmcp) y app de escritorio en Tauri 2 con interfaz React | Binarios chicos y eficientes; la interfaz avanza rápido con el ecosistema web; un solo núcleo para daemon, CLI y app |
@@ -207,7 +207,7 @@ Las primeras decisiones salen de la sesión de diseño inicial del 4 de diciembr
 | D102 | La verificación es al final: criterios de terminado de la tarea más `fogon check` (determinístico: checks requeridos en verde en el head del PR y criterios mapeados a tests). La seguridad es CI determinístico (gitleaks, semgrep, trivy) más la skill de seguridad, sin revisor independiente. Los límites se mantienen: sandbox (D82), guard, archivos de control protegidos y merge humano (D40) | Un revisor en cada paso costó cerca de 89 % más sin ganar precisión (artículo); los chequeos determinísticos y las fronteras de seguridad siguen sumando |
 | D103 | Señales de recursos y reporte de problemas: el turn meter muestra tokens y tiempo usados contra los límites reales, visibles para el agente y el humano, y la herramienta MCP `report_problem` (acuse fijo, guardado en SQLite, servido por `fogond`, visible en la app) permite avisar de credenciales rotas, archivos faltantes o tools que fallan en silencio | Un agente no puede planificar alrededor de un límite que no ve, y una corrida desatendida que falla en silencio no le sirve a nadie (artículo, D98) |
 | D104 | **Enmendada por D111** (el valor por omisión de `harness` sigue al provider y al modelo). El perfil de agente es provider, modelo, runtime, esfuerzo y perfil de harness; el perfil de harness es `lean` (por defecto, modelos de frontera) o `guided` (modelos chicos como Qwen local) y se elige por perfil de agente, no es fijo | Con modelos más chicos un poco más de estructura puede ayudar y con los de frontera estorba; configurable permite medir cuál conviene |
-| D105 | Un agente de Multica por proyecto y una sesión de chat de Multica por cada chat de Fogón; Fogón usa solo los estados fijos de Multica, sin estados custom, workflows nativos, handoffs ni metadata de etapa | Sin roles ni compuertas no hay nada que mover entre agentes, y el orquestador queda lo más simple y reemplazable posible (D5) |
+| D105 | **Enmendada por D116** (sin Multica, el ticket usa los mismos estados fijos, D126; el chat es el hilo del ticket, D119): Un agente de Multica por proyecto y una sesión de chat de Multica por cada chat de Fogón; Fogón usa solo los estados fijos de Multica, sin estados custom, workflows nativos, handoffs ni metadata de etapa | Sin roles ni compuertas no hay nada que mover entre agentes, y el orquestador queda lo más simple y reemplazable posible (D5) |
 | D106 | `fogon sync` crea un agente por proyecto (nombre del proyecto, prompt base, modelo del perfil), enlaza cada proyecto al workflow por defecto del workspace de Multica (estados fijos) y planifica como borrados confirmados con `--confirm-deletes` el archivado de los agentes y el olvido de los workflows del brigade anterior; la configuración MCP de memoria vive en el `mcp.json` de la instalación del agente (`fogon-mcp serve --project <proyecto>`), no en `mcp_config` de Multica | El contrato de Multica (1.1.0) prohíbe que sync envíe `mcp_config` y exige un `workflow_id` al crear proyectos; así no se cambia el contrato y archivar el brigade sigue pasando por la confirmación humana (D1) |
 | D107 | El proyecto de la memoria de un sandbox lo fija el host al hacer `fogon sandbox up` (`bridge-projects.json`, estación → proyecto) y el puente lo fuerza en cada comando: un `--project` distinto al atado se rechaza, y una estación sin proyecto atado no corre nada | El agente no puede elegir la memoria de otro proyecto con un argumento que él escribe (cierra lo que quedó abierto en E1) |
 | D108 | Se borran las pantallas por rol y su API: `/v1/brigade*`, `/v1/line*`, el evento `station.action` y la opción `--memory` de `fogond` salen del contrato (2.0.0, cambio mayor); en la app desaparecen La línea y la Brigada y el chat ya no lleva el panel "Live from the line". Los personajes y los colores por rol de `@fogon/brand` y `@fogon/ui-tokens` se quedan para las perspectivas (D99) | Sin brigada no hay estaciones que mirar por rol (D98); solo la app de escritorio consumía esas rutas, y borrar sin dejar compatibilidad es lo que pidió Andrew |
@@ -216,6 +216,22 @@ Las primeras decisiones salen de la sesión de diseño inicial del 4 de diciembr
 | D111 | El perfil de harness por omisión depende del modelo: si `harness` falta, un perfil de agente es `lean` cuando su modelo es de frontera de un provider que Fogón conoce (`claude-code`: `opus`, `sonnet`, `haiku`, `claude-*`; `codex`: `gpt-*`, `codex-*`, `o1`/`o3`/`o4`; `gemini`: `gemini-*`; sin `model` se usa el del provider, que lo es) y `guided` para cualquier otro (un Qwen local, un modelo desconocido); un `harness` explícito siempre gana. `guided` es el mismo objetivo, criterios y límites que `lean` más un ciclo de trabajo ordenado (entender, planificar, cambiar en pasos chicos con los tests del proyecto, `fogon check`, reporte final), las descripciones de las skills del proyecto (y sus cuerpos, hasta 6000 bytes, si el provider no las carga a pedido), un reporte final de forma fija y sin sub-agentes | Un modelo chico gana con estructura y uno de frontera pierde con ella; la regla deja el caso común sin configurar y lo explícito manda. Los sub-agentes cuestan más de lo que rinden en modelos chicos (artículo, D98) |
 | D112 | **Reemplazada por D115:** los evals se borran del MVP. Las evals son por tarea: un caso es una tarea con criterios de terminado numerados (`AC1`...), sin rol, y `expect` suma `criteria` (cada id con evidencia en el bloque ` ```criteria ` de un PR que abrió el agente, D109) y `problems` (lo que el agente reportó con `report_problem`, que en el contenedor es un comando de `fogon-agent-cli-emulator`). `fogon eval run --profile <perfil> [--harness lean\|guided]` corre los casos con ese perfil de agente (su modelo y su prompt base en el brief, sus skills instaladas) y rotula los registros; `fogon eval compare <A> <B>` pone dos corridas lado a lado en puntaje y costo. CI corre los casos con una corrida guionada por caso (una que pasa y una que falla), sin proveedor ni tokens; las corridas reales siguen siendo a mano (D86) | Cambiar un perfil de harness o un modelo se decide midiendo, no suponiendo (artículo, D98); el grading determinista no necesita un modelo, y los tests de los casos no se ejecutan en el host porque el código que escribe el agente no es de fiar |
 | D115 | Se borran los evals (D48, D112), el runner de QA (D53), el modo de agentes como usuario macOS aparte y mutants: el MVP del harness v2 no los usa; los evals vuelven rehechos en otra iteración | El MVP es sencillo y funcional; lo que no usa es exceso, y cada pieza sigue en git |
+| D116 | Fogón tiene su propio orquestador y Multica sale por completo (código, config, contratos y documentos); no se migran issues ni datos. **Reemplaza a D4, D5, D27 y D105** en lo que dicen de Multica; la sección "Mapeo del puerto Orchestrator a Multica" queda reemplazada por "Orquestador y runtimes" | Pedido por Andrew el 2026-12-11: el piloto validó el modelo, y depender de un orquestador ajeno costaba un CLAUDE.md inyectado, dos cuentas, un `mcp_config` a mano y polling |
+| D117 | Dos planos: el plano de control (el orquestador: configuración de proyectos y agentes, tickets, runs, eventos, chat, cola, leases, registro de runtimes, fuente de estadísticas) y el plano de ejecución (los runtimes). Un runtime siempre se conecta hacia afuera: se registra, hace long-poll para reclamar una tarea con un lease, manda latidos, transmite los eventos del run y lo completa; el orquestador nunca llama a un runtime | Un Mac detrás de NAT sirve a un orquestador en internet sin abrir puertos ni VPN; el orquestador no guarda credenciales de acceso a los runtimes |
+| D118 | El modo local corre los mismos componentes en un solo proceso: `fogond` hospeda el orquestador y un runtime local unidos en memoria por los mismos puertos que usa el modo remoto; no hay una segunda implementación | Un solo camino de código probado; instalar todo local es un binario y cero configuración |
+| D119 | La unidad de trabajo es el ticket local con clave por proyecto (`PREFIX-N`), estado fijo y resultado; un run es un turno del agente sobre un ticket; el chat de la app es el hilo de un ticket (un mensaje sin ticket crea uno, uno sobre un ticket lo continúa) y la sesión del provider se reanuda por ticket | Un solo concepto en lugar de issue + sesión de chat; la app conserva sus pantallas (S6) |
+| D120 | Puerto `Launcher`: corre un turno del agente en un entorno aislado. Adapters: `sbx` (Docker Sandboxes, microVM), `docker` (contenedor endurecido) y `host` (desarrollo y tests, con `fogon-provider-emulator` como agente falso). `sbx` también existe en Linux, pero exige KVM en hardware físico (Ubuntu 24.04+ según la guía de Arm; no funciona dentro de una VM), así que un VPS usa `docker` ([guía de Arm](https://learn.arm.com/install-guides/sbx/)) | Una frontera de aislamiento por plataforma detrás del mismo puerto; un servidor típico es una VM sin KVM |
+| D121 | Protocolo orquestador ↔ runtime: HTTP + JSON versionado (`/v1`, cabecera `Fogon-Protocol`), contrato OpenAPI `.fogon/contracts/orchestrator.yaml` (se escribe en R3), token con alcance por runtime y eventos del run en orden con número de secuencia | Se prueba con curl y con dobles, atraviesa proxies y NAT, y el contrato dirige servidor, cliente y tests |
+| D122 | Fogón es dueño del prompt del agente: ya no hay un CLAUDE.md de plataforma inyectado ni skill de plataforma, y la configuración MCP del agente se genera (no se arma a mano, D106). Las herramientas de trabajo del agente (leer el ticket, entregar el resultado, `report_problem`, enlazar un PR, memoria) son herramientas MCP de `fogon-mcp`, no una CLI externa | Menos tokens por corrida, un solo lugar donde cambia el prompt y ninguna dependencia de una CLI ajena |
+| D123 | El almacenamiento del orquestador va detrás del puerto `WorkStore`; SQLite ahora (`fogon-sqlite`), listo para Postgres porque el SQL no sale del adapter y el reclamo de tareas es una operación atómica del puerto | Cumple D8 para el estado nuevo, sin comprometerse con una base remota |
+| D124 | `fogond` sigue siendo la única API de la app: habla con el orquestador por el puerto `ControlPlane`, con un adapter en proceso (modo local) y un cliente HTTP (modo remoto); el contrato de `fogond` cambia poco | La app y su contrato no saben dónde vive el orquestador |
+| D125 | Estructura de crates: el dominio y los casos de uso viven en `fogon-core::work`; adapters nuevos `fogon-orchestrator-http` (servidor), `fogon-orchestrator-client` (cliente) y `fogon-launcher` (host, sbx, docker; absorbe `fogon-sandbox`); `fogon-app` es una biblioteca de composición del nivel de los entry points; los comandos son `fogon orchestrator serve` y `fogon runtime serve` (este reemplaza a `fogon sandbox serve`) | Respeta las reglas de `make arch` (un adapter solo depende del core) sin duplicar el cableado entre `fogon` y `fogond` |
+| D126 | El ticket usa los siete estados fijos de D105 (`backlog`, `todo`, `in_progress`, `in_review`, `done`, `blocked`, `cancelled`) con una tabla de transiciones; un run tiene su propia máquina de estados, un lease con vencimiento y, por omisión, a lo sumo un run activo por proyecto (configurable) | La app conserva el tablero; los estados del run no se mezclan con los del ticket |
+| D127 | El orquestador arma el prompt al reclamar (prompt base, ticket, hilo nuevo, paquete de memoria) y el runtime solo lo ejecuta; el workspace del ticket persiste entre turnos en el runtime; la sesión se reanuda con `--resume` y el id que llegó en el evento de inicio del stream; el agente recibe solo variables `FOGON_*` de orquestación | El runtime queda sin lógica de negocio y cualquier versión del prompt cambia en un solo lugar |
+| D128 | La memoria (Brasa) vive del lado del orquestador, junto a su base; los runtimes la alcanzan por la herramienta de `fogon-mcp`, que llama a una pasarela local del runtime, y esta reenvía por el canal autenticado del runtime. En modo local es la misma ruta, en memoria | Un solo escritor de SQLite (D8) y la memoria del proyecto es la misma desde cualquier runtime; los runtimes no guardan estado |
+| D129 | Autenticación con dos clases de token, ambos guardados con hash y mostrados una sola vez: de usuario (app, CLI y fogond remoto) y de runtime (alcance: ese runtime y los runs que tiene reclamados), más un token de registro de un solo uso que se cambia por el de runtime. El agente nunca habla con el orquestador: lo hace por la pasarela del runtime con un secreto por run | Superficie mínima: un runtime comprometido solo ve sus runs, y el agente no tiene credenciales del orquestador |
+| D130 | Los eventos llegan por push: el orquestador emite un SSE reanudable que `fogond` consume (en proceso o por HTTP) y traduce a sus eventos de siempre; el collector que sondea sale | Menos latencia y menos carga, y el contrato de eventos de la app no cambia |
+| D131 | Actividad, estadísticas, tablero y The Pass leen los runs y eventos que el orquestador ya guarda; los puertos `UsageSource`, `ChatPort`, `RunMessageSource`, `RefusalSource`, `IssueThreads`, `LinkedPrs`, `IssueDone` y `OrchestratorSync` se borran o se reimplementan sobre `ControlPlane` (tabla en "Orquestador y runtimes") | No hay una segunda copia de lo que el orquestador ya sabe |
 
 **Filas pendientes de marcar:** D6, D50, D51, D68, D72, D82 y D83 todavía nombran roles o compuertas (configurar "roles, workflow", métricas por rol y gate, funciones de equipo sobre los gates, un sandbox por rol). Describen el modelo anterior; el código ya usa un sandbox y un agente por proyecto. Marcarlas "Enmendada por D98" es una decisión de Andrew y queda abierta (`docs/PROGRESS.md`).
 
@@ -584,6 +600,227 @@ El trabajo se verifica al final, contra criterios de terminado claros, y no con 
 
 **Corridas desatendidas (D103):** el agente tiene la herramienta MCP `report_problem` para avisar de una credencial rota, un archivo faltante o una tool que falla en silencio. El servidor responde con un acuse fijo, el reporte se guarda en SQLite, `fogond` lo sirve (`/v1/problems`, eventos SSE) y la app lo muestra en Service, con un contador en la barra lateral. `fogon-mcp` escribe en la base de estado (`--state-db`) y `fogond` la lee en cada ciclo, porque el agente nunca llama a `fogond`; los reportes repetidos del mismo tipo y resumen se agrupan en un contador. Ver `docs/usage/report-problem.md`. De modo que ninguna corrida falla sin que el humano se entere.
 
+## Orquestador y runtimes
+
+Fogón tiene su propio orquestador y no usa Multica (D116). Esta sección es la fuente de verdad del diseño; reemplaza a "Mapeo del puerto Orchestrator a Multica" y se implementa en las etapas R1 a R9 (plan al final). El detalle del contrato HTTP se escribe en R3 (`.fogon/contracts/orchestrator.yaml`).
+
+### Topología
+
+```text
+                  PLANO DE CONTROL                                   PLANO DE EJECUCIÓN
+ ┌──────────────────────────────────────────────┐          ┌──────────────────────────────────┐
+ │ Orquestador (fogon-core::work + adapters)    │          │ Runtime (uno o varios, cualquier │
+ │  proyectos y perfiles · tickets · mensajes   │          │ máquina con salida a internet)   │
+ │  runs · eventos · cola · leases · memoria    │          │  claim loop · workspace · Launcher│
+ │  registro de runtimes · estadísticas         │          │  ┌────────┐ ┌────────┐ ┌────────┐ │
+ │  WorkStore (SQLite hoy, Postgres mañana)     │◄─────────│  │  sbx   │ │ docker │ │  host  │ │
+ │  API HTTP /v1 + SSE                          │ HTTPS    │  └────────┘ └────────┘ └────────┘ │
+ └───────────▲──────────────────────────────────┘ (sale    │  pasarela local de herramientas   │
+             │ puerto ControlPlane                 el      └──────────────────────────────────┘
+             │ (en proceso o HTTP)                runtime)
+ ┌───────────┴───────────┐
+ │ fogond (API de la app)│◄── app de escritorio / CLI / móvil
+ └───────────────────────┘
+```
+
+El runtime siempre inicia la conexión: `register`, `claim` (long-poll), `heartbeat`, `events`, `complete`. El orquestador no conoce la dirección de ningún runtime ni abre conexiones hacia ellos.
+
+| Despliegue | Qué corre dónde | Cómo se conectan |
+| --- | --- | --- |
+| Todo local (S5a) | Un proceso: `fogond` con el orquestador y un runtime `local` | En memoria (`InMemoryLink`) |
+| Servidor con runtime en el mismo servidor (S5c) | `fogon orchestrator serve` y `fogon runtime serve` en el servidor (dos procesos o dos contenedores) | HTTP por loopback o red de compose |
+| Servidor con runtimes remotos (S5b) | El orquestador en el servidor; runtimes en otros servidores o en Macs locales | HTTPS, solo saliente desde el runtime |
+| App contra un orquestador remoto | `fogond` local con el cliente HTTP del puerto `ControlPlane`; el runtime del Mac es opcional | HTTPS saliente desde `fogond` |
+
+### Componentes y crates (D125)
+
+El dominio y los casos de uso viven en `fogon-core` (sin I/O y sin tokio); todo lo que toca red, disco o procesos es un adapter que solo depende del core, como exige `scripts/check_architecture.py`.
+
+| Pieza | Dónde | Rol |
+| --- | --- | --- |
+| `work::domain` | `fogon-core` | `Ticket`, `Message`, `Run`, `RunEvent`, `Lease`, `TicketKey`, máquinas de estado y política de reclamo: funciones puras |
+| `work::application` | `fogon-core` | Casos de uso del plano de control (`ControlPlane`: crear ticket, publicar mensaje, encolar, reclamar, latido, anexar eventos, completar, cancelar, vencer leases) y del runtime (`RunExecutor`: ejecutar un `RunTask`). Los bucles y los timers los lleva el entry point: el core solo ofrece pasos (`claim_once`, `sweep_leases`) |
+| Puertos de salida | `fogon-core::work` | `WorkStore`, `Clock`, `IdSource`, `EventBus`, `QueueWaker` (espera con tope del long-poll, implementada con tokio por el adapter), `MemoryPort` (ya existe) y, del lado runtime, `RuntimeLink`, `Launcher`, `ProviderDriver`, `Workspace` |
+| `SqliteWorkStore` | `fogon-sqlite` | Implementa `WorkStore` con migraciones versionadas; sin SQL fuera del adapter (D8) |
+| `fogon-orchestrator-http` (nuevo, adapter de entrada) | axum | Expone los casos de uso como la API de `orchestrator.yaml`: autenticación, SSE, límites de cuerpo |
+| `fogon-orchestrator-client` (nuevo, adapter de salida) | reqwest | Implementa `RuntimeLink` y el cliente de `ControlPlane` sobre HTTP; https obligatorio salvo loopback, sin redirecciones, tokens fuera de los errores (las reglas de `fogon-multica` pasan aquí) |
+| `fogon-launcher` (nuevo, adapter de salida) | módulos `host`, `sbx`, `docker`, `workspace`, `gateway` | Implementa `Launcher` y `Workspace`; absorbe `fogon-sandbox` (config, bridge y la lógica de `prepare-run`) |
+| `fogon-claude-code` | existente | Implementa `ProviderDriver` para Claude Code: arma la invocación (`claude`, settings, MCP) y decodifica el stream-json en `RunEvent` (el turn meter pasa a usar el mismo decodificador); el guard sigue aquí |
+| `fogon-mcp` (entry point) | existente | Servidor MCP del agente: herramientas de memoria y de trabajo (ver "Ejecución de un run") |
+| `fogon-app` (nuevo, biblioteca de composición) | `crates/fogon-app` | Cableado: `build_orchestrator`, `build_runtime`, `build_local`. Es de la capa de entry points: puede depender de adapters y solo la usan `fogon-cli` y `fogon-daemon` |
+| `fogon-cli`, `fogon-daemon` (entry points) | existentes | `fogon orchestrator serve`, `fogon runtime serve|register`, `fogon ticket ...`; `fogond` en modo local (todo en uno) o remoto |
+| `fogon-provider-emulator` | existente | El agente falso de los tests y del launcher `host` |
+
+**Reglas para `make arch` (R1 las agrega):** `fogon-app` es de una capa nueva (`COMPOSITION`): puede depender del core y de adapters, y solo los entry points pueden depender de ella; los adapters siguen sin depender entre sí (`fogon-orchestrator-http` y `fogon-launcher` no se conocen); `fogon-core` no suma dependencias externas (tokio, axum y reqwest quedan en los adapters); los crates nuevos se llaman `fogon-*`. `fogon-sandbox` desaparece en R2 y `fogon-multica` y `fogon-multica-emulator` en R8.
+
+**Binarios:** `fogon` (CLI) y `fogond` siguen siendo los dos binarios. La imagen del servidor ejecuta `fogon orchestrator serve`; un runtime remoto, `fogon runtime serve`. En modo local, `fogond` llama a `fogon-app::build_local`.
+
+### Modelo de dominio
+
+**Proyecto y perfil.** La configuración sigue siendo código (D28, D93, D94): `factory.yaml` y `.fogon/project.yaml`. `fogon sync` pasa a ser "aplicar la configuración": sube proyectos y perfiles de agente al orquestador (en modo local, a su store) con el mismo plan, huella y confirmación (D95). El proyecto suma `key_prefix` (2 a 6 caracteres `A-Z0-9`, único, inmutable cuando tiene tickets; por omisión las primeras letras del nombre).
+
+**Ticket.** `id` (ULID), `project`, `number` (secuencia atómica por proyecto), `key` (`PREFIX-N`), `title`, `description`, `status`, `result` (resumen, PRs, resultado verificable), `session` (id del provider y el runtime donde vive, para reanudar), `origin` (`chat`, `cli`, `api`), tiempos. Sus mensajes (`Message`: autor humano o agente, texto, `submission_id` idempotente) son el hilo; la app lo muestra como un chat. Abrir un chat nuevo no crea nada hasta el primer mensaje; ese mensaje crea el ticket (título: primera línea) y encola un run. Un mensaje sobre un ticket existente lo continúa (mismo hilo, misma sesión).
+
+**Estados del ticket** (los siete fijos de D105; el tablero de la app no cambia):
+
+| Desde | Hacia | Quién o qué lo dispara |
+| --- | --- | --- |
+| `backlog` | `todo` | El humano lo manda a trabajar (o el ticket nace en `todo` si se creó con un mensaje) |
+| `todo` | `in_progress` | Un runtime reclama su run |
+| `in_progress` | `in_review` | El agente entrega con `deliver_result` (`outcome: review`) o el turno termina sin entrega |
+| `in_progress` | `done` | El agente entrega con `outcome: done` (una respuesta sin código) |
+| `in_progress` | `blocked` | `deliver_result` con `outcome: blocked` (pregunta al humano), un problema sin salida, o un run fallido o perdido |
+| `in_review`, `blocked`, `done` | `todo` | Llega un mensaje humano: se encola un run nuevo |
+| `in_review` | `done` | El humano lo cierra o se detecta el merge del PR (The Pass) |
+| cualquiera menos `done` y `cancelled` | `cancelled` | El humano cancela; cancela también el run activo |
+
+Una transición que no está en la tabla es un error de dominio. `cancelled` es final; `done` vuelve a `todo` solo con un mensaje humano.
+
+**Run.** Un turno del agente. Campos: `id`, `ticket`, `project`, `attempt`, `status`, `runtime` (cuando se reclama), `lease` (`runtime`, `expires_at`, `last_heartbeat`), `cancel_requested`, `session` usada y producida, `usage` (cuatro contadores de tokens, como el turn meter), `failure` (código y texto corto sin datos del provider), `queued_at`, `started_at`, `finished_at`.
+
+| Estado del run | Significado | Transiciones |
+| --- | --- | --- |
+| `queued` | Esperando un runtime | → `claimed`, → `cancelled` |
+| `claimed` | Un runtime tiene el lease y aún no arrancó | → `running`, → `queued` (lease vencido sin arrancar), → `cancelled` |
+| `running` | El agente corre; llegan eventos | → `succeeded`, `failed`, `cancelled`, `lost` |
+| `succeeded`, `failed`, `cancelled`, `lost` | Finales | ninguna |
+
+**RunEvent.** `run`, `seq` (de 1, sin huecos, lo asigna el runtime), `at`, `kind` y un `payload` acotado. Tipos: `session` (id de sesión del provider, del evento `system/init`), `text` (mensaje del agente), `tool_use` (etiqueta de la herramienta y su id, como `Bash: git push`), `tool_result` (resultado recortado y si fue un error), `usage` (contadores acumulados del turno), `refusal` (el guard rechazó una acción), `problem` (de `report_problem`) y `result` (lo que entregó `deliver_result`). Tope de 16 KiB por evento y 256 eventos por lote; lo que lo supera se recorta en el runtime y se marca `truncated`.
+
+**Leases y concurrencia.**
+
+- *Reclamo:* el runtime manda `free_slots` y las capacidades que declaró al registrarse (providers, launchers, etiquetas). El orquestador entrega el run más viejo que cumple: su perfil nombra ese runtime (o una etiqueta que el runtime tiene), el provider está soportado y el proyecto tiene menos runs activos que `max_concurrent_runs` (por omisión **1**, por proyecto, en `factory.yaml`). Dos runs del mismo ticket nunca corren a la vez. El reclamo es atómico en el `WorkStore` (una transacción en SQLite; `FOR UPDATE SKIP LOCKED` en Postgres).
+- *Lease:* vence a los 60 s y cada latido (cada 15 s) lo renueva. El lease, no el número de intentos, es lo que mantiene a un runtime dueño del run.
+- *Vencimiento* (un barrido cada 10 s en el orquestador): un run `claimed` vuelve a `queued` con `attempt + 1` (hasta 3 intentos; después `failed`); un run `running` pasa a `lost`, el ticket a `blocked` y se agrega un evento `problem` ("el runtime se perdió"). No se reintenta solo, porque el turno pudo haber hecho cambios (un PR, un push); el humano manda otro mensaje. Un perfil puede pedir `retry_lost: true`. Un runtime que vuelve después del vencimiento recibe `409 lease_lost` y debe matar el proceso del agente.
+- *Cancelación:* el humano pide cancelar; un run `queued` se cancela en el acto; uno activo recibe `cancel_requested` y el runtime se entera en el siguiente latido o respuesta de eventos (como mucho 15 s). El runtime manda SIGTERM, espera 10 s, manda SIGKILL y completa con `cancelled`.
+- *Vigilancia:* `limits` del perfil (D103): el runtime corta el run al 120 % de los minutos o los tokens, como hoy hace el hook. Como respaldo, el orquestador marca `cancel_requested` pasado el 150 % de `limits.minutes` (o `max_run_minutes`, por omisión 240, sin `limits`) más 60 s de gracia.
+
+### Ciclo de vida de un run
+
+1. El humano manda un mensaje (app, CLI o API): `ControlPlane::post_message` crea el ticket si falta, guarda el mensaje (idempotente por `submission_id`) y encola un run; el ticket pasa a `todo`.
+2. El runtime hace `claim`. El orquestador entrega un `RunTask` y marca el run `claimed` y el ticket `in_progress`.
+3. El `RunExecutor` prepara el workspace, pide al `ProviderDriver` la invocación, la pasa al `Launcher` y avisa `start` (el run pasa a `running`).
+4. Mientras el agente corre, el runtime decodifica su salida en `RunEvent`, los acumula en un lote por tiempo o tamaño (cada 1 s o 64 eventos) y los manda con `events`; cada respuesta lleva `acked_seq`, los `cancel` pedidos y la renovación del lease.
+5. Al terminar, el runtime hace `complete` con el resultado (`succeeded`, `failed` o `cancelled`), el uso y el id de sesión; el orquestador cierra el run, aplica la transición del ticket y publica los eventos de dominio.
+6. Si el agente entregó con `deliver_result`, el resultado ya está en el ticket; si no, el último mensaje del agente es el resultado y el ticket pasa a `in_review`.
+
+**Entrega ordenada de eventos.** El orquestador acepta solo el `seq` siguiente al último guardado: lo ya guardado se ignora (idempotente) y un hueco responde `409 {expected_seq}`, y el runtime reenvía desde ahí. El runtime guarda sus eventos sin confirmar en memoria con un tope y, si el orquestador no responde, sigue reintentando mientras el lease lo permita.
+
+### Ejecución de un run en el runtime
+
+El `RunTask` que recibe el runtime trae todo lo que necesita y nada más: el run y el ticket (clave, título, descripción, criterios de terminado), los mensajes nuevos desde la última sesión, el proyecto (repos, rama base), el perfil del agente (provider, modelo, esfuerzo, harness, `limits`, `pace`), el prompt ya armado, el id de sesión a reanudar y el lease.
+
+- **Workspace:** `<raíz del runtime>/work/<proyecto>/<KEY>/`, que persiste entre los turnos del ticket (sirve a la sesión y a la rama de trabajo). Antes de lanzar el agente, el runtime, fuera de su aislamiento, clona los repos que falten con la lógica de `fogon prepare-run` (clone en un staging privado y un `rename`; `check_repo_url`), que pasa de hook a paso del runtime (`fogon-launcher::workspace`). El hook `UserPromptSubmit` y el subcomando `fogon prepare-run` se borran.
+- **Prompt:** lo arma el orquestador al reclamar con la función pura de `harness.rs` (prompt base más perfil `lean` o `guided`) y se pasa como prompt de sistema; el turno recibe el mensaje del humano (el primer turno suma la descripción del ticket y los criterios de terminado) y el paquete de memoria que arma Brasa, marcado como dato (D64). No hay CLAUDE.md de plataforma ni skill de plataforma.
+- **Invocación (Claude Code):** `claude` en modo no interactivo con salida `stream-json`, el prompt de sistema, el modelo y el esfuerzo del perfil, los settings y la configuración MCP generados por `fogon-claude-code`, y `--resume <session>` cuando el ticket tiene sesión. Los flags exactos se confirman en R2 contra el `claude` instalado. Si la sesión no existe (otro runtime, otra instalación), el runtime relanza sin `--resume` y el hilo del ticket reemplaza al historial perdido; el evento `session` informa el id nuevo.
+- **Sesión:** el id sale del evento `system/init` del stream y se guarda con el run y el ticket. Reanudar solo funciona donde vive la sesión, así que el perfil que nombra un runtime ya lo fija y, si cambia, se empieza una sesión nueva.
+- **Entorno del agente:** solo variables de orquestación `FOGON_*`: `FOGON_RUN_ID`, `FOGON_TICKET`, `FOGON_PROJECT`, `FOGON_GATEWAY_URL` y `FOGON_RUN_SECRET` (aleatorio por run; vence con él). Las credenciales del provider y de GitHub son configuración del launcher en el runtime (allowlist como la de `sandbox.env`; en `sbx`, el proxy de credenciales de la microVM), nunca vienen del orquestador. Desaparecen todas las `MULTICA_*`.
+- **Herramientas del agente:** `fogon-mcp` sirve, además de la memoria, `get_ticket` (ticket y criterios), `deliver_result` (`outcome`: `done`, `review` o `blocked`; resumen; PRs; reflexión opcional que Brasa convierte en propuesta), `report_problem` (ya existe) y `link_pr`. El agente no habla con el orquestador: `fogon-mcp` llama a la **pasarela** del runtime (`fogon-launcher::gateway`, un listener local con el secreto del run; en `sbx`, a través del bridge existente), que reenvía por `RuntimeLink::tool_call` al orquestador con el token del runtime. El orquestador solo atiende la herramienta de un run que tiene leased ese runtime.
+- **Hooks de Claude Code que quedan:** `PreToolUse` con el guard (sin las reglas de la CLI de Multica) y `PostToolUse` con el turn meter (muestra los límites al agente). Salen `UserPromptSubmit` (clone y paquete de memoria, ahora del runtime y del orquestador) y el hook de skills (las cargas de skills se derivan de los `tool_use` del stream). El `guard` marca cada rechazo con una línea reconocible en el resultado de la herramienta y el decodificador emite el evento `refusal`; si R4 comprueba que eso no alcanza, el guard escribe en un spool por run que el runtime lee.
+
+### Launchers
+
+`Launcher::run(invocation, io)` ejecuta una invocación ya armada en un entorno aislado y devuelve el flujo de líneas de su salida, el código de salida y la forma de cancelarlo. No sabe de Claude ni de tickets.
+
+| Adapter | Aislamiento | Dónde | Notas |
+| --- | --- | --- | --- |
+| `sbx` | microVM de Docker Sandboxes, una por proyecto (D82) | macOS hoy; Linux solo con KVM en hardware físico | Reusa `fogon sandbox up/build/exec`; el token de GitHub vive en el proxy de credenciales |
+| `docker` | Contenedor endurecido por proyecto: usuario sin root, `--cap-drop ALL`, `no-new-privileges`, raíz de solo lectura con `tmpfs`, tope de CPU, memoria y procesos, sin el socket de Docker y red por política (proxy de salida más adelante) | Servidores Linux, también VMs | Imagen derivada de `sandbox/Dockerfile`; volumen por ticket para el workspace y otro para el login del provider; `runsc` (gVisor) opcional |
+| `host` | Ninguno (procesos del usuario) | Desarrollo y tests | Con `fogon-provider-emulator` como agente falso en la CI |
+
+**Sobre Docker Sandboxes en Linux:** `sbx` tiene instalación para Linux, pero la guía de Arm pide Ubuntu 24.04 LTS o posterior en aarch64, KVM habilitado y hardware físico ("KVM requires bare metal and does not work on virtual machines": [guía de Arm](https://learn.arm.com/install-guides/sbx/)); otra fuente de terceros menciona Ubuntu 22.04 en x86_64 y no está confirmada. Un servidor en la nube suele ser una VM sin KVM, por eso `docker` es el adapter de servidores y `sbx` queda donde haya KVM (R7 lo verifica en el servidor real).
+
+### Protocolo (resumen; el contrato completo es R3)
+
+Versionado en la ruta (`/v1`) y con `Fogon-Protocol: 1` en cada pedido: el servidor responde `426` a un runtime con un protocolo que no soporta, y `GET /v1/version` informa el rango. Cuerpos JSON de hasta 1 MiB (16 KiB para mensajes), errores con un código estable, redirecciones nunca seguidas.
+
+| Endpoint | Quién | Para qué |
+| --- | --- | --- |
+| `POST /v1/runtimes/register` | runtime (token de registro) | Se registra con nombre, etiquetas, providers, launchers y capacidad; recibe `runtime_id`, el token de runtime, el TTL del lease y el tope del long-poll |
+| `DELETE /v1/runtime` | runtime | Se da de baja; sus runs reclamados vuelven a la cola |
+| `POST /v1/runtime/claim` | runtime | Long-poll (hasta 30 s): `200` con un `RunTask` o `204` sin trabajo |
+| `POST /v1/runtime/heartbeat` | runtime | Renueva los leases de sus runs; la respuesta trae los runs a cancelar |
+| `POST /v1/runs/{run}/start` | runtime | El run pasa a `running`; trae el id de sesión conocido |
+| `POST /v1/runs/{run}/events` | runtime | Lote ordenado de eventos; responde `acked_seq` o `409 expected_seq` |
+| `POST /v1/runs/{run}/tools/{tool}` | runtime (por el agente) | Herramienta del agente (`get_ticket`, `deliver_result`, `report_problem`, `link_pr`, memoria) |
+| `POST /v1/runs/{run}/complete` | runtime | Cierra el run: resultado, uso, id de sesión, fallo |
+| `PUT /v1/projects/{project}`, `GET /v1/projects` | usuario | Aplicar y leer la configuración (proyecto y perfil) |
+| `GET /v1/runtimes` | usuario | Runtimes, estado y capacidad |
+| `POST /v1/projects/{project}/tickets`, `GET` (lista) | usuario | Crear y listar tickets |
+| `GET /v1/tickets/{key}`, `PATCH /v1/tickets/{key}` | usuario | Leer; cambiar estado permitido |
+| `POST /v1/tickets/{key}/messages`, `GET` | usuario | Mensaje del humano (encola un run) e hilo paginado |
+| `POST /v1/tickets/{key}/cancel` | usuario | Cancela el run activo y los encolados |
+| `GET /v1/tickets/{key}/runs`, `GET /v1/runs/{run}/events?after=` | usuario | Runs y eventos de un run (actividad en vivo y pasada) |
+| `GET /v1/stats` | usuario | Uso y costo agregados |
+| `GET /v1/events` | usuario | SSE de eventos de dominio, reanudable con `Last-Event-ID` |
+| `POST /v1/tokens`, `POST /v1/runtimes/tokens`, `DELETE /v1/tokens/{id}` | administrador | Crea y revoca tokens de usuario y de registro |
+| `GET /v1/health`, `GET /v1/version` | ninguno | Estado y versión; sin datos |
+
+### Autenticación (D129)
+
+- **Usuario:** token de 256 bits aleatorios que el orquestador guarda con hash y muestra una vez. El primero se crea al arrancar (`fogon orchestrator serve --init-token`) y se guarda en el llavero (`fogon-keyring`) de la máquina que lo usa. En modo local no hay token de usuario: `fogond` y el orquestador comparten proceso y el desktop usa el token de conexión actual de `fogond`.
+- **Runtime:** `fogon runtime token create` (administrador) emite un token de registro de un solo uso con vencimiento; `fogon runtime register` lo cambia por el token del runtime, que solo permite las rutas del runtime y los runs que tiene reclamados. Se revoca por runtime. En modo local, el runtime `local` no usa token.
+- **Agente:** sin credenciales del orquestador; solo el secreto por run de la pasarela local, que muere con el run.
+- **Transporte:** https obligatorio salvo loopback (con certificado de un proxy inverso o `--tls-cert`); sin redirecciones; la verificación de certificados no se desactiva; un token nunca aparece en un log, error o `Debug`. Los secretos viven en el llavero o en variables de entorno, jamás en archivos que van a git (`.env` ignorado). El token de GitHub y el login del provider viven solo en el runtime.
+- **`fogon login`:** deja de validar un token de Multica. Recibe la URL del orquestador y el token de usuario (o los pide), los valida con `GET /v1/projects` y los guarda en el llavero; sin URL usa el modo local. Cambia en R6.
+
+### Memoria en las topologías remotas (D128)
+
+Brasa corre del lado del orquestador (`memory.db` junto a la base de trabajo, un solo escritor). Cuando el orquestador arma un `RunTask` incluye el paquete de memoria; las herramientas de memoria del agente (`recall`, `remember`, `propose`) pasan por la pasarela y por `POST /v1/runs/{run}/tools/{tool}` con el `space` fijado al proyecto del run (el cliente no lo elige, como D107). El runtime no guarda memoria. En modo local el camino es el mismo con `InMemoryLink`. Alternativa descartada: un Brasa por runtime, que parte la memoria del proyecto entre máquinas y obliga a sincronizar.
+
+### Eventos hacia la app (D130)
+
+El orquestador publica eventos de dominio por un `EventBus` y los sirve en `GET /v1/events` (SSE, ids ordenados y reanudación con `Last-Event-ID`, como `fogond`): `ticket.created`, `ticket.status_changed`, `message.added`, `run.queued`, `run.started`, `run.event` (opt-in por run), `run.finished`, `runtime.online`, `runtime.offline`, `problem.reported`. `fogond` se suscribe (en proceso o por HTTP, con reanudación y un `resync` si pierde el hilo) y los traduce a los eventos de su propio SSE (`issue.status_changed`, `run.started`, `run.finished`, `kitchen.changed` y demás); la app no cambia de fuente. El collector que sondeaba el orquestador sale.
+
+### Qué lee cada función de fogond
+
+| Función de `fogond` | Antes (Multica) | Después |
+| --- | --- | --- |
+| Chat | `ChatPort`: sesiones y mensajes de Multica, con poller | `ControlPlane`: mensajes del hilo del ticket; estado del agente según el run activo; push por SSE |
+| The Pass | `LinkedPrs`, `IssueDone`, issue de Multica | Resultado y PRs del ticket; `mark_done` es la transición `in_review → done`; `fogon check` y el forge de GitHub no cambian |
+| Actividad y Service | collector con `UsageSource` y tablas `metric_*` | Consultas sobre `runs` y `run_events` del orquestador; las tablas `metric_*` y el collector se borran |
+| Aprobaciones | `RefusalSource` leyendo mensajes del run | Eventos `refusal` de los runs; las tarjetas se arman con ellos |
+| Problemas | `fogon-mcp` escribe en la base de estado y `fogond` la lee | `report_problem` es una herramienta que llega al orquestador y se guarda como evento `problem` más su agrupación; SSE `problem.reported` |
+| Estadísticas | `usage_report_for` sobre datos del collector | Los mismos `CostRules` sobre `runs.usage` |
+| Estado de la cocina | Runtimes y agentes de Multica | Registro de runtimes del orquestador y perfiles aplicados |
+| Sync | `OrchestratorSync` contra Multica | `ConfigApply`: el mismo plan y huella; el estado vivo son los proyectos y perfiles del orquestador; salen workflows, `registry_repos` y el mapeo de runtimes de Multica |
+
+**Puertos:** se borran `Orchestrator` (de `factory`), `OrchestratorSync`, `ChatPort`, `UsageSource`, `RunMessageSource`, `IssueThreads`, `LinkedPrs` e `IssueDone`; `RefusalSource` se reimplementa sobre los eventos del run. Se reimplementan, sobre `ControlPlane` y `WorkStore`, el contrato de los casos de uso que sobreviven (sync, chat, pass, actividad, estadísticas, aprobaciones). Se borran también `fogon-multica`, `fogon-multica-emulator`, `.fogon/contracts/multica*.yaml`, `guard/multica.rs` y las variables `MULTICA_*` (R8).
+
+### Estrategia de pruebas (S4)
+
+| Puerto | Doble o prueba |
+| --- | --- |
+| `WorkStore` | `InMemoryWorkStore` y una suite de conformidad que corre contra ese y contra `SqliteWorkStore` |
+| `Clock`, `IdSource` | Reloj fijo e ids secuenciales |
+| `RuntimeLink` | `InMemoryLink` (el modo local) y, en R3, el cliente HTTP contra el servidor real en loopback |
+| `Launcher` | `ScriptedLauncher` (líneas de stream programadas) para los casos de uso; `host` con `fogon-provider-emulator` para procesos reales; `sbx` y `docker` con pruebas de integración que se saltean sin la herramienta |
+| `ProviderDriver` | Tablas de líneas reales de stream-json de Claude Code (decodificación) y de snapshot de la invocación |
+| `EventBus`, `QueueWaker` | Doble síncrono; el real, con pruebas de reanudación y de espera con tope |
+| Dominio | Pruebas unitarias de cada transición de ticket y de run, del reclamo (concurrencia por proyecto, afinidad) y del vencimiento de leases |
+| HTTP | Respuestas validadas contra `orchestrator.yaml`; pruebas de alcance de tokens; verificación independiente en R3 |
+
+Cada etapa trae sus pruebas en el mismo PR; el criterio de salida de cada una incluye `make check` sobre lo que toca, y R5 suma las capturas del escritorio.
+
+### Plan de etapas
+
+Cada etapa es un PR contra `feat/multica-exit`; el PR final a `develop` lo decide Andrew. IDs y alcance siguen `odd/tasks/multica-exit.md`.
+
+| Etapa | Alcance | Criterio de salida |
+| --- | --- | --- |
+| R0 | Este diseño: D116 a D131, la sección y el plan | El documento sin ambigüedades para escribir cada etapa |
+| R1 | Dominio y store: `fogon-core::work` (tickets, mensajes, runs, eventos, cola, leases, política de reclamo), `WorkStore`, `InMemoryWorkStore`, `SqliteWorkStore` con migraciones, `fogon-app` y las reglas nuevas de `scripts/check_architecture.py` | Pruebas unitarias de cada transición, del reclamo y del vencimiento; la suite de conformidad verde en los dos stores; `make arch` con las reglas nuevas |
+| R2 | Runtime y modo local: `RunExecutor`, `Launcher` y `ProviderDriver` (decodificador y invocación de Claude Code), `fogon-launcher` con `host` y `sbx` (absorbe `fogon-sandbox` y la lógica de `prepare-run`), `InMemoryLink`, `fogon-app::build_local` | Prueba de punta a punta con el emulador: un ticket nace, un runtime lo reclama, quedan sus eventos y el ticket cambia de estado; el segundo turno reanuda con `--resume`; el adapter `sbx` corre un turno real en el Mac |
+| R3 | API HTTP y runtime remoto: `orchestrator.yaml`, `fogon-orchestrator-http`, `fogon-orchestrator-client`, tokens (usuario, registro, runtime), `fogon orchestrator serve`, `fogon runtime serve|register`, `fogon ticket` | Las mismas pruebas de R2 con el runtime en otro proceso por HTTP; el runtime nunca escucha un puerto; alcance de tokens y orden de eventos probados; verificador independiente (contrato y doble) |
+| R4 | Prompt propio, herramientas de `fogon-mcp` y pasarela, memoria del lado del orquestador, hooks reducidos (guard y turn meter), vigilancia por `limits` | Prueba con el emulador que llama a cada herramienta; instantáneas del prompt; ninguna `MULTICA_*` en el entorno de un run; el guard sin reglas de Multica; verificador independiente |
+| R5 | `fogond` y la app sobre el orquestador: puerto `ControlPlane` (en proceso y HTTP), chat, Pass, actividad, aprobaciones, problemas, estadísticas, SSE de dominio; contrato de `fogond` actualizado | `pnpm -r test` y las capturas del escritorio (1440, 1100 y 820 px, los dos temas) sin cambios inesperados; no queda el collector |
+| R6 | Configuración y onboarding: `orchestrator` en `factory.yaml` (local o URL), `fogon init`, `fogon login`, `fogon doctor`, `fogon sync` como aplicar configuración | Arranque desde cero en modo local y contra un orquestador remoto; `fogon doctor` sin pasos de Multica |
+| R7 | Despliegue: imagen y compose del orquestador, launcher `docker`, runtime en Linux, documentación de topologías | Contenedor del orquestador en el Mac y un runtime en la máquina conectándose por la red y corriendo una tarea (S5b), más el runtime en el mismo compose (S5c); verificador independiente; el servidor real solo con autorización de Andrew |
+| R8 | Borrado: `fogon-multica`, el emulador, los contratos, `MULTICA_*`, el guard de Multica y los documentos | `git grep -i multica` sin resultados (S1) |
+| R9 | Corte real en el Mac: humo de chat a PR, el daemon de Multica local detenido | Un ticket real de punta a punta con un PR abierto, con Fogón sin Multica en pie |
+
+**Puntos que cada etapa debe confirmar contra el código** (no son decisiones abiertas, son riesgos medidos): R2, los flags de `claude` y el formato del evento `system/init`; R4, si el rechazo del guard se reconoce en el stream o necesita el spool por run; R5, qué parte de la base de estado de `fogond` (problemas, aprobaciones) pasa al store del orquestador (se recomienda todo lo que se deriva de runs); R7, la compatibilidad de `sbx` en el servidor.
+
 ## Seguridad
 
 Los agentes corren con permisos amplios y sin aprobación por acción, así que el aislamiento lo da la infraestructura, no los agentes; estas fronteras se mantienen con el harness v2 (D102).
@@ -599,6 +836,8 @@ Los agentes corren con permisos amplios y sin aprobación por acción, así que 
 - **Ramas protegidas** en los repos de los proyectos: el merge a `master` lo hace siempre el humano.
 - **Secrets en `.env`**, nunca en `factory.yaml` (que se referencia con `${VAR}`).
 ## Mapeo del puerto Orchestrator a Multica
+
+> **Reemplazada por D116:** Fogón tiene su propio orquestador y Multica sale; el diseño vigente está en "Orquestador y runtimes". Esta sección queda como historia hasta que R8 la borre.
 
 La CLI de Multica cubre casi todo el puerto `Orchestrator`. Fogón usa solo sus estados fijos y su chat nativo (D105); validado en la Fase 0.
 
