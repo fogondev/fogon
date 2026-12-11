@@ -92,7 +92,7 @@ fn up_makes_one_sandbox_per_project_named_with_the_prefix() {
             .unwrap_or_else(|| panic!("{calls:?}"));
         // Only the project's own workspace folder is mounted: another project's checkouts, and
         // the work folder as a whole, stay out of its sandbox.
-        let work = format!("{}/.fogon/work", scene.home.display());
+        let work = format!("{}/.local/share/fogon/work", scene.home.display());
         let words: Vec<&str> = create.split_whitespace().collect();
         assert!(
             words.contains(&format!("{work}/{project}").as_str()),
@@ -103,7 +103,13 @@ fn up_makes_one_sandbox_per_project_named_with_the_prefix() {
             "the whole root is mounted: {create}"
         );
         assert!(!create.contains(&format!("{work}/{other}")), "{create}");
-        assert!(scene.home.join(".fogon/work").join(project).is_dir());
+        assert!(
+            scene
+                .home
+                .join(".local/share/fogon/work")
+                .join(project)
+                .is_dir()
+        );
     }
 }
 
@@ -196,7 +202,7 @@ fn a_bad_project_name_is_refused_before_sbx_is_called() {
 fn an_existing_sandbox_with_the_old_wide_mount_is_refused_naming_the_recreate_command() {
     let scene = scene(&["web"]);
     fs::write(scene.home.join("exists-fogon-web"), "").unwrap();
-    let work = scene.home.join(".fogon/work");
+    let work = scene.home.join(".local/share/fogon/work");
     fs::write(
         scene.home.join("ls.json"),
         format!(

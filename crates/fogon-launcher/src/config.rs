@@ -72,7 +72,7 @@ pub struct SandboxConfig {
     /// The agents' GitHub token, handed to each sandbox's credential proxy (`sbx secret set
     /// github --sandbox`): the token never enters the microVM.
     pub github_token_file: PathBuf,
-    /// The root of the runtime work directories (`~/.fogon/work`), mounted read-write at the same path.
+    /// The root of the runtime work directories (`~/.local/share/fogon/work`), mounted read-write at the same path.
     pub workspaces: PathBuf,
     /// Sandbox name = prefix + station.
     pub prefix: String,
@@ -181,7 +181,12 @@ impl SandboxConfig {
                     .unwrap_or("~/.fogon/sandbox/secrets/github-token"),
                 home,
             ),
-            workspaces: expand(raw.workspaces.as_deref().unwrap_or("~/.fogon/work"), home),
+            workspaces: expand(
+                raw.workspaces
+                    .as_deref()
+                    .unwrap_or("~/.local/share/fogon/work"),
+                home,
+            ),
             prefix,
             memory: raw.memory.unwrap_or_else(|| "4g".to_owned()),
             cpus: raw.cpus,

@@ -173,9 +173,9 @@ fn each_project_runs_in_its_own_sandbox() {
         "a folder called work is a project like any other"
     );
     let mut work_mount = per_project(&dir);
-    work_mount.base.workspaces = dir.join(".fogon/work");
+    work_mount.base.workspaces = dir.join(".local/share/fogon/work");
     assert_eq!(
-        work_mount.sandbox_of(&dir.join(".fogon/work/web/WEB-2")),
+        work_mount.sandbox_of(&dir.join(".local/share/fogon/work/web/WEB-2")),
         Ok("fogon-web".to_owned())
     );
 }
@@ -232,20 +232,20 @@ fn a_run_file_is_written_inside_the_sandbox_and_its_content_is_only_in_the_env_f
 fn a_project_named_work_keeps_its_own_sandbox_name() {
     use fogon_launcher::ProjectSbxLauncher;
     let mut base = launcher(Path::new("/h"));
-    base.workspaces = PathBuf::from("/h/.fogon/work");
+    base.workspaces = PathBuf::from("/h/.local/share/fogon/work");
     let per_project = ProjectSbxLauncher {
         base,
         prefix: "fogon-".to_owned(),
     };
     assert_eq!(
         per_project
-            .sandbox_of(Path::new("/h/.fogon/work/work/WORK-1"))
+            .sandbox_of(Path::new("/h/.local/share/fogon/work/work/WORK-1"))
             .unwrap(),
         "fogon-work"
     );
     assert_eq!(
         per_project
-            .sandbox_of(Path::new("/h/.fogon/work/shop/SHOP-1"))
+            .sandbox_of(Path::new("/h/.local/share/fogon/work/shop/SHOP-1"))
             .unwrap(),
         "fogon-shop"
     );

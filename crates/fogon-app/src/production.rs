@@ -97,13 +97,14 @@ impl ProductionSetup {
         }
     }
 
-    /// The root the workspaces live under: `~/.fogon` unless set, so a run's directory is
-    /// `~/.fogon/work/<project>/<KEY>`.
+    /// The root the workspaces live under: `~/.local/share/fogon` unless set, so a run's
+    /// directory is `~/.local/share/fogon/work/<project>/<KEY>`. Never under `~/.fogon`: the guard
+    /// protects all of it (credentials, D136).
     #[must_use]
     pub fn root(&self) -> PathBuf {
         self.root
             .clone()
-            .unwrap_or_else(|| self.home.join(".fogon"))
+            .unwrap_or_else(|| self.home.join(".local").join("share").join("fogon"))
     }
 
     /// Where the per-run MCP configuration and policy files of a host process go:
@@ -237,7 +238,7 @@ fn is_private_address(ip: IpAddr) -> bool {
 
 /// The adapters and settings of the production runtime: the Claude Code driver with the profile's
 /// model and effort and the guard of every run, the launcher of the placement, the workspace
-/// under `~/.fogon/work` and the per-run tool gateway.
+/// under `~/.local/share/fogon/work` and the per-run tool gateway.
 ///
 /// # Errors
 /// [`ProductionError`] when the guard cannot be carried (the private directory of a host run's
@@ -438,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sandbox_runtime_works_under_fogon_work_with_a_gateway_for_the_sandbox() {
+    fn the_sandbox_runtime_works_under_the_work_root_with_a_gateway_for_the_sandbox() {
         let setup = sbx_setup();
         let (parts, settings) = production_runtime(&setup).unwrap();
         assert_eq!(settings.slots, 3);
@@ -447,7 +448,7 @@ mod tests {
         assert_eq!(gateway.port, DEFAULT_GATEWAY_PORT);
         assert_eq!(gateway.advertise(), "host.docker.internal");
         assert_eq!(gateway.bind, IpAddr::V4(Ipv4Addr::LOCALHOST));
-        assert_eq!(setup.root(), Path::new("/Users/dev/.fogon"));
+        assert_eq!(setup.root(), Path::new("/Users/dev/.local/share/fogon"));
         assert!(parts.repos.is_some(), "claims tell the workspace the repos");
     }
 
@@ -537,7 +538,7 @@ mod tests {
             std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        assert!(!dir.starts_with(home.path().join(".fogon/work")));
+        assert!(!dir.starts_with(home.path().join(".local/share/fogon/work")));
         assert!(
             !invocation
                 .args
@@ -682,6 +683,27 @@ mod tests {
     #[test]
     fn the_sandbox_mount_is_the_work_folder() {
         let config = SandboxConfig::defaults(&home());
-        assert_eq!(config.workspaces, Path::new("/Users/dev/.fogon/work"));
+        assert_eq!(
+            config.workspaces,
+            Path::new("/Users/dev/.local/share/fogon/work")
+        );
+    }
+
+    /// The guard refuses every path under `~/.fogon`, `~/.claude`, `~/.ssh`, `~/.config/gh` and
+    /// `~/.netrc` (credentials): a run's directory under one of them could not even be listed.
+    #[test]
+    fn the_workspaces_are_outside_every_location_the_guard_protects() {
+        let workspaces = SandboxConfig::defaults(&home()).workspaces;
+        let root = sbx_setup().root().join("work");
+        for protected in [".fogon", ".claude", ".ssh", ".config/gh", ".netrc"] {
+            let protected = home().join(protected);
+            assert!(!root.starts_with(&protected), "{}", root.display());
+            assert!(
+                !workspaces.starts_with(&protected),
+                "{}",
+                workspaces.display()
+            );
+        }
+        assert_eq!(root, workspaces, "the runtime and the sandbox mount agree");
     }
 }
