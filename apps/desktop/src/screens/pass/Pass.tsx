@@ -15,7 +15,6 @@ import { useParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
 import { FogondErrorNotice } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
-import { SafeText } from "../chat/SafeText.tsx";
 import { useWindowAtLeast } from "../service/kitchen-pill.ts";
 import { Approvals } from "./Approvals.tsx";
 import { Checks } from "./Checks.tsx";
@@ -42,7 +41,7 @@ function Back({ issueKey }: { issueKey: string }) {
   );
 }
 
-/** Where the issue stands in the workflow, under its title (its key is in the breadcrumb above). */
+/** Where the issue stands in the workflow, beside the way back (the hero under the bar holds the issue). */
 function IssueMeta({ pass }: { pass: Pass }) {
   const status = pass.issue.status;
   return <StatusBadge size="sm" status={issueStatus(status)} label={issueStatusLabel(status)} />;
@@ -105,7 +104,6 @@ export function Pass() {
   } else {
     body = <Body pass={pass} issueKey={key} ready={ready} />;
   }
-  const title = pass?.issue.title ? <SafeText text={pass.issue.title} /> : "The pass";
   // From 1100 px the decision is "Your call", a card at the top of the aside beside the facts; below, the pinned bar
   // at the bottom of the window while the facts scroll. One of the two, never both.
   const wide = useWindowAtLeast(1100);
@@ -126,9 +124,11 @@ export function Pass() {
   return (
     <Page
       header={
+        // The issue is the hero's headline (34 px): the bar keeps the way back and the status, no second title.
+        // While it loads or fails there is no hero, so the bar says where this is.
         <PageHeader
           breadcrumb={<Back issueKey={key} />}
-          title={title}
+          {...(pass === undefined ? { title: "The pass" } : {})}
           status={pass === undefined ? undefined : <IssueMeta pass={pass} />}
         />
       }

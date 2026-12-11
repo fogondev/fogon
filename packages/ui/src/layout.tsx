@@ -232,8 +232,11 @@ export function Page({
 
 /** Props of {@link PageHeader}. */
 export interface PageHeaderProps extends Omit<HTMLAttributes<HTMLElement>, "title"> {
-  /** The page's one title (an `h1`). */
-  title: ReactNode;
+  /**
+   * The page's one title (an `h1`). Leave it out only when the page's body opens with its own hero heading (the
+   * pass's issue at 34 px): the bar then holds the breadcrumb and the status on one line, and never repeats it.
+   */
+  title?: ReactNode;
   /** One line under the title: what this page is about. The bar grows to hold it. */
   description?: ReactNode;
   /** The way back, usually a {@link Breadcrumb}; it sits above the title. */
@@ -277,7 +280,7 @@ export function PageHeader({
       )}
       {...props}
     >
-      {breadcrumb}
+      {title === undefined ? null : breadcrumb}
       {/* The title has a line of its own, as tall as the actions, and the actions sit on it: the title is at the
           same place on every screen, with or without a description under it or actions beside it. */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -285,7 +288,12 @@ export function PageHeader({
           {leading !== undefined && <div className="flex shrink-0 items-center">{leading}</div>}
           <div className="min-w-0 flex-1">
             <div className="flex min-h-(--fogon-control-height-lg) min-w-0 items-center gap-3">
-              <PageTitle className="min-w-0 truncate">{title}</PageTitle>
+              {title === undefined ? (
+                // No title here: the page's hero has it. The way back takes the title's line.
+                breadcrumb
+              ) : (
+                <PageTitle className="min-w-0 truncate">{title}</PageTitle>
+              )}
               {status}
             </div>
             {description !== undefined && (
