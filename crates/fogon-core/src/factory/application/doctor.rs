@@ -186,36 +186,28 @@ async fn orchestrator_checks(
             return;
         }
     };
-    let mut wanted: Vec<(Provider, Option<String>)> = Vec::new();
+    let mut wanted: Vec<Provider> = Vec::new();
     for profile in factory.agent_profiles() {
-        let entry = (
-            profile.provider,
-            profile.runtime.as_ref().map(ToString::to_string),
-        );
-        if !wanted.contains(&entry) {
-            wanted.push(entry);
+        if !wanted.contains(&profile.provider) {
+            wanted.push(profile.provider);
         }
     }
     if wanted.is_empty() {
         checks.push(passed("runtimes", "no agent profile asks for one"));
     }
-    for (provider, pinned) in wanted {
-        checks.push(runtime_check(&runtimes, provider, pinned.as_deref()));
+    for provider in wanted {
+        checks.push(runtime_check(&runtimes, provider));
     }
 }
 
-/// An online runtime that runs `provider` (the pinned one, when the profile names it).
-fn runtime_check(runtimes: &[RuntimeFact], provider: Provider, pinned: Option<&str>) -> Check {
+/// An online runtime that runs `provider`.
+fn runtime_check(runtimes: &[RuntimeFact], provider: Provider) -> Check {
     let id = provider.id();
     let candidates: Vec<&RuntimeFact> = runtimes
         .iter()
-        .filter(|runtime| pinned.is_none_or(|name| runtime.name == name))
         .filter(|runtime| runtime.providers.iter().any(|p| p == id))
         .collect();
-    let name = match pinned {
-        Some(pin) => format!("runtime {pin} ({id})"),
-        None => format!("runtime for {id}"),
-    };
+    let name = format!("runtime for {id}");
     if let Some(online) = candidates.iter().find(|runtime| runtime.online) {
         return passed(&name, &format!("{} is online", quote(&online.name)));
     }
@@ -230,15 +222,9 @@ fn runtime_check(runtimes: &[RuntimeFact], provider: Provider, pinned: Option<&s
     }
     failed(
         &name,
-        match pinned {
-            Some(pin) => format!(
-                "no runtime named {} runs {id}; start one with 'fogon runtime register' and 'fogon runtime serve'",
-                quote(pin)
-            ),
-            None => format!(
-                "no runtime runs {id}; start one with 'fogon runtime register' and 'fogon runtime serve'"
-            ),
-        },
+        format!(
+            "no runtime runs {id}; start one with 'fogon runtime register' and 'fogon runtime serve'"
+        ),
     )
 }
 

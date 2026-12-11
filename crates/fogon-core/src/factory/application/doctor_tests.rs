@@ -28,13 +28,12 @@ impl FactorySource for Source {
     }
 }
 
-fn factory(pin: Option<&str>) -> Factory {
+fn factory() -> Factory {
     let draft = FactoryDraft {
         providers: vec!["claude-code".into()],
         agent_profiles: vec![AgentProfileDraft {
             name: "default".into(),
             provider: "claude-code".into(),
-            runtime: pin.map(str::to_owned),
             ..AgentProfileDraft::default()
         }],
         projects: ["fogon", "web"]
@@ -114,7 +113,7 @@ async fn remote(factory: &Factory, probe: &Fake) -> DoctorReport {
 #[tokio::test]
 async fn a_remote_orchestrator_with_an_online_runtime_passes() {
     let probe = fake(vec![runtime("mini", true, &["claude-code"])]);
-    let report = remote(&factory(None), &probe).await;
+    let report = remote(&factory(), &probe).await;
     assert!(report.is_healthy(), "{:?}", lines(&report));
     assert_eq!(
         lines(&report),
@@ -130,7 +129,7 @@ async fn a_remote_orchestrator_with_an_online_runtime_passes() {
 async fn an_unreachable_orchestrator_fails_and_asks_nothing_more() {
     let mut probe = fake(vec![]);
     probe.version = Err("orchestrator unreachable: connection refused".to_owned());
-    let report = remote(&factory(None), &probe).await;
+    let report = remote(&factory(), &probe).await;
     assert!(!report.is_healthy());
     assert_eq!(
         lines(&report)[0],
@@ -140,14 +139,14 @@ async fn an_unreachable_orchestrator_fails_and_asks_nothing_more() {
 }
 
 #[tokio::test]
-async fn no_runtime_offline_runtime_and_pinned_runtime_each_say_what_is_wrong() {
-    let none = remote(&factory(None), &fake(vec![])).await;
+async fn no_runtime_offline_runtime_and_another_provider_each_say_what_is_wrong() {
+    let none = remote(&factory(), &fake(vec![])).await;
     assert!(
         lines(&none)[1].starts_with("FAIL runtime for claude-code: no runtime runs claude-code")
     );
 
     let offline = remote(
-        &factory(None),
+        &factory(),
         &fake(vec![runtime("mini", false, &["claude-code"])]),
     )
     .await;
@@ -157,23 +156,7 @@ async fn no_runtime_offline_runtime_and_pinned_runtime_each_say_what_is_wrong() 
         lines(&offline)
     );
 
-    let wrong_pin = remote(
-        &factory(Some("cloud")),
-        &fake(vec![runtime("mini", true, &["claude-code"])]),
-    )
-    .await;
-    assert!(
-        lines(&wrong_pin)[1]
-            .starts_with("FAIL runtime cloud (claude-code): no runtime named \"cloud\""),
-        "{:?}",
-        lines(&wrong_pin)
-    );
-
-    let other_provider = remote(
-        &factory(None),
-        &fake(vec![runtime("mini", true, &["codex"])]),
-    )
-    .await;
+    let other_provider = remote(&factory(), &fake(vec![runtime("mini", true, &["codex"])])).await;
     assert!(!other_provider.is_healthy());
 }
 
@@ -205,7 +188,7 @@ fn sandbox(
 
 #[tokio::test]
 async fn local_mode_checks_the_sandbox_claude_and_the_gateway_rule_of_each_project() {
-    let factory = factory(None);
+    let factory = factory();
     let facts = [
         sandbox("fogon", Some("fogon-fogon"), true, Ok("2.1.0"), true),
         sandbox(
@@ -234,7 +217,7 @@ async fn local_mode_checks_the_sandbox_claude_and_the_gateway_rule_of_each_proje
 
 #[tokio::test]
 async fn a_project_without_a_sandbox_or_with_a_stopped_one_fails_and_names_the_fix() {
-    let factory = factory(None);
+    let factory = factory();
     let facts = [
         sandbox("fogon", None, false, Err("no sandbox"), false),
         sandbox("web", Some("fogon-web"), false, Err("stopped"), false),
@@ -279,7 +262,7 @@ impl RuntimeProvider for Host {
 
 #[tokio::test]
 async fn the_host_launcher_checks_the_provider_cli_of_this_machine() {
-    let factory = factory(None);
+    let factory = factory();
     let installed = Host(ProviderState::Installed {
         version: "2.1.0".to_owned(),
     });
@@ -308,7 +291,7 @@ async fn the_host_launcher_checks_the_provider_cli_of_this_machine() {
 
 #[test]
 fn only_local_mode_with_sbx_has_sandboxes() {
-    let factory = factory(None);
+    let factory = factory();
     assert!(uses_sandboxes(&factory));
     assert_eq!(factory.orchestrator().runtime().launcher, LauncherKind::Sbx);
 }

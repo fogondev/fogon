@@ -290,7 +290,7 @@ pub fn desired_projects(
     let mut taken: Vec<String> = factory
         .projects()
         .iter()
-        .filter_map(|project| project.key_prefix.clone())
+        .filter_map(|project| factory.key_prefix(&project.name).map(str::to_owned))
         .collect();
     let mut out: Vec<WorkProject> = Vec::new();
     for project in factory.projects() {
@@ -304,7 +304,7 @@ pub fn desired_projects(
         let existing = live
             .iter()
             .find(|other| other.name == project.name.as_str());
-        let Some(prefix) = key_prefix_of(project, existing, &mut taken) else {
+        let Some(prefix) = key_prefix_of(factory, project, existing, &mut taken) else {
             blockers.push(format!(
                 "project {} has no usable key prefix: set key_prefix (2 to 6 characters of A-Z and 0-9)",
                 project.name
@@ -327,6 +327,10 @@ pub fn desired_projects(
         if let Some(existing) = existing {
             desired.max_concurrent_runs = existing.max_concurrent_runs;
             desired.profile.label.clone_from(&existing.profile.label);
+            desired
+                .profile
+                .runtime
+                .clone_from(&existing.profile.runtime);
             desired.profile.retry_lost = existing.profile.retry_lost;
         }
         out.push(desired);
@@ -337,11 +341,12 @@ pub fn desired_projects(
 /// The prefix a project keeps: the one the file sets, the one the orchestrator already gave it
 /// (it cannot change once there are tickets), or one made from its name.
 fn key_prefix_of(
+    factory: &Factory,
     project: &Project,
     existing: Option<&WorkProject>,
     taken: &mut Vec<String>,
 ) -> Option<KeyPrefix> {
-    if let Some(explicit) = &project.key_prefix {
+    if let Some(explicit) = factory.key_prefix(&project.name) {
         return KeyPrefix::new(explicit).ok();
     }
     if let Some(existing) = existing {
@@ -366,7 +371,6 @@ fn work_project(
     skills: &[Skill],
 ) -> WorkProject {
     let mut work_profile = WorkProfile::new(profile.provider.id());
-    work_profile.runtime = profile.runtime.as_ref().map(ToString::to_string);
     work_profile.limits_minutes = profile
         .limits
         .and_then(|limits| limits.minutes)
@@ -425,11 +429,6 @@ fn differences(live: &WorkProject, desired: &WorkProject) -> Vec<FieldChange> {
         "provider",
         live.profile.provider.clone(),
         desired.profile.provider.clone(),
-    );
-    push(
-        "runtime",
-        show(live.profile.runtime.as_deref()),
-        show(desired.profile.runtime.as_deref()),
     );
     push(
         "model",

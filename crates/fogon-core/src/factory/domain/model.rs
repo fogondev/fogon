@@ -13,6 +13,7 @@ pub struct Factory {
     pub(crate) allow: Vec<(Name, Vec<AllowRule>)>,
     pub(crate) agent_profiles: Vec<AgentProfile>,
     pub(crate) projects: Vec<Project>,
+    pub(crate) key_prefixes: Vec<(Name, String)>,
     pub(crate) human: Human,
     pub(crate) memory_repo: Option<String>,
     pub(crate) attribution: bool,
@@ -25,6 +26,16 @@ impl Factory {
     #[must_use]
     pub fn orchestrator(&self) -> &Orchestrator {
         &self.orchestrator
+    }
+
+    /// The prefix of the ticket keys of a project (`FOGO-12`) when the file sets one; else the
+    /// orchestrator derives it from the name (D134).
+    #[must_use]
+    pub fn key_prefix(&self, project: &Name) -> Option<&str> {
+        self.key_prefixes
+            .iter()
+            .find(|(name, _)| name == project)
+            .map(|(_, prefix)| prefix.as_str())
     }
 
     /// Providers, in file order.
@@ -359,8 +370,9 @@ pub struct AgentProfile {
     pub name: Name,
     /// Provider that runs it.
     pub provider: Provider,
-    /// The runtime it must run on, by name; any runtime that has the provider when absent.
-    pub runtime: Option<Name>,
+    /// Legacy: the runtime it asked for (`local` when the file says nothing). The orchestrator
+    /// does not pin runs to it (D134); it goes with the other Multica-era fields.
+    pub runtime: Name,
     /// Model id; the runtime's own default when absent.
     pub model: Option<String>,
     /// Reasoning effort; the provider's own default when absent.
@@ -447,9 +459,6 @@ pub struct Project {
     pub done_criteria: Vec<String>,
     /// The branch pull requests target and the check reads required checks of (`develop` unless the file says otherwise).
     pub base_branch: String,
-    /// The prefix of its ticket keys (`FOGO-12`) when the file sets one; else the orchestrator
-    /// derives it from the name (D134).
-    pub key_prefix: Option<String>,
 }
 
 /// A language tag such as `es`, `es-AR` or `en`.

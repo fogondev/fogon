@@ -128,7 +128,7 @@ fn a_valid_draft_loads_into_typed_parts() {
     assert_eq!(factory.providers(), [Provider::ClaudeCode]);
     let profiles = factory.agent_profiles();
     assert_eq!(profiles.len(), 3);
-    assert_eq!(profiles[1].runtime, None);
+    assert_eq!(profiles[1].runtime.as_str(), "local");
     let project = &factory.projects()[0];
     assert_eq!(project.name.as_str(), "fogon");
     assert!(project.repos[0].home && !project.repos[1].home);
@@ -596,8 +596,10 @@ fn a_key_prefix_is_two_to_six_capitals_or_digits_and_unique() {
     let mut draft = valid();
     draft.projects[0].key_prefix = Some("FG2".into());
     let factory = load(draft, &env).unwrap();
-    assert_eq!(factory.projects()[0].key_prefix.as_deref(), Some("FG2"));
-    assert_eq!(load(valid(), &env).unwrap().projects()[0].key_prefix, None);
+    let name = factory.projects()[0].name.clone();
+    assert_eq!(factory.key_prefix(&name), Some("FG2"));
+    let plain = load(valid(), &env).unwrap();
+    assert_eq!(plain.key_prefix(&name), None);
     for bad in ["F", "fogon", "TOOLONG7", "A-B", ""] {
         let mut draft = valid();
         draft.projects[0].key_prefix = Some(bad.into());

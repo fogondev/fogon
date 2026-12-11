@@ -85,7 +85,7 @@ pub(super) fn validate(
     let (providers, billing) = v.providers(&draft);
     let pricing = v.pricing(&draft.pricing);
     let agent_profiles = v.agent_profiles(&draft.agent_profiles, &providers);
-    let projects = v.projects(&draft.projects, &agent_profiles);
+    let (projects, key_prefixes) = v.projects(&draft.projects, &agent_profiles);
     let allow = v.project_allow(&draft.allow);
     let human = v.human(draft.human.and_then(|human| human.language));
     let memory_repo = v.memory_repo(draft.memory_repo.as_deref());
@@ -99,6 +99,7 @@ pub(super) fn validate(
             allow,
             agent_profiles,
             projects,
+            key_prefixes,
             human,
             memory_repo,
             attribution: draft.attribution.unwrap_or(true),
@@ -524,9 +525,8 @@ impl Validator<'_> {
     }
 
     /// The runtime a profile pins, by name; none when it runs on any runtime that has its provider.
-    fn agent_runtime(&mut self, path: &str, raw: Option<&str>) -> Result<Option<Name>, ()> {
-        let Some(raw) = raw else { return Ok(None) };
-        self.name(path, raw).map(Some).ok_or(())
+    fn agent_runtime(&mut self, path: &str, raw: Option<&str>) -> Result<Name, ()> {
+        self.name(path, raw.unwrap_or("local")).ok_or(())
     }
 
     fn agent_profiles(
@@ -802,8 +802,13 @@ impl Validator<'_> {
         (self.issues.len() == before).then_some(out)
     }
 
-    fn projects(&mut self, raw: &[ProjectDraft], profiles: &[AgentProfile]) -> Vec<Project> {
+    fn projects(
+        &mut self,
+        raw: &[ProjectDraft],
+        profiles: &[AgentProfile],
+    ) -> (Vec<Project>, Vec<(Name, String)>) {
         let mut out: Vec<Project> = Vec::new();
+        let mut prefixes: Vec<(Name, String)> = Vec::new();
         for (index, project) in raw.iter().enumerate() {
             let name_path = format!("projects[{index}].name");
             let name = self.name(&name_path, &project.name);
@@ -831,9 +836,7 @@ impl Validator<'_> {
                 continue;
             };
             if let Some(prefix) = &key_prefix
-                && out
-                    .iter()
-                    .any(|other| other.key_prefix.as_deref() == Some(prefix.as_str()))
+                && prefixes.iter().any(|(_, other)| other == prefix)
             {
                 self.issue(
                     &format!("projects[{index}].key_prefix"),
@@ -845,16 +848,18 @@ impl Validator<'_> {
                 self.issue(&name_path, format!("duplicate project name '{name}'"));
                 continue;
             }
+            if let Some(prefix) = key_prefix {
+                prefixes.push((name.clone(), prefix));
+            }
             out.push(Project {
                 name,
                 repos,
                 agent_profile,
                 done_criteria,
                 base_branch,
-                key_prefix,
             });
         }
-        out
+        (out, prefixes)
     }
 
     /// The ticket-key prefix of a project: 2 to 6 characters of `A-Z0-9`, or absent (derived).

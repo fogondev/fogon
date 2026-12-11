@@ -25,7 +25,6 @@ fn factory_project() -> crate::factory::domain::Project {
         agent_profile: "default".parse().unwrap(),
         done_criteria: vec!["CI is green".to_owned()],
         base_branch: "main".to_owned(),
-        key_prefix: None,
     }
 }
 
@@ -33,7 +32,7 @@ fn profile(harness: HarnessProfile) -> AgentProfile {
     AgentProfile {
         name: "default".parse().unwrap(),
         provider: Provider::ClaudeCode,
-        runtime: None,
+        runtime: "local".parse().expect("a name"),
         model: None,
         effort: None,
         harness,
