@@ -9,7 +9,8 @@ file named by `FOGON_PROVIDER_EMULATOR_SCRIPT`; when that variable is unset (as 
 `fogon doctor`'s second probe) the emulator reads `fogon-provider-emulator.json` from the directory it was invoked by,
 when it was invoked by an absolute path.
 
-Script (version 1): `rules` are tried in order and the first whose `args` equal the invocation's arguments and whose
+Script (version 1): `rules` are tried in order and the first whose `args` equal the invocation's arguments (or, with
+`args_contain`, whose arguments include every one of those, in any position; a rule needs one of the two) and whose
 `env` conditions (`equals`, `suffix`, `unset`) all hold wins. A rule gives optional `sleep_ms` (0-60000), `stdout`,
 `stderr` and a required `exit`. Optional `log` (absolute path) gets one JSON line per invocation with `args`,
 `config_dir`, `oauth_token_set` and `rule`; no variable value is logged except `CLAUDE_CONFIG_DIR`.

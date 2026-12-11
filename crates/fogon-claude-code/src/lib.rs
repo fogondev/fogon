@@ -1,4 +1,5 @@
-//! Claude Code provider adapter: the `PreToolUse` guard that enforces each project agent's permissions.
+//! Claude Code provider adapter: the `PreToolUse` guard that enforces each project agent's permissions,
+//! and the driver that asks `claude` for a run's turn and reads its stream (D127).
 //!
 //! Driven adapter (D17). The guard (`fogon guard`) and the installer (`fogon permissions install`
 //! and `check`) write and enforce each project agent's `policy.json`, `settings.json` and manifest, and
@@ -6,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+mod decoder;
+mod driver;
 mod guard;
 mod install;
 mod skill_load;
@@ -13,6 +16,8 @@ mod skills;
 mod stream;
 mod turn_meter;
 
+pub use decoder::ClaudeStreamDecoder;
+pub use driver::{ClaudeCodeConfig, ClaudeCodeDriver, PROVIDER};
 pub use guard::{Verdict, evaluate_bash, run_guard};
 pub use install::{FsPermissionsInstaller, guard_hook_command};
 pub use skill_load::loaded_skill;

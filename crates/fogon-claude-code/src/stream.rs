@@ -119,6 +119,18 @@ impl TurnMeter {
         self.calls_omitted
     }
 
+    /// The four counters of the turn so far: the sum over the distinct messages.
+    pub(crate) fn sum(&self) -> TokenCounts {
+        self.messages
+            .values()
+            .fold(TokenCounts::default(), |all, one| TokenCounts {
+                input: all.input.saturating_add(one.input),
+                output: all.output.saturating_add(one.output),
+                cache_read: all.cache_read.saturating_add(one.cache_read),
+                cache_write: all.cache_write.saturating_add(one.cache_write),
+            })
+    }
+
     /// The turn's tokens so far: the larger of the live sum and the final `result` total.
     pub(crate) fn total(&self) -> u64 {
         self.live.max(self.result_total)
@@ -182,7 +194,7 @@ fn tool_calls(message: &Value) -> Vec<ToolCall> {
 }
 
 /// The four counters of a `usage` object; a cache counter that is absent is zero.
-fn counts(usage: &Value) -> Option<TokenCounts> {
+pub(crate) fn counts(usage: &Value) -> Option<TokenCounts> {
     let get = |key: &str, required: bool| match usage.get(key) {
         None | Some(Value::Null) if !required => Some(0),
         other => other?.as_u64(),

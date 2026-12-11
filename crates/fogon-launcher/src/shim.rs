@@ -46,6 +46,12 @@ pub struct RunEnv {
 }
 
 impl RunEnv {
+    /// An env file made of these lines (see [`merge_env_lines`]).
+    #[must_use]
+    pub fn from_lines(lines: Vec<String>) -> Self {
+        Self { lines }
+    }
+
     /// The file's text, one `NAME=value` per line.
     #[must_use]
     pub fn render(&self) -> String {
@@ -218,6 +224,18 @@ fn run_env(
         config.workspaces.join(STAGING_DIR).display().to_string(),
     ));
     pairs.push(("FOGON_RUN_ID".to_owned(), run_id.to_owned()));
+    merge_env_lines(sandbox_env, &pairs)
+}
+
+/// The lines of an env file: the verbatim lines of `sandbox.env` that no pair shadows, then
+/// `NAME=value` for every pair.
+///
+/// # Errors
+/// [`ShimError`] when a value has a line break, which an env file cannot carry.
+pub fn merge_env_lines(
+    sandbox_env: Option<&str>,
+    pairs: &[(String, String)],
+) -> Result<Vec<String>, ShimError> {
     let mut lines: Vec<String> = Vec::new();
     for line in sandbox_env.unwrap_or_default().lines() {
         let shadowed = line_name(line).is_some_and(|n| pairs.iter().any(|(own, _)| own == n));
@@ -225,7 +243,7 @@ fn run_env(
             lines.push(line.to_owned());
         }
     }
-    for (name, value) in &pairs {
+    for (name, value) in pairs {
         if value.contains(['\n', '\r', '\0']) {
             return Err(ShimError(format!(
                 "the value of {name} has a line break; an env file cannot carry it"

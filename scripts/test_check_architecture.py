@@ -76,6 +76,18 @@ class CompositionTest(unittest.TestCase):
         ws = workspace(**{"fogon-core": [], "fogon-sqlite": [], "fogon-multica": [("fogon-sqlite", None)], "fogon-app": [("fogon-sqlite", None), ("fogon-multica", None)]})
         self.assertEqual(violations(ws), ["fogon-multica: an adapter cannot depend on another adapter (fogon-sqlite)"])
 
+    def test_the_launcher_is_an_adapter_that_the_composition_crate_may_wire(self):
+        ws = workspace(**{
+            "fogon-core": [("async-trait", None)],
+            "fogon-launcher": [("fogon-core", None), ("tokio", None)],
+            "fogon-claude-code": [("fogon-core", None)],
+            "fogon-app": [("fogon-core", None), ("fogon-launcher", None), ("fogon-claude-code", None)],
+            "fogon-cli": [("fogon-core", None), ("fogon-app", None), ("fogon-launcher", None)],
+        })
+        self.assertEqual(violations(ws), [])
+        ws = workspace(**{"fogon-core": [], "fogon-claude-code": [], "fogon-launcher": [("fogon-claude-code", None)]})
+        self.assertEqual(violations(ws), ["fogon-launcher: an adapter cannot depend on another adapter (fogon-claude-code)"])
+
     def test_the_core_still_adds_no_external_dependency(self):
         ws = workspace(**{"fogon-core": [("tokio", None)], "fogon-app": [("fogon-core", None)]})
         self.assertIn("the core cannot depend on tokio", violations(ws)[0])
