@@ -867,7 +867,7 @@ fn an_agent_that_prints_the_run_secret_produces_events_without_it() {
         panic!("not completed");
     };
     let events = events_of(&rig, &done.id);
-    assert!(!events.is_empty());
+    assert_eq!(events.len(), 1);
     let everything = format!("{events:?}{done:?}");
     assert!(!everything.contains("s3cret"), "{everything}");
     assert!(
