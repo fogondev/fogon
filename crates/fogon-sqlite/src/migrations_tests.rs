@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 19);
+    assert_eq!(applied.len(), 20);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -168,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (20, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (21, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -185,8 +185,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 20,
-            supported: 19
+            found: 21,
+            supported: 20
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -339,7 +339,7 @@ async fn migration_17_drops_the_role_model_and_keeps_a_v16_database_working() {
     }
     let store = SqliteStateStore::open(&path).await.expect("open v17");
     let applied = versions(&path).await;
-    assert_eq!(applied.last(), Some(&(19, "add_project_chats".into())));
+    assert_eq!(applied.last(), Some(&(20, "add_work_tables".into())));
     assert_eq!(applied[16], (17, "drop_role_model".into()));
 
     // The role columns and the brigade tables are gone.
@@ -494,4 +494,52 @@ async fn a_new_database_is_not_backed_up() {
         .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
         .collect();
     assert!(names.iter().all(|n| !n.contains(".bak")), "{names:?}");
+}
+
+#[tokio::test]
+async fn migration_20_adds_the_work_tables_and_keeps_every_existing_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    {
+        let v19 = SqliteStateStore::open_with(&path, &migrations()[..19])
+            .await
+            .expect("open v19");
+        let mut conn = raw(&path).await;
+        sqlx::query(
+            "INSERT INTO problems (id, project, kind, summary, key, count, first_seen_at, last_seen_at, status) \
+             VALUES ('p1', 'proj', 'tool', 'boom', 'boom', 1, 1, 1, 'open')",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("insert");
+        drop(conn);
+        drop(v19);
+    }
+    let store = SqliteStateStore::open(&path).await.expect("open v20");
+    let mut conn = raw(&path).await;
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(20, "add_work_tables".into()))
+    );
+    for table in [
+        "work_projects",
+        "work_tickets",
+        "work_messages",
+        "work_runs",
+        "work_run_events",
+    ] {
+        let count: i64 = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&mut conn)
+            .await
+            .expect(table)
+            .get(0);
+        assert_eq!(count, 0, "{table}");
+    }
+    let kept: i64 = sqlx::query("SELECT count(*) FROM problems")
+        .fetch_one(&mut conn)
+        .await
+        .expect("problems")
+        .get(0);
+    assert_eq!(kept, 1);
+    drop(store);
 }

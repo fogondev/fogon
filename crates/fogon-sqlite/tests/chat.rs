@@ -96,7 +96,12 @@ async fn the_chat_a_project_had_before_migration_19_is_still_its_chat() {
         "DROP TABLE chats",
         "DROP TABLE chat_tasks",
         "DROP TABLE skill_loads",
-        "DELETE FROM schema_migrations WHERE version = 19",
+        "DROP TABLE work_run_events",
+        "DROP TABLE work_runs",
+        "DROP TABLE work_messages",
+        "DROP TABLE work_tickets",
+        "DROP TABLE work_projects",
+        "DELETE FROM schema_migrations WHERE version >= 19",
         "INSERT INTO chat_sessions (scope, project, remote_session_id, cos_agent_id, created_at) \
          VALUES ('a', 'p1', 'old', 'agent-0', 5)",
     ] {

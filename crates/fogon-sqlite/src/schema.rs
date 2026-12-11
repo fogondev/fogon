@@ -337,3 +337,95 @@ pub(crate) enum Routing {
     Outcome,
     DecidedAt,
 }
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkProjects {
+    Table,
+    Name,
+    KeyPrefix,
+    MaxConcurrentRuns,
+    Provider,
+    Runtime,
+    Label,
+    RetryLost,
+    LimitsMinutes,
+    NextNumber,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkTickets {
+    Table,
+    Id,
+    Project,
+    Number,
+    Key,
+    Title,
+    Description,
+    Status,
+    ResultSummary,
+    ResultPullRequests,
+    SessionId,
+    SessionRuntime,
+    Origin,
+    ConsumedMessages,
+    CreatedAt,
+    UpdatedAt,
+    Rev,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkMessages {
+    Table,
+    Id,
+    Ticket,
+    Project,
+    Seq,
+    Author,
+    Text,
+    SubmissionId,
+    CreatedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkRuns {
+    Table,
+    Id,
+    Ticket,
+    Project,
+    Attempt,
+    Status,
+    RequiredProvider,
+    RequiredRuntime,
+    RequiredLabel,
+    RetryLost,
+    MaxMinutes,
+    Runtime,
+    LeaseRuntime,
+    LeaseExpiresAt,
+    LeaseHeartbeatAt,
+    CancelRequested,
+    SessionIn,
+    SessionOut,
+    MessagesTo,
+    InputTokens,
+    OutputTokens,
+    CacheReadTokens,
+    CacheCreationTokens,
+    FailureCode,
+    FailureText,
+    QueuedAt,
+    StartedAt,
+    FinishedAt,
+    Rev,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkRunEvents {
+    Table,
+    Run,
+    Seq,
+    At,
+    Kind,
+    Payload,
+    Truncated,
+}
