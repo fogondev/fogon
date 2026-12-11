@@ -1,0 +1,363 @@
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+
+use crate::work::application::{
+    Changes, Claimed, Committed, NewTicket, TicketFilter, WorkError, WorkStore,
+};
+use crate::work::domain::{
+    ClaimContext, ClaimRequest, ClaimStamp, Message, Project, Run, RunEvent, RunId, RunStatus,
+    Ticket, TicketId, TicketKey, apply_claim, plan,
+};
+
+#[derive(Debug, Default, Clone)]
+struct State {
+    projects: BTreeMap<String, Project>,
+    tickets: BTreeMap<TicketId, Ticket>,
+    next_number: HashMap<String, u32>,
+    messages: Vec<Message>,
+    runs: BTreeMap<RunId, Run>,
+    events: BTreeMap<(RunId, u64), RunEvent>,
+}
+
+/// The work store in memory: the double of every test, and what the conformance suite compares the
+/// SQL stores against. One lock, so every step is atomic.
+#[derive(Debug, Default)]
+pub struct InMemoryWorkStore {
+    state: Mutex<State>,
+}
+
+impl InMemoryWorkStore {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, State>, WorkError> {
+        self.state
+            .lock()
+            .map_err(|_| WorkError::Unavailable("the store lock is poisoned".to_owned()))
+    }
+}
+
+fn conflict<T>(what: &str) -> Result<T, WorkError> {
+    Err(WorkError::Conflict(what.to_owned()))
+}
+
+impl State {
+    fn apply(&mut self, changes: Changes) -> Result<Committed, WorkError> {
+        let mut committed = Committed::default();
+        for new in changes.new_tickets {
+            committed.tickets.push(self.open_ticket(new)?);
+        }
+        for new in changes.new_messages {
+            if let Some(submission) = &new.submission_id {
+                let project = self.tickets.get(&new.ticket).map(|t| t.project.clone());
+                if self.messages.iter().any(|m| {
+                    m.submission_id.as_ref() == Some(submission)
+                        && self.tickets.get(&m.ticket).map(|t| &t.project) == project.as_ref()
+                }) {
+                    return conflict("the submission id is already posted");
+                }
+            }
+            if !self.tickets.contains_key(&new.ticket) {
+                return Err(not_found("ticket", new.ticket.as_str()));
+            }
+            let seq = thread_len(&self.messages, &new.ticket) + 1;
+            let message = new.numbered(seq);
+            self.messages.push(message.clone());
+            committed.messages.push(message);
+        }
+        for run in changes.new_runs {
+            if self.runs.contains_key(&run.id) {
+                return conflict("the run already exists");
+            }
+            if !self.tickets.contains_key(&run.ticket) {
+                return Err(not_found("ticket", run.ticket.as_str()));
+            }
+            self.runs.insert(run.id.clone(), run);
+        }
+        for mut ticket in changes.tickets {
+            let stored = self
+                .tickets
+                .get(&ticket.id)
+                .ok_or_else(|| not_found("ticket", ticket.id.as_str()))?;
+            if stored.rev != ticket.rev {
+                return conflict("the ticket changed since it was read");
+            }
+            ticket.rev += 1;
+            self.tickets.insert(ticket.id.clone(), ticket);
+        }
+        for mut run in changes.runs {
+            let stored = self
+                .runs
+                .get(&run.id)
+                .ok_or_else(|| not_found("run", run.id.as_str()))?;
+            if stored.rev != run.rev {
+                return conflict("the run changed since it was read");
+            }
+            run.rev += 1;
+            self.runs.insert(run.id.clone(), run);
+        }
+        for event in changes.events {
+            if !self.runs.contains_key(&event.run) {
+                return Err(not_found("run", event.run.as_str()));
+            }
+            let key = (event.run.clone(), event.seq);
+            if self.events.contains_key(&key) {
+                return conflict("the event seq is already stored");
+            }
+            self.events.insert(key, event);
+        }
+        Ok(committed)
+    }
+
+    fn open_ticket(&mut self, new: NewTicket) -> Result<Ticket, WorkError> {
+        let project = self
+            .projects
+            .get(&new.project)
+            .ok_or_else(|| not_found("project", &new.project))?;
+        let counter = self.next_number.entry(new.project.clone()).or_insert(0);
+        *counter += 1;
+        let key = TicketKey::new(project.key_prefix.clone(), *counter)?;
+        let ticket = Ticket::open(new.id, new.project, key, new.draft, new.created_at);
+        self.tickets.insert(ticket.id.clone(), ticket.clone());
+        Ok(ticket)
+    }
+}
+
+fn thread_len(messages: &[Message], ticket: &TicketId) -> u32 {
+    let count = messages.iter().filter(|m| m.ticket == *ticket).count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+fn not_found(kind: &'static str, id: &str) -> WorkError {
+    WorkError::NotFound {
+        kind,
+        id: crate::shared::domain::quote(id),
+    }
+}
+
+#[async_trait]
+impl WorkStore for InMemoryWorkStore {
+    async fn put_project(&self, project: &Project) -> Result<(), WorkError> {
+        let mut state = self.lock()?;
+        if state
+            .projects
+            .values()
+            .any(|p| p.name != project.name && p.key_prefix == project.key_prefix)
+        {
+            return conflict("another project has this key prefix");
+        }
+        if let Some(old) = state.projects.get(&project.name)
+            && old.key_prefix != project.key_prefix
+            && state.tickets.values().any(|t| t.project == project.name)
+        {
+            return conflict("the key prefix of a project with tickets cannot change");
+        }
+        state.projects.insert(project.name.clone(), project.clone());
+        Ok(())
+    }
+
+    async fn project(&self, name: &str) -> Result<Option<Project>, WorkError> {
+        Ok(self.lock()?.projects.get(name).cloned())
+    }
+
+    async fn projects(&self) -> Result<Vec<Project>, WorkError> {
+        Ok(self.lock()?.projects.values().cloned().collect())
+    }
+
+    async fn commit(&self, changes: Changes) -> Result<Committed, WorkError> {
+        let mut state = self.lock()?;
+        let mut next = state.clone();
+        let committed = next.apply(changes)?;
+        *state = next;
+        Ok(committed)
+    }
+
+    async fn claim_next(
+        &self,
+        request: &ClaimRequest,
+        now: i64,
+        lease_ttl_ms: i64,
+    ) -> Result<Option<Claimed>, WorkError> {
+        let mut state = self.lock()?;
+        let queued: Vec<Run> = state
+            .runs
+            .values()
+            .filter(|r| r.status == RunStatus::Queued)
+            .cloned()
+            .collect();
+        let active: Vec<Run> = state
+            .runs
+            .values()
+            .filter(|r| r.status.is_active())
+            .cloned()
+            .collect();
+        let limits = state
+            .projects
+            .values()
+            .map(|p| (p.name.clone(), p.max_concurrent_runs))
+            .collect();
+        let context = ClaimContext::new(limits, &active);
+        let Some(id) = plan(request, &queued, &context) else {
+            return Ok(None);
+        };
+        let run = state
+            .runs
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| not_found("run", id.as_str()))?;
+        let ticket = state
+            .tickets
+            .get(&run.ticket)
+            .cloned()
+            .ok_or_else(|| not_found("ticket", run.ticket.as_str()))?;
+        let messages_to = thread_len(&state.messages, &ticket.id);
+        let stamp = ClaimStamp {
+            now,
+            ttl_ms: lease_ttl_ms,
+            messages_to,
+        };
+        let (mut run, mut ticket) = apply_claim(run, ticket, request, stamp)?;
+        run.rev += 1;
+        ticket.rev += 1;
+        state.runs.insert(run.id.clone(), run.clone());
+        state.tickets.insert(ticket.id.clone(), ticket.clone());
+        Ok(Some(Claimed { run, ticket }))
+    }
+
+    async fn ticket(&self, id: &TicketId) -> Result<Option<Ticket>, WorkError> {
+        Ok(self.lock()?.tickets.get(id).cloned())
+    }
+
+    async fn ticket_by_key(&self, key: &TicketKey) -> Result<Option<Ticket>, WorkError> {
+        Ok(self
+            .lock()?
+            .tickets
+            .values()
+            .find(|t| t.key == *key)
+            .cloned())
+    }
+
+    async fn tickets(&self, filter: &TicketFilter, limit: u32) -> Result<Vec<Ticket>, WorkError> {
+        let state = self.lock()?;
+        let mut found: Vec<Ticket> = state
+            .tickets
+            .values()
+            .filter(|t| filter.project.as_ref().is_none_or(|p| *p == t.project))
+            .filter(|t| filter.status.is_none_or(|s| s == t.status))
+            .cloned()
+            .collect();
+        found.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
+        found.truncate(limit as usize);
+        Ok(found)
+    }
+
+    async fn messages(
+        &self,
+        ticket: &TicketId,
+        after: u32,
+        limit: u32,
+    ) -> Result<Vec<Message>, WorkError> {
+        let state = self.lock()?;
+        let mut found: Vec<Message> = state
+            .messages
+            .iter()
+            .filter(|m| m.ticket == *ticket && m.seq > after)
+            .cloned()
+            .collect();
+        found.sort_by_key(|m| m.seq);
+        found.truncate(limit as usize);
+        Ok(found)
+    }
+
+    async fn message_by_submission(
+        &self,
+        project: &str,
+        submission_id: &str,
+    ) -> Result<Option<Message>, WorkError> {
+        let state = self.lock()?;
+        Ok(state
+            .messages
+            .iter()
+            .find(|m| {
+                m.submission_id.as_deref() == Some(submission_id)
+                    && state
+                        .tickets
+                        .get(&m.ticket)
+                        .is_some_and(|t| t.project == project)
+            })
+            .cloned())
+    }
+
+    async fn run(&self, id: &RunId) -> Result<Option<Run>, WorkError> {
+        Ok(self.lock()?.runs.get(id).cloned())
+    }
+
+    async fn runs_of_ticket(&self, ticket: &TicketId) -> Result<Vec<Run>, WorkError> {
+        let state = self.lock()?;
+        let mut runs: Vec<Run> = state
+            .runs
+            .values()
+            .filter(|r| r.ticket == *ticket)
+            .cloned()
+            .collect();
+        runs.sort_by(|a, b| (a.queued_at, &a.id).cmp(&(b.queued_at, &b.id)));
+        Ok(runs)
+    }
+
+    async fn runs_in(&self, statuses: &[RunStatus]) -> Result<Vec<Run>, WorkError> {
+        let state = self.lock()?;
+        Ok(state
+            .runs
+            .values()
+            .filter(|r| statuses.contains(&r.status))
+            .cloned()
+            .collect())
+    }
+
+    async fn runs_leased_by(&self, runtime: &str) -> Result<Vec<Run>, WorkError> {
+        let state = self.lock()?;
+        Ok(state
+            .runs
+            .values()
+            .filter(|r| {
+                r.status.is_active() && r.lease.as_ref().is_some_and(|l| l.runtime == runtime)
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn events(
+        &self,
+        run: &RunId,
+        after: u64,
+        limit: u32,
+    ) -> Result<Vec<RunEvent>, WorkError> {
+        let state = self.lock()?;
+        Ok(state
+            .events
+            .range((run.clone(), after + 1)..=(run.clone(), u64::MAX))
+            .map(|(_, event)| event.clone())
+            .take(limit as usize)
+            .collect())
+    }
+
+    async fn last_event_seq(&self, run: &RunId) -> Result<u64, WorkError> {
+        let state = self.lock()?;
+        Ok(state
+            .events
+            .range((run.clone(), 0)..=(run.clone(), u64::MAX))
+            .next_back()
+            .map_or(0, |((_, seq), _)| *seq))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_in_memory_store_passes_the_conformance_suite() {
+        crate::work::testing::block_on(crate::work::testing::conformance::run_all(|| async {
+            InMemoryWorkStore::default()
+        }));
+    }
+}

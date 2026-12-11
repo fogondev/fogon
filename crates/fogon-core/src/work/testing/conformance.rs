@@ -1,0 +1,661 @@
+//! The conformance suite of [`WorkStore`]: the same cases against every store, so the in-memory
+//! double and the SQL adapters cannot drift apart. Call [`run_all`] with a function that makes a
+//! fresh, empty store.
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)] // assertions of a test suite
+#![allow(clippy::too_many_lines, clippy::assert_is_empty)] // one story per case; emptiness reads best as `is_empty`
+
+use std::future::Future;
+use std::pin::pin;
+use std::task::Poll;
+
+use crate::work::application::{Changes, NewTicket, TicketFilter, WorkError, WorkStore};
+use crate::work::domain::{
+    AgentProfile, Author, ClaimRequest, EventKind, Failure, KeyPrefix, MessageId, NewMessage,
+    Origin, Project, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId,
+    TicketResult, TicketSession, TicketStatus,
+};
+
+const NOW: i64 = 1_000_000;
+const TTL: i64 = 60_000;
+
+/// Runs every case, each on a fresh store from `make`.
+pub async fn run_all<S, F, Fut>(make: F)
+where
+    S: WorkStore,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    keys_are_allocated_per_project(&make().await).await;
+    prefixes_are_unique_and_fixed_once_used(&make().await).await;
+    messages_are_numbered_and_submissions_unique(&make().await).await;
+    a_stale_revision_conflicts_and_writes_nothing(&make().await).await;
+    every_field_round_trips(&make().await).await;
+    queries_filter_and_order(&make().await).await;
+    events_are_unique_ordered_and_ranged(&make().await).await;
+    claims_follow_the_policy(&make().await).await;
+    a_claim_is_atomic(&make().await).await;
+}
+
+fn project(name: &str, prefix: &str) -> Project {
+    Project::new(
+        name,
+        KeyPrefix::new(prefix).expect("prefix"),
+        AgentProfile::new("claude-code"),
+    )
+}
+
+async fn open_ticket(store: &impl WorkStore, id: &str, project: &str, at: i64) -> Ticket {
+    let changes = Changes {
+        new_tickets: vec![NewTicket {
+            id: TicketId::new(id),
+            project: project.to_owned(),
+            draft: TicketDraft {
+                title: format!("title {id}"),
+                description: String::new(),
+                origin: Origin::Api,
+                status: TicketStatus::Todo,
+            },
+            created_at: at,
+        }],
+        ..Changes::default()
+    };
+    store.commit(changes).await.expect("open").tickets.remove(0)
+}
+
+fn queued(id: &str, ticket: &Ticket, at: i64) -> Run {
+    Run::enqueue(
+        RunId::new(id),
+        ticket.id.clone(),
+        &ticket.project,
+        &AgentProfile::new("claude-code"),
+        at,
+    )
+}
+
+async fn put_run(store: &impl WorkStore, run: Run) {
+    store
+        .commit(Changes {
+            new_runs: vec![run],
+            ..Changes::default()
+        })
+        .await
+        .expect("run");
+}
+
+fn request(runtime: &str) -> ClaimRequest {
+    ClaimRequest {
+        runtime: runtime.to_owned(),
+        free_slots: 1,
+        providers: vec!["claude-code".to_owned()],
+        labels: vec!["gpu".to_owned()],
+    }
+}
+
+async fn keys_are_allocated_per_project(store: &impl WorkStore) {
+    store
+        .put_project(&project("alpha", "ALPH"))
+        .await
+        .expect("alpha");
+    store
+        .put_project(&project("beta", "BE"))
+        .await
+        .expect("beta");
+    let a1 = open_ticket(store, "a1", "alpha", NOW).await;
+    let b1 = open_ticket(store, "b1", "beta", NOW).await;
+    let a2 = open_ticket(store, "a2", "alpha", NOW + 1).await;
+    assert_eq!(
+        [a1.key.to_string(), b1.key.to_string(), a2.key.to_string()],
+        ["ALPH-1", "BE-1", "ALPH-2"]
+    );
+    let found = store
+        .ticket_by_key(&"ALPH-2".parse().unwrap())
+        .await
+        .expect("by key");
+    assert_eq!(found.map(|t| t.id), Some(TicketId::new("a2")));
+    let unknown = store
+        .commit(Changes {
+            new_tickets: vec![NewTicket {
+                id: TicketId::new("x"),
+                project: "ghost".to_owned(),
+                draft: TicketDraft {
+                    title: String::new(),
+                    description: String::new(),
+                    origin: Origin::Api,
+                    status: TicketStatus::Todo,
+                },
+                created_at: NOW,
+            }],
+            ..Changes::default()
+        })
+        .await;
+    assert!(matches!(unknown, Err(WorkError::NotFound { .. })));
+}
+
+async fn prefixes_are_unique_and_fixed_once_used(store: &impl WorkStore) {
+    store
+        .put_project(&project("alpha", "ALPH"))
+        .await
+        .expect("alpha");
+    assert!(matches!(
+        store.put_project(&project("beta", "ALPH")).await,
+        Err(WorkError::Conflict(_))
+    ));
+    store
+        .put_project(&project("alpha", "AL"))
+        .await
+        .expect("a prefix may change while empty");
+    open_ticket(store, "a1", "alpha", NOW).await;
+    assert!(matches!(
+        store.put_project(&project("alpha", "ZZ")).await,
+        Err(WorkError::Conflict(_))
+    ));
+    let mut same_prefix = project("alpha", "AL");
+    same_prefix.max_concurrent_runs = 3;
+    same_prefix.profile.label = Some("gpu".to_owned());
+    same_prefix.profile.limits_minutes = Some(30);
+    store.put_project(&same_prefix).await.expect("update");
+    assert_eq!(
+        store.project("alpha").await.expect("get"),
+        Some(same_prefix)
+    );
+    assert_eq!(store.projects().await.expect("all").len(), 1);
+    assert_eq!(store.project("nope").await.expect("get"), None);
+}
+
+fn message(id: &str, ticket: &str, submission: Option<&str>, at: i64) -> NewMessage {
+    NewMessage::new(
+        MessageId::new(id),
+        TicketId::new(ticket),
+        Author::Human,
+        "hello",
+        at,
+    )
+    .expect("message")
+    .with_submission(submission.map(str::to_owned))
+}
+
+async fn messages_are_numbered_and_submissions_unique(store: &impl WorkStore) {
+    store
+        .put_project(&project("alpha", "ALPH"))
+        .await
+        .expect("alpha");
+    store
+        .put_project(&project("beta", "BE"))
+        .await
+        .expect("beta");
+    open_ticket(store, "a1", "alpha", NOW).await;
+    open_ticket(store, "a2", "alpha", NOW).await;
+    open_ticket(store, "b1", "beta", NOW).await;
+    let first = store
+        .commit(Changes {
+            new_messages: vec![
+                message("m1", "a1", Some("s-1"), NOW),
+                message("m2", "a1", None, NOW + 1),
+            ],
+            ..Changes::default()
+        })
+        .await
+        .expect("post");
+    assert_eq!(
+        first.messages.iter().map(|m| m.seq).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    let other = store
+        .commit(Changes {
+            new_messages: vec![message("m3", "a2", None, NOW)],
+            ..Changes::default()
+        })
+        .await
+        .expect("other");
+    assert_eq!(other.messages[0].seq, 1, "each thread counts from 1");
+    let repeat = store
+        .commit(Changes {
+            new_messages: vec![message("m4", "a2", Some("s-1"), NOW)],
+            ..Changes::default()
+        })
+        .await;
+    assert!(
+        matches!(repeat, Err(WorkError::Conflict(_))),
+        "a submission id is unique in its project"
+    );
+    store
+        .commit(Changes {
+            new_messages: vec![message("m5", "b1", Some("s-1"), NOW)],
+            ..Changes::default()
+        })
+        .await
+        .expect("another project may reuse it");
+    let found = store
+        .message_by_submission("alpha", "s-1")
+        .await
+        .expect("find")
+        .expect("some");
+    assert_eq!(
+        (found.id, found.ticket),
+        (MessageId::new("m1"), TicketId::new("a1"))
+    );
+    assert_eq!(
+        store
+            .message_by_submission("alpha", "none")
+            .await
+            .expect("find"),
+        None
+    );
+    let after = store
+        .messages(&TicketId::new("a1"), 1, 10)
+        .await
+        .expect("after");
+    assert_eq!(after.iter().map(|m| m.seq).collect::<Vec<_>>(), vec![2]);
+    assert_eq!(
+        store
+            .messages(&TicketId::new("a1"), 0, 1)
+            .await
+            .expect("limit")
+            .len(),
+        1
+    );
+}
+
+async fn a_stale_revision_conflicts_and_writes_nothing(store: &impl WorkStore) {
+    store
+        .put_project(&project("alpha", "ALPH"))
+        .await
+        .expect("alpha");
+    let ticket = open_ticket(store, "a1", "alpha", NOW).await;
+    let mut edited = ticket.clone();
+    edited
+        .transition(TicketStatus::InProgress, NOW + 1)
+        .expect("move");
+    store
+        .commit(Changes {
+            tickets: vec![edited.clone()],
+            ..Changes::default()
+        })
+        .await
+        .expect("first write");
+    let stored = store.ticket(&ticket.id).await.expect("get").expect("some");
+    assert_eq!((stored.status, stored.rev), (TicketStatus::InProgress, 1));
+    let mut stale = ticket.clone();
+    "stale".clone_into(&mut stale.title);
+    let run = queued("r1", &ticket, NOW);
+    let result = store
+        .commit(Changes {
+            tickets: vec![stale],
+            new_runs: vec![run],
+            ..Changes::default()
+        })
+        .await;
+    assert!(matches!(result, Err(WorkError::Conflict(_))));
+    assert_eq!(
+        store.run(&RunId::new("r1")).await.expect("get"),
+        None,
+        "the whole step is undone"
+    );
+    assert_eq!(
+        store
+            .ticket(&ticket.id)
+            .await
+            .expect("get")
+            .expect("some")
+            .title,
+        "title a1"
+    );
+    let missing = store
+        .commit(Changes {
+            tickets: vec![Ticket {
+                id: TicketId::new("ghost"),
+                ..ticket
+            }],
+            ..Changes::default()
+        })
+        .await;
+    assert!(matches!(missing, Err(WorkError::NotFound { .. })));
+}
+
+async fn every_field_round_trips(store: &impl WorkStore) {
+    store
+        .put_project(&project("alpha", "ALPH"))
+        .await
+        .expect("alpha");
+    let mut ticket = open_ticket(store, "a1", "alpha", NOW).await;
+    ticket.result = Some(TicketResult {
+        summary: "done it".to_owned(),
+        pull_requests: vec!["https://x/1".to_owned(), "https://x/2".to_owned()],
+    });
+    ticket.session = Some(TicketSession {
+        id: "sess".to_owned(),
+        runtime: "mac".to_owned(),
+    });
+    ticket.consumed_messages = 4;
+    "line one\nline two".clone_into(&mut ticket.description);
+    store
+        .commit(Changes {
+            tickets: vec![ticket.clone()],
+            ..Changes::default()
+        })
+        .await
+        .expect("write");
+    let back = store.ticket(&ticket.id).await.expect("get").expect("some");
+    assert_eq!(
+        back,
+        Ticket {
+            rev: 1,
+            ..ticket.clone()
+        }
+    );
+    let mut run = queued("r1", &ticket, NOW);
+    run.requirements.runtime = Some("mac".to_owned());
+    run.requirements.label = Some("gpu".to_owned());
+    run.retry_lost = true;
+    run.max_minutes = 30;
+    put_run(store, run.clone()).await;
+    let mut claimed = store.run(&run.id).await.expect("get").expect("some");
+    assert_eq!(claimed, run);
+    claimed
+        .claim(
+            crate::work::domain::ClaimGrant {
+                runtime: "mac".to_owned(),
+                messages_to: 4,
+                session_in: Some("sess".to_owned()),
+            },
+            NOW + 5,
+            TTL,
+        )
+        .expect("claim");
+    claimed.start(NOW + 6).expect("start");
+    claimed.usage = RunUsage {
+        input_tokens: 1,
+        output_tokens: 2,
+        cache_read_tokens: 3,
+        cache_creation_tokens: 4,
+    };
+    claimed.cancel_requested = true;
+    claimed.session_out = Some("sess2".to_owned());
+    claimed.failure = Some(Failure {
+        code: "c".to_owned(),
+        text: "t".to_owned(),
+    });
+    store
+        .commit(Changes {
+            runs: vec![claimed.clone()],
+            ..Changes::default()
+        })
+        .await
+        .expect("write run");
+    let back = store.run(&run.id).await.expect("get").expect("some");
+    assert_eq!(back, Run { rev: 1, ..claimed });
+}
+
+async fn queries_filter_and_order(store: &impl WorkStore) {
+    store
+        .put_project(&project("alpha", "ALPH"))
+        .await
+        .expect("alpha");
+    store
+        .put_project(&project("beta", "BE"))
+        .await
+        .expect("beta");
+    let a1 = open_ticket(store, "a1", "alpha", NOW).await;
+    open_ticket(store, "a2", "alpha", NOW + 10).await;
+    open_ticket(store, "b1", "beta", NOW + 5).await;
+    let all = store
+        .tickets(&TicketFilter::default(), 10)
+        .await
+        .expect("all");
+    assert_eq!(
+        all.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["a2", "b1", "a1"]
+    );
+    let only = TicketFilter {
+        project: Some("alpha".to_owned()),
+        status: Some(TicketStatus::Todo),
+    };
+    assert_eq!(store.tickets(&only, 10).await.expect("filtered").len(), 2);
+    let none = TicketFilter {
+        status: Some(TicketStatus::Done),
+        ..TicketFilter::default()
+    };
+    assert!(store.tickets(&none, 10).await.expect("none").is_empty());
+    assert_eq!(
+        store
+            .tickets(&TicketFilter::default(), 1)
+            .await
+            .expect("limit")
+            .len(),
+        1
+    );
+    put_run(store, queued("r2", &a1, NOW + 2)).await;
+    put_run(store, queued("r1", &a1, NOW + 1)).await;
+    let runs = store.runs_of_ticket(&a1.id).await.expect("runs");
+    assert_eq!(
+        runs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        vec!["r1", "r2"]
+    );
+    assert_eq!(
+        store.runs_in(&[RunStatus::Queued]).await.expect("in").len(),
+        2
+    );
+    assert!(
+        store
+            .runs_in(&[RunStatus::Running])
+            .await
+            .expect("in")
+            .is_empty()
+    );
+    assert!(store.runs_leased_by("rt").await.expect("leased").is_empty());
+}
+
+fn event(run: &str, seq: u64) -> RunEvent {
+    RunEvent::new(RunId::new(run), seq, NOW, EventKind::Text, "hi")
+}
+
+async fn events_are_unique_ordered_and_ranged(store: &impl WorkStore) {
+    store
+        .put_project(&project("alpha", "ALPH"))
+        .await
+        .expect("alpha");
+    let ticket = open_ticket(store, "a1", "alpha", NOW).await;
+    put_run(store, queued("r1", &ticket, NOW)).await;
+    let run = RunId::new("r1");
+    assert_eq!(store.last_event_seq(&run).await.expect("last"), 0);
+    store
+        .commit(Changes {
+            events: vec![event("r1", 1), event("r1", 2), event("r1", 3)],
+            ..Changes::default()
+        })
+        .await
+        .expect("append");
+    assert_eq!(store.last_event_seq(&run).await.expect("last"), 3);
+    let again = store
+        .commit(Changes {
+            events: vec![event("r1", 4), event("r1", 3)],
+            ..Changes::default()
+        })
+        .await;
+    assert!(matches!(again, Err(WorkError::Conflict(_))));
+    assert_eq!(
+        store.last_event_seq(&run).await.expect("last"),
+        3,
+        "a refused step stores none of its events"
+    );
+    let tail = store.events(&run, 1, 10).await.expect("tail");
+    assert_eq!(tail.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![2, 3]);
+    assert_eq!(store.events(&run, 0, 2).await.expect("limit").len(), 2);
+    let mut cut = event("r1", 4);
+    cut.payload = "é".repeat(8);
+    cut.truncated = true;
+    cut.kind = EventKind::ToolResult;
+    store
+        .commit(Changes {
+            events: vec![cut.clone()],
+            ..Changes::default()
+        })
+        .await
+        .expect("append");
+    assert_eq!(store.events(&run, 3, 10).await.expect("one"), vec![cut]);
+    assert!(
+        store
+            .events(&RunId::new("other"), 0, 10)
+            .await
+            .expect("none")
+            .is_empty()
+    );
+}
+
+async fn claims_follow_the_policy(store: &impl WorkStore) {
+    let mut alpha = project("alpha", "ALPH");
+    alpha.max_concurrent_runs = 2;
+    store.put_project(&alpha).await.expect("alpha");
+    store
+        .put_project(&project("beta", "BE"))
+        .await
+        .expect("beta");
+    let a1 = open_ticket(store, "a1", "alpha", NOW).await;
+    let a2 = open_ticket(store, "a2", "alpha", NOW).await;
+    let a3 = open_ticket(store, "a3", "alpha", NOW).await;
+    let b1 = open_ticket(store, "b1", "beta", NOW).await;
+    store
+        .commit(Changes {
+            new_messages: vec![
+                message("m1", "a1", None, NOW),
+                message("m2", "a1", None, NOW),
+            ],
+            ..Changes::default()
+        })
+        .await
+        .expect("messages");
+    put_run(store, queued("r-a1", &a1, NOW + 1)).await;
+    put_run(store, queued("r-a1b", &a1, NOW + 2)).await;
+    put_run(store, queued("r-a2", &a2, NOW + 3)).await;
+    put_run(store, queued("r-a3", &a3, NOW + 4)).await;
+    let mut pinned = queued("r-b1", &b1, NOW);
+    pinned.requirements.runtime = Some("mac".to_owned());
+    put_run(store, pinned).await;
+
+    assert!(
+        store
+            .claim_next(
+                &ClaimRequest {
+                    free_slots: 0,
+                    ..request("rt")
+                },
+                NOW + 9,
+                TTL
+            )
+            .await
+            .expect("no slots")
+            .is_none()
+    );
+    assert!(
+        store
+            .claim_next(
+                &ClaimRequest {
+                    providers: vec!["codex".to_owned()],
+                    ..request("rt")
+                },
+                NOW + 9,
+                TTL
+            )
+            .await
+            .expect("provider")
+            .is_none()
+    );
+
+    let first = store
+        .claim_next(&request("rt"), NOW + 9, TTL)
+        .await
+        .expect("claim")
+        .expect("a run");
+    assert_eq!(
+        first.run.id.as_str(),
+        "r-a1",
+        "the oldest first, though r-b1 is older it is pinned elsewhere"
+    );
+    assert_eq!(
+        (first.run.status, first.ticket.status),
+        (RunStatus::Claimed, TicketStatus::InProgress)
+    );
+    assert_eq!(first.run.messages_to, 2);
+    let lease = first.run.lease.clone().expect("lease");
+    assert_eq!(
+        (lease.runtime.as_str(), lease.expires_at),
+        ("rt", NOW + 9 + TTL)
+    );
+    assert_eq!(store.runs_leased_by("rt").await.expect("leased").len(), 1);
+
+    let second = store
+        .claim_next(&request("rt"), NOW + 9, TTL)
+        .await
+        .expect("claim")
+        .expect("a run");
+    assert_eq!(
+        second.run.id.as_str(),
+        "r-a2",
+        "r-a1b waits: its ticket has an active run"
+    );
+    assert!(
+        store
+            .claim_next(&request("rt"), NOW + 9, TTL)
+            .await
+            .expect("limit")
+            .is_none(),
+        "alpha is at its limit of two"
+    );
+
+    let pinned = store
+        .claim_next(&request("mac"), NOW + 9, TTL)
+        .await
+        .expect("claim")
+        .expect("a run");
+    assert_eq!(pinned.run.id.as_str(), "r-b1");
+    assert_eq!(pinned.run.runtime.as_deref(), Some("mac"));
+}
+
+async fn a_claim_is_atomic(store: &impl WorkStore) {
+    store
+        .put_project(&project("alpha", "ALPH"))
+        .await
+        .expect("alpha");
+    let ticket = open_ticket(store, "a1", "alpha", NOW).await;
+    put_run(store, queued("r1", &ticket, NOW)).await;
+    let (one, two) = join2(
+        store.claim_next(&request("rt-1"), NOW, TTL),
+        store.claim_next(&request("rt-2"), NOW, TTL),
+    )
+    .await;
+    let winners = [one.expect("claim"), two.expect("claim")];
+    assert_eq!(winners.iter().flatten().count(), 1, "one run, one winner");
+    let run = store
+        .run(&RunId::new("r1"))
+        .await
+        .expect("get")
+        .expect("some");
+    assert_eq!(run.status, RunStatus::Claimed);
+    assert_eq!(run.rev, 1);
+}
+
+/// Polls two futures together on the caller's task.
+async fn join2<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
+    let mut a = pin!(a);
+    let mut b = pin!(b);
+    let (mut out_a, mut out_b) = (None, None);
+    std::future::poll_fn(|cx| {
+        if out_a.is_none()
+            && let Poll::Ready(value) = a.as_mut().poll(cx)
+        {
+            out_a = Some(value);
+        }
+        if out_b.is_none()
+            && let Poll::Ready(value) = b.as_mut().poll(cx)
+        {
+            out_b = Some(value);
+        }
+        if out_a.is_some() && out_b.is_some() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    (out_a.expect("a is ready"), out_b.expect("b is ready"))
+}

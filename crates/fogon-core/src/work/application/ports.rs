@@ -1,0 +1,339 @@
+//! The output ports of the control plane. Adapters implement them: `fogon-sqlite` the store, the
+//! entry points the clock, the ids, the bus and the waker. [`crate::work::testing`] has doubles.
+
+use async_trait::async_trait;
+
+use super::error::WorkError;
+use crate::work::domain::{
+    ClaimRequest, Message, NewMessage, Project, Run, RunEvent, RunId, RunStatus, Ticket,
+    TicketDraft, TicketId, TicketKey, TicketStatus,
+};
+
+/// A ticket to create: the store gives it the next number of its project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewTicket {
+    /// Its id.
+    pub id: TicketId,
+    /// The project's name.
+    pub project: String,
+    /// What it starts from.
+    pub draft: TicketDraft,
+    /// When, Unix milliseconds.
+    pub created_at: i64,
+}
+
+/// Everything one use case changes, applied as one atomic step. Updated tickets and runs carry the
+/// `rev` they were read with: a stale one is a [`WorkError::Conflict`] and nothing is written.
+#[derive(Debug, Clone, Default)]
+pub struct Changes {
+    /// Tickets to create (they get their number here).
+    pub new_tickets: Vec<NewTicket>,
+    /// Tickets to update.
+    pub tickets: Vec<Ticket>,
+    /// Messages to add (they get their place in the thread here).
+    pub new_messages: Vec<NewMessage>,
+    /// Runs to create.
+    pub new_runs: Vec<Run>,
+    /// Runs to update.
+    pub runs: Vec<Run>,
+    /// Events to append; `(run, seq)` is unique, a repeat is a conflict.
+    pub events: Vec<RunEvent>,
+}
+
+/// What a [`Changes`] created.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Committed {
+    /// The new tickets, with their keys.
+    pub tickets: Vec<Ticket>,
+    /// The new messages, numbered.
+    pub messages: Vec<Message>,
+}
+
+/// A run taken from the queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claimed {
+    /// The run, claimed with its lease.
+    pub run: Run,
+    /// Its ticket, in progress.
+    pub ticket: Ticket,
+}
+
+/// Which tickets to list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TicketFilter {
+    /// Only this project's.
+    pub project: Option<String>,
+    /// Only in this state.
+    pub status: Option<TicketStatus>,
+}
+
+/// Where the orchestrator's work lives (D123). SQL, if any, never leaves the adapter.
+#[async_trait]
+pub trait WorkStore: Send + Sync {
+    /// Creates or updates a project.
+    ///
+    /// # Errors
+    /// [`WorkError::Conflict`] when another project has the key prefix, or the prefix changes while
+    /// the project has tickets; [`WorkError::Unavailable`].
+    async fn put_project(&self, project: &Project) -> Result<(), WorkError>;
+
+    /// A project by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn project(&self, name: &str) -> Result<Option<Project>, WorkError>;
+
+    /// Every project, by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn projects(&self) -> Result<Vec<Project>, WorkError>;
+
+    /// Applies the changes all or nothing, in this order: new tickets, messages, runs, updates,
+    /// events.
+    ///
+    /// # Errors
+    /// [`WorkError::Conflict`] for a stale `rev`, a repeated `(run, seq)` or a taken submission id;
+    /// [`WorkError::NotFound`] for a ticket or run that is not there.
+    async fn commit(&self, changes: Changes) -> Result<Committed, WorkError>;
+
+    /// Takes the next run for a runtime, atomically: two concurrent claims never get the same run.
+    /// The store loads the queue, asks [`crate::work::domain::plan`] which run, and applies
+    /// [`crate::work::domain::apply_claim`], in one transaction (`FOR UPDATE SKIP LOCKED` on
+    /// Postgres). `None` when nothing qualifies.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn claim_next(
+        &self,
+        request: &ClaimRequest,
+        now: i64,
+        lease_ttl_ms: i64,
+    ) -> Result<Option<Claimed>, WorkError>;
+
+    /// A ticket by id.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn ticket(&self, id: &TicketId) -> Result<Option<Ticket>, WorkError>;
+
+    /// A ticket by key.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn ticket_by_key(&self, key: &TicketKey) -> Result<Option<Ticket>, WorkError>;
+
+    /// Tickets, newest first (`created_at`, then id).
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn tickets(&self, filter: &TicketFilter, limit: u32) -> Result<Vec<Ticket>, WorkError>;
+
+    /// Messages of a ticket with `seq` above `after`, in order.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn messages(
+        &self,
+        ticket: &TicketId,
+        after: u32,
+        limit: u32,
+    ) -> Result<Vec<Message>, WorkError>;
+
+    /// The message a client already posted with this submission id in a project.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn message_by_submission(
+        &self,
+        project: &str,
+        submission_id: &str,
+    ) -> Result<Option<Message>, WorkError>;
+
+    /// A run by id.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn run(&self, id: &RunId) -> Result<Option<Run>, WorkError>;
+
+    /// The runs of a ticket, oldest first.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn runs_of_ticket(&self, ticket: &TicketId) -> Result<Vec<Run>, WorkError>;
+
+    /// The runs in any of these states.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn runs_in(&self, statuses: &[RunStatus]) -> Result<Vec<Run>, WorkError>;
+
+    /// The claimed or running runs whose lease belongs to `runtime`.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn runs_leased_by(&self, runtime: &str) -> Result<Vec<Run>, WorkError>;
+
+    /// Events of a run with `seq` above `after`, in order.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn events(&self, run: &RunId, after: u64, limit: u32)
+    -> Result<Vec<RunEvent>, WorkError>;
+
+    /// The highest `seq` stored for a run; 0 when it has none.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn last_event_seq(&self, run: &RunId) -> Result<u64, WorkError>;
+}
+
+/// The time, in Unix milliseconds.
+pub trait Clock: Send + Sync {
+    /// Now.
+    fn now_ms(&self) -> i64;
+}
+
+/// Where ids come from (time-ordered, unique).
+pub trait IdSource: Send + Sync {
+    /// A new id.
+    fn next_id(&self) -> String;
+}
+
+/// What happened, for whoever listens (the SSE of D130). A domain fact, never a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DomainEvent {
+    /// A ticket was created.
+    TicketCreated {
+        /// Its key.
+        ticket: TicketKey,
+    },
+    /// A ticket changed state.
+    TicketStatusChanged {
+        /// Its key.
+        ticket: TicketKey,
+        /// Where it was.
+        from: TicketStatus,
+        /// Where it is.
+        to: TicketStatus,
+    },
+    /// A message joined a thread.
+    MessageAdded {
+        /// The ticket's key.
+        ticket: TicketKey,
+        /// The message's place in the thread.
+        seq: u32,
+    },
+    /// A run entered the queue.
+    RunQueued {
+        /// The run.
+        run: RunId,
+        /// The ticket's key.
+        ticket: TicketKey,
+    },
+    /// A run started.
+    RunStarted {
+        /// The run.
+        run: RunId,
+    },
+    /// A run ended.
+    RunFinished {
+        /// The run.
+        run: RunId,
+        /// How.
+        status: RunStatus,
+    },
+    /// A run reported a problem (or lost its runtime).
+    ProblemReported {
+        /// The run.
+        run: RunId,
+    },
+}
+
+impl DomainEvent {
+    /// The event's name on the wire (`ticket.created`, ...).
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::TicketCreated { .. } => "ticket.created",
+            Self::TicketStatusChanged { .. } => "ticket.status_changed",
+            Self::MessageAdded { .. } => "message.added",
+            Self::RunQueued { .. } => "run.queued",
+            Self::RunStarted { .. } => "run.started",
+            Self::RunFinished { .. } => "run.finished",
+            Self::ProblemReported { .. } => "problem.reported",
+        }
+    }
+}
+
+/// Where domain events go (never blocks, never fails: a lost event is a resync for the listener).
+pub trait EventBus: Send + Sync {
+    /// Announces a fact.
+    fn publish(&self, event: DomainEvent);
+}
+
+/// An [`EventBus`] nobody listens to.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoopEventBus;
+
+impl EventBus for NoopEventBus {
+    fn publish(&self, _event: DomainEvent) {}
+}
+
+/// The long-poll's wait: a claiming runtime sleeps until new work may exist, with a cap. The
+/// adapter implements it with tokio; the core only says when to wake.
+#[async_trait]
+pub trait QueueWaker: Send + Sync {
+    /// Work may be claimable now (a run was queued, or a slot freed).
+    fn wake(&self);
+
+    /// Waits until woken or `max_ms` passes, whichever comes first.
+    async fn wait(&self, max_ms: u64);
+}
+
+/// A [`QueueWaker`] that wakes nobody and waits for nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoopQueueWaker;
+
+#[async_trait]
+impl QueueWaker for NoopQueueWaker {
+    fn wake(&self) {}
+
+    async fn wait(&self, _max_ms: u64) {}
+}
+
+/// What the orchestrator adds to a turn besides the thread: the system prompt and the memory
+/// pack. R4 fills it (own prompt, Brasa's pack); R1 hands an empty one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptPack {
+    /// The system prompt (base prompt plus the harness profile).
+    pub system: String,
+    /// The memory pack, marked as data (D64).
+    pub memory: Option<String>,
+}
+
+/// The seam where R4 assembles the prompt of a claimed run.
+#[async_trait]
+pub trait PromptSource: Send + Sync {
+    /// The prompt pack for this turn of the ticket.
+    ///
+    /// # Errors
+    /// [`WorkError`] when the pack cannot be built.
+    async fn pack(
+        &self,
+        ticket: &Ticket,
+        project: &Project,
+        new_messages: &[Message],
+    ) -> Result<PromptPack, WorkError>;
+}
+
+/// A [`PromptSource`] with nothing to add: the pack is empty until R4 assembles the real one.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EmptyPromptSource;
+
+#[async_trait]
+impl PromptSource for EmptyPromptSource {
+    async fn pack(&self, _: &Ticket, _: &Project, _: &[Message]) -> Result<PromptPack, WorkError> {
+        Ok(PromptPack::default())
+    }
+}
