@@ -122,3 +122,22 @@ export function ActionSummary({ text, failed = false }: { text: string; failed?:
     </span>
   );
 }
+
+/**
+ * An action line as a terminal prints it (a card's tail, the Watching log): the verb, then its object in mono, on
+ * one line inside the well. Agent text stays plain text (D58).
+ */
+export function TerminalAction({ text, failed = false }: { text: string; failed?: boolean }) {
+  const parts = actionParts(text);
+  return (
+    <span className={failed ? "text-status-failed" : "text-ink-muted"}>
+      {parts.verb}
+      {parts.object === null ? null : (
+        <>
+          {" "}
+          <code className="font-mono text-ink-foreground">{parts.object}</code>
+        </>
+      )}
+    </span>
+  );
+}
