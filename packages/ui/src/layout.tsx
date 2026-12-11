@@ -186,18 +186,24 @@ export function PageHeader({
       {...props}
     >
       {breadcrumb}
-      <div className="flex min-h-(--fogon-control-height-lg) flex-wrap items-center gap-x-4 gap-y-3">
+      {/* The title has a line of its own, as tall as the actions, and the actions sit on it: the title is at the
+          same place on every screen, with or without a description under it or actions beside it. */}
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
         <div className="flex min-w-[min(100%,16rem)] flex-1 items-center gap-3">
           {leading !== undefined && <div className="flex shrink-0 items-center">{leading}</div>}
           <div className="min-w-0">
-            <PageTitle className="truncate">{title}</PageTitle>
+            <div className="flex min-h-(--fogon-control-height-lg) min-w-0 items-center">
+              <PageTitle className="truncate">{title}</PageTitle>
+            </div>
             {description !== undefined && (
               <p className="mt-0.5 line-clamp-2 text-body-sm text-ink-muted">{description}</p>
             )}
           </div>
         </div>
         {actions !== undefined && (
-          <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+          <div className="flex min-h-(--fogon-control-height-lg) shrink-0 flex-wrap items-center gap-2">
+            {actions}
+          </div>
         )}
       </div>
       {tabs !== undefined && <div className="mt-2">{tabs}</div>}

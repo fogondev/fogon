@@ -198,7 +198,7 @@ function Runs() {
           <SearchInput
             label="Issue"
             size="sm"
-            placeholder="FOGO-…"
+            placeholder="Issue"
             fieldClassName="w-28"
             value={issue}
             onValueChange={setIssue}
