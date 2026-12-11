@@ -148,9 +148,10 @@ function Log({ data }: { data: StationActions }) {
   const edits = editCounts(data.actions.map((a) => a.text));
   const capped = data.actions.length >= MAX_ACTION_LINES;
   return (
-    // One column; from 56rem of page width, the files touched stand beside the log and take what it leaves.
+    // One column; from 56rem of page width, the files touched stand beside the log and take what it leaves. From
+    // 100rem (a 2560 px window) both keep a readable width side by side instead of drifting to the two edges.
     <div className="@container">
-      <div className="grid min-w-0 grid-cols-1 items-start gap-8 @4xl:grid-cols-[minmax(0,3fr)_minmax(17.5rem,2fr)]">
+      <div className="grid min-w-0 grid-cols-1 items-start gap-8 @4xl:grid-cols-[minmax(0,3fr)_minmax(17.5rem,2fr)] @min-[100rem]:grid-cols-[minmax(0,var(--fogon-page-max-reading))_minmax(20rem,40rem)] @min-[100rem]:gap-12">
         <Section
           title="Actions"
           count={data.actions.length}
