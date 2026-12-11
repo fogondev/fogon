@@ -286,7 +286,7 @@ pub(super) fn settings_json(
         .collect();
     deny.push(format!("Read(/{dir}/claude-oauth-token)"));
     deny.push(format!("Read(/{dir}/github-token)"));
-    // El instalador sirve al camino Multica vivo hasta R8: su credencial sigue protegida.
+    // El instalador sirve al camino Multica vivo hasta R8: su token sigue protegido.
     deny.push("Read(~/.multica/**)".to_owned());
     deny.push("Read(~/.ssh/**)".to_owned());
     deny.extend(deny_write_rules(&policy.deny_write));
