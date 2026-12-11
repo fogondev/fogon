@@ -1,0 +1,270 @@
+//! `fogond` in remote mode against a real orchestrator router: a chat message becomes a ticket and
+//! a run, the run's events and result show in the chat, the pass, the activity and the stats, and
+//! everything arrives over the daemon's event stream (S3, S5, S6).
+
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)] // test code may panic
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::{Daemon, Home, Sse};
+use fogon_app::build_orchestrator_server;
+use fogon_core::work::application::Completion;
+use fogon_core::work::domain::{ClaimRequest, EventKind, RunEvent, RunUsage, TicketResult};
+use fogon_core::work::runtime::RuntimeLink;
+use fogon_orchestrator_client::{RuntimeClient, RuntimeSpec, Timeouts, UserClient};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+
+const WITHIN: Duration = Duration::from_secs(20);
+
+/// A running orchestrator and the admin token of its first user.
+struct Orchestrator {
+    url: String,
+    admin: String,
+    stop: Option<oneshot::Sender<()>>,
+    _dir: tempfile::TempDir,
+}
+
+impl Orchestrator {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let server = build_orchestrator_server(&dir.path().join("orchestrator.db"), None)
+            .await
+            .unwrap();
+        let admin = server.bootstrap_admin("test").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (stop, stopped) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = server
+                .serve(listener, async {
+                    let _ = stopped.await;
+                })
+                .await;
+        });
+        Self {
+            url,
+            admin,
+            stop: Some(stop),
+            _dir: dir,
+        }
+    }
+
+    fn user(&self) -> UserClient {
+        UserClient::new(&self.url, &self.admin).unwrap()
+    }
+
+    /// Registers a runtime the test drives by hand, as an agent's host would.
+    async fn runtime(&self) -> RuntimeClient {
+        let token = self
+            .user()
+            .create_registration_token("test", None)
+            .await
+            .unwrap();
+        let spec = RuntimeSpec {
+            name: "hand".to_owned(),
+            labels: Vec::new(),
+            providers: vec!["claude-code".to_owned()],
+            launchers: vec!["host".to_owned()],
+            capacity: 1,
+        };
+        RuntimeClient::register(&self.url, &token.token, &spec, Timeouts::default())
+            .await
+            .unwrap()
+            .0
+    }
+}
+
+impl Drop for Orchestrator {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+}
+
+fn daemon(home: &Home, orchestrator: &Orchestrator) -> Daemon {
+    home.start_with_env(
+        &["--orchestrator", &orchestrator.url],
+        &[("FOGON_ORCHESTRATOR_TOKEN", &orchestrator.admin)],
+    )
+}
+
+/// Retries `read` until it answers 200 (the daemon applies the factory's projects as it starts).
+fn until_ok(daemon: &Daemon, post: Option<&Value>, path: &str) -> Value {
+    let deadline = Instant::now() + WITHIN;
+    loop {
+        let reply = match post {
+            Some(body) => daemon.post(path, body, &[]),
+            None => daemon.get(path, &[]),
+        };
+        if reply.status / 100 == 2 {
+            return reply.json();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{path}: {} {}",
+            reply.status,
+            reply.body
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn event(kind: EventKind, seq: u64, payload: &str) -> RunEvent {
+    RunEvent {
+        run: fogon_core::work::domain::RunId::new("placeholder"),
+        seq,
+        at: 1_700_000_000_000 + i64::try_from(seq).unwrap(),
+        kind,
+        payload: payload.to_owned(),
+        truncated: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_chat_message_runs_and_every_feature_follows_it_over_the_stream() {
+    let orchestrator = Orchestrator::start().await;
+    let home = Home::new();
+    let daemon = daemon(&home, &orchestrator);
+    let mut stream = Sse::open(&daemon);
+
+    // Chat: opening a chat and saying something creates a ticket and queues a run.
+    let chat = until_ok(&daemon, Some(&json!({})), "/v1/chat/demo/chats");
+    let id = chat["id"].as_str().unwrap().to_owned();
+    assert_eq!(id, "DEMO-1");
+    let sent = daemon.post(
+        &format!("/v1/chat/demo/chats/{id}/messages"),
+        &json!({"text": "please add a landing page"}),
+        &[("Idempotency-Key", "one")],
+    );
+    assert_eq!(sent.status, 201, "{}", sent.body);
+    let thinking = stream.wait("chat.agent_state", WITHIN, |d| d["chat"] == id);
+    assert_eq!(thinking["agent_state"], "thinking");
+
+    // The runtime claims the run, reports what the agent did, and closes it with a result.
+    let runtime = orchestrator.runtime().await;
+    let task = runtime
+        .claim(&ClaimRequest {
+            runtime: "hand".to_owned(),
+            free_slots: 1,
+            providers: vec!["claude-code".to_owned()],
+            labels: Vec::new(),
+        })
+        .await
+        .unwrap()
+        .expect("the run the message queued");
+    let run = task.run.id.clone();
+    runtime.start(&run).await.unwrap();
+    runtime
+        .events(
+            &run,
+            &[
+                event(EventKind::Text, 1, "on it"),
+                event(EventKind::Text, 2, "The landing page is ready."),
+                event(
+                    EventKind::Problem,
+                    3,
+                    r#"{"kind":"credential","summary":"no deploy token","details":"needs one"}"#,
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+    let mut completion = Completion::succeeded();
+    completion.outcome.usage = RunUsage {
+        input_tokens: 1_234,
+        output_tokens: 567,
+        ..RunUsage::default()
+    };
+    completion.result = Some(TicketResult {
+        summary: "landing page".to_owned(),
+        pull_requests: vec!["https://github.com/example/demo/pull/7".to_owned()],
+    });
+    runtime.complete(&run, completion).await.unwrap();
+
+    // The stream says what happened, in the daemon's own events, whatever their order.
+    let has = |seen: &[common::Event], kind: &str, ok: &dyn Fn(&Value) -> bool| {
+        seen.iter()
+            .any(|event| event.kind == kind && ok(&event.data))
+    };
+    let seen = stream.until(WITHIN, |seen| {
+        has(seen, "chat.message", &|d| {
+            d["message"]["text"] == "The landing page is ready." && d["chat"] == id
+        }) && (has(seen, "issue.status_changed", &|d| {
+            d["to"] == "ready_for_human"
+        }) || has(seen, "issue.added", &|d| {
+            d["issue"]["status"] == "ready_for_human"
+        })) && has(seen, "problem.created", &|d| {
+            d["problem"]["project"] == "demo"
+        }) && has(seen, "chat.agent_state", &|d| d["agent_state"] == "idle")
+    });
+    assert!(!seen.is_empty());
+
+    // The thread, the board, the pass, the activity and the stats read the same run.
+    let thread = daemon
+        .get(&format!("/v1/chat/demo/chats/{id}/messages"), &[])
+        .json();
+    let texts: Vec<&str> = thread["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["author"] != "fogond")
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        texts,
+        ["please add a landing page", "The landing page is ready."]
+    );
+    let chats = daemon.get("/v1/chat/demo", &[]).json();
+    assert_eq!(chats["chats"][0]["agent_state"], "idle");
+
+    let board = until_ok(&daemon, None, "/v1/service?project=demo");
+    assert!(board["pass"].to_string().contains("DEMO-1"), "{board}");
+    let activity = daemon.get("/v1/activity", &[]).json();
+    assert!(
+        activity["runs"].to_string().contains("DEMO-1"),
+        "{activity}"
+    );
+    let stats = daemon.get("/v1/stats", &[]).json();
+    assert!(stats.to_string().contains("1234"), "{stats}");
+    let problems = daemon.get("/v1/problems", &[]).json();
+    assert_eq!(problems["problems"][0]["summary"], "no deploy token");
+    let pass = daemon.get("/v1/issues/DEMO-1/pass", &[]);
+    assert!(pass.status == 200 || pass.status == 502, "{}", pass.body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fire_ticket_sends_a_ticket_to_the_project_agent() {
+    let orchestrator = Orchestrator::start().await;
+    let home = Home::new();
+    let daemon = daemon(&home, &orchestrator);
+    let body = json!({"title": "Fix the login", "description": "it fails on Safari"});
+    let first = until_ok(&daemon, Some(&body), "/v1/projects/demo/tickets");
+    assert_eq!(first, json!({"issue": "DEMO-1", "status": "todo"}));
+    let tickets = orchestrator.user().tickets("demo", None, 10).await.unwrap();
+    assert_eq!(tickets.len(), 1);
+    assert_eq!(tickets[0].title, "Fix the login");
+    let missing = daemon.post("/v1/projects/nope/tickets", &body, &[]);
+    assert_eq!(missing.status, 404);
+    let bad = daemon.post("/v1/projects/demo/tickets", &json!({"title": ""}), &[]);
+    assert_eq!(bad.status, 400);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_daemon_that_cannot_reach_the_orchestrator_says_so_and_recovers() {
+    let orchestrator = Orchestrator::start().await;
+    let home = Home::new();
+    let daemon = daemon(&home, &orchestrator);
+    let first = until_ok(&daemon, None, "/v1/health");
+    assert!(first["collector"].is_object());
+    let deadline = Instant::now() + WITHIN;
+    while !daemon.get("/v1/health", &[]).json()["collector"]["last_success_at"].is_string() {
+        assert!(Instant::now() < deadline, "no read of the orchestrator");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

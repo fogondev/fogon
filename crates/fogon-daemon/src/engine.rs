@@ -1,40 +1,58 @@
-//! What the daemon does with the orchestrator: the collector that fills the state every poll
-//! interval, and the service board read from it (FOGO-85 "Collector", "3. Service (board)").
+//! What the daemon does with the orchestrator: it reads the work (tickets and runs) through the
+//! control port, keeps the last read for the board, the activity and the stats, follows the
+//! orchestrator's event stream (D130) instead of polling it, and turns what changed into the
+//! daemon's own events (FOGO-85 "3. Service (board)", "Event stream").
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use fogon_core::chat::control::{ControlApi, ControlEvent};
 use fogon_core::factory::application::{
     ApplyReport, Clock, DoctorReport, DoctorState, OrchestratorAccess, StateStore, SyncContext,
     SyncError, SyncPlan, apply_sync, plan_sync, run_doctor,
 };
 use fogon_core::factory::domain::{Factory, StateScope, Timestamp};
 use fogon_core::metrics::application::{
-    ActivityContext, ActivityFilter, ActivityRun, BoardContext, CollectContext, CollectSummary,
-    MetricsError, StatsDocument, activity_page, collect_usage, service_board, service_snapshot,
-    usage_report_for,
+    ActivityContext, ActivityFilter, ActivityRun, BoardContext, MetricsError, StatsDocument,
+    activity_over, board_over, snapshot_over, usage_report_for,
 };
 use fogon_core::metrics::domain::{
     Board, Burner, CostRules, EventPayload, IssueRef, KitchenState, PassItem, RailItem, RunView,
     Snapshot, diff,
 };
 use fogon_core::shared::domain::{Name, format_rfc3339, quote};
+use fogon_core::work::application::{CreateTicket, DomainEvent, WorkError};
+use fogon_core::work::domain::{Origin, TicketStatus};
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
-use tokio::time::{MissedTickBehavior, interval};
 
-use crate::approvals::{AgentsSetup, Approvals};
+use crate::approvals::{AgentsSetup, Approvals, Live};
 use crate::chat::Chat;
 use crate::events::EventLog;
 use crate::pass::{ActionFailure, MergeRequest, PassFailure, PassHub, PassSetup, Round, Tuning};
 use crate::problems::Problems;
 use crate::projects::{pass_setup, roster};
-use crate::runs::{Live, Tracker, fetch};
 use crate::swap::Swap;
+use crate::tickets::{RunRefusals, TicketPrs};
+use crate::work::{Roster, SCOPE, WorkMetrics, WorkView, board_status};
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
+/// How long a read of the work answers the requests that follow it.
+const FRESH: Duration = Duration::from_secs(2);
+/// Events that come close together are one read.
+const SETTLE: Duration = Duration::from_millis(150);
+/// How long the stream waits before it reconnects, at first and at most.
+const RECONNECT: Duration = Duration::from_secs(1);
+const RECONNECT_MAX: Duration = Duration::from_secs(30);
+/// A run that ended is watched this long more (its last refusals and problems).
+const WATCH_AFTER_END: i64 = 2 * 60 * 1000;
+/// How often the problem table is read for reports that did not come as run events.
+const PROBLEMS_EVERY: Duration = Duration::from_secs(5);
+/// The stored answers of `fireTicket` writes kept.
+const FIRED_MAX: usize = 256;
 
 /// The system clock.
 struct SystemClock;
@@ -52,45 +70,72 @@ impl Clock for SystemClock {
 pub(crate) enum ServiceError {
     /// The `project` is not one of the factory's.
     UnknownProject,
-    /// The state could not be read. The detail is not served.
+    /// The orchestrator or the state could not be read. The detail is not served.
     State,
 }
 
-/// What the last collector cycles did.
+/// Why a ticket could not be fired.
+pub(crate) enum FireFailure {
+    /// The project is not one of the factory's.
+    UnknownProject,
+    /// The project is not on the orchestrator yet.
+    NotAllowed,
+    /// The `Idempotency-Key` was used with another request.
+    Conflict,
+    /// The orchestrator could not be reached.
+    Unavailable,
+}
+
+/// What the last reads of the orchestrator did.
 #[derive(Default)]
 struct Status {
     last_success_at: Option<Timestamp>,
-    /// What the last successful cycle's collection did (the stats `collection`).
-    collection: Option<CollectSummary>,
     last_error: Option<String>,
-    /// The cycles since the last success have failed (`collector.failed` was sent).
+    /// The reads since the last success have failed (`collector.failed` was sent).
     failing: bool,
-    /// What the last successful cycle saw; the next one is diffed against it.
+    /// What the last successful read saw; the next one is diffed against it.
     snapshot: Option<Snapshot>,
 }
 
-/// The orchestrator, the state and what they need to answer the board.
+/// The Multica side that is left: the sync of the factory (R6 replaces it), and the doctor.
+pub(crate) struct LegacySync {
+    pub(crate) store: SqliteStateStore,
+    pub(crate) orchestrator: MulticaOrchestrator,
+    pub(crate) scope: StateScope,
+}
+
+/// The control port, the state and what they need to answer the board.
 pub(crate) struct Engine {
+    control: Arc<dyn ControlApi>,
     store: SqliteStateStore,
-    orchestrator: Arc<MulticaOrchestrator>,
     scope: StateScope,
     /// Prices and billing of the factory, built once at start.
     costing: CostRules,
     events: Arc<EventLog>,
     status: Mutex<Status>,
-    /// The work directory of each run in flight, for the approval cards.
-    tracker: Mutex<Tracker>,
+    /// The projects and agents of the factory as the board reads them.
+    roster: Swap<Roster>,
+    /// The last read of the work and when it was taken.
+    view: tokio::sync::Mutex<Option<(Instant, Arc<WorkView>)>>,
+    /// Something happened since the last read.
+    dirty: AtomicBool,
     chat: Arc<Chat>,
     /// The pass: linked pull requests and GitHub facts.
     pass: PassHub,
     /// The factory and where `factory.yaml` is.
     source: FactorySource,
-    /// The approval cards: detection from the run messages and the decisions. `None` when the
+    /// The approval cards: detection from the run events and the decisions. `None` when the
     /// factory's file is not known.
     approvals: Option<Approvals>,
     /// The problems the agents report (D103).
     problems: Problems,
+    /// The sync of the factory, while it still goes through Multica.
+    legacy: Option<LegacySync>,
+    fired: Mutex<VecDeque<Fired>>,
 }
+
+/// A fired ticket's answer, by (project, `Idempotency-Key`), with the request it answered.
+type Fired = ((String, String), (String, Value));
 
 /// The factory and where its file is.
 pub(crate) struct FactorySource {
@@ -100,8 +145,8 @@ pub(crate) struct FactorySource {
     pub(crate) file: Option<(std::path::PathBuf, AgentsSetup)>,
 }
 
-/// What the engine is built from besides the store, the orchestrator and the scope: the costing,
-/// the chat roster, the pass setup and the factory.
+/// What the engine is built from besides the control port and the state: the costing, the chat
+/// roster, the pass setup and the factory.
 pub(crate) type EngineParts = (
     CostRules,
     Vec<(String, Option<String>)>,
@@ -111,23 +156,20 @@ pub(crate) type EngineParts = (
 
 impl Engine {
     pub(crate) fn new(
+        control: Arc<dyn ControlApi>,
         store: SqliteStateStore,
-        orchestrator: MulticaOrchestrator,
-        scope: StateScope,
-        (costing, roster, setup, source): EngineParts,
+        legacy: Option<LegacySync>,
+        (costing, chat_roster, setup, source): EngineParts,
         events: Arc<EventLog>,
     ) -> Self {
-        let orchestrator = Arc::new(orchestrator);
-        let pass = PassHub::new(
-            (orchestrator.clone(), events.clone()),
-            setup,
-            Tuning::from_env(),
-        );
+        let scope = StateScope::new(SCOPE).unwrap_or_else(|_| unreachable_scope());
+        let tickets = Arc::new(TicketPrs::new(control.clone()));
+        let pass = PassHub::new((tickets, events.clone()), setup, Tuning::from_env());
         let approvals = source.file.as_ref().map(|(path, agents)| {
             Approvals::new(
                 (
                     store.clone(),
-                    orchestrator.clone(),
+                    Arc::new(RunRefusals::new(control.clone())),
                     scope.clone(),
                     events.clone(),
                 ),
@@ -136,27 +178,26 @@ impl Engine {
                 agents,
             )
         });
-        let problems = Problems::new(store.clone(), events.clone());
-        let chat = Arc::new(Chat::new(
-            store.clone(),
-            orchestrator.clone(),
-            scope.clone(),
-            events.clone(),
-            roster,
-        ));
+        let problems = Problems::new(store.clone(), control.clone(), events.clone());
+        let chat = Arc::new(Chat::new(control.clone(), events.clone(), chat_roster));
+        let roster = Swap::new(Arc::new(Roster::of(&source.factory.get())));
         Self {
+            control,
             store,
-            orchestrator,
             scope,
             costing,
             events,
             status: Mutex::new(Status::default()),
-            tracker: Mutex::new(Tracker::default()),
+            roster,
+            view: tokio::sync::Mutex::new(None),
+            dirty: AtomicBool::new(true),
             chat,
             pass,
             source,
             approvals,
             problems,
+            legacy,
+            fired: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -165,31 +206,39 @@ impl Engine {
         &self.chat
     }
 
-    /// Puts a reloaded factory in front of everything the engine read from it: the chat roster and the pass's repositories. The orchestrator, the state and the
-    /// workflow do not change with a project.
+    /// Puts a reloaded factory in front of everything the engine read from it: the chat roster,
+    /// the pass's repositories and the stations of the board. The projects reach the orchestrator
+    /// too.
     pub(crate) fn reload(&self, factory: &Arc<Factory>) {
         self.source.factory.set(factory.clone());
         self.chat.reload(roster(factory));
         self.pass.reload(&pass_setup(factory));
+        self.roster.set(Arc::new(Roster::of(factory)));
+        self.dirty.store(true, Ordering::SeqCst);
+        let (control, factory) = (self.control.clone(), factory.clone());
+        tokio::spawn(async move { apply_projects(control.as_ref(), &factory).await });
     }
 
-    /// The names of the projects the state holds a Multica id for.
+    /// Puts the factory's projects on the orchestrator now (what a reload does in the background).
+    pub(crate) async fn apply_factory(&self) {
+        apply_projects(self.control.as_ref(), &self.source.factory.get()).await;
+    }
+
+    /// The names of the projects the orchestrator knows.
     pub(crate) async fn synced(&self) -> Result<HashSet<String>, ServiceError> {
         let projects = self
-            .store
-            .projects(&self.scope)
+            .control
+            .projects()
             .await
             .map_err(|_| ServiceError::State)?;
-        Ok(projects
-            .iter()
-            .map(|project| project.name.as_str().to_owned())
-            .collect())
+        Ok(projects.into_iter().map(|project| project.name).collect())
     }
 
-    /// What `fogon sync` would change in the orchestrator for `factory` (D95). Reads only.
+    /// What `fogon sync` would change in Multica for `factory` (D95). Reads only.
     pub(crate) async fn sync_plan(&self, factory: &Factory) -> Result<SyncPlan, SyncError> {
-        let destination = self.orchestrator.destination();
-        plan_sync(&self.sync_context(factory, &destination)).await
+        let legacy = self.legacy()?;
+        let destination = legacy.orchestrator.destination();
+        plan_sync(&Self::sync_context(legacy, factory, &destination)).await
     }
 
     /// Applies the plan whose fingerprint is `expected`, the way `fogon sync --apply` does.
@@ -199,9 +248,10 @@ impl Engine {
         expected: &str,
         confirm_deletes: bool,
     ) -> Result<ApplyReport, SyncError> {
-        let destination = self.orchestrator.destination();
+        let legacy = self.legacy()?;
+        let destination = legacy.orchestrator.destination();
         apply_sync(
-            &self.sync_context(factory, &destination),
+            &Self::sync_context(legacy, factory, &destination),
             expected,
             confirm_deletes,
             &SystemClock,
@@ -209,13 +259,27 @@ impl Engine {
         .await
     }
 
-    fn sync_context<'a>(&'a self, factory: &'a Factory, destination: &'a str) -> SyncContext<'a> {
+    fn legacy(&self) -> Result<&LegacySync, SyncError> {
+        self.legacy.as_ref().ok_or_else(|| {
+            SyncError::Orchestrator(
+                fogon_core::factory::application::OrchestratorError::Unreachable(
+                    "no orchestrator token is stored".to_owned(),
+                ),
+            )
+        })
+    }
+
+    fn sync_context<'a>(
+        legacy: &'a LegacySync,
+        factory: &'a Factory,
+        destination: &'a str,
+    ) -> SyncContext<'a> {
         SyncContext {
             factory,
-            state: &self.store,
-            orchestrator: self.orchestrator.as_ref(),
+            state: &legacy.store,
+            orchestrator: &legacy.orchestrator,
             destination,
-            scope: &self.scope,
+            scope: &legacy.scope,
             skills: &fogon_yaml::EmbeddedSkillPack,
         }
     }
@@ -235,25 +299,23 @@ impl Engine {
         SystemClock.now()
     }
 
-    async fn context(&self) -> BoardContext<'_> {
-        let now = SystemClock.now();
-        BoardContext {
-            state: &self.store,
-            store: &self.store,
-            scope: &self.scope,
-            now,
-            day: local_day(now).await,
-        }
-    }
-
-    /// The doctor checks against the orchestrator now (reads only, no host checks).
+    /// The doctor checks against Multica now (reads only, no host checks).
     pub(crate) async fn doctor(&self, factory: &Factory) -> DoctorReport {
-        let state = match self.store.runtimes(&self.scope).await {
+        let Some(legacy) = &self.legacy else {
+            return run_doctor(
+                OrchestratorAccess::Skip("no orchestrator token is stored"),
+                factory,
+                &DoctorState::Known(Vec::new()),
+                None,
+            )
+            .await;
+        };
+        let state = match legacy.store.runtimes(&legacy.scope).await {
             Ok(rows) => DoctorState::Known(rows),
             Err(error) => DoctorState::Unreadable(error.to_string()),
         };
         run_doctor(
-            OrchestratorAccess::Connect(&*self.orchestrator),
+            OrchestratorAccess::Connect(&legacy.orchestrator),
             factory,
             &state,
             None,
@@ -261,7 +323,7 @@ impl Engine {
         .await
     }
 
-    /// `last_success_at` and `last_error` of `GET /v1/health`.
+    /// `last_success_at` and `last_error` of `GET /v1/health`: the last read of the orchestrator.
     pub(crate) fn collector(&self) -> Value {
         let status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
         json!({
@@ -270,86 +332,226 @@ impl Engine {
         })
     }
 
-    /// One cycle: the usage of every project into the state. A failure keeps what was stored and
-    /// is remembered as one escaped line (never a title: the error is the orchestrator's, not an
-    /// issue's); the next success clears it.
+    // ---- reading the work
+
+    /// The work as last read; a read is taken when the last one is old or something happened.
+    async fn view(&self) -> Result<Arc<WorkView>, WorkError> {
+        let mut slot = self.view.lock().await;
+        if let Some((at, view)) = slot.as_ref()
+            && at.elapsed() < FRESH
+            && !self.dirty.load(Ordering::SeqCst)
+        {
+            return Ok(view.clone());
+        }
+        self.dirty.store(false, Ordering::SeqCst);
+        match WorkView::read(self.control.as_ref()).await {
+            Ok(view) => {
+                let view = Arc::new(view);
+                *slot = Some((Instant::now(), view.clone()));
+                Ok(view)
+            }
+            Err(error) => {
+                self.dirty.store(true, Ordering::SeqCst);
+                Err(error)
+            }
+        }
+    }
+
+    async fn metrics(&self) -> Result<WorkMetrics, ServiceError> {
+        let view = self.view().await.map_err(|_| ServiceError::State)?;
+        Ok(WorkMetrics {
+            view,
+            roster: (*self.roster.get()).clone(),
+        })
+    }
+
+    async fn board_context<'a>(&'a self, metrics: &'a WorkMetrics) -> BoardContext<'a> {
+        let now = SystemClock.now();
+        BoardContext {
+            state: &self.store,
+            store: metrics,
+            scope: &self.scope,
+            now,
+            day: local_day(now).await,
+        }
+    }
+
+    async fn snapshot(&self) -> Result<Snapshot, ServiceError> {
+        let metrics = self.metrics().await?;
+        let ctx = self.board_context(&metrics).await;
+        snapshot_over(&metrics.roster.projects, &metrics.roster.agents, &ctx)
+            .await
+            .map_err(|_| ServiceError::State)
+    }
+
+    // ---- following the orchestrator
+
+    /// Follows the orchestrator's events until the task is dropped: every burst of events is one
+    /// read, and what changed becomes the daemon's events. A broken stream reconnects (resuming
+    /// from the last id when the orchestrator keeps one) with a growing wait.
+    pub(crate) async fn follow(self: Arc<Self>) {
+        let mut last: Option<String> = None;
+        let mut wait = RECONNECT;
+        loop {
+            let factory = self.source.factory.get();
+            apply_projects(self.control.as_ref(), &factory).await;
+            match self.control.events(last.as_deref()).await {
+                Ok(mut stream) => {
+                    self.refresh().await;
+                    wait = RECONNECT;
+                    loop {
+                        let first = match stream.next().await {
+                            Ok(Some(event)) => event,
+                            Ok(None) => return,
+                            Err(_) => break,
+                        };
+                        let mut batch = vec![first];
+                        while let Ok(Ok(Some(more))) =
+                            tokio::time::timeout(SETTLE, stream.next()).await
+                        {
+                            batch.push(more);
+                        }
+                        for event in batch {
+                            match event {
+                                ControlEvent::Domain { id, event } => {
+                                    if id.is_some() {
+                                        last = id;
+                                    }
+                                    self.chat.on_domain(&event).await;
+                                    self.touch(&event);
+                                }
+                                ControlEvent::Resync => {
+                                    self.dirty.store(true, Ordering::SeqCst);
+                                }
+                            }
+                        }
+                        self.refresh().await;
+                    }
+                    self.fail("the orchestrator's event stream broke");
+                }
+                Err(error) => self.fail(&quote(&error.to_string())),
+            }
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(RECONNECT_MAX);
+        }
+    }
+
+    /// Announces the problems that reached the state database from outside (the agent's own tool
+    /// writes there), every few seconds, until the task is dropped.
+    pub(crate) async fn watch_problems(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(PROBLEMS_EVERY).await;
+            self.problems.scan().await;
+        }
+    }
+
+    fn touch(&self, _event: &DomainEvent) {
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+
+    fn fail(&self, message: &str) {
+        let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+        if !std::mem::replace(&mut status.failing, true) {
+            self.events
+                .append("collector.failed", &json!({"message": message}));
+        }
+        status.last_error = Some(message.to_owned());
+    }
+
+    /// One read of the work now, and what follows from it.
     ///
     /// The events: the first failure of a streak is `collector.failed`; the success that ends it,
     /// `collector.recovered`; every success after the first appends the diff of the snapshot
     /// against the last one (the first only sets the baseline).
-    async fn cycle(&self) {
-        let ctx = CollectContext {
-            state: &self.store,
-            source: &*self.orchestrator,
-            store: &self.store,
-            scope: &self.scope,
-            clock: &SystemClock,
+    pub(crate) async fn refresh(&self) {
+        self.dirty.store(true, Ordering::SeqCst);
+        let view = match self.view().await {
+            Ok(view) => view,
+            Err(error) => {
+                self.fail(&quote(&error.to_string()));
+                return;
+            }
         };
-        let outcome = match collect_usage(&ctx, false).await {
-            Ok(summary) => service_snapshot(&self.context().await)
-                .await
-                .map(|snapshot| (summary, snapshot))
-                .map_err(|_| "the state could not be read".to_owned()),
-            Err(error) => Err(quote(&error.to_string())),
+        let Ok(next) = self.snapshot().await else {
+            self.fail("the work could not be read");
+            return;
         };
-        let tracked = {
+        let (baseline, done) = {
             let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
-            match outcome {
-                Ok((summary, next)) => {
-                    status.collection = Some(summary);
-                    status.last_success_at = Some(SystemClock.now());
-                    status.last_error = None;
-                    if std::mem::take(&mut status.failing) {
-                        self.events.append("collector.recovered", &json!({}));
+            status.last_success_at = Some(SystemClock.now());
+            status.last_error = None;
+            if std::mem::take(&mut status.failing) {
+                self.events.append("collector.recovered", &json!({}));
+            }
+            let previous = status.snapshot.replace(next.clone());
+            let baseline = previous.is_none();
+            let mut done = Vec::new();
+            if let Some(previous) = previous {
+                for payload in diff(&previous, &next) {
+                    if let Some(issue) = reached_the_pass(&payload) {
+                        self.chat.notice(issue, SystemClock.now());
                     }
-                    let previous = status.snapshot.replace(next.clone());
-                    let baseline = previous.is_none();
-                    let mut done = Vec::new();
-                    if let Some(previous) = previous {
-                        for payload in diff(&previous, &next) {
-                            if let Some(issue) = reached_the_pass(&payload) {
-                                self.chat.notice(issue, SystemClock.now());
-                            }
-                            if let EventPayload::IssueStatusChanged { issue, .. } = &payload
-                                && issue.status == "done"
-                            {
-                                done.push(issue.clone());
-                            }
-                            let (kind, data) = payload_json(&payload);
-                            self.events.append(kind, &data);
-                        }
+                    if let EventPayload::IssueStatusChanged { issue, .. } = &payload
+                        && issue.status == "done"
+                    {
+                        done.push(issue.clone());
                     }
-                    Some((next, baseline, done))
-                }
-                Err(message) => {
-                    if !std::mem::replace(&mut status.failing, true) {
-                        self.events
-                            .append("collector.failed", &json!({"message": message}));
-                    }
-                    status.last_error = Some(message);
-                    None
+                    let (kind, data) = payload_json(&payload);
+                    self.events.append(kind, &data);
                 }
             }
+            (baseline, done)
         };
-        if let Some((next, baseline, done)) = tracked {
-            self.track(&next, baseline).await;
-            if !baseline {
-                self.track_pass(&next, done).await;
-            }
+        let chats: Vec<_> = view
+            .tickets
+            .iter()
+            .filter(|ticket| ticket.origin == Origin::Chat)
+            .map(|ticket| (ticket.clone(), view.runs_of(ticket).to_vec()))
+            .collect();
+        self.chat.reconcile(&chats).await;
+        self.watch_runs(&view, baseline).await;
+        if !baseline {
+            self.track_pass(&next, done).await;
         }
-        // The reports come from another process and need nothing of the orchestrator.
-        self.problems.scan().await;
     }
 
-    /// The pass's part of a successful cycle that is not the baseline: refreshes the pull requests
-    /// of the first 20 issues at the pass (oldest first) and ships the issues that reached `done`.
+    /// The runs worth reading for refusals and problems: those in flight and those that just
+    /// ended.
+    async fn watch_runs(&self, view: &WorkView, baseline: bool) {
+        let now = SystemClock.now().0;
+        let mut live: Vec<Live> = Vec::new();
+        let mut reports: Vec<(String, String, bool)> = Vec::new();
+        for ticket in &view.tickets {
+            for run in view.runs_of(ticket) {
+                let ended = run.finished_at.is_some_and(|at| now - at > WATCH_AFTER_END);
+                if ended {
+                    continue;
+                }
+                let in_flight = !run.status.is_final();
+                reports.push((ticket.project.clone(), run.id.to_string(), in_flight));
+                live.push(Live {
+                    run: run.id.to_string(),
+                    issue_key: ticket.key.to_string(),
+                    agent: ticket.project.clone(),
+                    // Until the grace passes a finished run is read as one more time.
+                    in_flight: true,
+                });
+            }
+        }
+        self.problems.ingest(&reports).await;
+        if let Some(approvals) = &self.approvals {
+            let (day_start, _) = local_day(SystemClock.now()).await;
+            approvals.scan(&live, (baseline, now, day_start.0)).await;
+        }
+    }
+
+    /// The pass's part of a read that is not the baseline: refreshes the pull requests of the
+    /// first 20 issues at the pass (oldest first) and ships the issues that reached `done`.
     async fn track_pass(&self, snapshot: &Snapshot, done: Vec<IssueRef>) {
-        let pass_keys = service_board(&self.context().await, None)
-            .await
-            .map_or_else(
-                |_| Vec::new(),
-                |board| board.pass.into_iter().map(|item| item.issue.key).collect(),
-            );
+        let pass_keys = self.board(None).await.map_or_else(
+            |_| Vec::new(),
+            |board| board.pass.into_iter().map(|item| item.issue.key).collect(),
+        );
         self.pass
             .cycle(&Round {
                 snapshot,
@@ -359,19 +561,32 @@ impl Engine {
             .await;
     }
 
+    async fn board(&self, project: Option<&Name>) -> Result<Board, MetricsError> {
+        let metrics = self
+            .metrics()
+            .await
+            .map_err(|_| MetricsError::UnknownProject)?;
+        let ctx = self.board_context(&metrics).await;
+        board_over(
+            &metrics.roster.projects,
+            &metrics.roster.agents,
+            &ctx,
+            project,
+        )
+        .await
+    }
+
+    // ---- what the routes answer
+
     /// The body of `GET /v1/issues/{key}/pass`.
     pub(crate) async fn pass(&self, key: &str) -> Result<Value, PassFailure> {
-        let snapshot = service_snapshot(&self.context().await)
-            .await
-            .map_err(|_| PassFailure::State)?;
+        let snapshot = self.snapshot().await.map_err(|_| PassFailure::State)?;
         self.pass.pass(&snapshot, key).await
     }
 
     /// The body of `GET /v1/issues/{key}/check`.
     pub(crate) async fn check(&self, key: &str) -> Result<Value, PassFailure> {
-        let snapshot = service_snapshot(&self.context().await)
-            .await
-            .map_err(|_| PassFailure::State)?;
+        let snapshot = self.snapshot().await.map_err(|_| PassFailure::State)?;
         self.pass.check(&snapshot, key).await
     }
 
@@ -382,102 +597,119 @@ impl Engine {
         request: MergeRequest,
         idempotency: Option<&str>,
     ) -> Result<(u16, Value), ActionFailure> {
-        let snapshot = service_snapshot(&self.context().await)
-            .await
-            .map_err(|_| ActionFailure::State)?;
+        let snapshot = self.snapshot().await.map_err(|_| ActionFailure::State)?;
         self.pass.merge(&snapshot, key, request, idempotency).await
     }
 
-    /// The runs' part of a successful cycle: reads the work directory of the runs in flight and
-    /// scans their guard refusals. A failed read changes nothing else: not the collector's status,
-    /// not a `collector.failed` event.
-    async fn track(&self, snapshot: &Snapshot, baseline: bool) {
-        let live: Vec<Live> = snapshot
-            .runs()
-            .filter_map(|(run, issue, issue_ref)| {
-                Some(Live {
-                    run: run.id.clone(),
-                    issue: issue.clone(),
-                    issue_key: issue_ref.key.clone(),
-                    agent: run.agent.clone()?,
-                    created_at: run.created_at,
-                    in_flight: run.in_flight,
-                })
+    /// `POST /v1/projects/{project}/tickets`: a ticket sent to the project's agent. The same
+    /// `Idempotency-Key` with the same ticket answers what the first call answered.
+    pub(crate) async fn fire(
+        &self,
+        project: &str,
+        title: &str,
+        description: &str,
+        idempotency: Option<&str>,
+    ) -> Result<Value, FireFailure> {
+        if !self
+            .roster
+            .get()
+            .projects
+            .iter()
+            .any(|known| known.name.as_str() == project)
+        {
+            return Err(FireFailure::UnknownProject);
+        }
+        let payload = format!("{title}\u{0}{description}");
+        if let Some(key) = idempotency {
+            let fired = self.fired.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((_, (stored, body))) =
+                fired.iter().find(|((p, k), _)| p == project && k == key)
+            {
+                return if *stored == payload {
+                    Ok(body.clone())
+                } else {
+                    Err(FireFailure::Conflict)
+                };
+            }
+        }
+        let posted = self
+            .control
+            .create_ticket(CreateTicket {
+                project: project.to_owned(),
+                title: title.to_owned(),
+                description: description.to_owned(),
+                origin: Origin::Api,
+                send_to_work: true,
             })
-            .collect();
-        let jobs = self
-            .tracker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .plan(&live);
-        let mut reads = Vec::with_capacity(jobs.len());
-        for job in jobs {
-            let read = fetch(&*self.orchestrator, &job).await;
-            reads.push((job, read));
+            .await
+            .map_err(|error| match error {
+                WorkError::NotFound { .. } => FireFailure::NotAllowed,
+                _ => FireFailure::Unavailable,
+            })?;
+        let ticket = posted.ticket;
+        let body =
+            json!({"issue": ticket.key.to_string(), "status": board_status(TicketStatus::Todo)});
+        let reference = json!({
+            "key": ticket.key.to_string(),
+            "title": ticket.title,
+            "project": ticket.project,
+            "status": board_status(ticket.status),
+        });
+        self.events
+            .append("ticket.fired", &json!({"issue": reference}));
+        if let Some(key) = idempotency {
+            let mut fired = self.fired.lock().unwrap_or_else(PoisonError::into_inner);
+            fired.push_back((
+                (project.to_owned(), key.to_owned()),
+                (payload, body.clone()),
+            ));
+            while fired.len() > FIRED_MAX {
+                fired.pop_front();
+            }
         }
-        self.tracker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .apply(reads);
-        if let Some(approvals) = &self.approvals {
-            let work_dirs = self
-                .tracker
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .work_dirs();
-            let now = SystemClock.now();
-            let (day_start, _) = local_day(now).await;
-            approvals
-                .scan(&live, &work_dirs, (baseline, now.0, day_start.0))
-                .await;
-        }
+        self.dirty.store(true, Ordering::SeqCst);
+        Ok(body)
     }
 
     /// The body of `GET /v1/kitchen/state`.
     pub(crate) async fn kitchen_state(&self) -> Result<Value, ServiceError> {
-        let board = service_board(&self.context().await, None)
-            .await
-            .map_err(|_| ServiceError::State)?;
+        let board = self.board(None).await.map_err(|_| ServiceError::State)?;
         Ok(kitchen_json(&KitchenState::from_board(&board)))
-    }
-
-    /// Runs a cycle now and then every `every`, until the task is dropped.
-    pub(crate) async fn collect_forever(self: Arc<Self>, every: Duration) {
-        let mut ticks = interval(every);
-        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        loop {
-            ticks.tick().await;
-            self.cycle().await;
-        }
     }
 
     /// The body of `GET /v1/activity`: one page of runs.
     pub(crate) async fn activity(&self, filter: &ActivityFilter) -> Result<Value, ServiceError> {
+        let metrics = self.metrics().await?;
         let ctx = ActivityContext {
             state: &self.store,
-            store: &self.store,
+            store: &metrics,
             scope: &self.scope,
             now: SystemClock.now(),
         };
-        let page = activity_page(&ctx, filter)
-            .await
-            .map_err(|_| ServiceError::State)?;
+        let page = activity_over(
+            &metrics.roster.projects,
+            &metrics.roster.agents,
+            &ctx,
+            filter,
+        )
+        .await
+        .map_err(|_| ServiceError::State)?;
         Ok(json!({
             "runs": page.runs.iter().map(activity_json).collect::<Vec<_>>(),
             "next_cursor": page.next_cursor.map(|cursor| cursor.to_string()),
         }))
     }
 
-    /// The body of `GET /v1/stats` for `[since, until)`: the `fogon.stats/v2` document, with the
-    /// collection of the last successful cycle.
+    /// The body of `GET /v1/stats` for `[since, until)`: the `fogon.stats/v2` document.
     pub(crate) async fn stats(
         &self,
         since: Timestamp,
         until: Timestamp,
         project: Option<&Name>,
     ) -> Result<StatsDocument, ServiceError> {
+        let metrics = self.metrics().await?;
         let report = usage_report_for(
-            &self.store,
+            &metrics,
             &self.scope,
             (since, until),
             &self.costing,
@@ -485,17 +717,7 @@ impl Engine {
         )
         .await
         .map_err(|_| ServiceError::State)?;
-        let collection = self
-            .status
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .collection
-            .clone();
-        Ok(StatsDocument::new(
-            (since, until),
-            collection.as_ref(),
-            &report,
-        ))
+        Ok(StatsDocument::new((since, until), None, &report))
     }
 
     /// The body of `GET /v1/service`.
@@ -506,7 +728,8 @@ impl Engine {
                     .map_err(|_| ServiceError::UnknownProject)
             })
             .transpose()?;
-        let mut board = service_board(&self.context().await, project.as_ref())
+        let mut board = self
+            .board(project.as_ref())
             .await
             .map_err(|error| match error {
                 MetricsError::UnknownProject => ServiceError::UnknownProject,
@@ -521,6 +744,20 @@ impl Engine {
             .unwrap_or_else(PoisonError::into_inner)
             .last_success_at;
         Ok(board_json(&board, collected_at))
+    }
+}
+
+/// The scope is a constant that is valid; this is only here so `new` cannot fail.
+fn unreachable_scope() -> StateScope {
+    StateScope::new("fogon-scope").unwrap_or_else(|_| std::process::abort())
+}
+
+/// Puts the factory's projects on the orchestrator (the same call every time: an applied project
+/// that did not change stays as it is). A failure is the next reconnect's to retry.
+pub(crate) async fn apply_projects(control: &dyn ControlApi, factory: &Factory) {
+    for project in Roster::orchestrator_projects(factory) {
+        // A project the orchestrator refuses (a taken prefix) does not stop the others.
+        let _ = control.apply_project(project).await;
     }
 }
 

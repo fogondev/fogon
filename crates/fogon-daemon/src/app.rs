@@ -31,6 +31,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::approvals::{Approvals, Failure as ApprovalFailure};
 use crate::chat::{Chat, ChatFailure, SendInvalid, SendRequest, idempotency_key};
+use crate::engine::FireFailure;
 use crate::engine::{Engine, ServiceError};
 use crate::events::EventLog;
 use crate::pass::{ActionFailure, MergeRequest, PassFailure};
@@ -43,7 +44,7 @@ use crate::swap::Swap;
 use crate::sync;
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "2.0.0";
+pub(crate) const CONTRACT_VERSION: &str = "2.1.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [
@@ -117,6 +118,7 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/setup/projects", post(projects::bring))
         .route("/v1/projects", get(projects::list))
         .route("/v1/projects/{project}", delete(projects::remove))
+        .route("/v1/projects/{project}/tickets", post(fire_ticket))
         .route("/v1/sync/plan", get(sync::plan))
         .route("/v1/sync", post(sync::apply))
         .route("/v1/activity", get(activity))
@@ -148,9 +150,6 @@ async fn health(State(app): State<Arc<App>>) -> Json<Value> {
         && let Value::Object(last) = engine.collector()
     {
         collector.extend(last);
-    }
-    if let Some(engine) = &app.engine {
-        body["chat"] = json!({"refused": engine.chat().refused()});
     }
     Json(body)
 }
@@ -592,22 +591,12 @@ fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
             "orchestrator_unavailable",
             "the orchestrator could not be reached",
         ),
-        Err(ChatFailure::State) => failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "the state could not be read",
-        ),
         Err(ChatFailure::InvalidQuery) => failure(
             StatusCode::BAD_REQUEST,
             "invalid_query",
             "the cursor or the limit is not valid",
         ),
         Err(ChatFailure::NoChat) => failure(StatusCode::NOT_FOUND, "not_found", "no such chat"),
-        Err(ChatFailure::SessionMissing) => failure(
-            StatusCode::CONFLICT,
-            "session_missing",
-            "the chat's session is gone in the orchestrator: open a new chat",
-        ),
         Err(ChatFailure::Conflict(text)) => failure(StatusCode::CONFLICT, "conflict", &text),
         Err(ChatFailure::NotFound(why)) => failure(StatusCode::NOT_FOUND, "not_found", why),
         Err(ChatFailure::Invalid(why)) => failure(StatusCode::BAD_REQUEST, "invalid_body", why),
@@ -730,6 +719,87 @@ async fn chat_send(
         Ok(body) => (StatusCode::CREATED, Json(body)).into_response(),
         Err(error) => chat_answer(Err(error)),
     }
+}
+
+/// `POST /v1/projects/{project}/tickets` (`fireTicket`): a ticket in `todo` for the project's agent.
+async fn fire_ticket(
+    State(app): State<Arc<App>>,
+    Path(project): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(engine) = app.engine.clone() else {
+        return failure(
+            StatusCode::CONFLICT,
+            "setup_required",
+            "there is no factory.yaml yet: finish the setup first",
+        );
+    };
+    let key = match headers.get("idempotency-key").map(HeaderValue::to_str) {
+        None => None,
+        Some(Ok(key)) if idempotency_key(key) => Some(key.to_owned()),
+        Some(_) => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid_body",
+                "the Idempotency-Key must be 1 to 64 letters, digits or hyphens",
+            );
+        }
+    };
+    let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(&body) else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_body",
+            "the body must be a JSON object",
+        );
+    };
+    let text = |name: &str| match fields.get(name) {
+        None if name == "description" => Some(String::new()),
+        Some(Value::String(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let known = fields.keys().all(|k| k == "title" || k == "description");
+    let (Some(title), Some(description), true) = (text("title"), text("description"), known) else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_body",
+            "the body takes a title and an optional description",
+        );
+    };
+    if title.is_empty() || title.chars().count() > 200 || description.chars().count() > 8000 {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_body",
+            "the title is 1 to 200 characters and the description at most 8,000",
+        );
+    }
+    to_the_end(async move {
+        match engine
+            .fire(&project, &title, &description, key.as_deref())
+            .await
+        {
+            Ok(body) => (StatusCode::CREATED, Json(body)).into_response(),
+            Err(FireFailure::UnknownProject) => {
+                failure(StatusCode::NOT_FOUND, "not_found", "no such project")
+            }
+            Err(FireFailure::NotAllowed) => failure(
+                StatusCode::CONFLICT,
+                "not_allowed",
+                "this project is not on the orchestrator yet",
+            ),
+            Err(FireFailure::Conflict) => failure(
+                StatusCode::CONFLICT,
+                "conflict",
+                "the Idempotency-Key was used with another request",
+            ),
+            Err(FireFailure::Unavailable) => failure(
+                StatusCode::BAD_GATEWAY,
+                "orchestrator_unavailable",
+                "the orchestrator could not be reached",
+            ),
+        }
+    })
+    .await
 }
 
 /// The approval cards, or the `setup_required` answer in setup mode.

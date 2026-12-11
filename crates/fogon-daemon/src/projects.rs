@@ -342,7 +342,7 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or(Err(Refusal::Internal("the request could not be run")))
 }
 
-/// Whether the project is not in Multica yet: the next sync has to create it.
+/// Whether the project is not on the orchestrator yet.
 async fn sync_needed(engine: &Engine, name: &str) -> bool {
     engine
         .synced()
@@ -364,6 +364,8 @@ pub(crate) async fn bring(State(app): State<Arc<App>>, body: Bytes) -> Response 
         Ok(added) => added,
         Err(refusal) => return refusal.into_response(),
     };
+    // The project is on the orchestrator before the answer says whether it still needs a sync.
+    engine.apply_factory().await;
     app.announce_kitchen().await;
     Json(json!({
         "name": added.name,

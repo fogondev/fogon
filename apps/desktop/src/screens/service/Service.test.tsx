@@ -154,7 +154,6 @@ function mount(setup: Setup = {}) {
         return Response.json({
           contract_version: "2.0.0",
           setup_mode: false,
-          chat: { refused: null },
         });
       case "/v1/events":
         return new Response(
@@ -823,7 +822,7 @@ describe("the service screen", () => {
     expect(await screen.findByText("The service board is not available")).toBeTruthy();
     cleanup();
     mount({ service: () => error(502, "orchestrator_unavailable") });
-    expect(await screen.findByText("Multica did not answer")).toBeTruthy();
+    expect(await screen.findByText("The orchestrator did not answer")).toBeTruthy();
     cleanup();
     mount({ service: () => error(500, "internal") });
     expect(await screen.findByText("The service board failed")).toBeTruthy();

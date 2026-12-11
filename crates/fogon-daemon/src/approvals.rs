@@ -1,6 +1,6 @@
 //! Approval cards (D59, parts AP1 and AP2).
 //!
-//! AP1: after each collector cycle the engine hands this module the runs it is reading. A tool
+//! AP1: after each read of the orchestrator the engine hands this module the runs it is watching. A tool
 //! result becomes a card only when all three checks hold (FOGO-85, CISO F1): it is exactly the
 //! guard's line for the run's station; the refused subject is a command word of the same tool
 //! call; and the guard's own evaluator, on the station's computed policy, refuses that command
@@ -31,7 +31,17 @@ use serde_json::{Value, json};
 
 use crate::events::EventLog;
 use crate::factory_file::{EditError, edit};
-use crate::runs::Live;
+
+/// A run of a project's agent as the last read of the orchestrator shows it.
+#[derive(Debug, Clone)]
+pub(crate) struct Live {
+    pub(crate) run: String,
+    /// The ticket's key (`FOGO-12`), for the approval cards.
+    pub(crate) issue_key: String,
+    /// The project's station.
+    pub(crate) agent: String,
+    pub(crate) in_flight: bool,
+}
 
 /// How long an `Idempotency-Key` keeps its stored answer, and how many are kept.
 const IDEMPOTENT_FOR: Duration = Duration::from_hours(24);
@@ -146,12 +156,7 @@ impl Approvals {
 
     /// Reads the refusals of the runs in flight (and of the runs that just ended) and makes the
     /// cards. A failed read changes nothing: the next cycle reads from the same place.
-    pub(crate) async fn scan(
-        &self,
-        live: &[Live],
-        work_dirs: &HashMap<String, String>,
-        (baseline, now, day_start): (bool, i64, i64),
-    ) {
+    pub(crate) async fn scan(&self, live: &[Live], (baseline, now, day_start): (bool, i64, i64)) {
         if self.stations.is_empty() {
             return;
         }
@@ -194,7 +199,8 @@ impl Approvals {
                     .unwrap_or_else(PoisonError::into_inner)
                     .remove(&run.run);
             }
-            let work_dir = work_dirs.get(&run.run).cloned();
+            // The orchestrator does not know where a runtime keeps the workspace.
+            let work_dir: Option<String> = None;
             for found in read.refusals {
                 let Some(station) = self.stations.get(&run.agent) else {
                     continue;

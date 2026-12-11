@@ -20,12 +20,14 @@
 
 mod config;
 mod conn;
+mod control;
 mod runtime;
 mod stream;
 mod user;
 
 pub use config::{ConfigError, UrlProblem};
 pub use conn::{Timeouts, normalize_base_url};
+pub use control::RemoteControl;
 pub use runtime::{RegisterError, Registration, RuntimeClient, RuntimeSpec, Secret};
 pub use stream::{EventStream, StreamEvent};
 pub use user::{UserClient, server_version};

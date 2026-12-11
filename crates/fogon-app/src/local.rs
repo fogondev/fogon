@@ -7,12 +7,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use fogon_core::chat::control::{ControlApi, ControlEvent, ControlEvents};
 use fogon_core::work::application::{
-    Clock, ControlPlane, EmptyPromptSource, NoopEventBus, Ports, QueueWaker, WorkError, WorkStore,
+    Clock, ControlPlane, CreateTicket, DomainEvent, EmptyPromptSource, EventBus, Ports,
+    PostMessage, Posted, QueueWaker, TicketFilter, WorkError, WorkStore,
+};
+use fogon_core::work::domain::{
+    Message, Project, Run, RunEvent, RunId, Ticket, TicketKey, TicketStatus,
 };
 use fogon_core::work::runtime::LocalLink;
 use fogon_sqlite::SqliteWorkStore;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, broadcast};
 use tokio::time::interval;
 
 use crate::runtime::{RuntimeHandle, RuntimeParts, RuntimeSettings, start_runtime};
@@ -36,10 +41,126 @@ impl QueueWaker for NotifyWaker {
     }
 }
 
+/// How many events a reader may fall behind before it is told to read the state again.
+const BUS_BACKLOG: usize = 256;
+
+/// The event bus of the local node: what the use cases announce reaches every open stream.
+#[derive(Debug, Clone)]
+pub struct LocalBus(broadcast::Sender<DomainEvent>);
+
+impl Default for LocalBus {
+    fn default() -> Self {
+        Self(broadcast::channel(BUS_BACKLOG).0)
+    }
+}
+
+impl EventBus for LocalBus {
+    fn publish(&self, event: DomainEvent) {
+        // No reader open is not an error.
+        let _ = self.0.send(event);
+    }
+}
+
+/// The in-process adapter of [`ControlApi`] (D124): `fogond` and the control plane share a process.
+#[derive(Clone)]
+pub struct LocalControl {
+    plane: ControlPlane,
+    bus: LocalBus,
+}
+
+impl LocalControl {
+    /// A control port over `plane`, whose bus is `bus`.
+    #[must_use]
+    pub fn new(plane: ControlPlane, bus: LocalBus) -> Self {
+        Self { plane, bus }
+    }
+}
+
+struct LocalEvents(broadcast::Receiver<DomainEvent>);
+
+#[async_trait]
+impl ControlEvents for LocalEvents {
+    async fn next(&mut self) -> Result<Option<ControlEvent>, WorkError> {
+        match self.0.recv().await {
+            Ok(event) => Ok(Some(ControlEvent::Domain { id: None, event })),
+            Err(broadcast::error::RecvError::Lagged(_)) => Ok(Some(ControlEvent::Resync)),
+            Err(broadcast::error::RecvError::Closed) => Ok(None),
+        }
+    }
+}
+
+#[async_trait]
+impl ControlApi for LocalControl {
+    async fn projects(&self) -> Result<Vec<Project>, WorkError> {
+        self.plane.projects().await
+    }
+
+    async fn apply_project(&self, project: Project) -> Result<(), WorkError> {
+        self.plane.apply_project(project).await
+    }
+
+    async fn create_ticket(&self, create: CreateTicket) -> Result<Posted, WorkError> {
+        self.plane.create_ticket(create).await
+    }
+
+    async fn post_message(&self, post: PostMessage) -> Result<Posted, WorkError> {
+        self.plane.post_message(post).await
+    }
+
+    async fn tickets(&self, filter: &TicketFilter, limit: u32) -> Result<Vec<Ticket>, WorkError> {
+        self.plane.tickets(filter, limit).await
+    }
+
+    async fn ticket(&self, key: &TicketKey) -> Result<Ticket, WorkError> {
+        self.plane.ticket(key).await
+    }
+
+    async fn move_ticket(&self, key: &TicketKey, to: TicketStatus) -> Result<Ticket, WorkError> {
+        self.plane.move_ticket(key, to).await
+    }
+
+    async fn cancel_ticket(&self, key: &TicketKey) -> Result<Ticket, WorkError> {
+        self.plane.cancel_ticket(key).await
+    }
+
+    async fn thread(
+        &self,
+        key: &TicketKey,
+        after: u32,
+        limit: u32,
+    ) -> Result<Vec<Message>, WorkError> {
+        self.plane.thread(key, after, limit).await
+    }
+
+    async fn runs(&self, key: &TicketKey) -> Result<Vec<Run>, WorkError> {
+        self.plane.runs(key).await
+    }
+
+    async fn run_events(
+        &self,
+        run: &RunId,
+        after: u64,
+        limit: u32,
+    ) -> Result<Vec<RunEvent>, WorkError> {
+        self.plane.run_events(run, after, limit).await
+    }
+
+    async fn events(
+        &self,
+        _last_event_id: Option<&str>,
+    ) -> Result<Box<dyn ControlEvents>, WorkError> {
+        // In process nothing is lost between a read and the stream the caller opens next: it
+        // reads the state after it subscribes.
+        Ok(Box::new(LocalEvents(self.bus.0.subscribe())))
+    }
+}
+
 /// The local node: the control plane and the runtime that works for it.
 pub struct LocalNode {
     /// The use cases of the control plane (post a message, list tickets, cancel).
     pub control_plane: ControlPlane,
+    /// The same plane through the port `fogond` uses, with its event stream.
+    pub control: LocalControl,
     handle: RuntimeHandle,
 }
 
@@ -79,11 +200,12 @@ pub fn build_local_over(
     settings: RuntimeSettings,
 ) -> LocalNode {
     let waker = Arc::new(NotifyWaker::default());
+    let bus = LocalBus::default();
     let control_plane = ControlPlane::new(Ports {
         store,
         clock: clock.clone(),
         ids: Arc::new(UuidIds),
-        bus: Arc::new(NoopEventBus),
+        bus: Arc::new(bus.clone()),
         waker: waker.clone(),
         prompts: Arc::new(EmptyPromptSource),
     });
@@ -108,6 +230,7 @@ pub fn build_local_over(
     };
     handle.adopt(sweeper);
     LocalNode {
+        control: LocalControl::new(control_plane.clone(), bus),
         control_plane,
         handle,
     }
