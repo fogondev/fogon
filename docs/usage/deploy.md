@@ -74,10 +74,6 @@ For the users of the orchestrator (the app, the CLI) create a `user` token the s
 
 ## 3. Runtime on the same server
 
-> **Linux status:** the agent's tools (the MCP gateway) need the gateway bind fix, which is pending: on a Linux engine
-> the gateway listens on the host's loopback, which a container cannot reach as `host.docker.internal`. Until it lands
-> an agent in this topology runs but its Fogón tools do not work. Docker Desktop and OrbStack (macOS) are not affected.
-
 The runtime is **a host process managed by systemd**, next to the orchestrator container. It reaches the orchestrator
 on `http://127.0.0.1:7410` (loopback is allowed without TLS).
 
@@ -136,10 +132,24 @@ docker run -it --rm -v fogon-agent-login-<project>:/home/agent/.claude fogon-age
 
 `<project>` is the project's name (letters, digits and `-`). A server with an API key needs no login.
 
-The agent's tools reach the runtime's gateway as `host.docker.internal`. Today the gateway listens on the host's
-loopback, which Docker Desktop and OrbStack forward to; on a Linux engine the name resolves to the bridge address and
-the loopback is not reachable, so tools do not work there until the gateway can bind the bridge address (tracked in
-the R7 report).
+The agent's tools reach the runtime's gateway as `host.docker.internal`, and where the gateway listens depends on the
+engine:
+
+- **Linux:** the name resolves to the gateway of the Docker network (`--docker-network`, `bridge` by default; often
+  `172.17.0.1`), which a container reaches and the host's loopback is not. The runtime asks Docker
+  (`docker network inspect`) and listens on that address only, never on `0.0.0.0`: other machines of the network cannot
+  reach it. If Docker cannot be asked, or you prefer to name it, pass `--gateway-bind <ADDRESS>`; the runtime does not
+  start on a Linux engine without an address (and refuses `0.0.0.0`). The run's secret stops anything else on the bridge
+  from using it. A host firewall that drops the bridge's traffic to the host must allow the gateway port.
+- **macOS (Docker Desktop, OrbStack):** the loopback is forwarded to the containers; the gateway listens on
+  `127.0.0.1`.
+
+**What is inside the container.** The agent runs with its permissions bypassed (a headless agent cannot answer a prompt),
+so every tool call goes through the guard hook (`/opt/fogon/bin/fogon guard`) and the turn meter, generated per run from the
+project's policy (inside a container or microVM any command may run; protected files, `.git`, `.claude` and credentials
+stay protected). The run's tool configuration, which holds the run's secret, and the guard policy are written by the launcher
+inside the container (`/tmp/fogon-run-files`, a tmpfs; mode 0600 in a directory of mode 0700) from the private env file, never
+on a command line, and vanish with the container. In a persistent `sbx` sandbox the launcher also deletes them when the run ends.
 
 ## TLS, tokens and what to protect
 
