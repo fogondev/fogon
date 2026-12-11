@@ -76,7 +76,8 @@ test("with prefers-reduced-motion every mascot loop stops", async ({ page }) => 
 
 test("the wordmark has no text element and uses no font", async ({ page }) => {
   await page.goto("/dev/gallery/brand?theme=dark&fixture=marks");
-  const wordmark = page.locator("svg[data-wordmark]");
+  // The gallery's own wordmark, not the sidebar's brand row.
+  const wordmark = page.getByTestId("gallery").locator("svg[data-wordmark]");
   await expect(wordmark).toBeVisible();
   await expect(wordmark.locator("text")).toHaveCount(0);
 });

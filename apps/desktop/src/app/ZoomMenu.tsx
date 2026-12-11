@@ -6,7 +6,7 @@ import { canZoom, DEFAULT_ZOOM, useZoom, zoomPercent, zoomShortcutKeys } from ".
 const ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 
 /**
- * The zoom in the sidebar footer, under the kitchen's Ember: a row like the kitchen's (its icon on the same 28 px
+ * The zoom in the sidebar footer, under the kitchen's Ember card: a row like the nav's (its icon on the same 28 px
  * line, the level on its right), only the icon on the rail. It opens zoom in, zoom out and actual size, each with
  * its shortcut, so the keys can be found here. Its accessible name says the level ("Zoom: 110%").
  */
@@ -27,9 +27,9 @@ export function ZoomMenu({ rail = false }: { rail?: boolean }) {
           <Button
             variant="ghost"
             aria-label={label}
-            className="w-full justify-start gap-2.5 px-2.5 font-normal"
+            className="w-full justify-start gap-3 px-2 font-normal"
           >
-            <span className="grid size-5 shrink-0 place-items-center">
+            <span className="grid size-5 shrink-0 place-items-center text-ink-faint">
               <ZoomIn {...ICON} />
             </span>
             Zoom

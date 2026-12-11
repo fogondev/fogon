@@ -367,7 +367,7 @@ export function DataTable<Row>({
                               href,
                               // The link's box covers the whole row, so the row is the target.
                               className:
-                                "block truncate rounded-control after:absolute after:inset-0 after:rounded-control focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-primary focus-visible:after:-outline-offset-2",
+                                "block truncate rounded-control after:absolute after:inset-0 after:rounded-control focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-focus focus-visible:after:-outline-offset-2",
                               children: content,
                               ...(current ? { "aria-current": "true" as const } : {}),
                             })

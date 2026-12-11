@@ -20,14 +20,14 @@ export interface SegmentedControlProps<Value extends string> {
   value: Value;
   onValueChange: (value: Value) => void;
   options: readonly SegmentedOption<Value>[];
-  /** `sm` (28 px) inside toolbars and section headers, `default` (32 px) on its own. */
+  /** `sm` (32 px) inside toolbars and section headers, `default` (36 px) on its own. */
   size?: "sm" | "default";
   className?: string;
 }
 
 const SIZE = {
-  sm: { root: "h-[var(--fogon-control-height-sm)]", item: "px-2.5 text-body" },
-  default: { root: "h-[var(--fogon-control-height-default)]", item: "px-3 text-body" },
+  sm: { root: "h-[var(--fogon-control-height-sm)]", item: "px-3 text-body" },
+  default: { root: "h-[var(--fogon-control-height-default)]", item: "px-3.5 text-body" },
 } as const;
 
 /**
@@ -54,7 +54,7 @@ export function SegmentedControl<Value extends string>({
         }
       }}
       className={cn(
-        "inline-flex max-w-full items-stretch gap-0.5 rounded-control border border-surface-border bg-surface-sidebar p-0.5",
+        "inline-flex max-w-full items-stretch gap-0.5 rounded-control border border-line-control bg-surface-background p-0.5",
         SIZE[size].root,
         className,
       )}
@@ -65,7 +65,7 @@ export function SegmentedControl<Value extends string>({
           value={option.value}
           disabled={option.disabled}
           className={cn(
-            "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[calc(var(--fogon-radius-control)-3px)] font-medium whitespace-nowrap text-ink-muted transition-colors hover:text-ink-foreground focus-visible:outline-offset-0 disabled:pointer-events-none disabled:text-ink-quiet data-[state=on]:bg-surface-card data-[state=on]:text-ink-foreground data-[state=on]:shadow-raised data-[state=on]:ring-1 data-[state=on]:ring-surface-border",
+            "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[calc(var(--fogon-radius-control)-3px)] font-medium whitespace-nowrap text-ink-muted transition-colors hover:text-ink-foreground focus-visible:outline-offset-0 disabled:pointer-events-none disabled:text-ink-quiet data-[state=on]:bg-surface-raised data-[state=on]:font-semibold data-[state=on]:text-ink-foreground data-[state=on]:shadow-raised data-[state=on]:ring-1 data-[state=on]:ring-line-control",
             SIZE[size].item,
           )}
         >

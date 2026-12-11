@@ -1,4 +1,4 @@
-import { FogonMark } from "@fogon/brand";
+import { FogonMark, Wordmark } from "@fogon/brand";
 import { IconButton, Tooltip } from "@fogon/ui";
 import {
   Activity,
@@ -24,7 +24,7 @@ import {
 } from "react";
 import { NavLink, useLocation } from "react-router";
 import { useKitchenClosed } from "./connection.tsx";
-import { KitchenEmber } from "./KitchenEmber.tsx";
+import { KitchenEmber, useKitchenState } from "./KitchenEmber.tsx";
 import { OpenFolderButton } from "./OpenFolder.tsx";
 import { type ProjectEntry, useProjects } from "./projects.tsx";
 import { RemoveProjectDialog } from "./RemoveProject.tsx";
@@ -46,19 +46,24 @@ const SECTIONS: { to: string; label: string; icon: ReactNode }[] = [
   { to: "/brigade", label: "Brigade", icon: <ChefHat {...ICON} /> },
 ];
 
-// The icons sit 28 px from the window's edge in every mode (8 px of panel, 10 px of row, half of the 20 px box), the
+// The icons sit 28 px from the window's edge in every mode (10 px of panel, 8 px of row, half of the 20 px box), the
 // middle of the 56 px rail: collapsing moves nothing, it only takes the labels away.
 
 /**
- * One row of the sidebar: 32 px, quiet until hovered, raised when it is the current page. The current page is read
- * from `aria-current` (NavLink sets it), not from a className function: a tooltip trigger merges classes as strings.
+ * One row of the sidebar, as in Andrew's: 40 px, radius 10, 14 px, quiet until hovered, raised and 600 when it is the
+ * current page; its icon is faint and turns to the foreground with it. The current page is read from `aria-current`
+ * (NavLink sets it), not from a className function: a tooltip trigger merges classes as strings.
  */
 const ROW =
-  "flex h-8 items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink-foreground focus-visible:outline-offset-[-2px] aria-[current=page]:bg-surface-raised aria-[current=page]:font-medium aria-[current=page]:text-ink-foreground";
+  "group/row-link flex h-(--fogon-row-height) items-center gap-3 whitespace-nowrap rounded-item px-2 text-body text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink-foreground focus-visible:outline-offset-[-2px] aria-[current=page]:bg-surface-raised aria-[current=page]:font-semibold aria-[current=page]:text-ink-foreground";
+
+/** The icon box of a row: faint, the foreground on the current page and under the pointer. */
+const ROW_ICON =
+  "grid size-5 shrink-0 place-items-center text-ink-faint transition-colors group-hover/row-link:text-ink-foreground group-aria-[current=page]/row-link:text-ink-foreground";
 
 /** A kitchen row that goes nowhere while the kitchen is closed: quiet ink, no hover fill, the reason in a tooltip. */
 const ROW_OFF =
-  "flex h-8 cursor-default items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body text-ink-quiet focus-visible:outline-offset-[-2px]";
+  "flex h-(--fogon-row-height) cursor-default items-center gap-3 whitespace-nowrap rounded-item px-2 text-body text-ink-quiet focus-visible:outline-offset-[-2px]";
 
 /** On the rail an item's name is its tooltip; expanded, the name is on screen and needs none. */
 function RailTip({
@@ -79,7 +84,10 @@ function RailTip({
   );
 }
 
-/** The heading of a group, with an optional action on its right; on the rail, a short rule between groups. */
+/**
+ * The heading of a group as the reference's kicker (mono caps, tracked, faint), with an optional action on its
+ * right; on the rail, a short rule between groups.
+ */
 function GroupLabel({
   children,
   action,
@@ -91,14 +99,17 @@ function GroupLabel({
 }) {
   if (rail) {
     return (
-      <div aria-hidden className="flex h-7 items-center px-2.5">
-        <span className="h-px w-5 bg-surface-border" />
+      <div aria-hidden className="flex h-8 items-center px-2">
+        <span className="h-px w-5 bg-line-divider" />
       </div>
     );
   }
   return (
-    <div className="flex h-7 items-center justify-between whitespace-nowrap pr-0.5 pl-2.5">
-      <span aria-hidden className="text-label font-medium text-ink-faint">
+    <div className="flex h-8 items-center justify-between whitespace-nowrap pr-0.5 pl-2">
+      <span
+        aria-hidden
+        className="font-mono text-label font-medium uppercase tracking-kicker text-ink-faint"
+      >
         {children}
       </span>
       {action}
@@ -155,7 +166,7 @@ function ProjectRow({
           )
         }
       >
-        <NavLink to={`/chat/${project.name}`} className={removable ? `${ROW} pr-8` : ROW}>
+        <NavLink to={`/chat/${project.name}`} className={removable ? `${ROW} pr-9` : ROW}>
           {({ isActive }) => (
             <>
               <Monogram name={project.name} active={isActive} flag={rail && !synced} />
@@ -177,7 +188,7 @@ function ProjectRow({
           label={`Remove project ${project.name}`}
           size="xs"
           onClick={onRemove}
-          className="absolute top-1 right-1 opacity-100 transition-opacity focus-visible:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/row:opacity-100"
+          className="absolute top-2 right-2 opacity-100 transition-opacity focus-visible:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/row:opacity-100"
         >
           <Trash2 size={14} strokeWidth={1.75} aria-hidden />
         </IconButton>
@@ -204,15 +215,17 @@ function SidebarHeader({ layout, panelId }: { layout: SidebarLayout; panelId: st
   const rail = layout.mode === "rail";
   const label = rail ? "Expand sidebar" : "Collapse sidebar";
   return (
-    <div className="flex h-(--fogon-header-height) shrink-0 items-center gap-2 px-2">
+    <div className="flex h-(--fogon-header-height) shrink-0 items-center gap-2 px-2.5">
       {rail ? null : (
-        <span className="flex min-w-0 flex-1 items-center gap-2 pl-2.5">
+        // Andrew's brand row: the 26 px mark and the mono wordmark with its spark over the o.
+        <span className="flex min-w-0 flex-1 items-center gap-2 pl-1.5 text-ink-foreground">
           <span aria-hidden className="grid shrink-0 place-items-center">
-            <FogonMark size={20} />
+            <FogonMark size={26} />
           </span>
-          <span className="truncate font-semibold text-body-lg text-ink-foreground tracking-tight">
-            Fogón
+          <span aria-hidden className="grid shrink-0 place-items-center">
+            <Wordmark size={64} />
           </span>
+          <span className="sr-only">Fogón</span>
         </span>
       )}
       <Tooltip content={<ToggleTip>{label}</ToggleTip>} side={rail ? "right" : "bottom"}>
@@ -325,24 +338,46 @@ function ResizeHandle({
   );
 }
 
+/**
+ * The mark of an order up at the pass on Service's row (`waiting_at_pass` of the kitchen's state): a Flame dot at the
+ * row's end, on the icon's corner on the rail. fogond serves no count, so it is a dot, not a number.
+ */
+function PassSignal({ rail }: { rail: boolean }) {
+  return (
+    <>
+      <span
+        aria-hidden
+        className={
+          rail
+            ? "absolute top-2 right-2 size-2 rounded-full bg-primary ring-2 ring-surface-sidebar"
+            : "ml-auto size-2 shrink-0 rounded-full bg-primary"
+        }
+      />
+      <span className="sr-only">, order up at the pass</span>
+    </>
+  );
+}
+
 /** The kitchen's four destinations; while the kitchen is closed they are off, with the reason in a tooltip. */
 function KitchenNav({ rail, closed }: { rail: boolean; closed: string | null }) {
+  const kitchen = useKitchenState();
+  const orderUp = closed === null && kitchen.data?.waiting_at_pass === true;
   return (
-    <nav aria-label="Kitchen" className="flex shrink-0 flex-col px-2 pt-1">
-      <GroupLabel rail={rail}>Kitchen</GroupLabel>
-      <ul className="flex flex-col gap-px">
+    <nav aria-label="Kitchen" className="flex shrink-0 flex-col px-2.5 pt-2">
+      <ul className="flex flex-col gap-0.5">
         {SECTIONS.map((section) => {
           const content = (
             <>
-              <span className="grid size-5 shrink-0 place-items-center">{section.icon}</span>
+              <span className={ROW_ICON}>{section.icon}</span>
               <span className={rail ? "sr-only" : "min-w-0 truncate"}>{section.label}</span>
+              {orderUp && section.to === "/service" ? <PassSignal rail={rail} /> : null}
             </>
           );
           return (
             <li key={section.to}>
               {closed === null ? (
                 <RailTip rail={rail} label={section.label}>
-                  <NavLink to={section.to} className={ROW}>
+                  <NavLink to={section.to} className={`relative ${ROW}`}>
                     {content}
                   </NavLink>
                 </RailTip>
@@ -454,7 +489,7 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
         id={panelId}
         data-sidebar-panel
         style={{ width: rail ? railWidth : expandedWidth }}
-        className={`absolute inset-y-0 left-0 flex flex-col overflow-hidden border-r border-surface-border bg-surface-sidebar ${motion} ${
+        className={`absolute inset-y-0 left-0 flex flex-col overflow-hidden border-r border-line-divider bg-surface-sidebar ${motion} ${
           mode === "overlay" ? "shadow-overlay" : ""
         }`}
       >
@@ -463,9 +498,9 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
         <KitchenNav rail={rail} closed={closed} />
         <nav
           aria-label="Projects"
-          className={`flex min-h-0 flex-1 flex-col ${rail ? "pt-2" : "pt-5"}`}
+          className={`flex min-h-0 flex-1 flex-col ${rail ? "pt-2" : "pt-6"}`}
         >
-          <div className="shrink-0 px-2">
+          <div className="shrink-0 px-2.5">
             <GroupLabel
               rail={rail}
               action={
@@ -484,14 +519,14 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
               Projects
             </GroupLabel>
           </div>
-          <ScrollFade className="flex min-h-0 flex-1 flex-col px-2 pb-3">
+          <ScrollFade className="flex min-h-0 flex-1 flex-col px-2.5 pb-3">
             {askForFolder ? (
-              <OpenFolderButton variant="ghost" size="sm" className="justify-start px-2.5">
+              <OpenFolderButton variant="ghost" className="justify-start gap-3 px-2">
                 <FolderPlus {...ICON} />
                 Open a folder
               </OpenFolderButton>
             ) : (
-              <ul className="flex flex-col gap-px">
+              <ul className="flex flex-col gap-0.5">
                 {list.map((project) => (
                   <ProjectRow
                     key={project.name}
@@ -516,10 +551,10 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
             )}
           </ScrollFade>
         </nav>
-        {/* The kitchen's Ember, then the zoom: both keep their icon on the rail's middle line. */}
+        {/* The kitchen's Ember card, then the zoom under it: both keep their icon on the rail's middle line. */}
         <div
-          className={`flex shrink-0 flex-col gap-0.5 border-t border-surface-border px-2 py-2 ${
-            rail ? "items-center" : ""
+          className={`flex shrink-0 flex-col gap-1 px-2.5 pt-2 pb-2.5 ${
+            rail ? "items-center border-t border-line-divider" : ""
           }`}
         >
           <KitchenEmber compact={rail} />

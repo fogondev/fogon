@@ -60,10 +60,10 @@ export function Select({
         id={id}
         aria-label={label}
         className={cn(
-          "inline-flex min-w-0 items-center justify-between gap-2 rounded-control border border-surface-border bg-surface-card text-left text-ink-foreground transition-colors hover:border-ink-quiet focus-visible:outline-offset-0 disabled:cursor-not-allowed disabled:bg-surface-raised disabled:text-ink-faint data-[placeholder]:text-ink-faint",
+          "inline-flex min-w-0 items-center justify-between gap-2 rounded-control border border-line-control bg-surface-background text-left text-ink-foreground transition-colors hover:border-ink-quiet focus-visible:outline-offset-0 disabled:cursor-not-allowed disabled:bg-surface-raised disabled:text-ink-faint data-[placeholder]:text-ink-faint",
           HEIGHT[size],
           PADDING[size],
-          "pr-2",
+          "pr-2.5",
           className,
         )}
       >
@@ -78,7 +78,7 @@ export function Select({
         <Primitive.Content
           position="popper"
           sideOffset={4}
-          className="fogon-pop z-(--fogon-z-popover) max-h-(--radix-select-content-available-height) min-w-(--radix-select-trigger-width) overflow-hidden rounded-control border border-surface-border bg-surface-raised text-ink-foreground shadow-overlay"
+          className="fogon-pop z-(--fogon-z-popover) max-h-(--radix-select-content-available-height) min-w-(--radix-select-trigger-width) overflow-hidden rounded-control border border-line-control bg-surface-raised text-ink-foreground shadow-overlay"
         >
           <Primitive.Viewport className="p-1">
             {options.map((option) => (
@@ -86,7 +86,7 @@ export function Select({
                 key={option.value}
                 value={option.value}
                 disabled={option.disabled}
-                className="relative flex h-[var(--fogon-control-height-default)] cursor-default items-center gap-2 rounded-[calc(var(--fogon-radius-control)-4px)] pr-8 pl-2.5 text-body text-ink-foreground outline-none select-none data-[disabled]:text-ink-quiet data-[highlighted]:bg-surface-border"
+                className="relative flex h-[var(--fogon-control-height-default)] cursor-default items-center gap-2 rounded-[calc(var(--fogon-radius-control)-4px)] pr-8 pl-3 text-body text-ink-foreground outline-none select-none data-[disabled]:text-ink-quiet data-[highlighted]:bg-surface-border"
               >
                 <Primitive.ItemText>{option.label}</Primitive.ItemText>
                 <Primitive.ItemIndicator className="absolute right-2.5 flex items-center text-primary">

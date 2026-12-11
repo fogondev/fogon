@@ -7,6 +7,7 @@ import {
   Page,
   PageHeader,
   Section,
+  StatusPill,
   Tabs,
   TabsList,
   TabsTrigger,
@@ -14,8 +15,8 @@ import {
 } from "./index.ts";
 
 describe("Page", () => {
-  it("is the screen's main landmark, with the header before the content", () => {
-    render(
+  it("is the screen's main landmark, with the header bar before the scrolling content", () => {
+    const { container } = render(
       <Page header={<PageHeader title="Activity" />}>
         <p>runs</p>
       </Page>,
@@ -26,15 +27,20 @@ describe("Page", () => {
     expect(
       heading.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    // The bar is outside the body: it stays at the top while the body scrolls under it.
+    const body = container.querySelector("[data-page-body]") as HTMLElement;
+    expect(within(body).queryByRole("heading", { level: 1 })).toBeNull();
   });
 
   it("takes its gutter and maximum width from the tokens, per width", () => {
     const widths = {
-      content: "max-w-(--fogon-page-max)",
-      reading: "max-w-(--fogon-page-max-reading)",
-      full: "max-w-none",
+      // A page of records: 1120 px, 1440 px from the ultrawide breakpoint, on the bar title's left edge.
+      content: ["max-w-(--fogon-page-max)"],
+      reading: ["max-w-(--fogon-page-max-reading)", "mx-auto"],
+      // An operational screen fills the window: the gutter, no maximum.
+      full: ["max-w-none"],
     } as const;
-    for (const [width, maxClass] of Object.entries(widths)) {
+    for (const [width, classes] of Object.entries(widths)) {
       const { container, unmount } = render(
         <Page width={width as keyof typeof widths} align="center">
           body
@@ -42,9 +48,17 @@ describe("Page", () => {
       );
       const column = container.querySelector("[data-page-column]");
       expect(column?.className).toContain("px-(--fogon-page-gutter)");
-      expect(column?.className).toContain(maxClass);
+      for (const name of classes) {
+        expect(column?.className).toContain(name);
+      }
       unmount();
     }
+  });
+
+  it("starts the content on the page edge, under the bar's title, instead of centring an island", () => {
+    const { container } = render(<Page>body</Page>);
+    const column = container.querySelector("[data-page-column]") as HTMLElement;
+    expect(column.className).not.toContain("mx-auto");
   });
 
   it("starts a reading page on the content column's edge, so a detail keeps its list's left edge", () => {
@@ -55,16 +69,14 @@ describe("Page", () => {
     );
     const column = container.querySelector("[data-page-column]") as HTMLElement;
     const measure = container.querySelector("[data-page-measure]") as HTMLElement;
-    // The column is the content column (centered the same as a list page); the measure inside it starts on its edge.
     expect(column.className).toContain("max-w-(--fogon-page-max)");
     expect(column.className).not.toContain("max-w-(--fogon-page-max-reading)");
     expect(measure.className).toContain("var(--fogon-page-max-reading)");
     expect(measure.className).not.toContain("mx-auto");
-    expect(within(measure).getByRole("heading", { level: 1, name: "Developer" })).toBeTruthy();
     expect(screen.getByRole("main").dataset.pageAlign).toBe("start");
   });
 
-  it("scrolls its body and marks when it has scrolled, so a sticky header can draw its edge", () => {
+  it("scrolls its body and marks when it has scrolled", () => {
     const { container } = render(<Page>body</Page>);
     const body = container.querySelector("[data-page-body]") as HTMLElement;
     const main = screen.getByRole("main");
@@ -79,6 +91,51 @@ describe("Page", () => {
   });
 });
 
+describe("Page aside", () => {
+  it("pins a named side panel right of the body, on the aside surface behind a hairline", () => {
+    const { container } = render(
+      <Page header={<PageHeader title="Service" />} aside={<p>the pass</p>} asideLabel="The pass">
+        <p>burners</p>
+      </Page>,
+    );
+    const aside = screen.getByRole("complementary", { name: "The pass" });
+    expect(within(aside).getByText("the pass")).toBeTruthy();
+    expect(aside.hasAttribute("data-page-aside")).toBe(true);
+    for (const name of [
+      "bg-surface-aside",
+      "border-line-divider",
+      "w-(--fogon-aside-width)",
+      "ultra:w-(--fogon-aside-width-wide)",
+    ]) {
+      expect(aside.className).toContain(name);
+    }
+    // After the body in reading order, and outside it: the body and the aside scroll on their own.
+    const body = container.querySelector("[data-page-body]") as HTMLElement;
+    expect(body.contains(aside)).toBe(false);
+    expect(body.compareDocumentPosition(aside) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("stacks the aside under the content below the rail breakpoint by default, or hides it there", () => {
+    const { unmount } = render(<Page aside="the pass" asideLabel="The pass" />);
+    const main = screen.getByRole("main");
+    expect(main.dataset.asideBelow).toBe("stack");
+    expect(main.dataset.asideFrom).toBe("rail");
+    unmount();
+    render(
+      <Page aside="live" asideLabel="Live from the line" asideFrom="ultra" asideBelow="hidden" />,
+    );
+    const aside = screen.getByRole("complementary", { name: "Live from the line", hidden: true });
+    expect(aside.className).toContain("hidden");
+    expect(aside.className).toContain("ultra:flex");
+  });
+
+  it("has no aside unless one is given", () => {
+    render(<Page>body</Page>);
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(screen.getByRole("main").dataset.asideBelow).toBeUndefined();
+  });
+});
+
 describe("Page fill and footer", () => {
   it("fills the pane with its column when asked, without the bottom padding", () => {
     const { container, unmount } = render(<Page>body</Page>);
@@ -90,7 +147,7 @@ describe("Page fill and footer", () => {
     const filledColumn = filled.container.querySelector("[data-page-column]") as HTMLElement;
     expect(filledColumn.className).toContain("min-h-full");
     expect(filledColumn.className).not.toContain("pb-12");
-    // The content after the header takes the rest, so a page empty state centers in the window.
+    // The content takes the rest, so a page empty state centers in the window.
     expect((filledColumn.lastElementChild as HTMLElement).className).toContain("flex-1");
   });
 
@@ -107,22 +164,21 @@ describe("Page fill and footer", () => {
     expect(within(footer).getByRole("button", { name: "Send" })).toBeTruthy();
     expect(body.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(footer.className).toContain("shrink-0");
-    // The footer lines up with the body: the content column, then the reading measure on its left edge.
     const column = footer.firstElementChild as HTMLElement;
     expect(column.className).toContain("max-w-(--fogon-page-max)");
     expect(column.className).toContain("px-(--fogon-page-gutter)");
     expect((column.firstElementChild as HTMLElement).className).toContain(
       "var(--fogon-page-max-reading)",
     );
-    // A page with a footer fills the pane: its body ends at the footer, with no gap of its own.
     expect(container.querySelector("[data-page-column]")?.className).not.toContain("pb-12");
   });
 
-  it("draws the footer's edge as a border by default, or a fade over the content", () => {
+  it("draws the footer's edge as a hairline by default, or a fade over the content", () => {
     const { container, unmount } = render(<Page footer="bar">body</Page>);
     const footer = () => container.querySelector("[data-page-footer]") as HTMLElement;
     expect(footer().dataset.edge).toBe("border");
     expect(footer().className).toContain("border-t");
+    expect(footer().className).toContain("border-line-divider");
     unmount();
     const faded = render(
       <Page footer="composer" footerEdge="fade">
@@ -136,7 +192,7 @@ describe("Page fill and footer", () => {
 });
 
 describe("PageHeader", () => {
-  it("has the title, description, breadcrumb, actions and tabs in their places", () => {
+  it("has the title, description, breadcrumb, status, actions and tabs in their places", () => {
     render(
       <PageHeader
         breadcrumb={
@@ -144,16 +200,54 @@ describe("PageHeader", () => {
         }
         title="Developer"
         description="Cooking FOGO-2"
+        status={<StatusPill status="cooking">Cooking FOGO-2</StatusPill>}
         actions={<Button>Ask in the chat</Button>}
         tabs={<span>tabs here</span>}
       />,
     );
     const header = screen.getByRole("banner");
     expect(within(header).getByRole("heading", { level: 1, name: "Developer" })).toBeTruthy();
-    expect(within(header).getByText("Cooking FOGO-2")).toBeTruthy();
+    expect(within(header).getByText("Cooking FOGO-2", { selector: "p" })).toBeTruthy();
     expect(within(header).getByRole("navigation", { name: "Breadcrumb" })).toBeTruthy();
+    expect(within(header).getByRole("status").textContent).toBe("Cooking FOGO-2");
     expect(within(header).getByRole("button", { name: "Ask in the chat" })).toBeTruthy();
     expect(within(header).getByText("tabs here")).toBeTruthy();
+  });
+
+  it("is a 64 px bar across the main area, the title on the gutter and a hairline under it", () => {
+    render(<PageHeader title="Service" />);
+    const bar = screen.getByRole("banner");
+    for (const name of [
+      "min-h-(--fogon-header-height)",
+      "px-(--fogon-page-gutter)",
+      "border-b",
+      "border-line-divider",
+      "shrink-0",
+    ]) {
+      expect(bar.className).toContain(name);
+    }
+    expect(bar.hasAttribute("data-page-header")).toBe(true);
+  });
+
+  it("puts the live status right after the title, on the title's line, before the actions", () => {
+    render(
+      <PageHeader
+        title="Service"
+        status={<StatusPill status="cooking">Kitchen is hot · 4 burners on</StatusPill>}
+        actions={<Button>Talk to the Chief of Staff</Button>}
+      />,
+    );
+    const heading = screen.getByRole("heading", { level: 1, name: "Service" });
+    const pill = screen.getByRole("status");
+    const action = screen.getByRole("button", { name: "Talk to the Chief of Staff" });
+    expect(heading.parentElement?.contains(pill)).toBe(true);
+    expect(heading.compareDocumentPosition(pill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pill.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("has no status slot unless a screen fills it", () => {
+    render(<PageHeader title="Activity" />);
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("puts the title on a line of one height, so it sits at the same place with or without a description or actions", () => {
@@ -164,24 +258,26 @@ describe("PageHeader", () => {
     expect(line().className).toContain("items-center");
     rerender(<PageHeader title="Service" description="2 cooking · 1 waiting on you" />);
     expect(line().className).toContain("min-h-(--fogon-control-height-lg)");
-    // The description sits under the title's line, not inside it.
     expect(within(line()).queryByText("2 cooking · 1 waiting on you")).toBeNull();
   });
+});
 
-  it("sticks to the top of the page body only when asked", () => {
-    const { rerender } = render(<PageHeader title="Service" />);
-    expect(screen.getByRole("banner").className).not.toContain("sticky");
-    rerender(<PageHeader title="Service" sticky />);
-    expect(screen.getByRole("banner").className).toContain("sticky");
-    expect(screen.getByRole("banner").className).toContain("z-(--fogon-z-sticky)");
-  });
-
-  it("edges a sticky header with a fade once the page scrolls, never a line", () => {
-    render(<PageHeader title="Chief of Staff" sticky />);
-    const header = screen.getByRole("banner").className;
-    expect(header).toContain("after:bg-linear-to-b");
-    expect(header).toContain("group-data-[scrolled=true]/page:after:opacity-100");
-    expect(header).not.toContain("border-b");
+describe("StatusPill", () => {
+  it("says a live state in words with its dot; the dot pulses only while cooking", () => {
+    const { rerender } = render(
+      <StatusPill status="cooking">Kitchen is hot · 4 burners on</StatusPill>,
+    );
+    const pill = screen.getByRole("status");
+    expect(pill.textContent).toBe("Kitchen is hot · 4 burners on");
+    expect(pill.dataset.status).toBe("cooking");
+    expect(pill.className).toContain("bg-fire-tint");
+    expect(pill.className).toContain("text-fire-highlight");
+    expect(pill.querySelector("[data-status-dot]")?.getAttribute("data-live")).toBe("true");
+    rerender(<StatusPill status="idle">Kitchen is quiet</StatusPill>);
+    expect(
+      screen.getByRole("status").querySelector("[data-status-dot]")?.getAttribute("data-live"),
+    ).toBe("false");
+    expect(screen.getByRole("status").className).not.toContain("bg-fire-tint");
   });
 });
 
@@ -232,8 +328,18 @@ describe("Section", () => {
     );
     const region = screen.getByRole("region", { name: /The rail/ });
     const heading = within(region).getByRole("heading", { level: 2 });
-    expect(heading.textContent).toBe("The rail3");
+    expect(heading.textContent).toBe("The rail·3");
     expect(within(region).getByText("3").className).toContain("tabular-nums");
+    // The reference's kicker: mono caps, tracked, faint; the count after a dot.
+    for (const name of [
+      "font-mono",
+      "uppercase",
+      "tracking-kicker",
+      "text-label",
+      "text-ink-faint",
+    ]) {
+      expect(heading.className).toContain(name);
+    }
     expect(within(region).getByRole("button", { name: "Fire one" })).toBeTruthy();
     expect(within(region).getByText("orders")).toBeTruthy();
   });

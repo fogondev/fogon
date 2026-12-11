@@ -2,7 +2,6 @@ import { X } from "lucide-react";
 import { Dialog as Primitive } from "radix-ui";
 import { type ReactNode, useEffect, useId, useRef } from "react";
 import { IconButton } from "./button.tsx";
-import { SectionHeading } from "./headings.tsx";
 import { cn } from "./lib/cn.ts";
 
 /** The element that opens a sheet; pass `asChild` to use your own button. */
@@ -60,18 +59,12 @@ function PanelHeader({
   close: ReactNode;
 }) {
   return (
-    // The page header's top padding and title row height, so the panel's title sits on the page title's line.
+    // As tall as the page's bar (64 px, a hairline under it), so beside a page the two edges run as one line.
     <header
       data-panel-header
-      className="flex shrink-0 items-start gap-3 border-b border-surface-border px-4 pt-6 pb-4"
+      className="flex min-h-(--fogon-header-height) shrink-0 items-center gap-3 border-b border-line-divider px-5 py-3"
     >
-      {/* With a description under it, the title starts 6 px lower so it stays on the page title's line. */}
-      <div
-        className={cn(
-          "flex min-h-(--fogon-control-height-lg) min-w-0 flex-1 flex-col justify-center",
-          description !== undefined && description !== false && "pt-1.5",
-        )}
-      >
+      <div className="flex min-w-0 flex-1 flex-col justify-center">
         {title}
         {description}
       </div>
@@ -89,9 +82,9 @@ function PanelHeader({
 function PanelBody({ footer, children }: { footer: ReactNode; children: ReactNode }) {
   return (
     <>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
       {footer !== undefined && (
-        <footer className="flex shrink-0 justify-end gap-2 border-t border-surface-border px-4 py-3">
+        <footer className="flex shrink-0 justify-end gap-2 border-t border-line-divider px-5 py-3">
           {footer}
         </footer>
       )}
@@ -138,14 +131,14 @@ export function Sheet({
           }}
           tabIndex={-1}
           className={cn(
-            "fogon-sheet fixed inset-y-0 right-0 z-(--fogon-z-sheet) flex w-full flex-col border-l border-surface-border bg-surface-background text-ink-foreground shadow-dialog focus-visible:outline-none",
+            "fogon-sheet fixed inset-y-0 right-0 z-(--fogon-z-sheet) flex w-full flex-col border-l border-line-divider bg-surface-aside text-ink-foreground shadow-dialog focus-visible:outline-none",
             WIDTH[width],
             className,
           )}
         >
           <PanelHeader
             title={
-              <Primitive.Title className="line-clamp-2 text-body-lg leading-6 font-semibold">
+              <Primitive.Title className="line-clamp-2 text-body-lg leading-6 font-bold">
                 {title}
               </Primitive.Title>
             }
@@ -230,13 +223,13 @@ export function SidePanel({
       aria-label={label}
       aria-describedby={description === undefined ? undefined : descriptionId}
       className={cn(
-        "fogon-panel flex h-full shrink-0 flex-col border-l border-surface-border bg-surface-background",
+        "fogon-panel flex h-full shrink-0 flex-col border-l border-line-divider bg-surface-aside",
         DOCKED_WIDTH[width],
         className,
       )}
     >
       <PanelHeader
-        title={<SectionHeading className="line-clamp-2">{title}</SectionHeading>}
+        title={<h2 className="line-clamp-2 text-body-lg leading-6 font-bold">{title}</h2>}
         description={
           description !== undefined && (
             <p id={descriptionId} className="truncate text-body-sm text-ink-muted">

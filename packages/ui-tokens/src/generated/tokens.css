@@ -8,18 +8,25 @@
   --fogon-font-size-body-sm: 13px;
   --fogon-font-size-body: 14px;
   --fogon-font-size-body-lg: 16px;
-  --fogon-font-size-title: 20px;
-  --fogon-font-size-heading: 24px;
-  --fogon-font-size-display: 32px;
+  --fogon-font-size-title: 22px;
+  --fogon-font-size-heading: 26px;
+  --fogon-font-size-display: 34px;
+  --fogon-tracking-kicker: 0.12em;
+  --fogon-tracking-title: -0.01em;
+  --fogon-tracking-display: -0.02em;
   --fogon-control-height-xs: 24px;
-  --fogon-control-height-sm: 28px;
-  --fogon-control-height-default: 32px;
-  --fogon-control-height-lg: 36px;
+  --fogon-control-height-sm: 32px;
+  --fogon-control-height-default: 36px;
+  --fogon-control-height-lg: 40px;
   --fogon-control-height-xl: 48px;
   --fogon-radius-control: 12px;
   --fogon-radius-card: 16px;
   --fogon-radius-dialog: 20px;
   --fogon-radius-chip: 999px;
+  --fogon-radius-panel: 18px;
+  --fogon-radius-item: 10px;
+  --fogon-radius-tag: 8px;
+  --fogon-radius-paper: 3px;
   --fogon-space-unit: 4px;
   --fogon-space-1: 4px;
   --fogon-space-2: 8px;
@@ -32,21 +39,26 @@
   --fogon-space-12: 48px;
   --fogon-space-0-5: 2px;
   --fogon-space-1-5: 6px;
-  --fogon-page-max: 1120px;
+  --fogon-page-max: 2240px;
   --fogon-page-max-reading: 760px;
   --fogon-sidebar-width: 240px;
   --fogon-sidebar-width-min: 200px;
   --fogon-sidebar-width-max: 320px;
   --fogon-sidebar-rail: 56px;
-  --fogon-header-height: 52px;
-  --fogon-row-height: 32px;
-  --fogon-row-height-two-line: 48px;
+  --fogon-aside-width: 360px;
+  --fogon-aside-width-wide: 400px;
+  --fogon-header-height: 64px;
+  --fogon-row-height: 40px;
+  --fogon-row-height-two-line: 56px;
   --fogon-window-min-width: 760px;
   --fogon-window-min-height: 560px;
   --fogon-page-gutter: 16px;
   --fogon-elevation-raised: 0 1px 2px 0 color-mix(in srgb, var(--fogon-color-shadow) 50%, transparent);
   --fogon-elevation-overlay: 0 12px 32px -8px var(--fogon-color-shadow), 0 2px 6px -2px color-mix(in srgb, var(--fogon-color-shadow) 60%, transparent);
   --fogon-elevation-dialog: 0 24px 64px -16px var(--fogon-color-shadow), 0 4px 12px -4px color-mix(in srgb, var(--fogon-color-shadow) 60%, transparent);
+  --fogon-elevation-paper: 0 12px 24px color-mix(in srgb, var(--fogon-color-shadow) 70%, transparent);
+  --fogon-glow-lamp: radial-gradient(closest-side, var(--fogon-color-glow-lamp), transparent 70%);
+  --fogon-glow-hearth: radial-gradient(closest-side, var(--fogon-color-glow-hearth), color-mix(in srgb, var(--fogon-color-glow-hearth) 24%, transparent) 42%, transparent 70%);
   --fogon-z-base: 0;
   --fogon-z-sticky: 10;
   --fogon-z-rail-overlay: 20;
@@ -68,7 +80,20 @@
   --fogon-motion-spark: "1.8s ease-out infinite";
   --fogon-motion-blink: "5s infinite";
   --fogon-motion-ui-enter: "200ms ease-out";
-  --fogon-motion-reduced-motion: "all mascot loops stop; UI keeps fades only";
+  --fogon-motion-breathe: "3.2s ease-in-out infinite";
+  --fogon-motion-flick: ".9s ease-in-out infinite";
+  --fogon-motion-bob: "1.8s ease-in-out infinite";
+  --fogon-motion-hop: ".8s ease-out";
+  --fogon-motion-shake: ".4s linear";
+  --fogon-motion-spark-cooking: "1.2s ease-out infinite";
+  --fogon-motion-smoke: "2s ease-out infinite";
+  --fogon-motion-zz: "2.4s ease-in-out infinite";
+  --fogon-motion-glow: "3.2s ease-in-out infinite";
+  --fogon-motion-lamp: "2.8s ease-in-out infinite";
+  --fogon-motion-ring: "2.4s ease-in-out infinite";
+  --fogon-motion-pulse: "1.6s ease-out infinite";
+  --fogon-motion-rise: ".5s ease-out";
+  --fogon-motion-reduced-motion: "all loops stop (mascot, pill dot, lamp, glow); arrivals fade without rising; UI keeps fades only";
 }
 
 @media (min-width: 960px) {
@@ -92,13 +117,24 @@
   --fogon-color-surface-raised: #1F1814;
   --fogon-color-surface-border: #2B231E;
   --fogon-color-surface-char: #14110F;
+  --fogon-color-surface-aside: #110D0B;
+  --fogon-color-surface-well: #0A0807;
+  --fogon-color-surface-bubble: #2A211C;
+  --fogon-color-surface-paper: #F2E8DA;
   --fogon-color-ink-foreground: #F5EDE6;
   --fogon-color-ink-muted: #BFB2A8;
   --fogon-color-ink-faint: #9C8F85;
   --fogon-color-ink-quiet: #6B5F56;
+  --fogon-color-ink-on-paper: #1A1512;
+  --fogon-color-line-divider: #221B17;
+  --fogon-color-line-control: #3A302A;
+  --fogon-color-line-hot: #5A3F22;
+  --fogon-color-line-paper: #CDBFAE;
   --fogon-color-fire-ember: #FF6B2C;
   --fogon-color-fire-flame: #FF9A3D;
   --fogon-color-fire-core: #FFD166;
+  --fogon-color-fire-tint: #FF9A3D1A;
+  --fogon-color-fire-highlight: #FFD166;
   --fogon-color-role-chief-of-staff: #5CE1E6;
   --fogon-color-role-architect: #7FA6FF;
   --fogon-color-role-developer: #FF9A3D;
@@ -122,6 +158,9 @@
   --fogon-color-ui-hover: #F5EDE607;
   --fogon-color-ui-skeleton: #F5EDE614;
   --fogon-color-shadow: #000000A6;
+  --fogon-color-focus: #FFD166;
+  --fogon-color-glow-lamp: #FFA64D80;
+  --fogon-color-glow-hearth: #FF6B2C6B;
 }
 
 @media (prefers-color-scheme: light) {
@@ -133,13 +172,24 @@
     --fogon-color-surface-raised: #F6F1EC;
     --fogon-color-surface-border: #E2D9D1;
     --fogon-color-surface-char: #EDE6DF;
+    --fogon-color-surface-aside: #F6F2EE;
+    --fogon-color-surface-well: #F3EEE9;
+    --fogon-color-surface-bubble: #EFE6DE;
+    --fogon-color-surface-paper: #FFFDF8;
     --fogon-color-ink-foreground: #1E1712;
     --fogon-color-ink-muted: #54483F;
     --fogon-color-ink-faint: #6B5E54;
     --fogon-color-ink-quiet: #A39588;
+    --fogon-color-ink-on-paper: #1A1512;
+    --fogon-color-line-divider: #EAE2DB;
+    --fogon-color-line-control: #CFC3B8;
+    --fogon-color-line-hot: #E8C9A3;
+    --fogon-color-line-paper: #CDBFAE;
     --fogon-color-fire-ember: #D9480F;
     --fogon-color-fire-flame: #C2570C;
     --fogon-color-fire-core: #B07A00;
+    --fogon-color-fire-tint: #C2570C1A;
+    --fogon-color-fire-highlight: #8A5300;
     --fogon-color-role-chief-of-staff: #0B6E78;
     --fogon-color-role-architect: #3050BD;
     --fogon-color-role-developer: #A64B00;
@@ -163,6 +213,9 @@
     --fogon-color-ui-hover: #1E171208;
     --fogon-color-ui-skeleton: #1E17120F;
     --fogon-color-shadow: #2A1D1426;
+    --fogon-color-focus: #B07A00;
+    --fogon-color-glow-lamp: #FFA64D40;
+    --fogon-color-glow-hearth: #FF6B2C36;
   }
 }
 
@@ -174,13 +227,24 @@
   --fogon-color-surface-raised: #F6F1EC;
   --fogon-color-surface-border: #E2D9D1;
   --fogon-color-surface-char: #EDE6DF;
+  --fogon-color-surface-aside: #F6F2EE;
+  --fogon-color-surface-well: #F3EEE9;
+  --fogon-color-surface-bubble: #EFE6DE;
+  --fogon-color-surface-paper: #FFFDF8;
   --fogon-color-ink-foreground: #1E1712;
   --fogon-color-ink-muted: #54483F;
   --fogon-color-ink-faint: #6B5E54;
   --fogon-color-ink-quiet: #A39588;
+  --fogon-color-ink-on-paper: #1A1512;
+  --fogon-color-line-divider: #EAE2DB;
+  --fogon-color-line-control: #CFC3B8;
+  --fogon-color-line-hot: #E8C9A3;
+  --fogon-color-line-paper: #CDBFAE;
   --fogon-color-fire-ember: #D9480F;
   --fogon-color-fire-flame: #C2570C;
   --fogon-color-fire-core: #B07A00;
+  --fogon-color-fire-tint: #C2570C1A;
+  --fogon-color-fire-highlight: #8A5300;
   --fogon-color-role-chief-of-staff: #0B6E78;
   --fogon-color-role-architect: #3050BD;
   --fogon-color-role-developer: #A64B00;
@@ -204,6 +268,9 @@
   --fogon-color-ui-hover: #1E171208;
   --fogon-color-ui-skeleton: #1E17120F;
   --fogon-color-shadow: #2A1D1426;
+  --fogon-color-focus: #B07A00;
+  --fogon-color-glow-lamp: #FFA64D40;
+  --fogon-color-glow-hearth: #FF6B2C36;
 }
 
 @theme inline {
@@ -214,13 +281,24 @@
   --color-surface-raised: var(--fogon-color-surface-raised);
   --color-surface-border: var(--fogon-color-surface-border);
   --color-surface-char: var(--fogon-color-surface-char);
+  --color-surface-aside: var(--fogon-color-surface-aside);
+  --color-surface-well: var(--fogon-color-surface-well);
+  --color-surface-bubble: var(--fogon-color-surface-bubble);
+  --color-surface-paper: var(--fogon-color-surface-paper);
   --color-ink-foreground: var(--fogon-color-ink-foreground);
   --color-ink-muted: var(--fogon-color-ink-muted);
   --color-ink-faint: var(--fogon-color-ink-faint);
   --color-ink-quiet: var(--fogon-color-ink-quiet);
+  --color-ink-on-paper: var(--fogon-color-ink-on-paper);
+  --color-line-divider: var(--fogon-color-line-divider);
+  --color-line-control: var(--fogon-color-line-control);
+  --color-line-hot: var(--fogon-color-line-hot);
+  --color-line-paper: var(--fogon-color-line-paper);
   --color-fire-ember: var(--fogon-color-fire-ember);
   --color-fire-flame: var(--fogon-color-fire-flame);
   --color-fire-core: var(--fogon-color-fire-core);
+  --color-fire-tint: var(--fogon-color-fire-tint);
+  --color-fire-highlight: var(--fogon-color-fire-highlight);
   --color-role-chief-of-staff: var(--fogon-color-role-chief-of-staff);
   --color-role-architect: var(--fogon-color-role-architect);
   --color-role-developer: var(--fogon-color-role-developer);
@@ -244,6 +322,9 @@
   --color-ui-hover: var(--fogon-color-ui-hover);
   --color-ui-skeleton: var(--fogon-color-ui-skeleton);
   --color-shadow: var(--fogon-color-shadow);
+  --color-focus: var(--fogon-color-focus);
+  --color-glow-lamp: var(--fogon-color-glow-lamp);
+  --color-glow-hearth: var(--fogon-color-glow-hearth);
   --text-*: initial;
   --text-caption: var(--fogon-font-size-caption);
   --text-label: var(--fogon-font-size-label);
@@ -255,16 +336,24 @@
   --text-display: var(--fogon-font-size-display);
   --font-sans: var(--fogon-font-sans);
   --font-mono: var(--fogon-font-mono);
+  --tracking-kicker: var(--fogon-tracking-kicker);
+  --tracking-title: var(--fogon-tracking-title);
+  --tracking-display: var(--fogon-tracking-display);
   --radius-*: initial;
   --radius-control: var(--fogon-radius-control);
   --radius-card: var(--fogon-radius-card);
   --radius-dialog: var(--fogon-radius-dialog);
   --radius-chip: var(--fogon-radius-chip);
+  --radius-panel: var(--fogon-radius-panel);
+  --radius-item: var(--fogon-radius-item);
+  --radius-tag: var(--fogon-radius-tag);
+  --radius-paper: var(--fogon-radius-paper);
   --spacing: var(--fogon-space-unit);
   --shadow-*: initial;
   --shadow-raised: var(--fogon-elevation-raised);
   --shadow-overlay: var(--fogon-elevation-overlay);
   --shadow-dialog: var(--fogon-elevation-dialog);
+  --shadow-paper: var(--fogon-elevation-paper);
   --ease-out: var(--fogon-ease-out);
   --ease-in-out: var(--fogon-ease-in-out);
   --default-transition-duration: var(--fogon-duration-base);
@@ -272,4 +361,5 @@
   --breakpoint-medium: 960px;
   --breakpoint-rail: 1100px;
   --breakpoint-wide: 1280px;
+  --breakpoint-ultra: 1600px;
 }

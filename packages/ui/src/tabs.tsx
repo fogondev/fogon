@@ -10,7 +10,7 @@ export type TabsVariant = "default" | "header";
 
 /** Props of {@link TabsList}. */
 export interface TabsListProps extends ComponentProps<typeof Primitive.List> {
-  /** `header`: full width, the first tab's text on the page edge, wider gaps. */
+  /** `header`: in the page's bar, its bottom edge; the first tab's text on the page edge, wider gaps. */
   variant?: TabsVariant;
 }
 
@@ -20,8 +20,9 @@ export function TabsList({ variant = "default", className, ...props }: TabsListP
     <Primitive.List
       data-variant={variant}
       className={cn(
-        "group/tabs flex items-center border-b border-surface-border",
-        variant === "header" ? "w-full gap-5" : "inline-flex gap-1",
+        "group/tabs flex items-center",
+        // In a page's bar the bar's hairline is the tabs' line; on its own the row draws one.
+        variant === "header" ? "w-full gap-6" : "inline-flex gap-1 border-b border-line-divider",
         className,
       )}
       {...props}
@@ -34,7 +35,7 @@ export function TabsTrigger({ className, ...props }: ComponentProps<typeof Primi
   return (
     <Primitive.Trigger
       className={cn(
-        "-mb-px inline-flex items-center gap-2 border-b-2 border-transparent px-3 py-2 text-body font-medium whitespace-nowrap text-ink-muted transition-colors hover:text-ink-foreground disabled:pointer-events-none disabled:text-ink-quiet data-[state=active]:border-primary data-[state=active]:text-ink-foreground group-data-[variant=header]/tabs:px-0",
+        "-mb-px inline-flex h-11 items-center gap-2 border-b-2 border-transparent px-3 text-body font-medium whitespace-nowrap text-ink-muted transition-colors hover:text-ink-foreground focus-visible:outline-offset-[-2px] disabled:pointer-events-none disabled:text-ink-quiet data-[state=active]:border-primary data-[state=active]:font-semibold data-[state=active]:text-ink-foreground group-data-[variant=header]/tabs:px-0",
         className,
       )}
       {...props}

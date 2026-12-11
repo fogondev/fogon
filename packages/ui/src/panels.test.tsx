@@ -1,7 +1,27 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Button, CodeBlock, IssueLink, SidePanel } from "./index.ts";
+
+describe("CodeBlock as a well", () => {
+  it("sits on the well surface and numbers its lines when asked, the numbers out of the copy", () => {
+    const { container } = render(<CodeBlock code={"read auth.yaml\nedit google.ts"} lineNumbers />);
+    const pre = container.querySelector("pre") as HTMLElement;
+    expect(pre.className).toContain("bg-surface-well");
+    const numbers = [...container.querySelectorAll("[data-line-number]")].map((n) => n.textContent);
+    expect(numbers).toEqual(["01", "02"]);
+    for (const number of container.querySelectorAll("[data-line-number]")) {
+      expect(number.getAttribute("aria-hidden")).toBe("true");
+      expect((number as HTMLElement).className).toContain("select-none");
+    }
+    expect(screen.getByText("read auth.yaml")).toBeTruthy();
+  });
+
+  it("has no numbers by default", () => {
+    const { container } = render(<CodeBlock code="one line" />);
+    expect(container.querySelector("[data-line-number]")).toBeNull();
+  });
+});
 
 describe("CodeBlock", () => {
   it("shows several lines of code as they are, in mono, scrolling sideways by default", () => {
@@ -78,19 +98,17 @@ describe("SidePanel", () => {
     const heading = screen.getByRole("heading", { level: 2 });
     expect(heading.className).toContain("line-clamp-2");
     expect(heading.className).not.toContain("truncate");
-    // The page header's top padding and title row: the two titles share one line across the window.
+    // As tall as the page's bar with the same hairline: beside a page the two bars run as one.
     const header = heading.closest("[data-panel-header]") as HTMLElement;
-    expect(header.className).toContain("pt-6");
-    expect((heading.parentElement as HTMLElement).className).toContain(
-      "min-h-(--fogon-control-height-lg)",
-    );
+    expect(header.className).toContain("min-h-(--fogon-header-height)");
+    expect(header.className).toContain("border-line-divider");
     expect(screen.getByText("Landing page hero and pricing copy").className).not.toContain(
       "truncate",
     );
   });
 
-  it("keeps the title on the page title's line when a description sits under it", () => {
-    const { rerender } = render(
+  it("centres the title, with its description under it, in the bar", () => {
+    render(
       <SidePanel
         label="FOGO-1"
         title="Waitlist"
@@ -100,15 +118,9 @@ describe("SidePanel", () => {
         detail
       </SidePanel>,
     );
-    const block = () => screen.getByRole("heading", { level: 2 }).parentElement as HTMLElement;
-    // Centred against the close button, two lines would lift the title above the page title.
-    expect(block().className).toContain("pt-1.5");
-    rerender(
-      <SidePanel label="FOGO-1" title="Waitlist" onClose={() => {}}>
-        detail
-      </SidePanel>,
-    );
-    expect(block().className).not.toContain("pt-1.5");
+    const block = screen.getByRole("heading", { level: 2 }).parentElement as HTMLElement;
+    expect(block.className).toContain("justify-center");
+    expect(within(block).getByText("On the burner of Developer")).toBeTruthy();
   });
 
   it("closes with Escape, unless a layer above it took the key", () => {

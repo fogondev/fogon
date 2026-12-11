@@ -32,8 +32,9 @@
     color: inherit;
   }
 
+  /* Andrew's focus ring: 2 px of Core (a dark amber in the light theme), 2 px off the element. */
   :focus-visible {
-    outline: 2px solid var(--fogon-color-primary);
+    outline: 2px solid var(--fogon-color-focus);
     outline-offset: 2px;
   }
 }

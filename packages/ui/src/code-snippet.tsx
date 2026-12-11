@@ -20,7 +20,7 @@ export function CodeSnippet({ code, copyLabel = "Copy", onCopy, className }: Cod
   return (
     <div
       className={cn(
-        "flex h-(--fogon-control-height-default) min-w-0 max-w-full items-center gap-1 rounded-control border border-surface-border bg-surface-sidebar pr-0.5 pl-3",
+        "flex h-(--fogon-control-height-default) min-w-0 max-w-full items-center gap-1 rounded-control border border-surface-border bg-surface-well pr-0.5 pl-3",
         className,
       )}
     >
