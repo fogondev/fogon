@@ -14,7 +14,6 @@ name = "fogon"
 path = "src/main.rs"
 
 [dependencies]
-async-trait.workspace = true
 clap.workspace = true
 fogon-claude-code = { path = "../fogon-claude-code" }
 brasa-cli = { path = "../brasa/brasa-cli" }

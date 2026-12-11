@@ -881,7 +881,6 @@ dependencies = [
 name = "fogon-cli"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "brasa-cli",
  "clap",
  "fogon-claude-code",
