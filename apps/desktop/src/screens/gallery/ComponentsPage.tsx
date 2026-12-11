@@ -118,7 +118,7 @@ function IssueSearch({ initial = "", size }: { initial?: string; size?: "sm" | "
   return (
     <SearchInput
       label="Issue"
-      placeholder="FOGO-…"
+      placeholder="Issue"
       size={size}
       value={value}
       onValueChange={setValue}

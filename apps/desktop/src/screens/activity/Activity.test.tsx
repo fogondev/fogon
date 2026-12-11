@@ -384,6 +384,14 @@ describe("Activity: runs", () => {
     await waitFor(() => expect(m.activityCalls().at(-1)).toBe("/v1/activity"));
   });
 
+  it("names the station and issue filters in their placeholders, without one project's key", async () => {
+    mount();
+    await screen.findByText("No runs yet");
+    expect(screen.getByLabelText("Station").getAttribute("placeholder")).toBe("Station");
+    // A key prefix ("FOGO-…") belongs to one project and reads as a cut-off value.
+    expect(screen.getByLabelText("Issue").getAttribute("placeholder")).toBe("Issue");
+  });
+
   it("does not send an invalid issue key or station", async () => {
     const m = mount();
     await screen.findByText("No runs yet");
