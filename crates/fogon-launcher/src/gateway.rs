@@ -18,6 +18,7 @@ use fogon_core::work::domain::RunId;
 use fogon_core::work::runtime::{RuntimeLink, ToolAccess, ToolCall, ToolGateway};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Semaphore;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
@@ -25,6 +26,8 @@ use tokio::task::JoinHandle;
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 /// The largest request head (line and headers), in bytes.
 const MAX_HEAD_BYTES: usize = 16 * 1024;
+/// How many connections the gateway serves at once; one more is refused with 503.
+pub const MAX_CONNECTIONS: usize = 64;
 /// How long a client has to send its request.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the orchestrator has to answer one tool call.
@@ -91,17 +94,31 @@ impl Gateway {
             advertise: advertise.to_owned(),
         });
         let served = inner.clone();
+        let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let task = tokio::spawn(async move {
             loop {
-                let Ok((stream, _)) = listener.accept().await else {
+                let Ok((mut stream, _)) = listener.accept().await else {
                     return;
                 };
                 let inner = served.clone();
+                // Past the cap a client is told so at once; it never queues behind the others.
+                let Ok(slot) = slots.clone().try_acquire_owned() else {
+                    tokio::spawn(async move {
+                        let body = error_body("too many connections");
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(2),
+                            respond(&mut stream, "503 Service Unavailable", &body),
+                        )
+                        .await;
+                    });
+                    continue;
+                };
                 tokio::spawn(async move {
                     // A client that fails or stalls costs nothing but its own connection.
                     let _ =
                         tokio::time::timeout(READ_TIMEOUT + CALL_TIMEOUT, handle(stream, &inner))
                             .await;
+                    drop(slot);
                 });
             }
         });
@@ -204,21 +221,28 @@ async fn read_request(stream: &mut TcpStream) -> Result<Request, (&'static str, 
     let (mut path, mut run, mut bearer) = (String::new(), String::new(), String::new());
     let mut first = true;
     loop {
-        let mut line = String::new();
-        let read = tokio::time::timeout(READ_TIMEOUT, reader.read_line(&mut line))
-            .await
-            .map_err(|_| ("408 Request Timeout", "the request took too long"))?
-            .map_err(|_| ("400 Bad Request", "unreadable request"))?;
+        // Every read is bounded by what the head may still take (plus one byte, to see the
+        // overflow), so a line with no end never grows past the limit.
+        let room = (MAX_HEAD_BYTES + 1).saturating_sub(head.len()) as u64;
+        let mut raw = Vec::new();
+        let read = tokio::time::timeout(
+            READ_TIMEOUT,
+            (&mut reader).take(room).read_until(b'\n', &mut raw),
+        )
+        .await
+        .map_err(|_| ("408 Request Timeout", "the request took too long"))?
+        .map_err(|_| ("400 Bad Request", "unreadable request"))?;
         if read == 0 {
             return Err(("400 Bad Request", "the request ended early"));
         }
-        head.extend_from_slice(line.as_bytes());
+        head.extend_from_slice(&raw);
         if head.len() > MAX_HEAD_BYTES {
             return Err((
                 "431 Request Header Fields Too Large",
                 "the head is too large",
             ));
         }
+        let line = String::from_utf8_lossy(&raw);
         let line = line.trim_end();
         if first {
             first = false;
