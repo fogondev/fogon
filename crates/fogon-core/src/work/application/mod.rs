@@ -7,6 +7,7 @@ mod auth;
 mod control_plane;
 mod error;
 mod ports;
+pub mod wire;
 
 pub use auth::{
     Access, AuthError, AuthService, AuthStore, IssuedToken, LONG_POLL_MAX_MS, ONLINE_WINDOW_MS,
@@ -20,9 +21,11 @@ pub use control_plane::{
 pub use error::WorkError;
 pub use ports::{
     Changes, Claimed, Clock, Committed, DomainEvent, EmptyPromptSource, EventBus, IdSource,
-    NewTicket, NoopEventBus, NoopQueueWaker, PromptPack, PromptSource, QueueWaker, TicketFilter,
-    WorkStore,
+    NewTicket, NoTools, NoopEventBus, NoopQueueWaker, PromptPack, PromptSource, QueueWaker,
+    TicketFilter, ToolHost, WorkStore,
 };
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wire_tests;

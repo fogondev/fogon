@@ -8,6 +8,7 @@ use crate::work::domain::{
     ClaimRequest, Message, NewMessage, Project, Run, RunEvent, RunId, RunStatus, Ticket,
     TicketDraft, TicketId, TicketKey, TicketStatus,
 };
+use crate::work::runtime::{ToolCall, ToolReply};
 
 /// A ticket to create: the store gives it the next number of its project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -335,5 +336,31 @@ pub struct EmptyPromptSource;
 impl PromptSource for EmptyPromptSource {
     async fn pack(&self, _: &Ticket, _: &Project, _: &[Message]) -> Result<PromptPack, WorkError> {
         Ok(PromptPack::default())
+    }
+}
+
+/// Serves the work tools of the agent (`get_ticket`, `deliver_result`, `report_problem`, `link_pr`,
+/// the memory tools) for a run a runtime holds. R4 implements it; the HTTP adapter checks the
+/// lease first and only then asks the host.
+#[async_trait]
+pub trait ToolHost: Send + Sync {
+    /// Answers one tool call of the run. A failure of the tool is a reply with `is_error`.
+    async fn call(&self, run: &Run, call: &ToolCall) -> ToolReply;
+}
+
+/// A [`ToolHost`] with no tools: every call is an error the agent can read.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoTools;
+
+#[async_trait]
+impl ToolHost for NoTools {
+    async fn call(&self, _run: &Run, call: &ToolCall) -> ToolReply {
+        ToolReply {
+            content: format!(
+                "{{\"error\":\"unknown tool {}\"}}",
+                call.tool.escape_default()
+            ),
+            is_error: true,
+        }
     }
 }
