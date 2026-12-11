@@ -1,0 +1,1066 @@
+use std::sync::Arc;
+
+use super::error::WorkError;
+use super::ports::{
+    Changes, Clock, DomainEvent, EventBus, IdSource, NewTicket, PromptPack, PromptSource,
+    QueueWaker, TicketFilter, WorkStore,
+};
+use crate::work::domain::{
+    Author, CancelEffect, ClaimRequest, EventKind, Expiry, Failure, LEASE_TTL_MS, Lease, Message,
+    MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent, RunId, RunStatus, RunUsage,
+    Ticket, TicketDraft, TicketId, TicketKey, TicketResult, TicketSession, TicketStatus,
+    accept_events, expiry,
+};
+
+/// Messages a task carries at most.
+const TASK_MESSAGES: u32 = 200;
+
+/// A human message: it creates the ticket when `ticket` is empty and queues a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostMessage {
+    /// The project.
+    pub project: String,
+    /// The ticket to continue; none creates one (its title is the first line).
+    pub ticket: Option<TicketKey>,
+    /// The text.
+    pub text: String,
+    /// The client's retry key: the same one never posts twice.
+    pub submission_id: Option<String>,
+    /// Where it comes from (a new ticket records it).
+    pub origin: Origin,
+}
+
+/// What posting did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Posted {
+    /// The ticket.
+    pub ticket: Ticket,
+    /// The message (the stored one, when the submission was a retry).
+    pub message: Message,
+    /// The run queued for it; none when a queued run already covers the message or on a replay.
+    pub run: Option<Run>,
+    /// Whether this message created the ticket.
+    pub created: bool,
+    /// Whether the submission id was already posted: nothing changed.
+    pub replayed: bool,
+}
+
+/// A ticket made on its own (CLI, API).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateTicket {
+    /// The project.
+    pub project: String,
+    /// The title (its first line).
+    pub title: String,
+    /// The description.
+    pub description: String,
+    /// Where it comes from.
+    pub origin: Origin,
+    /// Whether it goes straight to `todo` with a run, or waits in the backlog.
+    pub send_to_work: bool,
+}
+
+/// What the agent delivered, by `deliver_result`'s `outcome`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketOutcome {
+    /// An answer; the ticket is done.
+    Done,
+    /// A change to look at; the ticket goes to review.
+    Review,
+    /// A question to the human; the ticket is blocked.
+    Blocked,
+}
+
+/// How a runtime closes a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completion {
+    /// Status, usage, session and failure.
+    pub outcome: Outcome,
+    /// What `deliver_result` said; none means review.
+    pub delivered: Option<TicketOutcome>,
+    /// The result for the ticket.
+    pub result: Option<TicketResult>,
+}
+
+impl Completion {
+    fn with(status: RunStatus, failure: Option<Failure>) -> Self {
+        Self {
+            outcome: Outcome {
+                status,
+                usage: RunUsage::default(),
+                session: None,
+                failure,
+            },
+            delivered: None,
+            result: None,
+        }
+    }
+
+    /// The run succeeded and delivered nothing: the ticket goes to review.
+    #[must_use]
+    pub fn succeeded() -> Self {
+        Self::with(RunStatus::Succeeded, None)
+    }
+
+    /// The run failed with a code and a short text.
+    #[must_use]
+    pub fn failed(code: &str, text: &str) -> Self {
+        Self::with(
+            RunStatus::Failed,
+            Some(Failure {
+                code: code.to_owned(),
+                text: text.to_owned(),
+            }),
+        )
+    }
+
+    /// The runtime stopped the run on request.
+    #[must_use]
+    pub fn cancelled() -> Self {
+        Self::with(RunStatus::Cancelled, None)
+    }
+
+    /// Adds what the agent delivered.
+    #[must_use]
+    pub fn delivering(
+        mut self,
+        outcome: TicketOutcome,
+        summary: &str,
+        pull_requests: &[&str],
+    ) -> Self {
+        self.delivered = Some(outcome);
+        self.result = Some(TicketResult {
+            summary: summary.to_owned(),
+            pull_requests: pull_requests.iter().map(|&pr| pr.to_owned()).collect(),
+        });
+        self
+    }
+}
+
+/// Everything a runtime needs to run a claimed turn, and nothing else (D127).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunTask {
+    /// The run, claimed.
+    pub run: Run,
+    /// Its ticket.
+    pub ticket: Ticket,
+    /// The project.
+    pub project: Project,
+    /// The messages the agent has not seen.
+    pub messages: Vec<Message>,
+    /// The provider session to resume.
+    pub session: Option<String>,
+    /// The lease.
+    pub lease: Lease,
+    /// The prompt pack (R4 fills it).
+    pub prompt: PromptPack,
+}
+
+/// The answer to a heartbeat.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeartbeatReply {
+    /// The runs whose lease was renewed.
+    pub renewed: Vec<RunId>,
+    /// The runs to stop (a person cancelled them).
+    pub cancel: Vec<RunId>,
+    /// The runs the runtime no longer holds (`409 lease_lost`): it must kill their agents.
+    pub lost: Vec<RunId>,
+}
+
+/// The answer to a batch of events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventsAck {
+    /// The last seq stored.
+    pub acked_seq: u64,
+    /// Whether a person asked to stop the run.
+    pub cancel: bool,
+}
+
+/// What one step of the sweep writes and announces.
+#[derive(Default)]
+struct Step {
+    changes: Changes,
+    announce: Vec<DomainEvent>,
+}
+
+/// What one pass of the sweep did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SweepReport {
+    /// Claimed runs that went back to the queue.
+    pub requeued: Vec<RunId>,
+    /// Claimed runs that ran out of attempts.
+    pub failed: Vec<RunId>,
+    /// Running runs whose runtime vanished.
+    pub lost: Vec<RunId>,
+    /// The new runs queued for lost ones (`retry_lost`).
+    pub retried: Vec<RunId>,
+    /// Runs the watchdog asked to stop.
+    pub cancel_requested: Vec<RunId>,
+}
+
+/// The ports a [`ControlPlane`] runs over.
+#[derive(Clone)]
+pub struct Ports {
+    /// Where the work lives.
+    pub store: Arc<dyn WorkStore>,
+    /// The time.
+    pub clock: Arc<dyn Clock>,
+    /// Where ids come from.
+    pub ids: Arc<dyn IdSource>,
+    /// Where domain events go.
+    pub bus: Arc<dyn EventBus>,
+    /// The long-poll's wake-up.
+    pub waker: Arc<dyn QueueWaker>,
+    /// The prompt seam of R4.
+    pub prompts: Arc<dyn PromptSource>,
+}
+
+/// The control plane (D117): the use cases of the orchestrator over its ports.
+#[derive(Clone)]
+pub struct ControlPlane {
+    store: Arc<dyn WorkStore>,
+    clock: Arc<dyn Clock>,
+    ids: Arc<dyn IdSource>,
+    bus: Arc<dyn EventBus>,
+    waker: Arc<dyn QueueWaker>,
+    prompts: Arc<dyn PromptSource>,
+}
+
+impl ControlPlane {
+    /// A control plane over its ports.
+    #[must_use]
+    pub fn new(ports: Ports) -> Self {
+        let Ports {
+            store,
+            clock,
+            ids,
+            bus,
+            waker,
+            prompts,
+        } = ports;
+        Self {
+            store,
+            clock,
+            ids,
+            bus,
+            waker,
+            prompts,
+        }
+    }
+
+    // ---- projects
+
+    /// Applies a project's configuration (create or update).
+    ///
+    /// # Errors
+    /// [`WorkError::Conflict`] when the key prefix is taken, or changes on a project with tickets.
+    pub async fn apply_project(&self, project: Project) -> Result<(), WorkError> {
+        self.store.put_project(&project).await
+    }
+
+    /// The projects applied.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn projects(&self) -> Result<Vec<Project>, WorkError> {
+        self.store.projects().await
+    }
+
+    async fn project(&self, name: &str) -> Result<Project, WorkError> {
+        self.store
+            .project(name)
+            .await?
+            .ok_or_else(|| WorkError::NotFound {
+                kind: "project",
+                id: crate::shared::domain::quote(name),
+            })
+    }
+
+    // ---- tickets and messages
+
+    /// A human message. Without a ticket it creates one (title: the first line) in `todo`; with
+    /// one it continues the thread. Either way a run is queued unless one is already queued, and
+    /// a done, blocked or in-review ticket goes back to `todo`. Posting twice with one submission id
+    /// changes nothing the second time.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown project or ticket; [`WorkError::Domain`] for an
+    /// empty or long text, or a cancelled ticket.
+    pub async fn post_message(&self, post: PostMessage) -> Result<Posted, WorkError> {
+        let project = self.project(&post.project).await?;
+        if let Some(replay) = self.replay(&project.name, &post).await? {
+            return Ok(replay);
+        }
+        let now = self.clock.now_ms();
+        let mut changes = Changes::default();
+        let existing = match &post.ticket {
+            Some(key) => Some(self.required_ticket(key).await?),
+            None => None,
+        };
+        let created = existing.is_none();
+        let ticket_id = existing
+            .as_ref()
+            .map_or_else(|| TicketId::new(self.ids.next_id()), |t| t.id.clone());
+        if created {
+            let draft = TicketDraft {
+                title: post.text.clone(),
+                description: String::new(),
+                origin: post.origin,
+                status: TicketStatus::Todo,
+            };
+            changes.new_tickets.push(NewTicket {
+                id: ticket_id.clone(),
+                project: project.name.clone(),
+                draft,
+                created_at: now,
+            });
+        }
+        let message = NewMessage::new(
+            MessageId::new(self.ids.next_id()),
+            ticket_id.clone(),
+            Author::Human,
+            &post.text,
+            now,
+        )?
+        .with_submission(post.submission_id.clone());
+        let mut queue = true;
+        let mut reopened = None;
+        let mut moved = existing.clone();
+        if let Some(ticket) = moved.as_mut() {
+            (queue, reopened) = self.reopen(ticket, now).await?;
+            if reopened.is_some() {
+                changes.tickets.push(ticket.clone());
+            }
+        }
+        let run = queue.then(|| {
+            Run::enqueue(
+                RunId::new(self.ids.next_id()),
+                ticket_id.clone(),
+                &project.name,
+                &project.profile,
+                now,
+            )
+        });
+        changes.new_messages.push(message);
+        changes.new_runs.extend(run.clone());
+        let committed = self.store.commit(changes).await?;
+        let stored =
+            committed.messages.into_iter().next().ok_or_else(|| {
+                WorkError::Corrupt("the store did not return the message".to_owned())
+            })?;
+        let ticket = committed
+            .tickets
+            .into_iter()
+            .next()
+            .or(moved)
+            .ok_or_else(|| WorkError::Corrupt("the store did not return the ticket".to_owned()))?;
+        let posted = Posted {
+            ticket,
+            message: stored,
+            run,
+            created,
+            replayed: false,
+        };
+        self.announce(&posted, reopened);
+        Ok(posted)
+    }
+
+    /// Gets a ticket ready for a new human message: whether a run must be queued (none is yet) and
+    /// the state it left when it went back to `todo`.
+    async fn reopen(
+        &self,
+        ticket: &mut Ticket,
+        now: i64,
+    ) -> Result<(bool, Option<TicketStatus>), WorkError> {
+        let runs = self.store.runs_of_ticket(&ticket.id).await?;
+        let queue = !runs.iter().any(|run| run.status == RunStatus::Queued);
+        let from = ticket.status;
+        if from == TicketStatus::Todo || from == TicketStatus::InProgress {
+            return Ok((queue, None));
+        }
+        ticket.transition(TicketStatus::Todo, now)?;
+        Ok((queue, Some(from)))
+    }
+
+    /// The earlier answer to a submission id a client already posted.
+    async fn replay(&self, project: &str, post: &PostMessage) -> Result<Option<Posted>, WorkError> {
+        let Some(submission) = &post.submission_id else {
+            return Ok(None);
+        };
+        let Some(message) = self
+            .store
+            .message_by_submission(project, submission)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let ticket = self.required_ticket_by_id(&message.ticket).await?;
+        if post.ticket.as_ref().is_some_and(|key| *key != ticket.key) {
+            return Err(WorkError::Conflict(
+                "the submission id belongs to another ticket".to_owned(),
+            ));
+        }
+        Ok(Some(Posted {
+            ticket,
+            message,
+            run: None,
+            created: false,
+            replayed: true,
+        }))
+    }
+
+    /// Tells the bus what a posted message did.
+    fn announce(&self, posted: &Posted, reopened_from: Option<TicketStatus>) {
+        let key = posted.ticket.key.clone();
+        if posted.created {
+            self.bus.publish(DomainEvent::TicketCreated {
+                ticket: key.clone(),
+            });
+        }
+        if let Some(from) = reopened_from {
+            self.bus.publish(DomainEvent::TicketStatusChanged {
+                ticket: key.clone(),
+                from,
+                to: TicketStatus::Todo,
+            });
+        }
+        self.bus.publish(DomainEvent::MessageAdded {
+            ticket: key.clone(),
+            seq: posted.message.seq,
+        });
+        if let Some(run) = &posted.run {
+            self.bus.publish(DomainEvent::RunQueued {
+                run: run.id.clone(),
+                ticket: key,
+            });
+            self.waker.wake();
+        }
+    }
+
+    /// Creates a ticket without a first message (CLI, API).
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown project.
+    pub async fn create_ticket(&self, create: CreateTicket) -> Result<Posted, WorkError> {
+        let project = self.project(&create.project).await?;
+        let now = self.clock.now_ms();
+        let id = TicketId::new(self.ids.next_id());
+        let status = if create.send_to_work {
+            TicketStatus::Todo
+        } else {
+            TicketStatus::Backlog
+        };
+        let mut changes = Changes::default();
+        changes.new_tickets.push(NewTicket {
+            id: id.clone(),
+            project: project.name.clone(),
+            draft: TicketDraft {
+                title: create.title,
+                description: create.description,
+                origin: create.origin,
+                status,
+            },
+            created_at: now,
+        });
+        let run = create.send_to_work.then(|| {
+            Run::enqueue(
+                RunId::new(self.ids.next_id()),
+                id,
+                &project.name,
+                &project.profile,
+                now,
+            )
+        });
+        changes.new_runs.extend(run.clone());
+        let ticket = self
+            .store
+            .commit(changes)
+            .await?
+            .tickets
+            .into_iter()
+            .next()
+            .ok_or_else(|| WorkError::Corrupt("the store did not return the ticket".to_owned()))?;
+        self.bus.publish(DomainEvent::TicketCreated {
+            ticket: ticket.key.clone(),
+        });
+        if let Some(run) = &run {
+            self.bus.publish(DomainEvent::RunQueued {
+                run: run.id.clone(),
+                ticket: ticket.key.clone(),
+            });
+            self.waker.wake();
+        }
+        let message = Message {
+            id: MessageId::new(""),
+            ticket: ticket.id.clone(),
+            seq: 0,
+            author: Author::Human,
+            text: String::new(),
+            submission_id: None,
+            created_at: now,
+        };
+        Ok(Posted {
+            ticket,
+            message,
+            run,
+            created: true,
+            replayed: false,
+        })
+    }
+
+    /// Sends a ticket to work: it goes to `todo` and a run is queued, unless one already is.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`]; [`WorkError::Domain`] when the ticket cannot go to `todo`.
+    pub async fn enqueue(&self, key: &TicketKey) -> Result<Run, WorkError> {
+        let mut ticket = self.required_ticket(key).await?;
+        let project = self.project(&ticket.project).await?;
+        let runs = self.store.runs_of_ticket(&ticket.id).await?;
+        if let Some(queued) = runs.into_iter().find(|run| run.status == RunStatus::Queued) {
+            return Ok(queued);
+        }
+        let now = self.clock.now_ms();
+        let from = ticket.status;
+        let mut changes = Changes::default();
+        if from != TicketStatus::Todo && from != TicketStatus::InProgress {
+            ticket.transition(TicketStatus::Todo, now)?;
+            changes.tickets.push(ticket.clone());
+        }
+        let run = Run::enqueue(
+            RunId::new(self.ids.next_id()),
+            ticket.id.clone(),
+            &project.name,
+            &project.profile,
+            now,
+        );
+        changes.new_runs.push(run.clone());
+        self.store.commit(changes).await?;
+        if from != ticket.status {
+            self.bus.publish(DomainEvent::TicketStatusChanged {
+                ticket: ticket.key.clone(),
+                from,
+                to: ticket.status,
+            });
+        }
+        self.bus.publish(DomainEvent::RunQueued {
+            run: run.id.clone(),
+            ticket: ticket.key,
+        });
+        self.waker.wake();
+        Ok(run)
+    }
+
+    /// A human moves a ticket along the table. Cancelling and sending to `todo` go through
+    /// [`cancel_ticket`](Self::cancel_ticket) and [`enqueue`](Self::enqueue).
+    ///
+    /// # Errors
+    /// [`WorkError::Domain`] for a move the table does not declare.
+    pub async fn move_ticket(
+        &self,
+        key: &TicketKey,
+        to: TicketStatus,
+    ) -> Result<Ticket, WorkError> {
+        match to {
+            TicketStatus::Cancelled => self.cancel_ticket(key).await,
+            TicketStatus::Todo => {
+                self.enqueue(key).await?;
+                self.required_ticket(key).await
+            }
+            _ => {
+                let mut ticket = self.required_ticket(key).await?;
+                let from = ticket.status;
+                ticket.transition(to, self.clock.now_ms())?;
+                self.store
+                    .commit(Changes {
+                        tickets: vec![ticket.clone()],
+                        ..Changes::default()
+                    })
+                    .await?;
+                self.bus.publish(DomainEvent::TicketStatusChanged {
+                    ticket: ticket.key.clone(),
+                    from,
+                    to,
+                });
+                self.required_ticket(key).await
+            }
+        }
+    }
+
+    /// Cancels a ticket and its runs: queued and claimed ones end now, a running one is asked to
+    /// stop (its runtime hears at the next heartbeat or events reply).
+    ///
+    /// # Errors
+    /// [`WorkError::Domain`] when the ticket is done or already cancelled.
+    pub async fn cancel_ticket(&self, key: &TicketKey) -> Result<Ticket, WorkError> {
+        let mut ticket = self.required_ticket(key).await?;
+        let now = self.clock.now_ms();
+        let from = ticket.status;
+        ticket.transition(TicketStatus::Cancelled, now)?;
+        let mut changes = Changes {
+            tickets: vec![ticket.clone()],
+            ..Changes::default()
+        };
+        let mut finished = Vec::new();
+        for mut run in self.store.runs_of_ticket(&ticket.id).await? {
+            if run.status.is_final() {
+                continue;
+            }
+            if run.cancel(now)? == CancelEffect::Cancelled {
+                finished.push((run.id.clone(), run.status));
+            }
+            changes.runs.push(run);
+        }
+        self.store.commit(changes).await?;
+        self.bus.publish(DomainEvent::TicketStatusChanged {
+            ticket: ticket.key.clone(),
+            from,
+            to: TicketStatus::Cancelled,
+        });
+        for (run, status) in finished {
+            self.bus.publish(DomainEvent::RunFinished { run, status });
+        }
+        self.required_ticket(key).await
+    }
+
+    // ---- the runtime's side
+
+    /// One claim: the oldest eligible run for the runtime, or none. The caller loops (the
+    /// long-poll waits on [`QueueWaker::wait`] between tries).
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn claim_once(&self, request: &ClaimRequest) -> Result<Option<RunTask>, WorkError> {
+        let now = self.clock.now_ms();
+        let Some(claimed) = self.store.claim_next(request, now, LEASE_TTL_MS).await? else {
+            return Ok(None);
+        };
+        let project = self.project(&claimed.ticket.project).await?;
+        let lease = claimed
+            .run
+            .lease
+            .clone()
+            .ok_or_else(|| WorkError::Corrupt("a claimed run has no lease".to_owned()))?;
+        let messages: Vec<Message> = self
+            .store
+            .messages(
+                &claimed.ticket.id,
+                claimed.ticket.consumed_messages,
+                TASK_MESSAGES,
+            )
+            .await?
+            .into_iter()
+            .filter(|message| message.seq <= claimed.run.messages_to)
+            .collect();
+        let prompt = self
+            .prompts
+            .pack(&claimed.ticket, &project, &messages)
+            .await?;
+        self.bus.publish(DomainEvent::TicketStatusChanged {
+            ticket: claimed.ticket.key.clone(),
+            from: TicketStatus::Todo,
+            to: TicketStatus::InProgress,
+        });
+        Ok(Some(RunTask {
+            session: claimed.run.session_in.clone(),
+            run: claimed.run,
+            ticket: claimed.ticket,
+            project,
+            messages,
+            lease,
+            prompt,
+        }))
+    }
+
+    async fn held(&self, run: &RunId, runtime: &str) -> Result<Run, WorkError> {
+        let lost = || WorkError::LeaseLost {
+            run: run.to_string(),
+        };
+        let found = self.store.run(run).await?.ok_or_else(lost)?;
+        if found.holds(runtime, self.clock.now_ms()) {
+            Ok(found)
+        } else {
+            Err(lost())
+        }
+    }
+
+    /// A heartbeat: renews the lease of every run the runtime holds and says which to stop and
+    /// which it lost.
+    ///
+    /// # Errors
+    /// [`WorkError::Conflict`] when a run changed under it (retry).
+    pub async fn heartbeat(&self, runtime: &str) -> Result<HeartbeatReply, WorkError> {
+        let now = self.clock.now_ms();
+        let mut reply = HeartbeatReply::default();
+        let mut changes = Changes::default();
+        for mut run in self.store.runs_leased_by(runtime).await? {
+            if !run.holds(runtime, now) {
+                reply.lost.push(run.id);
+                continue;
+            }
+            run.renew(now, LEASE_TTL_MS)?;
+            if run.cancel_requested {
+                reply.cancel.push(run.id.clone());
+            }
+            reply.renewed.push(run.id.clone());
+            changes.runs.push(run);
+        }
+        self.store.commit(changes).await?;
+        Ok(reply)
+    }
+
+    /// The agent starts: the run is `running` and the thread up to its claim counts as seen.
+    ///
+    /// # Errors
+    /// [`WorkError::LeaseLost`] unless `runtime` holds the run.
+    pub async fn start(&self, run: &RunId, runtime: &str) -> Result<Run, WorkError> {
+        let mut held = self.held(run, runtime).await?;
+        let mut ticket = self.required_ticket_by_id(&held.ticket).await?;
+        held.start(self.clock.now_ms())?;
+        ticket.consumed_messages = ticket.consumed_messages.max(held.messages_to);
+        self.store
+            .commit(Changes {
+                runs: vec![held.clone()],
+                tickets: vec![ticket],
+                ..Changes::default()
+            })
+            .await?;
+        self.bus.publish(DomainEvent::RunStarted {
+            run: held.id.clone(),
+        });
+        self.required_run(run).await
+    }
+
+    /// An ordered batch of events (see [`accept_events`]). The reply renews the lease and carries
+    /// a pending cancel. A `session` event pins the provider session to the runtime.
+    ///
+    /// # Errors
+    /// [`WorkError::LeaseLost`] unless `runtime` holds the run; [`WorkError::Domain`] with
+    /// `SeqGap { expected_seq }` for a hole; a batch with a hole stores nothing.
+    pub async fn append_events(
+        &self,
+        run: &RunId,
+        runtime: &str,
+        batch: &[RunEvent],
+    ) -> Result<EventsAck, WorkError> {
+        let mut held = self.held(run, runtime).await?;
+        let last = self.store.last_event_seq(run).await?;
+        // The run in the path decides: whatever run an event names, it belongs to this one.
+        let batch: Vec<RunEvent> = batch
+            .iter()
+            .map(|e| RunEvent {
+                run: run.clone(),
+                ..e.clone()
+            })
+            .collect();
+        let accepted = accept_events(last, &batch)?;
+        let now = self.clock.now_ms();
+        held.renew(now, LEASE_TTL_MS)?;
+        let mut changes = Changes::default();
+        let mut problems = 0;
+        let mut session = None;
+        for event in &accepted.fresh {
+            match event.kind {
+                EventKind::Session => session = Some(event.payload.clone()),
+                EventKind::Problem => problems += 1,
+                _ => {}
+            }
+        }
+        if let Some(id) = session {
+            let mut ticket = self.required_ticket_by_id(&held.ticket).await?;
+            held.session_out = Some(id.clone());
+            ticket.session = Some(TicketSession {
+                id,
+                runtime: runtime.to_owned(),
+            });
+            changes.tickets.push(ticket);
+        }
+        let cancel = held.cancel_requested;
+        changes.runs.push(held);
+        changes.events = accepted.fresh;
+        self.store.commit(changes).await?;
+        for _ in 0..problems {
+            self.bus
+                .publish(DomainEvent::ProblemReported { run: run.clone() });
+        }
+        Ok(EventsAck {
+            acked_seq: accepted.acked_seq,
+            cancel,
+        })
+    }
+
+    /// The runtime closes the run. The ticket follows: delivery by `outcome` (default review), a
+    /// failure or a stop that nobody asked for blocks it, a cancelled ticket stays cancelled, and a
+    /// message that arrived meanwhile sends it back to `todo` for its queued run.
+    ///
+    /// # Errors
+    /// [`WorkError::LeaseLost`] unless `runtime` holds the run.
+    pub async fn complete(
+        &self,
+        run: &RunId,
+        runtime: &str,
+        completion: Completion,
+    ) -> Result<Run, WorkError> {
+        let mut held = self.held(run, runtime).await?;
+        let now = self.clock.now_ms();
+        let mut ticket = self.required_ticket_by_id(&held.ticket).await?;
+        let session = completion.outcome.session.clone();
+        held.finish(completion.outcome, now)?;
+        let from = ticket.status;
+        let mut moved = Vec::new();
+        if from != TicketStatus::Cancelled {
+            let to = match (held.status, completion.delivered) {
+                (RunStatus::Succeeded, Some(TicketOutcome::Done)) => TicketStatus::Done,
+                (RunStatus::Succeeded, Some(TicketOutcome::Blocked)) => TicketStatus::Blocked,
+                (RunStatus::Succeeded, _) => TicketStatus::InReview,
+                _ => TicketStatus::Blocked,
+            };
+            ticket.transition(to, now)?;
+            moved.push(to);
+            let queued = self
+                .store
+                .runs_of_ticket(&ticket.id)
+                .await?
+                .iter()
+                .any(|r| r.status == RunStatus::Queued);
+            if queued {
+                ticket.transition(TicketStatus::Todo, now)?;
+                moved.push(TicketStatus::Todo);
+            }
+        }
+        if let Some(result) = completion.result {
+            ticket.result = Some(result);
+        }
+        if let Some(id) = session {
+            ticket.session = Some(TicketSession {
+                id,
+                runtime: runtime.to_owned(),
+            });
+        }
+        self.store
+            .commit(Changes {
+                runs: vec![held.clone()],
+                tickets: vec![ticket.clone()],
+                ..Changes::default()
+            })
+            .await?;
+        let mut previous = from;
+        for to in moved {
+            self.bus.publish(DomainEvent::TicketStatusChanged {
+                ticket: ticket.key.clone(),
+                from: previous,
+                to,
+            });
+            previous = to;
+        }
+        self.bus.publish(DomainEvent::RunFinished {
+            run: held.id.clone(),
+            status: held.status,
+        });
+        self.waker.wake();
+        self.required_run(run).await
+    }
+
+    // ---- the sweep
+
+    /// One pass over the leases (the host calls it every 10 s). A claimed run whose lease lapsed
+    /// returns to the queue, one attempt later, or fails after three; a running one is lost, its
+    /// ticket blocked with a `problem` event (a new run is queued instead when the profile asks
+    /// `retry_lost`). The watchdog also asks a run past 150 % of its minutes to stop.
+    ///
+    /// # Errors
+    /// [`WorkError::Conflict`] when a run changed under the pass (the next pass picks it up).
+    pub async fn sweep_leases(&self) -> Result<SweepReport, WorkError> {
+        let now = self.clock.now_ms();
+        let mut report = SweepReport::default();
+        for mut run in self
+            .store
+            .runs_in(&[RunStatus::Claimed, RunStatus::Running])
+            .await?
+        {
+            let mut ticket = self.required_ticket_by_id(&run.ticket).await?;
+            let mut step = Step::default();
+            match expiry(&run, now) {
+                Some(Expiry::Requeue) => {
+                    run.requeue()?;
+                    report.requeued.push(run.id.clone());
+                }
+                Some(Expiry::Exhausted) => {
+                    run.exhaust(now)?;
+                    self.block(&mut step, &mut ticket, &run, now).await?;
+                    report.failed.push(run.id.clone());
+                }
+                Some(Expiry::Lost { retry }) => {
+                    run.lose(now)?;
+                    if retry {
+                        let next = run.retry(RunId::new(self.ids.next_id()), now);
+                        report.retried.push(next.id.clone());
+                        step.changes.new_runs.push(next);
+                        let seq = self.store.last_event_seq(&run.id).await? + 1;
+                        step.changes.events.push(RunEvent::new(
+                            run.id.clone(),
+                            seq,
+                            now,
+                            EventKind::Problem,
+                            "the runtime was lost; the run is queued again",
+                        ));
+                    } else {
+                        self.block(&mut step, &mut ticket, &run, now).await?;
+                    }
+                    step.announce.push(DomainEvent::ProblemReported {
+                        run: run.id.clone(),
+                    });
+                    report.lost.push(run.id.clone());
+                }
+                None if run.past_watchdog(now) => {
+                    run.cancel(now)?;
+                    report.cancel_requested.push(run.id.clone());
+                }
+                None => continue,
+            }
+            if run.status.is_final() {
+                step.announce.push(DomainEvent::RunFinished {
+                    run: run.id.clone(),
+                    status: run.status,
+                });
+            }
+            step.changes.runs.push(run);
+            self.store.commit(step.changes).await?;
+            for event in step.announce {
+                self.bus.publish(event);
+            }
+        }
+        if !report.requeued.is_empty() || !report.retried.is_empty() {
+            self.waker.wake();
+        }
+        Ok(report)
+    }
+
+    /// Blocks the ticket of a run that ended without a person's say, with a `problem` event.
+    async fn block(
+        &self,
+        step: &mut Step,
+        ticket: &mut Ticket,
+        run: &Run,
+        now: i64,
+    ) -> Result<(), WorkError> {
+        let from = ticket.status;
+        if from == TicketStatus::InProgress {
+            ticket.transition(TicketStatus::Blocked, now)?;
+            step.changes.tickets.push(ticket.clone());
+            step.announce.push(DomainEvent::TicketStatusChanged {
+                ticket: ticket.key.clone(),
+                from,
+                to: TicketStatus::Blocked,
+            });
+        }
+        let seq = self.store.last_event_seq(&run.id).await? + 1;
+        let text = run
+            .failure
+            .as_ref()
+            .map_or("the run ended", |failure| failure.text.as_str());
+        step.changes.events.push(RunEvent::new(
+            run.id.clone(),
+            seq,
+            now,
+            EventKind::Problem,
+            text,
+        ));
+        Ok(())
+    }
+
+    // ---- read models
+
+    async fn required_ticket(&self, key: &TicketKey) -> Result<Ticket, WorkError> {
+        self.store
+            .ticket_by_key(key)
+            .await?
+            .ok_or_else(|| WorkError::NotFound {
+                kind: "ticket",
+                id: key.to_string(),
+            })
+    }
+
+    async fn required_ticket_by_id(&self, id: &TicketId) -> Result<Ticket, WorkError> {
+        self.store
+            .ticket(id)
+            .await?
+            .ok_or_else(|| WorkError::NotFound {
+                kind: "ticket",
+                id: id.to_string(),
+            })
+    }
+
+    async fn required_run(&self, id: &RunId) -> Result<Run, WorkError> {
+        self.store
+            .run(id)
+            .await?
+            .ok_or_else(|| WorkError::NotFound {
+                kind: "run",
+                id: id.to_string(),
+            })
+    }
+
+    /// A ticket by key.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn ticket(&self, key: &TicketKey) -> Result<Ticket, WorkError> {
+        self.required_ticket(key).await
+    }
+
+    /// Tickets, newest first.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn tickets(
+        &self,
+        filter: &TicketFilter,
+        limit: u32,
+    ) -> Result<Vec<Ticket>, WorkError> {
+        self.store.tickets(filter, limit).await
+    }
+
+    /// The messages of a ticket after `after`.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn thread(
+        &self,
+        key: &TicketKey,
+        after: u32,
+        limit: u32,
+    ) -> Result<Vec<Message>, WorkError> {
+        let ticket = self.required_ticket(key).await?;
+        self.store.messages(&ticket.id, after, limit).await
+    }
+
+    /// The runs of a ticket, oldest first.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn runs(&self, key: &TicketKey) -> Result<Vec<Run>, WorkError> {
+        let ticket = self.required_ticket(key).await?;
+        self.store.runs_of_ticket(&ticket.id).await
+    }
+
+    /// A run by id.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn run(&self, id: &RunId) -> Result<Run, WorkError> {
+        self.required_run(id).await
+    }
+
+    /// The events of a run after `after`.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn run_events(
+        &self,
+        run: &RunId,
+        after: u64,
+        limit: u32,
+    ) -> Result<Vec<RunEvent>, WorkError> {
+        self.store.events(run, after, limit).await
+    }
+}

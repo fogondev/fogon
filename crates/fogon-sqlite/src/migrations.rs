@@ -19,7 +19,8 @@ use crate::schema::{
     Agents, ApprovalCards, ChatSessions, ChatTasks, Chats, MetricComments, MetricGuardRefusals,
     MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges, MetricUsage, Problems,
     ProjectMembers, Projects, RegistryRepos, Routing, RoutingEscalation, RoutingMove, RoutingQueue,
-    RoutingWatermark, Runtimes, SchemaMigrations, SkillLoads, SyncChanges, SyncRuns, Workflows,
+    RoutingWatermark, Runtimes, SchemaMigrations, SkillLoads, SyncChanges, SyncRuns, WorkMessages,
+    WorkProjects, WorkRunEvents, WorkRuns, WorkTickets, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -175,7 +176,243 @@ pub(crate) fn migrations() -> Vec<Migration> {
         drop_role_model(),
         add_problems(),
         add_project_chats(),
+        add_work_tables(),
     ]
+}
+
+/// Migration 20: the orchestrator's own work (D116 to D131): projects with their key prefix and
+/// agent profile, tickets with their keys, the messages of their threads, the runs with their
+/// leases, and the ordered events of each run. Additive: new `work_*` tables, no pre-migration
+/// backup, and the previous build keeps working on the file (it never reads them). A message
+/// names its project so one unique index makes a submission id idempotent per project; a null
+/// submission id never collides.
+fn add_work_tables() -> Migration {
+    let mut statements = work_project_tables();
+    for more in [
+        work_ticket_tables(),
+        work_message_tables(),
+        work_run_tables(),
+        work_event_tables(),
+    ] {
+        statements.extend(more);
+    }
+    Migration {
+        version: 20,
+        name: "add_work_tables",
+        statements,
+    }
+}
+
+fn work_project_tables() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .table(WorkProjects::Table)
+                .col(text_col(WorkProjects::Name).primary_key())
+                .col(text_col(WorkProjects::KeyPrefix))
+                .col(big_col(WorkProjects::MaxConcurrentRuns))
+                .col(text_col(WorkProjects::Provider))
+                .col(null_text_col(WorkProjects::Runtime))
+                .col(null_text_col(WorkProjects::Label))
+                .col(big_col(WorkProjects::RetryLost))
+                .col(null_big_col(WorkProjects::LimitsMinutes))
+                .col(big_col(WorkProjects::NextNumber))
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .name("idx_work_projects_prefix")
+                .table(WorkProjects::Table)
+                .col(WorkProjects::KeyPrefix)
+                .unique()
+                .take(),
+        ),
+    ]
+}
+
+fn work_ticket_tables() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .table(WorkTickets::Table)
+                .col(text_col(WorkTickets::Id).primary_key())
+                .col(text_col(WorkTickets::Project))
+                .col(big_col(WorkTickets::Number))
+                .col(text_col(WorkTickets::Key))
+                .col(text_col(WorkTickets::Title))
+                .col(text_col(WorkTickets::Description))
+                .col(text_col(WorkTickets::Status))
+                .col(null_text_col(WorkTickets::ResultSummary))
+                .col(null_text_col(WorkTickets::ResultPullRequests))
+                .col(null_text_col(WorkTickets::SessionId))
+                .col(null_text_col(WorkTickets::SessionRuntime))
+                .col(text_col(WorkTickets::Origin))
+                .col(big_col(WorkTickets::ConsumedMessages))
+                .col(big_col(WorkTickets::CreatedAt))
+                .col(big_col(WorkTickets::UpdatedAt))
+                .col(big_col(WorkTickets::Rev))
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_work_tickets_project")
+                        .from(WorkTickets::Table, WorkTickets::Project)
+                        .to(WorkProjects::Table, WorkProjects::Name)
+                        .on_delete(ForeignKeyAction::Restrict),
+                )
+                .take(),
+        ),
+        unique_name_index(
+            "idx_work_tickets_number",
+            WorkTickets::Table,
+            WorkTickets::Project,
+            WorkTickets::Number,
+        ),
+        create_index(
+            Index::create()
+                .name("idx_work_tickets_key")
+                .table(WorkTickets::Table)
+                .col(WorkTickets::Key)
+                .unique()
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .name("idx_work_tickets_board")
+                .table(WorkTickets::Table)
+                .col(WorkTickets::Project)
+                .col(WorkTickets::Status)
+                .take(),
+        ),
+    ]
+}
+
+fn work_message_tables() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .table(WorkMessages::Table)
+                .col(text_col(WorkMessages::Id).primary_key())
+                .col(text_col(WorkMessages::Ticket))
+                .col(text_col(WorkMessages::Project))
+                .col(big_col(WorkMessages::Seq))
+                .col(text_col(WorkMessages::Author))
+                .col(text_col(WorkMessages::Text))
+                .col(null_text_col(WorkMessages::SubmissionId))
+                .col(big_col(WorkMessages::CreatedAt))
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_work_messages_ticket")
+                        .from(WorkMessages::Table, WorkMessages::Ticket)
+                        .to(WorkTickets::Table, WorkTickets::Id)
+                        .on_delete(ForeignKeyAction::Restrict),
+                )
+                .take(),
+        ),
+        unique_name_index(
+            "idx_work_messages_seq",
+            WorkMessages::Table,
+            WorkMessages::Ticket,
+            WorkMessages::Seq,
+        ),
+        unique_name_index(
+            "idx_work_messages_submission",
+            WorkMessages::Table,
+            WorkMessages::Project,
+            WorkMessages::SubmissionId,
+        ),
+    ]
+}
+
+fn work_run_tables() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .table(WorkRuns::Table)
+                .col(text_col(WorkRuns::Id).primary_key())
+                .col(text_col(WorkRuns::Ticket))
+                .col(text_col(WorkRuns::Project))
+                .col(big_col(WorkRuns::Attempt))
+                .col(text_col(WorkRuns::Status))
+                .col(text_col(WorkRuns::RequiredProvider))
+                .col(null_text_col(WorkRuns::RequiredRuntime))
+                .col(null_text_col(WorkRuns::RequiredLabel))
+                .col(big_col(WorkRuns::RetryLost))
+                .col(big_col(WorkRuns::MaxMinutes))
+                .col(null_text_col(WorkRuns::Runtime))
+                .col(null_text_col(WorkRuns::LeaseRuntime))
+                .col(null_big_col(WorkRuns::LeaseExpiresAt))
+                .col(null_big_col(WorkRuns::LeaseHeartbeatAt))
+                .col(big_col(WorkRuns::CancelRequested))
+                .col(null_text_col(WorkRuns::SessionIn))
+                .col(null_text_col(WorkRuns::SessionOut))
+                .col(big_col(WorkRuns::MessagesTo))
+                .col(big_col(WorkRuns::InputTokens))
+                .col(big_col(WorkRuns::OutputTokens))
+                .col(big_col(WorkRuns::CacheReadTokens))
+                .col(big_col(WorkRuns::CacheCreationTokens))
+                .col(null_text_col(WorkRuns::FailureCode))
+                .col(null_text_col(WorkRuns::FailureText))
+                .col(big_col(WorkRuns::QueuedAt))
+                .col(null_big_col(WorkRuns::StartedAt))
+                .col(null_big_col(WorkRuns::FinishedAt))
+                .col(big_col(WorkRuns::Rev))
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_work_runs_ticket")
+                        .from(WorkRuns::Table, WorkRuns::Ticket)
+                        .to(WorkTickets::Table, WorkTickets::Id)
+                        .on_delete(ForeignKeyAction::Restrict),
+                )
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .name("idx_work_runs_queue")
+                .table(WorkRuns::Table)
+                .col(WorkRuns::Status)
+                .col(WorkRuns::QueuedAt)
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .name("idx_work_runs_ticket")
+                .table(WorkRuns::Table)
+                .col(WorkRuns::Ticket)
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .name("idx_work_runs_lease")
+                .table(WorkRuns::Table)
+                .col(WorkRuns::LeaseRuntime)
+                .take(),
+        ),
+    ]
+}
+
+fn work_event_tables() -> Vec<SchemaStatement> {
+    vec![create_table(
+        Table::create()
+            .table(WorkRunEvents::Table)
+            .col(text_col(WorkRunEvents::Run))
+            .col(big_col(WorkRunEvents::Seq))
+            .col(big_col(WorkRunEvents::At))
+            .col(text_col(WorkRunEvents::Kind))
+            .col(text_col(WorkRunEvents::Payload))
+            .col(big_col(WorkRunEvents::Truncated))
+            .primary_key(
+                Index::create()
+                    .col(WorkRunEvents::Run)
+                    .col(WorkRunEvents::Seq),
+            )
+            .foreign_key(
+                ForeignKey::create()
+                    .name("fk_work_run_events_run")
+                    .from(WorkRunEvents::Table, WorkRunEvents::Run)
+                    .to(WorkRuns::Table, WorkRuns::Id)
+                    .on_delete(ForeignKeyAction::Restrict),
+            )
+            .take(),
+    )]
 }
 
 /// `ALTER TABLE <table> DROP COLUMN <column>`; one per statement, as `SQLite` takes one change each.

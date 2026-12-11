@@ -1,0 +1,1059 @@
+//! [`WorkStore`] on the state database (migration 20): the orchestrator's projects, tickets,
+//! threads, runs and run events, with every statement built by `sea-query` (D8, D123).
+//!
+//! Every write is one `BEGIN IMMEDIATE` transaction, so a claim reads the queue and takes a run
+//! with no other writer in between, in this process or another. A Postgres adapter would take the
+//! same step with `FOR UPDATE SKIP LOCKED`.
+
+use std::path::Path;
+
+use async_trait::async_trait;
+use fogon_core::factory::application::StateError;
+use fogon_core::shared::domain::quote;
+use fogon_core::work::application::{
+    Changes, Claimed, Committed, NewTicket, TicketFilter, WorkError, WorkStore,
+};
+use fogon_core::work::domain::{
+    AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Failure, KeyPrefix, Lease,
+    Message, MessageId, NewMessage, Origin, Project, Requirements, Run, RunEvent, RunId, RunStatus,
+    RunUsage, Ticket, TicketId, TicketKey, TicketResult, TicketSession, apply_claim, plan,
+};
+use sea_query::{Expr, ExprTrait, Order, Query, SqliteQueryBuilder};
+use sea_query_sqlx::SqlxBinder;
+use sqlx::sqlite::SqliteRow;
+use sqlx::{AssertSqlSafe, Row, SqliteConnection};
+
+use crate::schema::{WorkMessages, WorkProjects, WorkRunEvents, WorkRuns, WorkTickets};
+use crate::store::SqliteStateStore;
+
+/// The work store on the state database. Cloning it shares the connection.
+#[derive(Debug, Clone)]
+pub struct SqliteWorkStore {
+    state: SqliteStateStore,
+}
+
+impl SqliteWorkStore {
+    /// Opens (and migrates) the database at `path`, as [`SqliteStateStore::open`] does.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] when the file cannot be opened, is not a Fogón database, or was
+    /// written by a newer Fogón.
+    pub async fn open(path: &Path) -> Result<Self, WorkError> {
+        let state = SqliteStateStore::open(path).await.map_err(from_state)?;
+        Ok(Self { state })
+    }
+
+    /// The work store over a state store that is already open (they share one file and one writer).
+    #[must_use]
+    pub fn on(state: SqliteStateStore) -> Self {
+        Self { state }
+    }
+}
+
+// ---- errors and column readers
+
+fn from_state(error: StateError) -> WorkError {
+    match error {
+        StateError::Corrupt(text) => WorkError::Corrupt(text),
+        other => WorkError::Unavailable(other.to_string()),
+    }
+}
+
+fn driver(error: &sqlx::Error) -> WorkError {
+    match error {
+        sqlx::Error::Database(db) if db.is_unique_violation() => {
+            WorkError::Conflict("a unique value is already taken".to_owned())
+        }
+        other => WorkError::Unavailable(quote(&other.to_string())),
+    }
+}
+
+fn corrupt(error: &impl std::fmt::Display) -> WorkError {
+    WorkError::Corrupt(quote(&error.to_string()))
+}
+
+async fn exec(conn: &mut SqliteConnection, statement: &impl SqlxBinder) -> Result<u64, WorkError> {
+    let (sql, values) = statement.build_sqlx(SqliteQueryBuilder);
+    sqlx::query_with(AssertSqlSafe(sql), values)
+        .execute(&mut *conn)
+        .await
+        .map(|done| done.rows_affected())
+        .map_err(|e| driver(&e))
+}
+
+async fn fetch(
+    conn: &mut SqliteConnection,
+    statement: &impl SqlxBinder,
+) -> Result<Vec<SqliteRow>, WorkError> {
+    let (sql, values) = statement.build_sqlx(SqliteQueryBuilder);
+    sqlx::query_with(AssertSqlSafe(sql), values)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| driver(&e))
+}
+
+fn text(row: &SqliteRow, column: &str) -> Result<String, WorkError> {
+    row.try_get::<String, _>(column).map_err(|e| corrupt(&e))
+}
+
+fn opt_text(row: &SqliteRow, column: &str) -> Result<Option<String>, WorkError> {
+    row.try_get::<Option<String>, _>(column)
+        .map_err(|e| corrupt(&e))
+}
+
+fn int(row: &SqliteRow, column: &str) -> Result<i64, WorkError> {
+    row.try_get::<i64, _>(column).map_err(|e| corrupt(&e))
+}
+
+fn opt_int(row: &SqliteRow, column: &str) -> Result<Option<i64>, WorkError> {
+    row.try_get::<Option<i64>, _>(column)
+        .map_err(|e| corrupt(&e))
+}
+
+fn small(row: &SqliteRow, column: &str) -> Result<u32, WorkError> {
+    u32::try_from(int(row, column)?).map_err(|e| corrupt(&e))
+}
+
+fn big(row: &SqliteRow, column: &str) -> Result<u64, WorkError> {
+    u64::try_from(int(row, column)?).map_err(|e| corrupt(&e))
+}
+
+fn flag(row: &SqliteRow, column: &str) -> Result<bool, WorkError> {
+    Ok(int(row, column)? != 0)
+}
+
+fn db_u64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn not_found(kind: &'static str, id: &str) -> WorkError {
+    WorkError::NotFound {
+        kind,
+        id: quote(id),
+    }
+}
+
+// ---- row mapping
+
+fn project_from(row: &SqliteRow) -> Result<Project, WorkError> {
+    Ok(Project {
+        name: text(row, "name")?,
+        key_prefix: KeyPrefix::new(&text(row, "key_prefix")?).map_err(|e| corrupt(&e))?,
+        max_concurrent_runs: small(row, "max_concurrent_runs")?,
+        profile: AgentProfile {
+            provider: text(row, "provider")?,
+            runtime: opt_text(row, "runtime")?,
+            label: opt_text(row, "label")?,
+            retry_lost: flag(row, "retry_lost")?,
+            limits_minutes: opt_int(row, "limits_minutes")?
+                .map(|v| u32::try_from(v).map_err(|e| corrupt(&e)))
+                .transpose()?,
+        },
+    })
+}
+
+fn ticket_from(row: &SqliteRow) -> Result<Ticket, WorkError> {
+    let result = opt_text(row, "result_summary")?.map(|summary| {
+        let prs = opt_text(row, "result_pull_requests")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        TicketResult {
+            summary,
+            pull_requests: prs.lines().map(str::to_owned).collect(),
+        }
+    });
+    let session = match (
+        opt_text(row, "session_id")?,
+        opt_text(row, "session_runtime")?,
+    ) {
+        (Some(id), Some(runtime)) => Some(TicketSession { id, runtime }),
+        _ => None,
+    };
+    Ok(Ticket {
+        id: TicketId::new(text(row, "id")?),
+        project: text(row, "project")?,
+        key: text(row, "key")?.parse().map_err(|e| corrupt(&e))?,
+        title: text(row, "title")?,
+        description: text(row, "description")?,
+        status: text(row, "status")?.parse().map_err(|e| corrupt(&e))?,
+        result,
+        session,
+        origin: Origin::parse(&text(row, "origin")?).map_err(|e| corrupt(&e))?,
+        consumed_messages: small(row, "consumed_messages")?,
+        created_at: int(row, "created_at")?,
+        updated_at: int(row, "updated_at")?,
+        rev: big(row, "rev")?,
+    })
+}
+
+fn message_from(row: &SqliteRow) -> Result<Message, WorkError> {
+    Ok(Message {
+        id: MessageId::new(text(row, "id")?),
+        ticket: TicketId::new(text(row, "ticket")?),
+        seq: small(row, "seq")?,
+        author: Author::parse(&text(row, "author")?).map_err(|e| corrupt(&e))?,
+        text: text(row, "text")?,
+        submission_id: opt_text(row, "submission_id")?,
+        created_at: int(row, "created_at")?,
+    })
+}
+
+fn run_from(row: &SqliteRow) -> Result<Run, WorkError> {
+    let lease = match (
+        opt_text(row, "lease_runtime")?,
+        opt_int(row, "lease_expires_at")?,
+        opt_int(row, "lease_heartbeat_at")?,
+    ) {
+        (Some(runtime), Some(expires_at), Some(last_heartbeat)) => Some(Lease {
+            runtime,
+            expires_at,
+            last_heartbeat,
+        }),
+        _ => None,
+    };
+    let failure = opt_text(row, "failure_code")?.map(|code| Failure {
+        code,
+        text: opt_text(row, "failure_text")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    });
+    Ok(Run {
+        id: RunId::new(text(row, "id")?),
+        ticket: TicketId::new(text(row, "ticket")?),
+        project: text(row, "project")?,
+        attempt: small(row, "attempt")?,
+        status: RunStatus::parse(&text(row, "status")?).map_err(|e| corrupt(&e))?,
+        requirements: Requirements {
+            provider: text(row, "required_provider")?,
+            runtime: opt_text(row, "required_runtime")?,
+            label: opt_text(row, "required_label")?,
+        },
+        retry_lost: flag(row, "retry_lost")?,
+        max_minutes: small(row, "max_minutes")?,
+        runtime: opt_text(row, "runtime")?,
+        lease,
+        cancel_requested: flag(row, "cancel_requested")?,
+        session_in: opt_text(row, "session_in")?,
+        session_out: opt_text(row, "session_out")?,
+        messages_to: small(row, "messages_to")?,
+        usage: RunUsage {
+            input_tokens: big(row, "input_tokens")?,
+            output_tokens: big(row, "output_tokens")?,
+            cache_read_tokens: big(row, "cache_read_tokens")?,
+            cache_creation_tokens: big(row, "cache_creation_tokens")?,
+        },
+        failure,
+        queued_at: int(row, "queued_at")?,
+        started_at: opt_int(row, "started_at")?,
+        finished_at: opt_int(row, "finished_at")?,
+        rev: big(row, "rev")?,
+    })
+}
+
+fn event_from(row: &SqliteRow) -> Result<RunEvent, WorkError> {
+    Ok(RunEvent {
+        run: RunId::new(text(row, "run")?),
+        seq: big(row, "seq")?,
+        at: int(row, "at")?,
+        kind: text(row, "kind")?.parse().map_err(|e| corrupt(&e))?,
+        payload: text(row, "payload")?,
+        truncated: flag(row, "truncated")?,
+    })
+}
+
+// ---- statements
+
+const TICKET_COLUMNS: [WorkTickets; 16] = [
+    WorkTickets::Id,
+    WorkTickets::Project,
+    WorkTickets::Number,
+    WorkTickets::Key,
+    WorkTickets::Title,
+    WorkTickets::Description,
+    WorkTickets::Status,
+    WorkTickets::ResultSummary,
+    WorkTickets::ResultPullRequests,
+    WorkTickets::SessionId,
+    WorkTickets::SessionRuntime,
+    WorkTickets::Origin,
+    WorkTickets::ConsumedMessages,
+    WorkTickets::CreatedAt,
+    WorkTickets::UpdatedAt,
+    WorkTickets::Rev,
+];
+
+const RUN_COLUMNS: [WorkRuns; 28] = [
+    WorkRuns::Id,
+    WorkRuns::Ticket,
+    WorkRuns::Project,
+    WorkRuns::Attempt,
+    WorkRuns::Status,
+    WorkRuns::RequiredProvider,
+    WorkRuns::RequiredRuntime,
+    WorkRuns::RequiredLabel,
+    WorkRuns::RetryLost,
+    WorkRuns::MaxMinutes,
+    WorkRuns::Runtime,
+    WorkRuns::LeaseRuntime,
+    WorkRuns::LeaseExpiresAt,
+    WorkRuns::LeaseHeartbeatAt,
+    WorkRuns::CancelRequested,
+    WorkRuns::SessionIn,
+    WorkRuns::SessionOut,
+    WorkRuns::MessagesTo,
+    WorkRuns::InputTokens,
+    WorkRuns::OutputTokens,
+    WorkRuns::CacheReadTokens,
+    WorkRuns::CacheCreationTokens,
+    WorkRuns::FailureCode,
+    WorkRuns::FailureText,
+    WorkRuns::QueuedAt,
+    WorkRuns::StartedAt,
+    WorkRuns::FinishedAt,
+    WorkRuns::Rev,
+];
+
+fn select_tickets() -> sea_query::SelectStatement {
+    let mut select = Query::select();
+    select.columns(TICKET_COLUMNS).from(WorkTickets::Table);
+    select
+}
+
+fn select_runs() -> sea_query::SelectStatement {
+    let mut select = Query::select();
+    select.columns(RUN_COLUMNS).from(WorkRuns::Table);
+    select
+}
+
+fn ticket_values(ticket: &Ticket) -> Vec<(WorkTickets, Expr)> {
+    let (summary, prs) = ticket.result.as_ref().map_or((None, None), |r| {
+        (Some(r.summary.clone()), Some(r.pull_requests.join("\n")))
+    });
+    let (session_id, session_runtime) = ticket.session.as_ref().map_or((None, None), |s| {
+        (Some(s.id.clone()), Some(s.runtime.clone()))
+    });
+    vec![
+        (WorkTickets::Title, ticket.title.clone().into()),
+        (WorkTickets::Description, ticket.description.clone().into()),
+        (WorkTickets::Status, ticket.status.as_str().into()),
+        (WorkTickets::ResultSummary, summary.into()),
+        (WorkTickets::ResultPullRequests, prs.into()),
+        (WorkTickets::SessionId, session_id.into()),
+        (WorkTickets::SessionRuntime, session_runtime.into()),
+        (
+            WorkTickets::ConsumedMessages,
+            i64::from(ticket.consumed_messages).into(),
+        ),
+        (WorkTickets::UpdatedAt, ticket.updated_at.into()),
+    ]
+}
+
+fn run_values(run: &Run) -> Vec<(WorkRuns, Expr)> {
+    let lease = run.lease.as_ref();
+    let failure = run.failure.as_ref();
+    vec![
+        (WorkRuns::Attempt, i64::from(run.attempt).into()),
+        (WorkRuns::Status, run.status.as_str().into()),
+        (WorkRuns::Runtime, run.runtime.clone().into()),
+        (
+            WorkRuns::LeaseRuntime,
+            lease.map(|l| l.runtime.clone()).into(),
+        ),
+        (WorkRuns::LeaseExpiresAt, lease.map(|l| l.expires_at).into()),
+        (
+            WorkRuns::LeaseHeartbeatAt,
+            lease.map(|l| l.last_heartbeat).into(),
+        ),
+        (
+            WorkRuns::CancelRequested,
+            i64::from(run.cancel_requested).into(),
+        ),
+        (WorkRuns::SessionIn, run.session_in.clone().into()),
+        (WorkRuns::SessionOut, run.session_out.clone().into()),
+        (WorkRuns::MessagesTo, i64::from(run.messages_to).into()),
+        (WorkRuns::InputTokens, db_u64(run.usage.input_tokens).into()),
+        (
+            WorkRuns::OutputTokens,
+            db_u64(run.usage.output_tokens).into(),
+        ),
+        (
+            WorkRuns::CacheReadTokens,
+            db_u64(run.usage.cache_read_tokens).into(),
+        ),
+        (
+            WorkRuns::CacheCreationTokens,
+            db_u64(run.usage.cache_creation_tokens).into(),
+        ),
+        (
+            WorkRuns::FailureCode,
+            failure.map(|f| f.code.clone()).into(),
+        ),
+        (
+            WorkRuns::FailureText,
+            failure.map(|f| f.text.clone()).into(),
+        ),
+        (WorkRuns::StartedAt, run.started_at.into()),
+        (WorkRuns::FinishedAt, run.finished_at.into()),
+    ]
+}
+
+async fn insert_run(conn: &mut SqliteConnection, run: &Run) -> Result<(), WorkError> {
+    let mut insert = Query::insert();
+    let mut columns = vec![
+        WorkRuns::Id,
+        WorkRuns::Ticket,
+        WorkRuns::Project,
+        WorkRuns::RequiredProvider,
+        WorkRuns::RequiredRuntime,
+        WorkRuns::RequiredLabel,
+        WorkRuns::RetryLost,
+        WorkRuns::MaxMinutes,
+        WorkRuns::QueuedAt,
+        WorkRuns::Rev,
+    ];
+    let mut values: Vec<Expr> = vec![
+        run.id.as_str().into(),
+        run.ticket.as_str().into(),
+        run.project.as_str().into(),
+        run.requirements.provider.as_str().into(),
+        run.requirements.runtime.clone().into(),
+        run.requirements.label.clone().into(),
+        i64::from(run.retry_lost).into(),
+        i64::from(run.max_minutes).into(),
+        run.queued_at.into(),
+        0_i64.into(),
+    ];
+    for (column, value) in run_values(run) {
+        columns.push(column);
+        values.push(value);
+    }
+    insert
+        .into_table(WorkRuns::Table)
+        .columns(columns)
+        .values_panic(values);
+    exec(conn, &insert).await.map(|_| ())
+}
+
+async fn exists(
+    conn: &mut SqliteConnection,
+    table: impl sea_query::Iden + 'static,
+    id_column: impl sea_query::Iden + 'static,
+    id: &str,
+) -> Result<bool, WorkError> {
+    let mut select = Query::select();
+    select
+        .expr(Expr::val(1))
+        .from(table)
+        .and_where(Expr::col(id_column).eq(id))
+        .limit(1);
+    Ok(!fetch(conn, &select).await?.is_empty())
+}
+
+async fn update_ticket(conn: &mut SqliteConnection, ticket: &Ticket) -> Result<(), WorkError> {
+    let mut update = Query::update();
+    update
+        .table(WorkTickets::Table)
+        .values(ticket_values(ticket))
+        .value(WorkTickets::Rev, Expr::col(WorkTickets::Rev).add(1))
+        .and_where(Expr::col(WorkTickets::Id).eq(ticket.id.as_str()))
+        .and_where(Expr::col(WorkTickets::Rev).eq(db_u64(ticket.rev)));
+    if exec(conn, &update).await? == 1 {
+        return Ok(());
+    }
+    if exists(
+        conn,
+        WorkTickets::Table,
+        WorkTickets::Id,
+        ticket.id.as_str(),
+    )
+    .await?
+    {
+        return Err(WorkError::Conflict(
+            "the ticket changed since it was read".to_owned(),
+        ));
+    }
+    Err(not_found("ticket", ticket.id.as_str()))
+}
+
+async fn update_run(conn: &mut SqliteConnection, run: &Run) -> Result<(), WorkError> {
+    let mut update = Query::update();
+    update
+        .table(WorkRuns::Table)
+        .values(run_values(run))
+        .value(WorkRuns::Rev, Expr::col(WorkRuns::Rev).add(1))
+        .and_where(Expr::col(WorkRuns::Id).eq(run.id.as_str()))
+        .and_where(Expr::col(WorkRuns::Rev).eq(db_u64(run.rev)));
+    if exec(conn, &update).await? == 1 {
+        return Ok(());
+    }
+    if exists(conn, WorkRuns::Table, WorkRuns::Id, run.id.as_str()).await? {
+        return Err(WorkError::Conflict(
+            "the run changed since it was read".to_owned(),
+        ));
+    }
+    Err(not_found("run", run.id.as_str()))
+}
+
+async fn one_ticket(conn: &mut SqliteConnection, id: &TicketId) -> Result<Ticket, WorkError> {
+    let mut select = select_tickets();
+    select.and_where(Expr::col(WorkTickets::Id).eq(id.as_str()));
+    let rows = fetch(conn, &select).await?;
+    rows.first()
+        .map(ticket_from)
+        .transpose()?
+        .ok_or_else(|| not_found("ticket", id.as_str()))
+}
+
+async fn runs_with(
+    conn: &mut SqliteConnection,
+    statuses: &[RunStatus],
+) -> Result<Vec<Run>, WorkError> {
+    let mut select = select_runs();
+    select
+        .and_where(Expr::col(WorkRuns::Status).is_in(statuses.iter().map(|s| s.as_str())))
+        .order_by(WorkRuns::QueuedAt, Order::Asc)
+        .order_by(WorkRuns::Id, Order::Asc);
+    fetch(conn, &select).await?.iter().map(run_from).collect()
+}
+
+async fn thread_len(conn: &mut SqliteConnection, ticket: &TicketId) -> Result<u32, WorkError> {
+    let mut select = Query::select();
+    select
+        .expr_as(
+            Expr::col(WorkMessages::Seq).max(),
+            sea_query::Alias::new("last"),
+        )
+        .from(WorkMessages::Table)
+        .and_where(Expr::col(WorkMessages::Ticket).eq(ticket.as_str()));
+    let rows = fetch(conn, &select).await?;
+    let last = rows
+        .first()
+        .map(|r| opt_int(r, "last"))
+        .transpose()?
+        .flatten()
+        .unwrap_or(0);
+    u32::try_from(last).map_err(|e| corrupt(&e))
+}
+
+async fn open_ticket(conn: &mut SqliteConnection, new: NewTicket) -> Result<Ticket, WorkError> {
+    // The counter is bumped and read back in the same transaction: no two tickets share a number.
+    let mut bump = Query::update();
+    bump.table(WorkProjects::Table)
+        .value(
+            WorkProjects::NextNumber,
+            Expr::col(WorkProjects::NextNumber).add(1),
+        )
+        .and_where(Expr::col(WorkProjects::Name).eq(new.project.as_str()));
+    if exec(conn, &bump).await? == 0 {
+        return Err(not_found("project", &new.project));
+    }
+    let mut select = Query::select();
+    select
+        .columns([WorkProjects::KeyPrefix, WorkProjects::NextNumber])
+        .from(WorkProjects::Table)
+        .and_where(Expr::col(WorkProjects::Name).eq(new.project.as_str()));
+    let rows = fetch(conn, &select).await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| not_found("project", &new.project))?;
+    let prefix = KeyPrefix::new(&text(row, "key_prefix")?).map_err(|e| corrupt(&e))?;
+    let key = TicketKey::new(prefix, small(row, "next_number")?).map_err(|e| corrupt(&e))?;
+    let ticket = Ticket::open(new.id, new.project, key, new.draft, new.created_at);
+    let mut columns = vec![
+        WorkTickets::Id,
+        WorkTickets::Project,
+        WorkTickets::Number,
+        WorkTickets::Key,
+        WorkTickets::Origin,
+        WorkTickets::CreatedAt,
+        WorkTickets::Rev,
+    ];
+    let mut values: Vec<Expr> = vec![
+        ticket.id.as_str().into(),
+        ticket.project.as_str().into(),
+        i64::from(ticket.key.number()).into(),
+        ticket.key.to_string().into(),
+        ticket.origin.as_str().into(),
+        ticket.created_at.into(),
+        0_i64.into(),
+    ];
+    for (column, value) in ticket_values(&ticket) {
+        columns.push(column);
+        values.push(value);
+    }
+    let mut insert = Query::insert();
+    insert
+        .into_table(WorkTickets::Table)
+        .columns(columns)
+        .values_panic(values);
+    exec(conn, &insert).await?;
+    Ok(ticket)
+}
+
+async fn add_message(conn: &mut SqliteConnection, new: NewMessage) -> Result<Message, WorkError> {
+    let ticket = one_ticket(conn, &new.ticket).await?;
+    let seq = thread_len(conn, &new.ticket).await? + 1;
+    let message = new.numbered(seq);
+    let mut insert = Query::insert();
+    insert
+        .into_table(WorkMessages::Table)
+        .columns(MESSAGE_COLUMNS)
+        .values_panic([
+            message.id.as_str().into(),
+            message.ticket.as_str().into(),
+            ticket.project.as_str().into(),
+            i64::from(message.seq).into(),
+            message.author.as_str().into(),
+            message.text.as_str().into(),
+            message.submission_id.clone().into(),
+            message.created_at.into(),
+        ]);
+    exec(conn, &insert).await?;
+    Ok(message)
+}
+
+async fn add_event(conn: &mut SqliteConnection, event: &RunEvent) -> Result<(), WorkError> {
+    if !exists(conn, WorkRuns::Table, WorkRuns::Id, event.run.as_str()).await? {
+        return Err(not_found("run", event.run.as_str()));
+    }
+    let mut insert = Query::insert();
+    insert
+        .into_table(WorkRunEvents::Table)
+        .columns(EVENT_COLUMNS)
+        .values_panic([
+            event.run.as_str().into(),
+            db_u64(event.seq).into(),
+            event.at.into(),
+            event.kind.as_str().into(),
+            event.payload.as_str().into(),
+            i64::from(event.truncated).into(),
+        ]);
+    exec(conn, &insert).await.map(|_| ())
+}
+
+async fn apply(conn: &mut SqliteConnection, changes: Changes) -> Result<Committed, WorkError> {
+    let mut committed = Committed::default();
+    for new in changes.new_tickets {
+        committed.tickets.push(open_ticket(conn, new).await?);
+    }
+    for new in changes.new_messages {
+        committed.messages.push(add_message(conn, new).await?);
+    }
+    for run in &changes.new_runs {
+        if !exists(
+            conn,
+            WorkTickets::Table,
+            WorkTickets::Id,
+            run.ticket.as_str(),
+        )
+        .await?
+        {
+            return Err(not_found("ticket", run.ticket.as_str()));
+        }
+        insert_run(conn, run).await?;
+    }
+    for ticket in &changes.tickets {
+        update_ticket(conn, ticket).await?;
+    }
+    for run in &changes.runs {
+        update_run(conn, run).await?;
+    }
+    for event in &changes.events {
+        add_event(conn, event).await?;
+    }
+    Ok(committed)
+}
+
+async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Result<(), WorkError> {
+    let mut taken = Query::select();
+    taken
+        .column(WorkProjects::Name)
+        .from(WorkProjects::Table)
+        .and_where(Expr::col(WorkProjects::KeyPrefix).eq(project.key_prefix.as_str()))
+        .and_where(Expr::col(WorkProjects::Name).ne(project.name.as_str()));
+    if !fetch(conn, &taken).await?.is_empty() {
+        return Err(WorkError::Conflict(
+            "another project has this key prefix".to_owned(),
+        ));
+    }
+    let mut current = Query::select();
+    current
+        .column(WorkProjects::KeyPrefix)
+        .from(WorkProjects::Table)
+        .and_where(Expr::col(WorkProjects::Name).eq(project.name.as_str()));
+    let existing = fetch(conn, &current).await?;
+    let values: Vec<(WorkProjects, Expr)> = vec![
+        (WorkProjects::KeyPrefix, project.key_prefix.as_str().into()),
+        (
+            WorkProjects::MaxConcurrentRuns,
+            i64::from(project.max_concurrent_runs).into(),
+        ),
+        (
+            WorkProjects::Provider,
+            project.profile.provider.as_str().into(),
+        ),
+        (
+            WorkProjects::Runtime,
+            project.profile.runtime.clone().into(),
+        ),
+        (WorkProjects::Label, project.profile.label.clone().into()),
+        (
+            WorkProjects::RetryLost,
+            i64::from(project.profile.retry_lost).into(),
+        ),
+        (
+            WorkProjects::LimitsMinutes,
+            project.profile.limits_minutes.map(i64::from).into(),
+        ),
+    ];
+    let Some(row) = existing.first() else {
+        let mut columns = vec![WorkProjects::Name, WorkProjects::NextNumber];
+        let mut row: Vec<Expr> = vec![project.name.as_str().into(), 0_i64.into()];
+        for (column, value) in values {
+            columns.push(column);
+            row.push(value);
+        }
+        let mut insert = Query::insert();
+        insert
+            .into_table(WorkProjects::Table)
+            .columns(columns)
+            .values_panic(row);
+        return exec(conn, &insert).await.map(|_| ());
+    };
+    if text(row, "key_prefix")? != project.key_prefix.as_str() {
+        let mut tickets = Query::select();
+        tickets
+            .column(WorkTickets::Id)
+            .from(WorkTickets::Table)
+            .and_where(Expr::col(WorkTickets::Project).eq(project.name.as_str()))
+            .limit(1);
+        if !fetch(conn, &tickets).await?.is_empty() {
+            return Err(WorkError::Conflict(
+                "the key prefix of a project with tickets cannot change".to_owned(),
+            ));
+        }
+    }
+    let mut update = Query::update();
+    update
+        .table(WorkProjects::Table)
+        .values(values)
+        .and_where(Expr::col(WorkProjects::Name).eq(project.name.as_str()));
+    exec(conn, &update).await.map(|_| ())
+}
+
+async fn claim_in(
+    conn: &mut SqliteConnection,
+    request: &ClaimRequest,
+    now: i64,
+    lease_ttl_ms: i64,
+) -> Result<Option<Claimed>, WorkError> {
+    let queued = runs_with(conn, &[RunStatus::Queued]).await?;
+    let active = runs_with(conn, &[RunStatus::Claimed, RunStatus::Running]).await?;
+    let mut projects = Query::select();
+    projects.columns(PROJECT_COLUMNS).from(WorkProjects::Table);
+    let limits = fetch(conn, &projects)
+        .await?
+        .iter()
+        .map(|row| project_from(row).map(|p| (p.name, p.max_concurrent_runs)))
+        .collect::<Result<_, _>>()?;
+    let Some(id) = plan(request, &queued, &ClaimContext::new(limits, &active)) else {
+        return Ok(None);
+    };
+    let run = queued
+        .into_iter()
+        .find(|run| run.id == id)
+        .ok_or_else(|| not_found("run", id.as_str()))?;
+    let ticket = one_ticket(conn, &run.ticket).await?;
+    let messages_to = thread_len(conn, &ticket.id).await?;
+    let stamp = ClaimStamp {
+        now,
+        ttl_ms: lease_ttl_ms,
+        messages_to,
+    };
+    let (mut run, mut ticket) = apply_claim(run, ticket, request, stamp)?;
+    update_run(conn, &run).await?;
+    update_ticket(conn, &ticket).await?;
+    run.rev += 1;
+    ticket.rev += 1;
+    Ok(Some(Claimed { run, ticket }))
+}
+
+#[async_trait]
+impl WorkStore for SqliteWorkStore {
+    async fn put_project(&self, project: &Project) -> Result<(), WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        put_project_in(&mut tx, project).await?;
+        tx.commit().await.map_err(|e| driver(&e))
+    }
+
+    async fn project(&self, name: &str) -> Result<Option<Project>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .columns(PROJECT_COLUMNS)
+            .from(WorkProjects::Table)
+            .and_where(Expr::col(WorkProjects::Name).eq(name));
+        fetch(&mut conn, &select)
+            .await?
+            .first()
+            .map(project_from)
+            .transpose()
+    }
+
+    async fn projects(&self) -> Result<Vec<Project>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .columns(PROJECT_COLUMNS)
+            .from(WorkProjects::Table)
+            .order_by(WorkProjects::Name, Order::Asc);
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(project_from)
+            .collect()
+    }
+
+    async fn commit(&self, changes: Changes) -> Result<Committed, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let committed = apply(&mut tx, changes).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(committed)
+    }
+
+    async fn claim_next(
+        &self,
+        request: &ClaimRequest,
+        now: i64,
+        lease_ttl_ms: i64,
+    ) -> Result<Option<Claimed>, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let claimed = claim_in(&mut tx, request, now, lease_ttl_ms).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(claimed)
+    }
+
+    async fn ticket(&self, id: &TicketId) -> Result<Option<Ticket>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = select_tickets();
+        select.and_where(Expr::col(WorkTickets::Id).eq(id.as_str()));
+        fetch(&mut conn, &select)
+            .await?
+            .first()
+            .map(ticket_from)
+            .transpose()
+    }
+
+    async fn ticket_by_key(&self, key: &TicketKey) -> Result<Option<Ticket>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = select_tickets();
+        select.and_where(Expr::col(WorkTickets::Key).eq(key.to_string()));
+        fetch(&mut conn, &select)
+            .await?
+            .first()
+            .map(ticket_from)
+            .transpose()
+    }
+
+    async fn tickets(&self, filter: &TicketFilter, limit: u32) -> Result<Vec<Ticket>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = select_tickets();
+        if let Some(project) = &filter.project {
+            select.and_where(Expr::col(WorkTickets::Project).eq(project.as_str()));
+        }
+        if let Some(status) = filter.status {
+            select.and_where(Expr::col(WorkTickets::Status).eq(status.as_str()));
+        }
+        select
+            .order_by(WorkTickets::CreatedAt, Order::Desc)
+            .order_by(WorkTickets::Id, Order::Desc)
+            .limit(u64::from(limit));
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(ticket_from)
+            .collect()
+    }
+
+    async fn messages(
+        &self,
+        ticket: &TicketId,
+        after: u32,
+        limit: u32,
+    ) -> Result<Vec<Message>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .columns(MESSAGE_COLUMNS)
+            .from(WorkMessages::Table)
+            .and_where(Expr::col(WorkMessages::Ticket).eq(ticket.as_str()))
+            .and_where(Expr::col(WorkMessages::Seq).gt(i64::from(after)))
+            .order_by(WorkMessages::Seq, Order::Asc)
+            .limit(u64::from(limit));
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(message_from)
+            .collect()
+    }
+
+    async fn message_by_submission(
+        &self,
+        project: &str,
+        submission_id: &str,
+    ) -> Result<Option<Message>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .columns(MESSAGE_COLUMNS)
+            .from(WorkMessages::Table)
+            .and_where(Expr::col(WorkMessages::Project).eq(project))
+            .and_where(Expr::col(WorkMessages::SubmissionId).eq(submission_id))
+            .limit(1);
+        fetch(&mut conn, &select)
+            .await?
+            .first()
+            .map(message_from)
+            .transpose()
+    }
+
+    async fn run(&self, id: &RunId) -> Result<Option<Run>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = select_runs();
+        select.and_where(Expr::col(WorkRuns::Id).eq(id.as_str()));
+        fetch(&mut conn, &select)
+            .await?
+            .first()
+            .map(run_from)
+            .transpose()
+    }
+
+    async fn runs_of_ticket(&self, ticket: &TicketId) -> Result<Vec<Run>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = select_runs();
+        select
+            .and_where(Expr::col(WorkRuns::Ticket).eq(ticket.as_str()))
+            .order_by(WorkRuns::QueuedAt, Order::Asc)
+            .order_by(WorkRuns::Id, Order::Asc);
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(run_from)
+            .collect()
+    }
+
+    async fn runs_in(&self, statuses: &[RunStatus]) -> Result<Vec<Run>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        runs_with(&mut conn, statuses).await
+    }
+
+    async fn runs_leased_by(&self, runtime: &str) -> Result<Vec<Run>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = select_runs();
+        select
+            .and_where(Expr::col(WorkRuns::LeaseRuntime).eq(runtime))
+            .and_where(
+                Expr::col(WorkRuns::Status)
+                    .is_in([RunStatus::Claimed.as_str(), RunStatus::Running.as_str()]),
+            )
+            .order_by(WorkRuns::QueuedAt, Order::Asc)
+            .order_by(WorkRuns::Id, Order::Asc);
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(run_from)
+            .collect()
+    }
+
+    async fn events(
+        &self,
+        run: &RunId,
+        after: u64,
+        limit: u32,
+    ) -> Result<Vec<RunEvent>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .columns(EVENT_COLUMNS)
+            .from(WorkRunEvents::Table)
+            .and_where(Expr::col(WorkRunEvents::Run).eq(run.as_str()))
+            .and_where(Expr::col(WorkRunEvents::Seq).gt(db_u64(after)))
+            .order_by(WorkRunEvents::Seq, Order::Asc)
+            .limit(u64::from(limit));
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(event_from)
+            .collect()
+    }
+
+    async fn last_event_seq(&self, run: &RunId) -> Result<u64, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .expr_as(
+                Expr::col(WorkRunEvents::Seq).max(),
+                sea_query::Alias::new("last"),
+            )
+            .from(WorkRunEvents::Table)
+            .and_where(Expr::col(WorkRunEvents::Run).eq(run.as_str()));
+        let rows = fetch(&mut conn, &select).await?;
+        let last = rows
+            .first()
+            .map(|r| opt_int(r, "last"))
+            .transpose()?
+            .flatten()
+            .unwrap_or(0);
+        u64::try_from(last).map_err(|e| corrupt(&e))
+    }
+}
+
+const PROJECT_COLUMNS: [WorkProjects; 8] = [
+    WorkProjects::Name,
+    WorkProjects::KeyPrefix,
+    WorkProjects::MaxConcurrentRuns,
+    WorkProjects::Provider,
+    WorkProjects::Runtime,
+    WorkProjects::Label,
+    WorkProjects::RetryLost,
+    WorkProjects::LimitsMinutes,
+];
+
+const MESSAGE_COLUMNS: [WorkMessages; 8] = [
+    WorkMessages::Id,
+    WorkMessages::Ticket,
+    WorkMessages::Project,
+    WorkMessages::Seq,
+    WorkMessages::Author,
+    WorkMessages::Text,
+    WorkMessages::SubmissionId,
+    WorkMessages::CreatedAt,
+];
+
+const EVENT_COLUMNS: [WorkRunEvents; 6] = [
+    WorkRunEvents::Run,
+    WorkRunEvents::Seq,
+    WorkRunEvents::At,
+    WorkRunEvents::Kind,
+    WorkRunEvents::Payload,
+    WorkRunEvents::Truncated,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_sqlite_store_passes_the_conformance_suite() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let count = std::cell::Cell::new(0);
+        fogon_core::work::testing::conformance::run_all(|| {
+            count.set(count.get() + 1);
+            let path = dir.path().join(format!("work-{}.db", count.get()));
+            async move { SqliteWorkStore::open(&path).await.expect("open") }
+        })
+        .await;
+    }
+}

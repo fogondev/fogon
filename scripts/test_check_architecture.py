@@ -51,6 +51,36 @@ class ViolationsTest(unittest.TestCase):
         self.assertEqual(violations(ws), [])
 
 
+class CompositionTest(unittest.TestCase):
+    def test_the_composition_crate_wires_the_core_to_adapters_for_the_entry_points(self):
+        ws = workspace(**{
+            "fogon-core": [("async-trait", None)],
+            "fogon-sqlite": [("fogon-core", None), ("sqlx", None)],
+            "fogon-app": [("fogon-core", None), ("fogon-sqlite", None), ("uuid", None)],
+            "fogon-cli": [("fogon-core", None), ("fogon-app", None)],
+            "fogon-daemon": [("fogon-core", None), ("fogon-app", None)],
+        })
+        self.assertEqual(violations(ws), [])
+
+    def test_only_entry_points_depend_on_the_composition_crate(self):
+        ws = workspace(**{"fogon-core": [], "fogon-app": [], "fogon-sqlite": [("fogon-app", None)]})
+        self.assertEqual(violations(ws), ["fogon-sqlite: only an entry point may depend on the composition crate fogon-app"])
+        ws = workspace(**{"fogon-core": [("fogon-app", None)], "fogon-app": []})
+        self.assertIn("fogon-core: only an entry point may depend on the composition crate fogon-app", violations(ws))
+
+    def test_the_composition_crate_never_depends_on_an_entry_point(self):
+        ws = workspace(**{"fogon-core": [], "fogon-cli": [], "fogon-app": [("fogon-cli", None)]})
+        self.assertEqual(violations(ws), ["fogon-app: depends on the entry point fogon-cli"])
+
+    def test_adapters_still_never_depend_on_each_other_next_to_the_composition_crate(self):
+        ws = workspace(**{"fogon-core": [], "fogon-sqlite": [], "fogon-multica": [("fogon-sqlite", None)], "fogon-app": [("fogon-sqlite", None), ("fogon-multica", None)]})
+        self.assertEqual(violations(ws), ["fogon-multica: an adapter cannot depend on another adapter (fogon-sqlite)"])
+
+    def test_the_core_still_adds_no_external_dependency(self):
+        ws = workspace(**{"fogon-core": [("tokio", None)], "fogon-app": [("fogon-core", None)]})
+        self.assertIn("the core cannot depend on tokio", violations(ws)[0])
+
+
 class BrasaTest(unittest.TestCase):
     def test_the_intended_layout_passes(self):
         ws = workspace(**{

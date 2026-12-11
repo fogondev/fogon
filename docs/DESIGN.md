@@ -695,6 +695,13 @@ Una transición que no está en la tabla es un error de dominio. `cancelled` es 
 - *Cancelación:* el humano pide cancelar; un run `queued` se cancela en el acto; uno activo recibe `cancel_requested` y el runtime se entera en el siguiente latido o respuesta de eventos (como mucho 15 s). El runtime manda SIGTERM, espera 10 s, manda SIGKILL y completa con `cancelled`.
 - *Vigilancia:* `limits` del perfil (D103): el runtime corta el run al 120 % de los minutos o los tokens, como hoy hace el hook. Como respaldo, el orquestador marca `cancel_requested` pasado el 150 % de `limits.minutes` (o `max_run_minutes`, por omisión 240, sin `limits`) más 60 s de gracia.
 
+**Aclaraciones de R1** (sin cambiar decisiones; las fija el código y sus pruebas):
+
+- Un run `claimed` que agota sus 3 intentos pasa a `failed` (transición `claimed → failed`, que la tabla del run no listaba) y su ticket a `blocked`.
+- Un run `claimed` que vuelve a la cola, o un run de reintento (`retry_lost`) o de seguimiento, deja al ticket en `in_progress`: el reclamo de un ticket que ya está `in_progress` no aplica otra transición. Un mensaje humano sobre un ticket con un run activo encola a lo sumo un run de seguimiento; al completar el run, el ticket pasa a su estado de salida y de ahí a `todo` (ambas transiciones están en la tabla).
+- Un lease vencido ya no sostiene el run aunque el barrido no haya pasado: `start`, `events` y `complete` responden `lease_lost`; el latido de un runtime lo informa en `lost`. Cada respuesta de `events` también renueva el lease. El `RunEvent` de tipo `session` fija la sesión del ticket al runtime que la produjo.
+- La unicidad de `submission_id` es por proyecto (un reintento del primer mensaje todavía no tiene ticket); el store numera los mensajes de cada hilo y los tickets de cada proyecto dentro de la misma transacción. Las tablas `work_*` viven en la base de estado (migración 20) y el escritor es el mismo (D8).
+
 ### Ciclo de vida de un run
 
 1. El humano manda un mensaje (app, CLI o API): `ControlPlane::post_message` crea el ticket si falta, guarda el mensaje (idempotente por `submission_id`) y encola un run; el ticket pasa a `todo`.

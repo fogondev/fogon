@@ -8,6 +8,8 @@ Rules:
 2. An adapter crate depends on no workspace crate other than fogon-core.
 3. No crate depends on an entry point (the binaries).
 4. Every workspace crate is named fogon-* or brasa-*.
+10. A composition crate (COMPOSITION, `fogon-app`) may depend on fogon-core and on adapters; only an
+    entry point may depend on it. Adapters still never depend on each other.
 
 Brasa (crates/brasa/, D62) is a separate family that must stay extractable:
 5. A brasa-* crate never depends on a fogon-* crate.
@@ -32,6 +34,8 @@ import sys
 CORE = "fogon-core"
 CORE_ALLOWED = {"async-trait", "thiserror", "serde", "tracing"}
 ENTRYPOINTS = {"fogon-cli", "fogon-daemon", "fogon-mcp"}
+# The composition tier (D125): libraries that wire the core to its adapters for the entry points.
+COMPOSITION = {"fogon-app"}
 BRASA_CORE = "brasa-core"
 BRASA_CORE_ALLOWED = {"async-trait", "thiserror", "serde"}
 BRASA_ENTRYPOINTS = {"brasa-cli"}
@@ -58,6 +62,8 @@ def fogon_violations(name, internal, external):
     for dep in internal:
         if dep in ENTRYPOINTS:
             found.append(f"{name}: depends on the entry point {dep}")
+        elif dep in COMPOSITION and name not in ENTRYPOINTS:
+            found.append(f"{name}: only an entry point may depend on the composition crate {dep}")
         elif dep in BRASA_ENTRYPOINTS and name not in ENTRYPOINTS:
             found.append(f"{name}: only an entry point may wrap {dep}")
     if name == CORE:
@@ -66,9 +72,9 @@ def fogon_violations(name, internal, external):
         for dep in external:
             if dep not in CORE_ALLOWED:
                 found.append(f"{name}: the core cannot depend on {dep} (allowed: {', '.join(sorted(CORE_ALLOWED))})")
-    elif name not in ENTRYPOINTS:
+    elif name not in ENTRYPOINTS and name not in COMPOSITION:
         for dep in internal:
-            if dep != CORE and dep not in ENTRYPOINTS and not dep.startswith("brasa-"):
+            if dep != CORE and dep not in ENTRYPOINTS and dep not in COMPOSITION and not dep.startswith("brasa-"):
                 found.append(f"{name}: an adapter cannot depend on another adapter ({dep})")
     return found
 

@@ -12,6 +12,7 @@ mod migrations;
 mod problems;
 mod schema;
 mod store;
+mod work;
 
 #[cfg(test)]
 mod hardening_tests;
@@ -20,3 +21,4 @@ mod migrations_tests;
 
 pub use location::{StateLocationError, resolve_state_path};
 pub use store::SqliteStateStore;
+pub use work::SqliteWorkStore;

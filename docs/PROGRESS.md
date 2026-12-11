@@ -57,7 +57,7 @@ Fogón moves from a role brigade with gates to a lean harness: the project is th
 Fogón gets its own orchestrator (control plane) and runtimes (execution plane, outbound connections), local or deployed, and Multica is removed. Design: `docs/DESIGN.md`, "Orquestador y runtimes" (D116 to D131); one branch and PR per stage against `feat/multica-exit`.
 
 - [x] R0: design: decisions D116 to D131, the section "Orquestador y runtimes" and the stage plan
-- [ ] R1: domain and store: tickets, messages, runs, run events, queue, leases (`fogon-core::work`, `WorkStore`, SQLite), `fogon-app`, `make arch` rules
+- [x] R1: domain and store: tickets, messages, runs, run events, queue, leases (`fogon-core::work`, `WorkStore`, SQLite), `fogon-app`, `make arch` rules
 - [ ] R2: runtime and local mode: `RunExecutor`, `Launcher` (host, sbx), Claude Code `ProviderDriver`, in-process link
 - [ ] R3: HTTP API and remote runtime: `orchestrator.yaml`, server and client crates, tokens, `fogon orchestrator serve`, `fogon runtime serve`
 - [ ] R4: own prompt, agent tools in `fogon-mcp` through the runtime gateway, memory on the orchestrator, reduced hooks

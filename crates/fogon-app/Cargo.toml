@@ -1,0 +1,22 @@
+[package]
+name = "fogon-app"
+description = "Composition library: wires the core's use cases to their adapters for the entry points (fogon, fogond)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+fogon-core = { path = "../fogon-core" }
+fogon-sqlite = { path = "../fogon-sqlite" }
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

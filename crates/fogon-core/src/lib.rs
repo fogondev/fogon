@@ -13,6 +13,7 @@
 //! - [`metrics`]: token usage of the agents' runs, collected from the orchestrator (D48, D50).
 //! - [`pass`]: an issue's pull requests as GitHub sees them (FOGO-94).
 //! - [`check`]: the deterministic checks of a pull request (required checks, criteria, verdict table).
+//! - [`work`]: the orchestrator's work (D116 to D131): tickets, messages, runs, events, the queue and its leases.
 //! - [`shared`]: value objects used by more than one context.
 
 pub mod approval;
@@ -26,3 +27,4 @@ pub mod pass;
 pub mod perspective;
 pub mod problem;
 pub mod shared;
+pub mod work;

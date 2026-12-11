@@ -852,6 +852,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fogon-app"
+version = "0.1.0"
+dependencies = [
+ "fogon-core",
+ "fogon-sqlite",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "fogon-brasa"
 version = "0.1.0"
 dependencies = [
