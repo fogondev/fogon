@@ -1,4 +1,11 @@
-import { IssueLink, StationAvatar, stationName, Timestamp, useChangeFlash } from "@fogon/ui";
+import {
+  IssueLink,
+  StationAvatar,
+  stationCharacterState,
+  stationName,
+  Timestamp,
+  useChangeFlash,
+} from "@fogon/ui";
 import { GitBranch } from "lucide-react";
 import { routerLink } from "../../app/links.tsx";
 import { ActionSummary } from "./actions.tsx";
@@ -30,8 +37,13 @@ export function Station({ card }: { card: LineCard }) {
         .join(" ")}
     >
       <div className="flex min-w-0 items-start gap-3">
-        {/* The badge says the state in words, and its dot pulses while the station cooks. */}
-        <StationAvatar station={role} size="lg" />
+        {/* The character shows the state; the badge says it in words. */}
+        <StationAvatar
+          station={role}
+          agent={agent}
+          state={stationCharacterState(state)}
+          size="lg"
+        />
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex h-6 min-w-0 items-center gap-2">
             {/* The name is the row's link, stretched over the whole row; its accessible name is the name shown. */}

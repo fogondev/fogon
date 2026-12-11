@@ -122,7 +122,7 @@ function StationRow({ station }: { station: Station }) {
     <ListRow
       href={`/brigade/${encodeURIComponent(station.name)}`}
       renderLink={routerLink}
-      leading={<StationAvatar station={station.role} />}
+      leading={<StationAvatar station={station.role} agent={station.name} />}
       title={name}
       description={description}
       trailing={

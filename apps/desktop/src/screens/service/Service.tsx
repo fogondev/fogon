@@ -16,6 +16,7 @@ import {
   StatCard,
   StationAvatar,
   StatusBadge,
+  stationCharacterState,
   stationName,
   stationStateLabel,
   stationStatus,
@@ -267,8 +268,15 @@ export function Service() {
                       <ListRow
                         key={burner.agent}
                         highlightKey={burner.state}
-                        // The role's avatar; the badge says the state, and its dot pulses while cooking.
-                        leading={<StationAvatar station={burner.role} size="lg" />}
+                        // The station's character shows its state; the badge says it in words.
+                        leading={
+                          <StationAvatar
+                            station={burner.role}
+                            agent={burner.agent}
+                            state={stationCharacterState(burner.state)}
+                            size="lg"
+                          />
+                        }
                         title={stationName(burner.agent)}
                         description={
                           on === null ? "Nothing on the burner" : <IssueTitle issue={on} />

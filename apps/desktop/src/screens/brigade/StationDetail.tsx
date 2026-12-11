@@ -73,7 +73,7 @@ export function StationDetail({ agent }: { agent: string }) {
               renderLink={routerLink}
             />
           }
-          leading={<StationAvatar station={station?.role ?? agent} size="xl" />}
+          leading={<StationAvatar station={station?.role ?? agent} agent={agent} size="xl" />}
           title={title}
           description={
             station?.tagline === null || station?.tagline === undefined ? undefined : (
