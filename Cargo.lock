@@ -1026,6 +1026,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "fogon-orchestrator-client"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "fogon-core",
+ "fogon-orchestrator-http",
+ "fogon-sqlite",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "fogon-orchestrator-http"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "fogon-core",
+ "fogon-sqlite",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tower",
+]
+
+[[package]]
 name = "fogon-provider-emulator"
 version = "0.1.0"
 dependencies = [

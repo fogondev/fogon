@@ -38,8 +38,14 @@ apple-native-keyring-store = { version = "=1.0.3", features = ["keychain"] }
 zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["crypto-rust"] }
 # No-echo terminal prompt for the token (ADR 0006); `fogon-cli` alone.
 rpassword = "=7.5.5"
-# Per-start API token of `fogond` (ADR 0015); `fogon-daemon` alone.
+# Per-start API token of `fogond` (ADR 0015) and the orchestrator's token secrets (R3).
 getrandom = "0.4.3"
+# SHA-256 of the orchestrator's tokens (a 256-bit random secret needs no slow hash); already in the tree through
+# `zbus` and `serde-saphyr`'s dependents. `fogon-orchestrator-http` alone.
+sha2 = { version = "0.11.3", default-features = false }
+# In-process `oneshot` of the router, for the tests of `fogon-orchestrator-http` (already in the tree through axum).
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+http-body-util = "0.1.5"
 serde = { version = "1.0.228", features = ["derive"] }
 # YAML parser, deserialize only (ADR 0003): `factory.yaml` in `fogon-yaml`, `sandbox.yaml` in `fogon-sandbox` (D82).
 serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize"] }

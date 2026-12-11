@@ -1,0 +1,33 @@
+[package]
+name = "fogon-orchestrator-http"
+description = "HTTP adapter of the orchestrator: serves the control plane as the API of .fogon/contracts/orchestrator.yaml."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+fogon-core = { path = "../fogon-core" }
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+tokio-stream.workspace = true
+
+[dev-dependencies]
+fogon-core = { path = "../fogon-core", features = ["testing"] }
+fogon-sqlite = { path = "../fogon-sqlite" }
+http-body-util.workspace = true
+serde-saphyr.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+tower.workspace = true
+
+[lints]
+workspace = true

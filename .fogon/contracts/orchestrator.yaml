@@ -66,7 +66,7 @@ paths:
       tags: [daemon]
       operationId: getHealth
       x-fogon-who: none
-      summary: Whether the orchestrator is up. No data.
+      summary: "Whether the orchestrator is up. No data."
       security: []
       responses:
         "200":
@@ -80,7 +80,7 @@ paths:
       tags: [daemon]
       operationId: getVersion
       x-fogon-who: none
-      summary: The contract version and the protocol range the server supports.
+      summary: "The contract version and the protocol range the server supports."
       security: []
       responses:
         "200":
@@ -94,7 +94,7 @@ paths:
       tags: [runtime]
       operationId: registerRuntime
       x-fogon-who: registration
-      summary: Trades a one-time registration token for a runtime and its own token.
+      summary: "Trades a one-time registration token for a runtime and its own token."
       description: >-
         The registration token is spent only when the request is valid and the name is free. The runtime token is shown
         once. `409 conflict` when a registered runtime has the name; `400 invalid_request` for a bad name, no providers
@@ -118,7 +118,7 @@ paths:
       tags: [runtime]
       operationId: deregisterRuntime
       x-fogon-who: runtime
-      summary: The runtime leaves. Its token stops working and the runs it holds go back.
+      summary: "The runtime leaves. Its token stops working and the runs it holds go back."
       description: >-
         A claimed run returns to the queue (one attempt later, or `failed` after three); a running one is `lost` and its
         ticket `blocked`, as when its lease lapses.
@@ -132,7 +132,7 @@ paths:
       tags: [runtime]
       operationId: claimRun
       x-fogon-who: runtime
-      summary: Long-poll for the oldest run this runtime can take (up to 30 s).
+      summary: "Long-poll for the oldest run this runtime can take (up to 30 s)."
       description: >-
         The orchestrator takes the providers and labels from the registration and caps `free_slots` at the registered
         capacity. A claim also counts as being heard from (the runtime is online).
@@ -156,7 +156,7 @@ paths:
       tags: [runtime]
       operationId: heartbeat
       x-fogon-who: runtime
-      summary: Renews every lease the runtime holds; says which runs to cancel and which it lost.
+      summary: "Renews every lease the runtime holds; says which runs to cancel and which it lost."
       parameters: [{ $ref: "#/components/parameters/Protocol" }]
       responses:
         "200":
@@ -171,7 +171,7 @@ paths:
       tags: [runs]
       operationId: startRun
       x-fogon-who: runtime
-      summary: The agent started; the run is `running`.
+      summary: "The agent started; the run is `running`."
       parameters: [{ $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/Run" }]
       responses:
         "200":
@@ -186,7 +186,7 @@ paths:
       tags: [runs]
       operationId: appendEvents
       x-fogon-who: runtime
-      summary: An ordered batch of events of a run the runtime holds.
+      summary: "An ordered batch of events of a run the runtime holds."
       description: >-
         `200` with `acked_seq` (the last seq stored) and `cancel`; `409 seq_gap` with `expected_seq` for a hole (nothing
         of the batch is stored); `409 lease_lost` when the runtime no longer holds the run; `413 batch_too_large` or
@@ -208,7 +208,7 @@ paths:
       tags: [runs]
       operationId: listRunEvents
       x-fogon-who: user
-      summary: The events of a run after `after`, in order (live and past activity).
+      summary: "The events of a run after `after`, in order (live and past activity)."
       parameters:
         - { $ref: "#/components/parameters/Run" }
         - { $ref: "#/components/parameters/After" }
@@ -226,7 +226,7 @@ paths:
       tags: [runs]
       operationId: callTool
       x-fogon-who: runtime
-      summary: One work tool of the agent (`get_ticket`, `deliver_result`, `report_problem`, `link_pr`, memory).
+      summary: "One work tool of the agent (`get_ticket`, `deliver_result`, `report_problem`, `link_pr`, memory)."
       description: >-
         The agent never talks to the orchestrator: the runtime's gateway relays the call with the runtime token. Only
         for a run the runtime holds (`409 lease_lost` otherwise). A failure of the tool is `200` with `is_error: true`.
@@ -255,7 +255,7 @@ paths:
       tags: [runs]
       operationId: completeRun
       x-fogon-who: runtime
-      summary: Closes the run with its result, usage, session and failure.
+      summary: "Closes the run with its result, usage, session and failure."
       parameters: [{ $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/Run" }]
       requestBody:
         required: true
@@ -275,7 +275,7 @@ paths:
       tags: [projects]
       operationId: listProjects
       x-fogon-who: user
-      summary: The projects and their agent profiles, by name.
+      summary: "The projects and their agent profiles, by name."
       responses:
         "200":
           description: OK.
@@ -289,7 +289,7 @@ paths:
       tags: [projects]
       operationId: applyProject
       x-fogon-who: user
-      summary: Creates or updates a project and its agent profile (apply the configuration).
+      summary: "Creates or updates a project and its agent profile (apply the configuration)."
       description: >-
         `name` in the body must be the path's. `409 conflict` when another project has the key prefix or the prefix
         changes while the project has tickets.
@@ -312,7 +312,7 @@ paths:
       tags: [runtime]
       operationId: listRuntimes
       x-fogon-who: user
-      summary: The registered runtimes, their capacity and whether they are online.
+      summary: "The registered runtimes, their capacity and whether they are online."
       responses:
         "200":
           description: OK.
@@ -326,7 +326,7 @@ paths:
       tags: [tickets]
       operationId: createTicket
       x-fogon-who: user
-      summary: Creates a ticket (in the backlog, or sent to work with `send_to_work`). At most 16 KiB.
+      summary: "Creates a ticket (in the backlog, or sent to work with `send_to_work`). At most 16 KiB."
       parameters: [{ $ref: "#/components/parameters/Project" }]
       requestBody:
         required: true
@@ -344,7 +344,7 @@ paths:
       tags: [tickets]
       operationId: listTickets
       x-fogon-who: user
-      summary: The project's tickets, newest first.
+      summary: "The project's tickets, newest first."
       parameters:
         - { $ref: "#/components/parameters/Project" }
         - name: status
@@ -365,7 +365,7 @@ paths:
       tags: [tickets]
       operationId: startThread
       x-fogon-who: user
-      summary: A first message: creates the ticket (title: the first line) and queues a run. At most 16 KiB.
+      summary: "A first message: creates the ticket (title: the first line) and queues a run. At most 16 KiB."
       description: >-
         Idempotent by `submission_id` within the project: a repeat answers `200` with `replayed: true`.
       parameters: [{ $ref: "#/components/parameters/Project" }]
@@ -392,7 +392,7 @@ paths:
       tags: [tickets]
       operationId: getTicket
       x-fogon-who: user
-      summary: A ticket by key.
+      summary: "A ticket by key."
       parameters: [{ $ref: "#/components/parameters/Key" }]
       responses:
         "200":
@@ -405,7 +405,7 @@ paths:
       tags: [tickets]
       operationId: moveTicket
       x-fogon-who: user
-      summary: Moves the ticket along the state table (`todo` queues a run, `cancelled` cancels).
+      summary: "Moves the ticket along the state table (`todo` queues a run, `cancelled` cancels)."
       description: A move the table does not declare is `409 invalid_transition`.
       parameters: [{ $ref: "#/components/parameters/Key" }]
       requestBody:
@@ -426,8 +426,9 @@ paths:
       tags: [tickets]
       operationId: postMessage
       x-fogon-who: user
-      summary: A human message on a ticket: continues the thread and queues a run. At most 16 KiB.
-      description: Idempotent by `submission_id`; a repeat answers `200` with `replayed: true`.
+      summary: "A human message on a ticket: continues the thread and queues a run. At most 16 KiB."
+      description: >-
+        Idempotent by `submission_id`; a repeat answers `200` with `replayed: true`.
       parameters: [{ $ref: "#/components/parameters/Key" }]
       requestBody:
         required: true
@@ -450,7 +451,7 @@ paths:
       tags: [tickets]
       operationId: listMessages
       x-fogon-who: user
-      summary: The thread after `after`, in order.
+      summary: "The thread after `after`, in order."
       parameters:
         - { $ref: "#/components/parameters/Key" }
         - { $ref: "#/components/parameters/After" }
@@ -468,7 +469,7 @@ paths:
       tags: [tickets]
       operationId: cancelTicket
       x-fogon-who: user
-      summary: Cancels the ticket and its runs (a running one is asked to stop at the next heartbeat or events reply).
+      summary: "Cancels the ticket and its runs (a running one is asked to stop at the next heartbeat or events reply)."
       parameters: [{ $ref: "#/components/parameters/Key" }]
       responses:
         "200":
@@ -483,7 +484,7 @@ paths:
       tags: [tickets]
       operationId: listRuns
       x-fogon-who: user
-      summary: The runs of a ticket, oldest first.
+      summary: "The runs of a ticket, oldest first."
       parameters: [{ $ref: "#/components/parameters/Key" }]
       responses:
         "200":
@@ -498,7 +499,7 @@ paths:
       tags: [stats]
       operationId: getStats
       x-fogon-who: user
-      summary: Runs and tokens by project and state.
+      summary: "Runs and tokens by project and state."
       responses:
         "200":
           description: OK.
@@ -512,7 +513,7 @@ paths:
       tags: [events]
       operationId: streamEvents
       x-fogon-who: user
-      summary: Server-sent events of the domain, resumable with `Last-Event-ID`.
+      summary: "Server-sent events of the domain, resumable with `Last-Event-ID`."
       description: |
         Ids are `<epoch>-<seq>`, ordered within a server start. A new stream with no `Last-Event-ID` starts with
         `hello`; a good resume point replays what came after it and then goes live; an id of another epoch, or one the
@@ -538,7 +539,7 @@ paths:
       tags: [tokens]
       operationId: createToken
       x-fogon-who: admin
-      summary: Issues a user token (or an admin one with `admin: true`). The secret is shown once.
+      summary: "Issues a user token (or an admin one with `admin: true`). The secret is shown once."
       requestBody:
         required: true
         content:
@@ -557,7 +558,7 @@ paths:
       tags: [tokens]
       operationId: createRegistrationToken
       x-fogon-who: admin
-      summary: Issues a one-time registration token with an expiry (an hour by default, at most a week).
+      summary: "Issues a one-time registration token with an expiry (an hour by default, at most a week)."
       requestBody:
         required: true
         content:
@@ -576,7 +577,7 @@ paths:
       tags: [tokens]
       operationId: revokeToken
       x-fogon-who: admin
-      summary: Revokes a token at once.
+      summary: "Revokes a token at once."
       parameters:
         - name: id
           in: path
@@ -707,7 +708,7 @@ components:
       type: object
       required: [summary]
       properties:
-        summary: { type: string }
+        summary: "{ type: string }"
         pull_requests: { type: array, items: { type: string } }
 
     Session:

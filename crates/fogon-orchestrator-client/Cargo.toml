@@ -1,0 +1,29 @@
+[package]
+name = "fogon-orchestrator-client"
+description = "HTTP client of the orchestrator: the RuntimeLink of a remote runtime and the client of the user routes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+fogon-core = { path = "../fogon-core" }
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+fogon-core = { path = "../fogon-core", features = ["testing"] }
+fogon-orchestrator-http = { path = "../fogon-orchestrator-http" }
+fogon-sqlite = { path = "../fogon-sqlite" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "sync", "time"] }
+
+[lints]
+workspace = true
