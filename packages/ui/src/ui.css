@@ -332,3 +332,30 @@ html {
     animation: none;
   }
 }
+
+/* Sparks rising off the hearth (the welcome screen): each drifts up and fades over 6 to 8 s, then starts again. */
+@keyframes fogon-spark {
+  0% {
+    opacity: 0;
+    transform: translateY(0);
+  }
+  15% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-160px);
+  }
+}
+
+.fogon-spark {
+  animation: fogon-spark var(--fogon-spark-duration, 7s) ease-out var(--fogon-spark-delay, 0s)
+    infinite both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fogon-spark {
+    animation: none;
+    opacity: 0;
+  }
+}
