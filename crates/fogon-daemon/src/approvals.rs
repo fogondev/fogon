@@ -368,7 +368,6 @@ impl Approvals {
             "card": card_json(&card),
             "rule": match &rule {
                 AllowRule::Command(program) => json!({"command": program}),
-                AllowRule::Multica(words) => json!({"multica": words}),
             },
             "reinstall_command": format!("sudo -u {} -H fogon permissions install", self.user),
         });
@@ -409,15 +408,9 @@ impl Approvals {
 /// Adds `rule` to the `allow` of the project called `station`: nothing changes when it is there.
 /// The agent of a project is installed with its project's rules (D59).
 fn add_rule(draft: &mut FactoryDraft, station: &str, rule: &AllowRule) -> Result<(), &'static str> {
-    let entry = match rule {
-        AllowRule::Command(program) => AllowDraft {
-            command: Some(program.clone()),
-            multica: None,
-        },
-        AllowRule::Multica(words) => AllowDraft {
-            command: None,
-            multica: Some(words.clone()),
-        },
+    let AllowRule::Command(program) = rule;
+    let entry = AllowDraft {
+        command: Some(program.clone()),
     };
     if !draft.projects.iter().any(|project| project.name == station) {
         return Err("the station is not in factory.yaml");
@@ -538,7 +531,6 @@ pub(crate) fn card_json(card: &StoredCard) -> Value {
         "allowable": card.allowable && refusal.allowable,
         "runs_code": refusal.runs_code.is_some() && card.allowable,
         "runs_code_reason": refusal.runs_code.filter(|_| card.allowable).map(fogon_core::shared::domain::RunsCodeReason::id),
-        "affects_workflow": refusal.affects_workflow && card.allowable,
         "count": card.count,
         "refused_at": format_rfc3339(card.refused_at),
         "status": card.status.id(),

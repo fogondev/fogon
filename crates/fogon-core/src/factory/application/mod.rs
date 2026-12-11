@@ -16,7 +16,6 @@ mod runtime_port;
 mod skills;
 mod state_store;
 mod substitution;
-mod sync_port;
 mod token;
 
 #[cfg(test)]
@@ -63,9 +62,7 @@ pub use install_port::{
     ProjectAgent, check_permissions, install_permissions,
 };
 pub use load::{ConfigIssue, LoadFactoryError, load_factory};
-pub use ports::{
-    Clock, Environment, FactorySource, FactorySourceError, Orchestrator, OrchestratorError,
-};
+pub use ports::{Clock, Environment, FactorySource, FactorySourceError, OrchestratorError};
 pub use project_folders::{
     AddFolderError, AddedFolder, FolderContext, FolderProbe, FolderProject, LoadedFactory,
     OpenedProject, PROJECT_FILE, ProjectFolders, RemoveFolderError, RemovedFolder,
@@ -79,11 +76,6 @@ pub use skills::{
     Skill, SkillError, SkillInstallReport, SkillInstaller, SkillPack, install_skills,
 };
 pub use state_store::{StateError, StateStore};
-pub use sync_port::{
-    AgentSpec, LiveAgent, LiveProject, LiveResource, LiveRuntime, LiveWorkflow, LiveWorkspace,
-    NewStatus, OrchestratorSync, ProjectSpec, RETIRED_STATUSES, RegistryEntry, RegistryWrite,
-    WorkflowSpec, WorkflowStep,
-};
 pub use token::{
     CredentialError, CredentialKey, CredentialStore, ResolvedToken, TOKEN_VARIABLE, TokenError,
     TokenOrigin, resolve_token,

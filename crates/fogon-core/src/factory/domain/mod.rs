@@ -16,10 +16,7 @@ pub use model::{
     MAX_LIMIT_TOKENS, MIN_LIMIT_MINUTES, MIN_LIMIT_TOKENS, Orchestrator, OrchestratorMode, Pace,
     Project, Provider, Repo,
 };
-pub use permissions::{
-    AllowRule, GRANTABLE_MULTICA, GhCommands, GitScope, MulticaCommands, MulticaCommandsError,
-    StackCommands, StackCommandsError,
-};
+pub use permissions::{AllowRule, GhCommands, GitScope, StackCommands, StackCommandsError};
 pub use price::{Billing, Price, PriceError, parse_micro_usd};
 pub use state::{
     AgentState, ChangeAction, EntityKind, FogonId, InvalidStateValue, NewAgent, NewProject,

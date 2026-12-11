@@ -413,11 +413,7 @@ fn render_json(period: &Period, usage: &Usage) -> String {
         unpriced_models: Vec::new(),
         subscription_providers: Vec::new(),
     };
-    let document = StatsDocument::new(
-        (Timestamp(period.since), Timestamp(period.until)),
-        None,
-        &report,
-    );
+    let document = StatsDocument::new((Timestamp(period.since), Timestamp(period.until)), &report);
     serde_json::to_string(&document).unwrap_or_default()
 }
 

@@ -38,7 +38,7 @@ pub struct RefusalRead {
     pub refusals: Vec<GuardRefusal>,
 }
 
-/// Port to where a run's messages live (`fogon-multica`): the guard's refusals of a run, with the
+/// Port to where a run's messages live (the orchestrator): the guard's refusals of a run, with the
 /// command each one answers. Read only.
 #[async_trait]
 pub trait RefusalSource: Send + Sync {

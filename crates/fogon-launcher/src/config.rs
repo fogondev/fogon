@@ -16,8 +16,6 @@ pub const DEFAULT_TEMPLATE: &str = "fogon-sandbox:dev";
 /// The host port of the runtime's tool gateway (D132): the sandboxes' network rule names it, so it
 /// is fixed.
 pub const DEFAULT_GATEWAY_PORT: u16 = 47_830;
-/// The host port of the memory bridge.
-pub const DEFAULT_BRIDGE_PORT: u16 = 47_820;
 
 /// The settings of one station's sandbox; unset values fall back to the top-level ones.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -51,9 +49,6 @@ struct Raw {
     prefix: Option<String>,
     memory: Option<String>,
     cpus: Option<u32>,
-    bridge_port: Option<u16>,
-    multica_profile: Option<String>,
-    daemon_id: Option<String>,
     stack_commands: Option<String>,
     git_name: Option<String>,
     git_email: Option<String>,
@@ -63,8 +58,6 @@ struct Raw {
     network: Vec<String>,
     #[serde(default)]
     mounts: Vec<String>,
-    #[serde(default)]
-    agents: BTreeMap<String, String>,
     #[serde(default)]
     stations: BTreeMap<String, StationSettings>,
 }
@@ -87,27 +80,18 @@ pub struct SandboxConfig {
     pub memory: String,
     /// Default CPUs; `None` leaves the sbx default.
     pub cpus: Option<u32>,
-    /// Port of the memory bridge on the host.
-    pub bridge_port: u16,
-    /// The Multica CLI profile of the agents' daemon.
-    pub multica_profile: String,
-    /// `MULTICA_DAEMON_ID` for the daemon: the id of the runtime the agents' agents already use,
-    /// so moving to sandboxes keeps their runtime. Unset: the profile's own `daemon.id`.
-    pub daemon_id: Option<String>,
     /// The toolchain commands the stations' guard allows (`fogon permissions install --stack-commands`).
     pub stack_commands: String,
     /// `git config user.name` inside every sandbox, when set.
     pub git_name: Option<String>,
     /// `git config user.email` inside every sandbox, when set.
     pub git_email: Option<String>,
-    /// Extra variable names the shim passes into a run, besides `MULTICA_*`.
+    /// Extra variable names passed into a run from the launcher's environment.
     pub pass_env: Vec<String>,
     /// Network allow rules for every sandbox.
     pub network: Vec<String>,
     /// Extra mounts for every sandbox.
     pub mounts: Vec<String>,
-    /// Multica agent name → station, for names that do not slug to their station.
-    pub agents: BTreeMap<String, String>,
     /// Per-station settings.
     pub stations: BTreeMap<String, StationSettings>,
 }
@@ -171,7 +155,7 @@ impl SandboxConfig {
                 "prefix {prefix:?}: letters, digits, - and _ only"
             )));
         }
-        for station in raw.stations.keys().chain(raw.agents.values()) {
+        for station in raw.stations.keys() {
             if !is_station_name(station) {
                 return Err(ConfigError(format!(
                     "station {station:?}: lowercase letters, digits and - only"
@@ -201,11 +185,6 @@ impl SandboxConfig {
             prefix,
             memory: raw.memory.unwrap_or_else(|| "4g".to_owned()),
             cpus: raw.cpus,
-            bridge_port: raw.bridge_port.unwrap_or(DEFAULT_BRIDGE_PORT),
-            multica_profile: raw
-                .multica_profile
-                .unwrap_or_else(|| "fogon-sandbox".to_owned()),
-            daemon_id: raw.daemon_id,
             stack_commands: raw
                 .stack_commands
                 .unwrap_or_else(|| "node,npm,npx,pnpm,cargo".to_owned()),
@@ -218,7 +197,6 @@ impl SandboxConfig {
                 .iter()
                 .map(|mount| expand_mount(mount, home))
                 .collect(),
-            agents: raw.agents,
             stations: raw
                 .stations
                 .into_iter()
@@ -251,22 +229,6 @@ impl SandboxConfig {
             mounts: self.mounts.iter().chain(&own.mounts).cloned().collect(),
             network: self.network.iter().chain(&own.network).cloned().collect(),
         }
-    }
-
-    /// The station of a Multica agent: the `agents` map, else its name as a slug
-    /// (`Shop Agent` → `shop-agent`).
-    #[must_use]
-    pub fn station_of_agent(&self, agent: &str) -> Option<String> {
-        if let Some(station) = self.agents.get(agent) {
-            return Some(station.clone());
-        }
-        let slug = agent
-            .trim()
-            .to_lowercase()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join("-");
-        is_station_name(&slug).then_some(slug)
     }
 }
 

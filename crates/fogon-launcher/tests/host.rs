@@ -81,7 +81,6 @@ async fn the_agent_only_sees_the_invocation_env_and_the_inherited_names() {
             || name.starts_with("FOGON_")),
         "an unexpected variable reached the agent: {names:?}"
     );
-    assert!(!names.iter().any(|name| name.starts_with("MULTICA_")));
 }
 
 #[tokio::test]

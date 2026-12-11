@@ -84,7 +84,6 @@ projects:
             project: "demo".to_owned(),
             rules: vec![AllowDraft {
                 command: Some("pnpm".to_owned()),
-                multica: None,
             }],
         });
         Ok(())

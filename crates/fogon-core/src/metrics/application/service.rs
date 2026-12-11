@@ -1,4 +1,4 @@
-use super::collect::MetricsError;
+use super::error::MetricsError;
 use super::ports::MetricsStore;
 use crate::factory::application::StateStore;
 use crate::factory::domain::{AgentState, ProjectState, StateScope, Timestamp};

@@ -108,7 +108,7 @@ fn no_platform_text_reaches_the_agent() {
     let (project, ticket) = work_project(&harness);
     for kind in [HarnessProfile::Lean, HarnessProfile::Guided] {
         let pack = block_on(source(kind).pack(&ticket, &project, &[])).unwrap();
-        for forbidden in ["CLAUDE.md", "platform skill", "multica"] {
+        for forbidden in ["CLAUDE.md", "platform skill"] {
             assert!(
                 !pack
                     .system

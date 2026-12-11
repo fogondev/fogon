@@ -188,11 +188,20 @@ fn the_login_volume_is_the_projects_own_and_never_shared() {
         mount("alpha"),
         "type=volume,src=fogon-agent-login-alpha,dst=/home/agent/.claude"
     );
-    // What is not a safe name is dropped, so the option list cannot be split.
+    // What is not a safe name is hex-escaped, so the option list cannot be split.
     assert_eq!(
         mount("a,b=c"),
-        "type=volume,src=fogon-agent-login-abc,dst=/home/agent/.claude"
+        "type=volume,src=fogon-agent-login-a_2cb_3dc,dst=/home/agent/.claude"
     );
+    // The mapping is one-to-one: ids that only differed by a stripped character no longer share a
+    // volume (and so a login).
+    assert_ne!(mount("a/b"), mount("ab"));
+    assert_ne!(mount("a_b"), mount("a-b"));
+    assert_ne!(mount("a_2fb"), mount("a/b"));
+    // A name too long for a volume is refused, never cut short into another project's.
+    let mut long = invocation();
+    long.env.insert("FOGON_PROJECT".to_owned(), "p".repeat(65));
+    assert!(launcher(&dir).plan(&long, &|_| None, "f").is_err());
     // A run that names no project has no volume to take: refused, never a shared one.
     let mut anon = invocation();
     anon.env.remove("FOGON_PROJECT");

@@ -17,7 +17,7 @@ pub enum LineError {
     Failed,
 }
 
-/// Port to where run messages live: the orchestrator (`fogon-multica`). Read only.
+/// Port to where run messages live: the orchestrator. Read only.
 #[async_trait]
 pub trait RunMessageSource: Send + Sync {
     /// The messages of `run` with a sequence number greater than `after`, sorted by sequence

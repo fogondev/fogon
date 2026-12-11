@@ -52,7 +52,6 @@ fn no_skill_carries_workflow_process() {
         "ready_for_human",
         "handoff",
         "verdict",
-        "multica",
         "chief of staff",
         "can_ask",
     ];

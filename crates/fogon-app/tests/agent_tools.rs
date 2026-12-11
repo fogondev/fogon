@@ -275,14 +275,13 @@ fn assert_delivery(scene: &Scene, ticket: &Ticket, run: &Run, events: &[(EventKi
     // A tool nobody offers is an error and reaches nothing.
     assert!(results["rm_rf"].0, "{}", results["rm_rf"].1);
 
-    // The own prompt: the harness, the tools, no platform CLAUDE.md, no Multica.
+    // The own prompt: the harness, the tools, no platform CLAUDE.md.
     let first = &log[0];
     let args = first["args"].as_array().unwrap();
     let args: Vec<&str> = args.iter().map(|a| a.as_str().unwrap()).collect();
     assert!(args.iter().any(|a| a.contains("SYSTEM-MARKER")), "{args:?}");
     assert!(args.iter().any(|a| a.contains("deliver_result")));
-    assert!(!args.iter().any(|a| a.to_lowercase().contains("multica")));
-    // The agent's environment: the run's variables and nothing of Multica.
+    // The agent's environment: the run's variables and nothing else.
     let names: Vec<&str> = first["orchestration_env"]
         .as_array()
         .unwrap()

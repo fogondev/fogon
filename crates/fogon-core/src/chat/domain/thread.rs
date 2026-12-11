@@ -13,7 +13,7 @@ const MAX_FAILURE: usize = 300;
 const MAX_LABEL: usize = 80;
 const MAX_CHIPS: usize = 6;
 
-/// What a message's role says about who wrote it, as Multica stores it.
+/// What a message's role says about who wrote it, as the orchestrator stores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteRole {
     /// `user`.
@@ -24,16 +24,16 @@ pub enum RemoteRole {
     Other,
 }
 
-/// A message of Multica's session, with only the fields fogond reads.
+/// A message of the thread, with only the fields fogond reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMessage {
-    /// Multica's id (a UUID).
+    /// The message id.
     pub id: String,
     /// The role.
     pub role: RemoteRole,
     /// The body: a header, then text.
     pub content: String,
-    /// Chip labels, as Multica made them.
+    /// Chip labels, as the orchestrator made them.
     pub quick_actions: Vec<String>,
     /// The runtime's failure text, when the turn failed.
     pub failure_reason: Option<String>,
@@ -167,7 +167,7 @@ pub fn split_header(content: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// Builds the messages of a thread from Multica's, oldest first.
+/// Builds the messages of a thread from the orchestrator's, oldest first.
 ///
 /// `read` reads a header block (the YAML adapter); it fails without saying why. Answers are
 /// resolved inside `messages`.
