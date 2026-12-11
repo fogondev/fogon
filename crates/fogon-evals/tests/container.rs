@@ -11,7 +11,9 @@ use fogon_core::evals::domain::{
     Budget, Case, Expectation, Finding, IssueSpec, Limits, MountFact, PreflightHost, ProcessFacts,
     SpecError, preflight,
 };
-use fogon_evals::{ContainerImage, ContainerRun, ContainerWorkspace, FsWorkspace};
+use fogon_core::factory::application::Skill;
+use fogon_core::factory::domain::{AgentProfile, HarnessProfile, LanguageTag, Pace, Provider};
+use fogon_evals::{AgentSetup, ContainerImage, ContainerRun, ContainerWorkspace, FsWorkspace};
 
 struct Suite {
     dir: tempfile::TempDir,
@@ -403,4 +405,59 @@ fn the_model_of_the_case_goes_to_the_agent_and_into_the_inputs_of_its_record() {
     let prepared = workspace.materialize(&case()).unwrap();
     assert_eq!(prepared.inputs.model.as_deref(), Some("claude-sonnet-5-5"));
     workspace.discard(prepared.handle);
+}
+
+fn setup(model: Option<&str>) -> AgentSetup {
+    AgentSetup {
+        profile: AgentProfile {
+            name: "small".parse().unwrap(),
+            provider: Provider::ClaudeCode,
+            runtime: "local".parse().unwrap(),
+            model: model.map(str::to_owned),
+            effort: None,
+            harness: HarnessProfile::Guided,
+            limits: None,
+            pace: Pace::default(),
+        },
+        language: LanguageTag::parse("en").unwrap(),
+        skills: vec![Skill {
+            name: "qa".into(),
+            description: "d".into(),
+            content: "---\nname: qa\ndescription: d\n---\nbody\n".into(),
+        }],
+    }
+}
+
+#[test]
+fn the_agent_profile_gives_the_model_and_its_skills_are_installed_where_claude_code_loads_them() {
+    let suite = Suite::new();
+    let at = |p: &str| suite.dir.path().join(p);
+    let image = ContainerImage::new(IMAGE, "claude", "2.1.332").unwrap();
+    let inner = FsWorkspace::new(at("evals"), at("emulator"))
+        .unwrap()
+        .with_agent(setup(Some("qwen3-coder")));
+    let workspace = ContainerWorkspace::new(inner, image.clone(), (1000, 1000));
+    let prepared = workspace.materialize(&case()).unwrap();
+    assert_eq!(prepared.inputs.model.as_deref(), Some("qwen3-coder"));
+    assert_eq!(
+        workspace.agent_inputs(&case()).unwrap().model.as_deref(),
+        Some("qwen3-coder")
+    );
+    let skill = prepared
+        .handle
+        .root()
+        .join("config/claude/skills/qa/SKILL.md");
+    assert!(std::fs::read_to_string(skill).unwrap().ends_with("body\n"));
+
+    // A profile without a model leaves the case's own; no agent installs no skills.
+    let inner = FsWorkspace::new(at("evals"), at("emulator"))
+        .unwrap()
+        .with_agent(setup(None));
+    let workspace = ContainerWorkspace::new(inner, image, (1000, 1000));
+    assert_eq!(
+        workspace.agent_inputs(&case()).unwrap().model.as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+    let bare = suite.workspace((1000, 1000)).materialize(&case()).unwrap();
+    assert!(!bare.handle.root().join("config/claude/skills").exists());
 }

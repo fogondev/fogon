@@ -294,6 +294,7 @@ impl CaseWorkspace for Ws {
             prs: vec![],
             branches: BTreeMap::new(),
             unsupported_calls: vec![],
+            problems: vec![],
             collect_error: None,
         })
     }

@@ -6,12 +6,15 @@ use std::process::{Command, Stdio};
 
 use fogon_core::evals::application::{CaseWorkspace, Prepared};
 use fogon_core::evals::domain::{
-    BranchEffect, Case, CommentEffect, Effects, Inputs, PrEffect, printable,
+    BranchEffect, Case, CommentEffect, Effects, Inputs, PrEffect, ProblemEffect, printable,
 };
+use fogon_core::factory::application::{Skill, base_prompt};
+use fogon_core::factory::domain::{AgentProfile, LanguageTag, Project, Repo};
+use fogon_core::shared::domain::Name;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::brief::{BRIEF_VERSION, fill, turn_message};
+use crate::brief::{BRIEF_VERSION, fill, harness_section, turn_message};
 use crate::env::{GIT_CONFIG, RunDirs, agent_env};
 use crate::read_confined;
 
@@ -56,9 +59,45 @@ const PLATFORM_STATUSES: [&str; 4] = ["todo", "in_progress", "in_review", "done"
 /// Who the comments the agent posts are attributed to in a record.
 const AGENT_AUTHOR: &str = "agent";
 
+/// The harness under test: the agent profile a run is given, rendered into the brief as the base
+/// prompt of D104 and, for the skills, installed where the provider loads them from.
+#[derive(Debug, Clone)]
+pub struct AgentSetup {
+    /// The agent profile: its harness profile picks the prompt, its model goes to the provider.
+    pub profile: AgentProfile,
+    /// The language the agent talks to the human in.
+    pub language: LanguageTag,
+    /// The skill pack of the build.
+    pub skills: Vec<Skill>,
+}
+
+impl AgentSetup {
+    /// The base prompt of the agent for `case`: the project is the case's fixture.
+    fn prompt(&self, case: &Case) -> String {
+        let name = case.fixture.parse::<Name>().unwrap_or_else(|_| {
+            "eval"
+                .parse::<Name>()
+                .unwrap_or_else(|_| unreachable!("a literal name"))
+        });
+        let project = Project {
+            name,
+            repos: vec![Repo {
+                url: case.repository.clone(),
+                home: true,
+            }],
+            agent_profile: self.profile.name.clone(),
+            done_criteria: Vec::new(),
+            base_branch: "main".to_owned(),
+        };
+        base_prompt(&project, &self.profile, &self.language, &self.skills)
+    }
+}
+
 /// Builds run directories from the evals directory.
 #[derive(Debug, Clone)]
 pub struct FsWorkspace {
+    /// The harness under test; none renders a brief without a base prompt.
+    agent: Option<AgentSetup>,
     evals: PathBuf,
     emulator: PathBuf,
     git: PathBuf,
@@ -88,7 +127,21 @@ impl FsWorkspace {
             git,
             mounted_at: None,
             runs_under: None,
+            agent: None,
         })
+    }
+
+    /// The same workspace with the harness of `agent` in every brief.
+    #[must_use]
+    pub fn with_agent(mut self, agent: AgentSetup) -> Self {
+        self.agent = Some(agent);
+        self
+    }
+
+    /// The harness under test, when there is one.
+    #[must_use]
+    pub fn agent(&self) -> Option<&AgentSetup> {
+        self.agent.as_ref()
     }
 
     /// The same workspace for a container that sees each run root at `mount`.
@@ -317,6 +370,13 @@ impl FsWorkspace {
                 ("issue_key", &case.issue.key),
                 ("issue_title", &case.issue.title),
                 ("repository", &case.repository),
+                (
+                    "harness",
+                    &self
+                        .agent
+                        .as_ref()
+                        .map_or_else(String::new, |a| harness_section(&a.prompt(case))),
+                ),
             ],
         );
         std::fs::write(run.dirs.run.join("CLAUDE.md"), brief)
@@ -418,7 +478,7 @@ impl CaseWorkspace for FsWorkspace {
         }
         std::fs::write(&dirs.gitconfig, GIT_CONFIG)
             .map_err(|e| format!("cannot write the git config: {}", e.kind()))?;
-        for name in ["multica", "gh"] {
+        for name in ["multica", "gh", "report_problem"] {
             link(&self.emulator, &dirs.bin.join(name))?;
         }
         let env = agent_env(&dirs, self.git.parent());
@@ -548,6 +608,7 @@ impl FsWorkspace {
                     head: Some(p.head.clone()),
                     base: Some(p.base.clone()),
                     draft: p.draft,
+                    body: Some(p.body.clone()),
                 })
                 .collect(),
             branches: self.branches(&run, &handle.tips)?,
@@ -556,6 +617,14 @@ impl FsWorkspace {
                 .iter()
                 .filter(|c| c.unsupported)
                 .map(|c| format!("{} {}", c.tool, c.args.join(" ")))
+                .collect(),
+            problems: state
+                .problems
+                .iter()
+                .map(|p| ProblemEffect {
+                    kind: p.kind.clone(),
+                    summary: p.summary.clone(),
+                })
                 .collect(),
             collect_error: None,
         })
@@ -612,6 +681,14 @@ struct State {
     prs: Vec<StatePr>,
     #[serde(default)]
     calls: Vec<StateCall>,
+    #[serde(default)]
+    problems: Vec<StateProblem>,
+}
+
+#[derive(Deserialize)]
+struct StateProblem {
+    kind: String,
+    summary: String,
 }
 
 #[derive(Deserialize)]
@@ -642,6 +719,8 @@ struct StatePr {
     base: String,
     head: String,
     draft: bool,
+    #[serde(default)]
+    body: String,
 }
 
 #[derive(Deserialize)]

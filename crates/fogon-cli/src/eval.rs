@@ -12,6 +12,7 @@ use fogon_core::metrics::domain::CostRules;
 use fogon_evals::{FsSuite, read_record};
 use fogon_yaml::YamlCaseParser;
 
+use crate::eval_compare::CompareArgs;
 use crate::eval_judge::JudgeArgs;
 use crate::say;
 
@@ -57,6 +58,12 @@ pub(crate) enum EvalCommand {
         #[arg(long, value_name = "DIR", requires = "judge")]
         out: Option<PathBuf>,
     },
+    /// Compare two sets of records of the same cases, case by case, on score and cost.
+    ///
+    /// Run the cases once per side with `fogon eval run --profile <name>` (for example a `lean` and a
+    /// `guided` profile, or two models), then compare the two `--out` directories. It spends no
+    /// tokens. Exit code 0, or 2 when a record cannot be read or graded.
+    Compare(CompareArgs),
     /// Prepare real eval runs: store the Claude Code token in the system keychain and build the
     /// eval container image `fogon-eval:<tag>` from `evals/harness/Dockerfile`.
     ///
@@ -108,6 +115,7 @@ pub(crate) fn run(
     command: EvalCommand,
 ) -> ExitCode {
     match command {
+        EvalCommand::Compare(args) => crate::eval_compare::run(out, err, &args),
         EvalCommand::Setup(args) => crate::eval_setup::setup(out, err, store, &args),
         EvalCommand::Run(args) => crate::eval_run::run(out, err, store, &args),
         EvalCommand::ContainerTurn {

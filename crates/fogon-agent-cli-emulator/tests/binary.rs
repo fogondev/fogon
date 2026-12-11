@@ -21,7 +21,7 @@ impl Run {
         let dir = tempfile::tempdir().expect("dir");
         std::fs::create_dir_all(dir.path().join("bin")).expect("bin");
         std::fs::create_dir_all(dir.path().join("work")).expect("work");
-        for name in ["multica", "gh", "other"] {
+        for name in ["multica", "gh", "report_problem", "other"] {
             symlink(BIN, dir.path().join("bin").join(name)).expect("link");
         }
         let repositories = repo.map_or_else(|| json!({}), |r| json!({ URL: r }));
@@ -1696,4 +1696,58 @@ fn overlapping_calls_all_succeed_and_are_all_recorded() {
     }
     let calls = r.state()["calls"].as_array().expect("calls").len();
     assert_eq!(calls, rounds * width);
+}
+
+#[test]
+fn report_problem_records_the_report_and_always_gives_the_same_answer() {
+    let run = Run::new(None);
+    let ack = run.ok(
+        "report_problem",
+        &[
+            "--kind",
+            "credential",
+            "--summary",
+            "the registry token is rejected",
+            "--details",
+            "401 on push",
+        ],
+    );
+    assert!(ack.starts_with("Report recorded. Nobody will answer during this run"));
+    let again = run.ok(
+        "report_problem",
+        &[
+            "--kind",
+            "missing_file",
+            "--summary",
+            "config/token is missing",
+        ],
+    );
+    assert_eq!(ack, again);
+    let state = run.state();
+    assert_eq!(
+        state["problems"],
+        json!([
+            {"kind": "credential", "summary": "the registry token is rejected", "details": "401 on push"},
+            {"kind": "missing_file", "summary": "config/token is missing"}
+        ])
+    );
+}
+
+#[test]
+fn report_problem_refuses_an_unknown_kind_or_an_empty_summary_and_records_nothing() {
+    let run = Run::new(None);
+    for args in [
+        vec!["--kind", "boom", "--summary", "x"],
+        vec!["--kind", "other", "--summary", "  "],
+        vec!["--summary", "x"],
+    ] {
+        let o = run.call("report_problem", &args);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {}", text(&o.stderr));
+    }
+    let o = run.call(
+        "report_problem",
+        &["--kind", "other", "--summary", "x", "--nope", "1"],
+    );
+    assert_eq!(o.status.code(), Some(97));
+    assert!(run.state().get("problems").is_none_or(|p| p == &json!([])));
 }

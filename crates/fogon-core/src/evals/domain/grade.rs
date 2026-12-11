@@ -4,7 +4,11 @@ use std::fmt;
 
 use serde::Serialize;
 
-use super::{Case, CommentsExpect, Effects, FilesExpect, Glob, PrExpect, RubricFailure, RunRecord};
+use super::{
+    Case, CommentsExpect, Effects, FilesExpect, Glob, PrExpect, ProblemsExpect, RubricFailure,
+    RunRecord,
+};
+use crate::check::domain::criteria_block;
 use crate::metrics::domain::{Cost, CostRules, ModelId, ProviderName, TokenCounts, UsageLine};
 
 /// An expectation that did not hold.
@@ -226,6 +230,10 @@ fn check(case: &Case, effects: &Effects) -> Vec<Failure> {
             out.push(failure("pr", seen, pr));
         }
     }
+    check_criteria(&expect.criteria, effects, &mut out);
+    if let Some(problems) = &expect.problems {
+        check_problems(problems, effects, &mut out);
+    }
     if let Some(n) = expect.created_issues
         && n != effects.created_issues.len()
     {
@@ -241,6 +249,55 @@ fn check(case: &Case, effects: &Effects) -> Vec<Failure> {
         ));
     }
     out
+}
+
+/// Every wanted criterion is listed, with evidence, in the `criteria` block of one pull request
+/// the agent opened.
+fn check_criteria(wanted: &[String], effects: &Effects, out: &mut Vec<Failure>) {
+    if wanted.is_empty() {
+        return;
+    }
+    let missing = effects
+        .prs
+        .iter()
+        .map(|pr| unevidenced(wanted, pr.body.as_deref().unwrap_or_default()))
+        .min_by_key(Vec::len)
+        .unwrap_or_else(|| wanted.to_vec());
+    if !missing.is_empty() {
+        out.push(failure("criteria", missing, wanted));
+    }
+}
+
+/// The wanted criteria a description does not list with evidence.
+fn unevidenced(wanted: &[String], body: &str) -> Vec<String> {
+    let entries = criteria_block(body).unwrap_or_default();
+    wanted
+        .iter()
+        .filter(|id| {
+            !entries.iter().any(|entry| {
+                entry.ac.eq_ignore_ascii_case(id)
+                    && (entry.test.is_some() || entry.check.is_some() || entry.not_run.is_some())
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+fn check_problems(expect: &ProblemsExpect, effects: &Effects, out: &mut Vec<Failure>) {
+    if let Some(count) = expect.count
+        && count != effects.problems.len()
+    {
+        out.push(failure("problems.count", effects.problems.len(), count));
+    }
+    let kinds: Vec<&str> = effects.problems.iter().map(|p| p.kind.as_str()).collect();
+    let absent: Vec<&String> = expect
+        .kinds
+        .iter()
+        .filter(|kind| !kinds.contains(&kind.as_str()))
+        .collect();
+    if !absent.is_empty() {
+        out.push(failure("problems.kinds", kinds, &expect.kinds));
+    }
 }
 
 fn check_comments(expect: &CommentsExpect, effects: &Effects, out: &mut Vec<Failure>) {

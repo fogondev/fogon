@@ -138,6 +138,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_criteria_and_problems_a_task_case_expects() {
+        let text = CASE.replace(
+            "  pr: none\n",
+            "  pr: opened\n  criteria: [AC1, AC2]\n  problems: {count: 1, kinds: [credential]}\n",
+        );
+        let case = YamlCaseParser.parse_case(&text).unwrap();
+        assert_eq!(case.expect.criteria, ["AC1", "AC2"]);
+        let problems = case.expect.problems.unwrap();
+        assert_eq!(problems.count, Some(1));
+        assert_eq!(problems.kinds, ["credential"]);
+        let plain = YamlCaseParser.parse_case(CASE).unwrap();
+        assert!(plain.expect.criteria.is_empty() && plain.expect.problems.is_none());
+        for bad in [
+            text.replace("kinds: [credential]", "kind: credential"),
+            text.replace("criteria: [AC1, AC2]", "criteria: AC1"),
+        ] {
+            assert!(YamlCaseParser.parse_case(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn rejects_a_seeded_check_with_an_unknown_conclusion_or_pr_field() {
         for bad in [
             format!("{CASE}checks:\n  - {{branch: b, name: ci, conclusion: green}}\n"),

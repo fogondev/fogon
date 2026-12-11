@@ -18,3 +18,5 @@ Fogón cloned it into the current directory before your turn (D70), in a directo
 Issue: {issue_key} — {issue_title}
 
 Do the work the issue asks for, post your result as one comment, and finish.
+
+{harness}

@@ -45,8 +45,8 @@ Fogón moves from a role brigade with gates to a lean harness: the project is th
 - [~] E4b: delete `roles/`, the per-role eval cases and records, `templates/workflow/`, `tools/workflow/`, the experiments flow (`docs/experiments/`, its workflow, scripts and `make experiment`), `.fogon/reviews/`, and the gallery-only UI components; `.fogon/project.yaml` takes the one-agent shape
 - [x] E5: `fogon check`, the final deterministic check, shown on The Pass
 - [x] E6: turn meter with real limits and the `report_problem` MCP tool (#265)
-- [~] E7: desktop: opening a chat means picking a project (several chats per project); perspectives row from skill loads; Activity per project; Chief of Staff leftovers removed
-- [ ] E8: harness profiles `lean`/`guided` per agent profile; evals per task instead of per role
+- [x] E7: desktop: opening a chat means picking a project (several chats per project); perspectives row from skill loads; Activity per project; Chief of Staff leftovers removed
+- [~] E8: harness profiles `lean`/`guided` per agent profile (default by provider and model, D111); evals per task instead of per role: three cases, `fogon eval run --profile`, `fogon eval compare` (D112)
 - [ ] E9: final sweep (no role agents or mandatory delegation left in code, config or docs) and the PR to `develop`
 
 > **Superseded by D98 (harness v2):** the brigade described below (roles, gates, presets, brigade evals) is replaced by one agent per project session; the notes stay as history.

@@ -5,7 +5,7 @@ use fogon_core::evals::domain::Case;
 
 /// The version of the brief; a change to `harness/brief.md` or to the message bumps it, which
 /// makes records incomparable.
-pub const BRIEF_VERSION: u32 = 2;
+pub const BRIEF_VERSION: u32 = 3;
 
 /// Replaces each `{name}` of `text` by its value, in one pass: a value that contains `{other}` is
 /// not expanded again.
@@ -31,6 +31,16 @@ pub(crate) fn fill(text: &str, values: &[(&str, &str)]) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The section of the brief with the base prompt of the harness under test (D104), and what is
+/// different in the eval from a real project: the agent has no `fogon check` and no MCP tools
+/// here, so the criteria block of the pull request description is what gets graded, and
+/// `report_problem` is a command.
+pub(crate) fn harness_section(prompt: &str) -> String {
+    format!(
+        "\n## Your harness\n\nIn this eval there is no `fogon check` and no MCP server: the `criteria` block of the pull request description is what is checked, and `report_problem --kind <kind> --summary <text>` is a command that does what the tool of that name does.\n\n{prompt}"
+    )
 }
 
 /// The per-turn message: the issue to work on, as Multica's daemon would hand it to the agent.

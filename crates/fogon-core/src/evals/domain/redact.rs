@@ -64,6 +64,7 @@ fn redact_effects(
         scrub(&mut pr.title);
         pr.head.iter_mut().for_each(scrub);
         pr.base.iter_mut().for_each(scrub);
+        pr.body.iter_mut().for_each(scrub);
     }
     effects.branches = std::mem::take(&mut effects.branches)
         .into_iter()
@@ -74,6 +75,10 @@ fn redact_effects(
         })
         .collect();
     scrub_all(&mut effects.unsupported_calls);
+    for problem in &mut effects.problems {
+        scrub(&mut problem.kind);
+        scrub(&mut problem.summary);
+    }
     effects.collect_error.iter_mut().for_each(scrub);
 }
 
@@ -125,6 +130,7 @@ mod tests {
                     head: Some(t()),
                     base: Some(t()),
                     draft: true,
+                    body: Some(format!("body {text}")),
                 }],
                 branches: BTreeMap::from([(
                     t(),
@@ -134,6 +140,10 @@ mod tests {
                     },
                 )]),
                 unsupported_calls: vec![t()],
+                problems: vec![crate::evals::domain::ProblemEffect {
+                    kind: t(),
+                    summary: format!("s {text}"),
+                }],
                 collect_error: Some(t()),
             },
             judgments: vec![crate::evals::domain::Judgment {
@@ -171,6 +181,8 @@ mod tests {
                 "pr": found.effects.prs[0].title,
                 "head": found.effects.prs[0].head,
                 "base": found.effects.prs[0].base,
+                "pr_body": found.effects.prs[0].body,
+                "problems": found.effects.problems.iter().map(|p| (&p.kind, &p.summary)).collect::<Vec<_>>(),
                 "branches": found.effects.branches,
                 "unsupported": found.effects.unsupported_calls,
                 "error": found.effects.collect_error,

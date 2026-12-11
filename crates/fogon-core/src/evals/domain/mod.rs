@@ -35,7 +35,7 @@ pub use text::{is_hidden, printable, relative_inside};
 
 pub use case::{
     BranchSpec, Budget, Case, CheckConclusion, CheckSpec, CommentSpec, CommentsExpect, Expectation,
-    FilesExpect, IssueSpec, Limits, ParentSpec, PrExpect, PrSpec,
+    FilesExpect, IssueSpec, Limits, ParentSpec, PrExpect, PrSpec, ProblemsExpect,
 };
 pub use container::{
     CPUS, ContainerSpec, EVAL_IMAGE, EVAL_MOUNT, HostContext, MEMORY, MIN_EVAL_CLI_VERSION,
@@ -54,5 +54,6 @@ pub use preflight::{
     parse_mountinfo, parse_process_status, preflight,
 };
 pub use record::{
-    BranchEffect, CommentEffect, Effects, Inputs, PrEffect, RunRecord, Turn, UsageEntry,
+    BranchEffect, CommentEffect, Effects, Inputs, PrEffect, ProblemEffect, RunRecord, Turn,
+    UsageEntry,
 };

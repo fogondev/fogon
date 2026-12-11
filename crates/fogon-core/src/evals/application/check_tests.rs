@@ -241,6 +241,7 @@ fn grade_record_fixture(case_id: &str) -> RunRecord {
             prs: vec![],
             branches: BTreeMap::new(),
             unsupported_calls: vec![],
+            problems: vec![],
             collect_error: None,
         },
         judgments: vec![],

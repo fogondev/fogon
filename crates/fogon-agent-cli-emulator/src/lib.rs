@@ -2,7 +2,8 @@
 //!
 //! One multi-call binary, chosen by the file name of `argv[0]`. State lives in the JSON file named by
 //! `FOGON_AGENT_CLI_STATE`; every call is logged in it. Exit 97: the call is not in the supported subset (and is
-//! logged as `unsupported`). Exit 98: the state is missing or invalid, or `argv[0]` is neither `multica` nor `gh`.
+//! logged as `unsupported`). Exit 98: the state is missing or invalid, or `argv[0]` is neither `multica`, `gh` nor `report_problem`
+//! (the stand-in of the MCP tool, D103).
 //! Exit 1: the call is supported but failed. No network is used.
 
 mod args;
@@ -10,12 +11,13 @@ mod confine;
 mod gh;
 mod gh_api;
 mod multica;
+mod problem;
 mod state;
 
 use std::io::Write;
 use std::path::Path;
 
-pub use state::{ApiEntry, Call, Check, Comment, Issue, Pr, State, StatusChange};
+pub use state::{ApiEntry, Call, Check, Comment, Issue, Pr, ProblemReport, State, StatusChange};
 
 /// Why a call did not succeed.
 #[derive(Debug, thiserror::Error)]
@@ -58,10 +60,10 @@ pub fn run(inv: &Invocation<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8
     let tool = Path::new(argv0)
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    if tool != "multica" && tool != "gh" {
+    if !matches!(tool.as_str(), "multica" | "gh" | "report_problem") {
         let _ = writeln!(
             err,
-            "fogon-agent-cli-emulator: invoked as {tool:?}; expected multica or gh"
+            "fogon-agent-cli-emulator: invoked as {tool:?}; expected multica, gh or report_problem"
         );
         return 98;
     }
@@ -99,6 +101,8 @@ pub fn run(inv: &Invocation<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8
         ))
     } else if tool == "multica" {
         multica::run(&mut state, &words, cwd, root)
+    } else if tool == "report_problem" {
+        problem::run(&mut state, &words)
     } else {
         gh::run(&mut state, &words, cwd, root)
     };

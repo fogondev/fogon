@@ -175,6 +175,28 @@ impl ContainerWorkspace {
         }
     }
 
+    /// The model of a run: the one of the agent profile under test, else the case's own.
+    fn model_of(&self, case: &Case) -> Option<String> {
+        self.inner
+            .agent()
+            .and_then(|agent| agent.profile.model.clone())
+            .or_else(|| case.model.clone())
+    }
+
+    /// The pack's skills, where Claude Code loads them from (`<config>/skills/<name>/SKILL.md`).
+    fn install_skills(&self, config: &std::path::Path) -> Result<(), String> {
+        let Some(agent) = self.inner.agent() else {
+            return Ok(());
+        };
+        for skill in &agent.skills {
+            let dir = config.join("skills").join(&skill.name);
+            std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::write(dir.join("SKILL.md"), &skill.content))
+                .map_err(|e| format!("cannot install the skill {}: {}", skill.name, e.kind()))?;
+        }
+        Ok(())
+    }
+
     /// The first difference between what the host snapshotted and what is on disk now, if any.
     fn tampered(handle: &ContainerRun) -> Option<String> {
         let now = snapshot(&handle.run.dirs().origin);
@@ -198,10 +220,14 @@ impl CaseWorkspace for ContainerWorkspace {
             self.inner.discard(handle);
             return Err(format!("cannot create config: {}", error.kind()));
         }
+        if let Err(error) = self.install_skills(&dirs.config.join(CLAUDE_CONFIG)) {
+            self.inner.discard(handle);
+            return Err(error);
+        }
         let watched = snapshot(&dirs.origin);
         inputs.provider = Some(self.image.provider.clone());
         inputs.provider_version = Some(self.image.provider_version.clone());
-        inputs.model.clone_from(&case.model);
+        inputs.model = self.model_of(case);
         inputs.image = Some(self.image.id.clone());
         Ok(Prepared {
             handle: ContainerRun {
@@ -238,7 +264,7 @@ impl RealWorkspace for ContainerWorkspace {
     fn agent_inputs(&self, case: &Case) -> Result<AgentInputs, String> {
         Ok(AgentInputs {
             message: FsWorkspace::render_message(case),
-            model: case.model.clone(),
+            model: self.model_of(case),
         })
     }
 
