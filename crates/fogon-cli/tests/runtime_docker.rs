@@ -147,13 +147,20 @@ async fn a_runtime_with_the_docker_launcher_runs_the_agent_in_a_hardened_contain
         .lines()
         .find(|l| l.starts_with("run "))
         .expect("docker run was called");
+    // On Linux the name maps to the address the gateway listens on (`--gateway-bind`); elsewhere
+    // Docker's `host-gateway` reaches the forwarded loopback.
+    let add_host = if cfg!(target_os = "linux") {
+        "--add-host host.docker.internal:127.0.0.1"
+    } else {
+        "--add-host host.docker.internal:host-gateway"
+    };
     for expected in [
+        add_host,
         "--cap-drop ALL",
         "--security-opt no-new-privileges",
         "--read-only",
         "--memory 1g",
         "--pids-limit 99",
-        "--add-host host.docker.internal:host-gateway",
         // The run files (guard policy, tool configuration) are written inside the container
         // first, then claude runs under the guard.
         "fogon-agent:fake sh -c",
