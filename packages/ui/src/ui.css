@@ -307,6 +307,11 @@ html {
   animation-delay: calc(var(--fogon-petal, 0) * -0.13s);
 }
 
+/* The rail while tickets hide past its end: its last 32 px fade out (the mask only reads alpha). */
+.fogon-rail-scroller[data-more="end"] {
+  mask-image: linear-gradient(to right, black calc(100% - 2rem), transparent);
+}
+
 .fogon-lamp-glow {
   animation: fogon-lamp 2.8s var(--fogon-ease-in-out) infinite;
 }

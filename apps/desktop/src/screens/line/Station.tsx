@@ -1,5 +1,4 @@
 import {
-  Button,
   IssueLink,
   StationAvatar,
   stationCharacterState,
@@ -9,7 +8,7 @@ import {
   useChangeFlash,
 } from "@fogon/ui";
 import { stationRole } from "@fogon/ui-tokens/roles";
-import { Eye, GitBranch } from "lucide-react";
+import { GitBranch } from "lucide-react";
 import { routerLink } from "../../app/links.tsx";
 import { TerminalAction } from "./actions.tsx";
 import { type LineCard, StationBadge } from "./shared.tsx";
@@ -27,19 +26,20 @@ const WATCHED_EDGE: Readonly<Record<string, string>> = {
 
 /**
  * One station of the line, as a panel of the board's grid (Andrew's LiveLine): its character, its name and state,
- * what it is cooking, and the tail of its log in the well. The name is the card's link to the station; on a wide
- * window "Watch" opens it in the Watching panel beside the board instead.
+ * what it is cooking on its own line (wrapping, never cut), and the tail of its log in the well. The name is the
+ * card's link, stretched over the whole card: on a wide window it watches the station in the panel beside the board
+ * (`watchHref`), otherwise it opens the station's page.
  */
 export function Station({
   card,
   watched = false,
-  onWatch,
+  watchHref,
 }: {
   card: LineCard;
   /** The station shown in the Watching panel: raised, with an edge in its role's colour. */
   watched?: boolean;
-  /** Watch it beside the board; only offered while the panel is there. */
-  onWatch?: () => void;
+  /** Where the card leads while the Watching panel is there (the board, watching it); its page otherwise. */
+  watchHref?: string;
 }) {
   const { agent, role, state, issue, branch, last_actions: actions } = card;
   const name = stationName(agent);
@@ -62,7 +62,7 @@ export function Station({
         .filter(Boolean)
         .join(" ")}
     >
-      <div className="flex min-w-0 items-start gap-3">
+      <div className="flex min-w-0 items-center gap-3">
         {/* The character shows the state; the badge says it in words. */}
         <StationAvatar
           station={role}
@@ -70,28 +70,27 @@ export function Station({
           state={stationCharacterState(state)}
           size="xl"
         />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div className="flex min-h-6 min-w-0 items-center gap-2">
-            {/* The name is the card's link, stretched over the whole card; its accessible name is the name shown. */}
-            {routerLink({
-              href: `/line/${encodeURIComponent(agent)}`,
-              className:
-                "truncate rounded-control text-body-lg font-semibold text-ink-foreground after:absolute after:inset-0 after:rounded-panel after:content-['']",
-              children: name,
-            })}
-            {roleName === name ? null : (
-              <span className="min-w-0 truncate text-body-sm text-ink-faint">{roleName}</span>
-            )}
-          </div>
-          <div className="flex min-h-5 min-w-0 items-center text-body-sm">
-            {issue === null ? (
-              <span className="truncate text-ink-faint">Nothing on this station</span>
-            ) : (
-              <IssueLink issueKey={issue.key} title={issue.title ?? undefined} />
-            )}
-          </div>
+        <div className="flex min-w-0 flex-1 items-baseline gap-2">
+          {/* The name is the card's link, stretched over the whole card; its accessible name is the name shown. */}
+          {routerLink({
+            href: watchHref ?? `/line/${encodeURIComponent(agent)}`,
+            className:
+              "truncate rounded-control text-body-lg font-semibold text-ink-foreground after:absolute after:inset-0 after:rounded-panel after:content-['']",
+            children: name,
+          })}
+          {roleName === name ? null : (
+            <span className="min-w-0 truncate text-body-sm text-ink-faint">{roleName}</span>
+          )}
         </div>
         <StationBadge state={state} size="sm" />
+      </div>
+      {/* What it is cooking: the card's main fact, on its own line across the card, two lines before it clamps. */}
+      <div className="min-h-10 min-w-0 text-body">
+        {issue === null ? (
+          <span className="text-ink-faint">Nothing on this station</span>
+        ) : (
+          <IssueLink issueKey={issue.key} title={issue.title ?? undefined} wrap />
+        )}
       </div>
       {actions.length === 0 ? (
         <p className="rounded-control border border-dashed border-surface-border px-3 py-2 text-body-sm text-ink-faint">
@@ -108,28 +107,17 @@ export function Station({
           live={stationCharacterState(state) === "cooking"}
         />
       )}
-      <div className="flex min-h-6 min-w-0 items-center gap-3 text-label text-ink-faint">
-        {branch === null ? null : (
-          <span className="inline-flex min-w-0 items-center gap-1 font-mono">
-            <GitBranch aria-hidden size={14} strokeWidth={1.75} className="shrink-0" />
-            <span className="truncate">{branch}</span>
-          </span>
-        )}
-        {at === null ? null : <Timestamp at={at} className="shrink-0" />}
-        {onWatch === undefined || watched ? null : (
-          // Above the card's stretched link, so it takes its own click.
-          <Button
-            variant="ghost"
-            size="xs"
-            onClick={onWatch}
-            aria-label={`Watch ${name} beside the line`}
-            className="relative ml-auto"
-          >
-            <Eye aria-hidden size={14} strokeWidth={1.75} />
-            Watch
-          </Button>
-        )}
-      </div>
+      {branch === null && at === null ? null : (
+        <div className="mt-auto flex min-h-6 min-w-0 items-center gap-3 text-label text-ink-faint">
+          {branch === null ? null : (
+            <span className="inline-flex min-w-0 items-center gap-1 font-mono">
+              <GitBranch aria-hidden size={14} strokeWidth={1.75} className="shrink-0" />
+              <span className="truncate">{branch}</span>
+            </span>
+          )}
+          {at === null ? null : <Timestamp at={at} className="shrink-0" />}
+        </div>
+      )}
     </li>
   );
 }

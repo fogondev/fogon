@@ -333,7 +333,10 @@ describe("the service screen", () => {
     });
     const pass = await screen.findByRole("list", { name: "The pass" });
     expect(pass.textContent).toContain("Order up!");
-    expect(pass.textContent).toContain("2 PRs ready to taste");
+    // How long it has waited, as the reference says it ("Waiting 12 min"), not when it came up.
+    expect(pass.textContent).toContain("2 PRs ready to taste · waiting 2h");
+    expect(pass.textContent).toContain("1 PR ready to taste · waiting 10m");
+    expect(pass.textContent).not.toContain(" up ");
     const [first, second] = within(pass).getAllByRole("link", {
       name: /Taste FOGO-3\d at the pass/,
     });

@@ -16,7 +16,7 @@ export type PageAlign = "start" | "center";
 export type PageAsideFrom = "rail" | "ultra";
 
 /** What the aside does below that width: `stack` under the content (one scroll), or `hidden`. */
-export type PageAsideBelow = "stack" | "hidden";
+export type PageAsideBelow = "stack" | "before" | "hidden";
 
 const MAX_WIDTH = {
   content: "max-w-(--fogon-page-max)",
@@ -51,6 +51,8 @@ const ASIDE_LAYOUT = {
     body: "overflow-visible rail:overflow-y-auto",
     stack:
       "w-full border-t rail:w-(--fogon-aside-width) rail:border-t-0 rail:border-l rail:overflow-y-auto",
+    before:
+      "w-full border-b rail:order-last rail:w-(--fogon-aside-width) rail:border-b-0 rail:border-l rail:overflow-y-auto",
     hidden: "hidden rail:flex rail:w-(--fogon-aside-width) rail:border-l rail:overflow-y-auto",
   },
   ultra: {
@@ -60,6 +62,8 @@ const ASIDE_LAYOUT = {
     body: "overflow-visible ultra:overflow-y-auto",
     stack:
       "w-full border-t ultra:w-(--fogon-aside-width) ultra:border-t-0 ultra:border-l ultra:overflow-y-auto",
+    before:
+      "w-full border-b ultra:order-last ultra:w-(--fogon-aside-width) ultra:border-b-0 ultra:border-l ultra:overflow-y-auto",
     hidden: "hidden ultra:flex ultra:w-(--fogon-aside-width) ultra:border-l ultra:overflow-y-auto",
   },
 } as const;
@@ -99,7 +103,11 @@ export interface PageProps extends HTMLAttributes<HTMLElement> {
   asideLabel?: string;
   /** From which window width the aside sits beside the body (default `rail`, 1100 px). */
   asideFrom?: PageAsideFrom;
-  /** Below that width, the aside is stacked under the content (default) or `hidden`. */
+  /**
+   * Below that width, the aside is stacked under the content (`stack`, default), stacked before it (`before`: what
+   * the human must act on comes first, the pass on Service; it is then first in reading order at every width) or
+   * `hidden`.
+   */
   asideBelow?: PageAsideBelow;
   /** `main` (default) for a screen; `div` only to preview a page inside another one (the gallery). */
   as?: "main" | "div";
@@ -137,8 +145,20 @@ export function Page({
   const filled = fill || footer !== undefined;
   const widths = pageWidths(width, align);
   const hasAside = aside !== undefined && aside !== null;
-  const stacked = hasAside && asideBelow === "stack";
+  const stacked = hasAside && asideBelow !== "hidden";
   const layout = ASIDE_LAYOUT[asideFrom];
+  const asideElement = hasAside ? (
+    <aside
+      data-page-aside
+      aria-label={asideLabel}
+      className={cn(
+        "flex shrink-0 flex-col gap-6 border-line-divider bg-surface-aside px-(--fogon-page-gutter) py-6 ultra:w-(--fogon-aside-width-wide)",
+        layout[asideBelow],
+      )}
+    >
+      {aside}
+    </aside>
+  ) : null;
   return (
     <Root
       ref={ref as Ref<HTMLDivElement>}
@@ -158,6 +178,7 @@ export function Page({
         data-page-split
         className={cn("flex min-h-0 min-w-0 flex-1", stacked ? layout.split : "flex-row")}
       >
+        {hasAside && asideBelow === "before" ? asideElement : null}
         <div
           data-page-main
           className={cn("flex min-w-0 flex-col", stacked ? layout.main : "min-h-0 flex-1")}
@@ -203,18 +224,7 @@ export function Page({
             </div>
           )}
         </div>
-        {hasAside ? (
-          <aside
-            data-page-aside
-            aria-label={asideLabel}
-            className={cn(
-              "flex shrink-0 flex-col gap-6 border-line-divider bg-surface-aside px-(--fogon-page-gutter) py-6 ultra:w-(--fogon-aside-width-wide)",
-              asideBelow === "stack" ? layout.stack : layout.hidden,
-            )}
-          >
-            {aside}
-          </aside>
-        ) : null}
+        {hasAside && asideBelow !== "before" ? asideElement : null}
       </div>
     </Root>
   );

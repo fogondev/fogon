@@ -600,6 +600,17 @@ describe("the chat screen", () => {
 });
 
 describe("the chat in Andrew's shape", () => {
+  it("says what the Chief of Staff is under its name, with the project beside the name", async () => {
+    mount({ newest: [msg("chat:1", T(1), { text: "Morning." })] });
+    const bar = await screen.findByRole("banner");
+    expect(
+      within(bar).getByText(
+        "Your single point of contact. The rest of the brigade talks to you through me.",
+      ),
+    ).toBeTruthy();
+    expect(within(bar).getByText("fogon")).toBeTruthy();
+  });
+
   it("puts the human in the bubble and names the Chief of Staff in its colour", async () => {
     mount({
       newest: [

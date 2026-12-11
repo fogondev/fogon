@@ -28,8 +28,23 @@ export function Line() {
   return agent === undefined ? <Board /> : <StationDetail agent={agent} />;
 }
 
-/** The board's grid: panels of at least 320 px, one column more for each 320 px the window adds (five at 2560). */
-const GRID = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))] gap-3";
+/**
+ * The board's grid: panels of at least 320 px that share the row (`auto-fit`), so the v1 brigade's four stations fill
+ * an ultrawide instead of leaving an empty column; `stationsWide` caps each panel so a lone station never spans it.
+ */
+const GRID = "grid grid-cols-[repeat(auto-fit,minmax(min(100%,320px),1fr))] gap-3";
+
+/** At most 36 rem per panel (and the gaps between them). */
+function stationsWide(count: number): string {
+  return `calc(${count} * 36rem + ${Math.max(count - 1, 0)} * 0.75rem)`;
+}
+
+/** The board watching `agent`, keeping the rest of the address. */
+function watchHref(params: URLSearchParams, agent: string): string {
+  const next = new URLSearchParams(params);
+  next.set("watch", agent);
+  return `/line?${next.toString()}`;
+}
 
 function Board() {
   const client = useFogond();
@@ -37,7 +52,7 @@ function Board() {
   const ready = connection.kind === "connected" && !connection.setupMode;
   // The Watching panel sits beside the board from 1100 px; below it a station opens its own page.
   const wide = useWindowAtLeast(1100);
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const query = useQuery({
     queryKey: keys.line(),
     queryFn: () => client.get<Board>(buildPath(["line"])),
@@ -105,25 +120,17 @@ function Board() {
         />
       ) : (
         <div className="@container">
-          <ul aria-label="Stations" className={GRID}>
+          <ul
+            aria-label="Stations"
+            className={GRID}
+            style={{ maxWidth: stationsWide(ordered.length) }}
+          >
             {ordered.map((card) => (
               <Station
                 key={card.agent}
                 card={card}
                 watched={watching && card.agent === watched.agent}
-                {...(watching
-                  ? {
-                      onWatch: () =>
-                        setParams(
-                          (old) => {
-                            const next = new URLSearchParams(old);
-                            next.set("watch", card.agent);
-                            return next;
-                          },
-                          { replace: true },
-                        ),
-                    }
-                  : {})}
+                {...(watching ? { watchHref: watchHref(params, card.agent) } : {})}
               />
             ))}
           </ul>

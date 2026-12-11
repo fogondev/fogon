@@ -1,4 +1,4 @@
-import { render, renderHook, screen, within } from "@testing-library/react";
+import { fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -27,6 +27,26 @@ describe("Rail and RailTicket", () => {
     ]);
     // Without `onSelect` the paper is not a button.
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("fades its far edge only while tickets hide past it", () => {
+    render(
+      <Rail label="The rail">
+        <RailTicket issueKey="FOGO-4" title="Rate-limit" />
+      </Rail>,
+    );
+    const list = screen.getByRole("list", { name: "The rail" });
+    const size = (scrollWidth: number, clientWidth: number, scrollLeft: number) => {
+      Object.defineProperty(list, "scrollWidth", { configurable: true, value: scrollWidth });
+      Object.defineProperty(list, "clientWidth", { configurable: true, value: clientWidth });
+      Object.defineProperty(list, "scrollLeft", { configurable: true, value: scrollLeft });
+      fireEvent.scroll(list);
+    };
+    expect(list.getAttribute("data-more")).toBeNull();
+    size(900, 400, 0);
+    expect(list.getAttribute("data-more")).toBe("end");
+    size(900, 400, 500);
+    expect(list.getAttribute("data-more")).toBeNull();
   });
 
   it("tilts each ticket by its position, a fixed sequence", () => {

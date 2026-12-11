@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   EmptyState,
+  formatDuration,
   IssueLink,
   OrderUp,
   Page,
@@ -342,11 +343,11 @@ export function Service() {
       ) : (
         <ul
           aria-label="Burners"
-          // As many columns as fit; a burner never grows past 300 px, so a small brigade on an ultrawide keeps
-          // its stoves at their size instead of stretching them.
+          // As many columns as fit; a burner never grows past 320 px, so a small brigade on an ultrawide is not
+          // stretched thin: its cards widen to 320 px, where the stove and the character grow with them.
           className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,184px),1fr))] gap-3"
           style={{
-            maxWidth: `calc(${burners.length} * 18.75rem + ${burners.length - 1} * 0.75rem)`,
+            maxWidth: `calc(${burners.length} * 20rem + ${burners.length - 1} * 0.75rem)`,
           }}
         >
           {burners.map((burner) => {
@@ -394,8 +395,9 @@ export function Service() {
   // The pass under the lamps: the lamp is on while something waits; the oldest order is the one primary.
   const aside = (
     <>
-      <PassLamp lit={atPass.length > 0} />
-      <Section title="The pass" count={data?.pass.length} className="-mt-6">
+      {/* The lamp hangs from the aside's ceiling: up through its 24 px padding. */}
+      <PassLamp lit={atPass.length > 0} className="-mt-6" />
+      <Section title="The pass" count={data?.pass.length} className="-mt-4">
         {loading ? (
           <div aria-busy="true">
             <span className="sr-only">Loading the pass</span>
@@ -411,7 +413,6 @@ export function Service() {
         ) : (
           <ul aria-label="The pass" className="flex flex-col gap-3">
             {atPass.map((issue, index) => {
-              const since = secondsBefore(base, issue.waiting_seconds);
               return (
                 <li key={issue.key}>
                   <OrderUp
@@ -445,12 +446,9 @@ export function Service() {
                     }
                   >
                     {readyToTaste(issue.pr_count)}
-                    {since === null ? null : (
-                      <>
-                        {" · up "}
-                        <Timestamp at={since} />
-                      </>
-                    )}
+                    {issue.waiting_seconds === null
+                      ? null
+                      : ` · waiting ${formatDuration(issue.waiting_seconds, { coarse: true })}`}
                   </OrderUp>
                 </li>
               );
@@ -499,7 +497,10 @@ export function Service() {
     <div className="flex h-full min-h-0">
       <Page
         header={header}
-        {...(showAside ? { aside, asideLabel: "The pass under the lamps" } : {})}
+        // Below 1100 px the pass comes first: the view's one primary ("Taste it") is not a long scroll away.
+        {...(showAside
+          ? { aside, asideLabel: "The pass under the lamps", asideBelow: "before" as const }
+          : {})}
       >
         {railSection}
         {burnerSection}

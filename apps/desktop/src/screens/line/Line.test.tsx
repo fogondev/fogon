@@ -549,7 +549,10 @@ describe("the Watching panel", () => {
     windowOf(1440);
     const user = userEvent.setup();
     const { router, calls } = mount("/line");
-    await user.click(await screen.findByRole("button", { name: "Watch QA beside the line" }));
+    const qa = await screen.findByRole("listitem", { name: "qa station" });
+    // The card is the way to watch it: no second, smaller "Watch" control beside its link.
+    expect(within(qa).queryByRole("button", { name: /^Watch / })).toBeNull();
+    await user.click(within(qa).getByRole("link", { name: "QA" }));
     expect(router.state.location.pathname).toBe("/line");
     expect(router.state.location.search).toBe("?watch=qa");
     const aside = await screen.findByRole("complementary", { name: "Watching" });
@@ -560,10 +563,22 @@ describe("the Watching panel", () => {
     );
   });
 
+  it("keeps the station's whole log one click away, from the Watching title", async () => {
+    windowOf(1440);
+    const user = userEvent.setup();
+    const { router } = mount("/line?watch=qa");
+    const aside = await screen.findByRole("complementary", { name: "Watching" });
+    await user.click(within(aside).getByRole("link", { name: "QA" }));
+    expect(router.state.location.pathname).toBe("/line/qa");
+  });
+
   it("is not there on a narrow window: a station opens its own page", async () => {
     windowOf(820);
     const { calls } = mount("/line");
-    await screen.findByRole("listitem", { name: "developer station" });
+    const dev = await screen.findByRole("listitem", { name: "developer station" });
+    expect(within(dev).getByRole("link", { name: "Developer" }).getAttribute("href")).toBe(
+      "/line/developer",
+    );
     expect(screen.queryByRole("complementary", { name: "Watching" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Watch / })).toBeNull();
     expect(calls).not.toContain("/v1/line/developer/actions");

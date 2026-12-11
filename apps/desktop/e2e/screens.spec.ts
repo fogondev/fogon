@@ -331,6 +331,67 @@ async function captureStates(page: Page): Promise<void> {
       }
     }
     await page.unrouteAll({ behavior: "ignoreErrors" });
+
+    // On the line, watching another station from its card: the board stays, the aside follows (T6 round 1).
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await page.goto("/line");
+    const qa = page.getByRole("listitem", { name: "qa station" });
+    await qa.getByRole("link", { name: "QA", exact: true }).click();
+    await expect(
+      page
+        .getByRole("complementary", { name: "Watching" })
+        .getByRole("link", { name: "QA", exact: true }),
+    ).toBeVisible({
+      timeout: 30_000,
+    });
+    await page.mouse.move(1439, HEIGHT - 1);
+    await still(page, "line-watch-qa", theme, 1440);
+
+    // fogond answers, but the orchestrator behind it does not: each screen's error, worded, with its retry.
+    await page.route(/\/v1\/(service|line)(\?|$)/, (route) =>
+      route.fulfill({
+        status: 502,
+        json: { error: { code: "orchestrator_unavailable", message: "Multica did not answer" } },
+      }),
+    );
+    for (const [screen, path] of [
+      ["service", "/service"],
+      ["line", "/line"],
+    ] as const) {
+      for (const width of [1440, 820] as const) {
+        await page.setViewportSize({ width, height: HEIGHT });
+        await page.goto(path);
+        await expect(page.getByText("Multica did not answer").first()).toBeVisible({
+          timeout: 30_000,
+        });
+        await page.mouse.move(width - 1, HEIGHT - 1);
+        await still(page, `${screen}-error`, theme, width);
+      }
+    }
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+
+    // An empty kitchen: nothing on the rail, nothing at the pass, every burner off (the real answer, emptied).
+    await page.route(/\/v1\/service(\?|$)/, async (route) => {
+      const real = await route.fetch();
+      const body = (await real.json()) as Record<string, unknown>;
+      const burners = (body.burners as Array<Record<string, unknown>>).map((burner) => ({
+        ...burner,
+        state: "idle",
+        issue: null,
+        on_burner_seconds: null,
+      }));
+      await route.fulfill({ json: { ...body, rail: [], pass: [], burners } });
+    });
+    for (const width of [2560, 1440, 820] as const) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.goto("/service");
+      await expect(page.getByText("Nothing is waiting at the pass")).toBeVisible({
+        timeout: 30_000,
+      });
+      await page.mouse.move(width - 1, HEIGHT - 1);
+      await still(page, "service-empty", theme, width);
+    }
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   }
 }
 
@@ -431,8 +492,13 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       ).toBeVisible({ timeout: 30_000 });
     });
 
-    // From the board, as a human gets there: the header shows the state and the issue's title the board holds.
-    await page.getByRole("link", { name: "Developer", exact: true }).click();
+    // From the board, as a human gets there (the Watching title opens the whole log): the header shows the state
+    // and the issue's title the board holds. The capture ends at 820, where there is no Watching panel.
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await page
+      .getByRole("complementary", { name: "Watching" })
+      .getByRole("link", { name: "Developer", exact: true })
+      .click();
     await capture(page, "line-developer", async () => {
       await expect(page.getByRole("region", { name: "Station developer" })).toBeVisible({
         timeout: 30_000,
