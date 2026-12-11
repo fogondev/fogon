@@ -15,7 +15,7 @@ use fogon_core::work::application::{
 };
 use fogon_core::work::domain::{
     AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Failure, KeyPrefix, Lease,
-    Message, MessageId, NewMessage, Origin, Project, Requirements, Run, RunEvent, RunId, RunStatus,
+    Message, MessageId, NewMessage, Origin, Project, Repo, Requirements, Run, RunEvent, RunId, RunStatus,
     RunUsage, Ticket, TicketId, TicketKey, TicketResult, TicketSession, apply_claim, plan,
 };
 use sea_query::{Expr, ExprTrait, Order, Query, SqliteQueryBuilder};
@@ -155,8 +155,46 @@ fn project_from(row: &SqliteRow) -> Result<Project, WorkError> {
             limits_minutes: opt_int(row, "limits_minutes")?
                 .map(|v| u32::try_from(v).map_err(|e| corrupt(&e)))
                 .transpose()?,
+            limits_tokens: opt_int(row, "limits_tokens")?
+                .map(|v| u64::try_from(v).map_err(|e| corrupt(&e)))
+                .transpose()?,
+            model: opt_text(row, "model")?,
+            effort: opt_text(row, "effort")?,
+            system_prompt: opt_text(row, "system_prompt")?,
         },
+        repos: repos_from(opt_text(row, "repos")?.as_deref()),
     })
+}
+
+/// The repositories as the column keeps them: one per line, `*` before the home one.
+fn repos_from(text: Option<&str>) -> Vec<Repo> {
+    text.unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| match line.strip_prefix('*') {
+            Some(url) => Repo {
+                url: url.to_owned(),
+                home: true,
+            },
+            None => Repo {
+                url: line.to_owned(),
+                home: false,
+            },
+        })
+        .collect()
+}
+
+fn repos_to(repos: &[Repo]) -> Option<String> {
+    if repos.is_empty() {
+        return None;
+    }
+    Some(
+        repos
+            .iter()
+            .map(|repo| format!("{}{}", if repo.home { "*" } else { "" }, repo.url))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 fn ticket_from(row: &SqliteRow) -> Result<Ticket, WorkError> {
@@ -714,6 +752,17 @@ async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Resul
             WorkProjects::LimitsMinutes,
             project.profile.limits_minutes.map(i64::from).into(),
         ),
+        (
+            WorkProjects::LimitsTokens,
+            project.profile.limits_tokens.map(db_u64).into(),
+        ),
+        (WorkProjects::Model, project.profile.model.clone().into()),
+        (WorkProjects::Effort, project.profile.effort.clone().into()),
+        (
+            WorkProjects::SystemPrompt,
+            project.profile.system_prompt.clone().into(),
+        ),
+        (WorkProjects::Repos, repos_to(&project.repos).into()),
     ];
     let Some(row) = existing.first() else {
         let mut columns = vec![WorkProjects::Name, WorkProjects::NextNumber];
@@ -1025,7 +1074,7 @@ impl WorkStore for SqliteWorkStore {
     }
 }
 
-const PROJECT_COLUMNS: [WorkProjects; 8] = [
+const PROJECT_COLUMNS: [WorkProjects; 13] = [
     WorkProjects::Name,
     WorkProjects::KeyPrefix,
     WorkProjects::MaxConcurrentRuns,
@@ -1034,6 +1083,11 @@ const PROJECT_COLUMNS: [WorkProjects; 8] = [
     WorkProjects::Label,
     WorkProjects::RetryLost,
     WorkProjects::LimitsMinutes,
+    WorkProjects::LimitsTokens,
+    WorkProjects::Model,
+    WorkProjects::Effort,
+    WorkProjects::SystemPrompt,
+    WorkProjects::Repos,
 ];
 
 const MESSAGE_COLUMNS: [WorkMessages; 8] = [

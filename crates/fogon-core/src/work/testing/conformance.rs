@@ -11,7 +11,7 @@ use std::task::Poll;
 use crate::work::application::{Changes, NewTicket, TicketFilter, WorkError, WorkStore};
 use crate::work::domain::{
     AgentProfile, Author, ClaimRequest, EventKind, Failure, KeyPrefix, MessageId, NewMessage,
-    Origin, Project, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId,
+    Origin, Project, Repo, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId,
     TicketResult, TicketSession, TicketStatus,
 };
 
@@ -30,6 +30,7 @@ where
     messages_are_numbered_and_submissions_unique(&make().await).await;
     a_stale_revision_conflicts_and_writes_nothing(&make().await).await;
     every_field_round_trips(&make().await).await;
+    the_applied_configuration_round_trips(&make().await).await;
     queries_filter_and_order(&make().await).await;
     events_are_unique_ordered_and_ranged(&make().await).await;
     claims_follow_the_policy(&make().await).await;
@@ -90,6 +91,35 @@ fn request(runtime: &str) -> ClaimRequest {
         providers: vec!["claude-code".to_owned()],
         labels: vec!["gpu".to_owned()],
     }
+}
+
+/// What `fogon sync` applies (D133): the repositories, the model and effort, the token limit and
+/// the rendered prompt survive a write and an update that changes them.
+async fn the_applied_configuration_round_trips(store: &impl WorkStore) {
+    let mut configured = project("alpha", "ALF");
+    configured.repos = vec![
+        Repo {
+            url: "https://github.com/acme/alpha".to_owned(),
+            home: true,
+        },
+        Repo {
+            url: "https://github.com/acme/lib".to_owned(),
+            home: false,
+        },
+    ];
+    configured.profile.model = Some("opus".to_owned());
+    configured.profile.effort = Some("high".to_owned());
+    configured.profile.limits_tokens = Some(400_000);
+    configured.profile.limits_minutes = Some(60);
+    configured.profile.system_prompt = Some("You are the agent.\nBe brief.".to_owned());
+    store.put_project(&configured).await.expect("put");
+    assert_eq!(store.project("alpha").await.expect("read"), Some(configured.clone()));
+
+    configured.repos.pop();
+    configured.profile.limits_tokens = None;
+    configured.profile.system_prompt = None;
+    store.put_project(&configured).await.expect("update");
+    assert_eq!(store.project("alpha").await.expect("read"), Some(configured));
 }
 
 async fn keys_are_allocated_per_project(store: &impl WorkStore) {

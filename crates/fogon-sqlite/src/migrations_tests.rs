@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 21);
+    assert_eq!(applied.len(), 22);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -168,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (22, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (23, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -185,8 +185,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 22,
-            supported: 21
+            found: 23,
+            supported: 22
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -339,7 +339,7 @@ async fn migration_17_drops_the_role_model_and_keeps_a_v16_database_working() {
     }
     let store = SqliteStateStore::open(&path).await.expect("open v17");
     let applied = versions(&path).await;
-    assert_eq!(applied.last(), Some(&(21, "add_auth_tables".into())));
+    assert_eq!(applied.last(), Some(&(22, "add_work_project_config".into())));
     assert_eq!(applied[16], (17, "drop_role_model".into()));
 
     // The role columns and the brigade tables are gone.
@@ -519,7 +519,7 @@ async fn migration_20_adds_the_work_tables_and_keeps_every_existing_row() {
     let mut conn = raw(&path).await;
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(21, "add_auth_tables".into()))
+        Some(&(22, "add_work_project_config".into()))
     );
     for table in [
         "work_projects",
@@ -541,5 +541,39 @@ async fn migration_20_adds_the_work_tables_and_keeps_every_existing_row() {
         .expect("problems")
         .get(0);
     assert_eq!(kept, 1);
+    drop(store);
+}
+
+#[tokio::test]
+async fn migration_22_adds_the_project_config_columns_and_keeps_the_existing_projects() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    {
+        let v21 = SqliteStateStore::open_with(&path, &migrations()[..21])
+            .await
+            .expect("open v21");
+        let mut conn = raw(&path).await;
+        sqlx::query(
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number) \
+             VALUES ('old', 'OLD', 1, 'claude-code', 0, 0)",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("insert");
+        drop(conn);
+        drop(v21);
+    }
+    let store = SqliteStateStore::open(&path).await.expect("open v22");
+    let mut conn = raw(&path).await;
+    let row = sqlx::query(
+        "SELECT limits_tokens, model, effort, system_prompt, repos FROM work_projects WHERE name = 'old'",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .expect("row");
+    assert!(row.get::<Option<i64>, _>(0).is_none());
+    for column in 1..5 {
+        assert!(row.get::<Option<String>, _>(column).is_none());
+    }
     drop(store);
 }
