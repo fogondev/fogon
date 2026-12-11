@@ -33,6 +33,23 @@
 
 ## Phase 2: Fogón MVP
 
+### Harness v2 (D98 to D105)
+
+Fogón moves from a role brigade with gates to a lean harness: the project is the unit, one main agent per chat session, per-project memory, roles as on-demand skills, verification at the end (article: https://claude.dev/blog/unhobbling-agent-harnesses/). Plan and specs: `odd/tasks/harness-v2.md`; one branch and PR per stage against `feat/harness-v2`.
+
+- [~] E0: `docs/DESIGN.md` describes the new model and why we changed (D98 to D105, replaced decisions marked), PROGRESS, the desktop v1 plan closed
+- [ ] E1: memory per project (Brasa `space=<project>`); `fogon-mcp` takes the project instead of the role
+- [ ] E2: `roles/*/ROLE.md` become `skills/<name>/SKILL.md` (security, architecture, infra, frontend, backend, qa); `SkillPack` replaces `BrigadePack`
+- [ ] E3: one agent per project: `Role` leaves the core, `factory.yaml`/`project.yaml`, SQLite and the Multica sync; agent profile and base harness prompt
+- [ ] E4: delete workflow, gates, handoff, transitions, routing, the ci-gate agent, per-role permissions, `/brigade` and `/line`, per-role evals cases, the experiments flow
+- [ ] E5: `fogon check`, the final deterministic check, shown on The Pass
+- [ ] E6: turn meter with real limits and the `report_problem` MCP tool
+- [ ] E7: desktop: opening a chat means picking a project; perspectives; Activity per project
+- [ ] E8: harness profiles `lean`/`guided` per agent profile; evals per task instead of per role
+- [ ] E9: final sweep (no role agents or mandatory delegation left in code, config or docs) and the PR to `develop`
+
+> **Superseded by D98 (harness v2):** the brigade described below (roles, gates, presets, brigade evals) is replaced by one agent per project session; the notes stay as history.
+>
 > **Refocus (2026-12-10, D91, D92):** until v1, Fogón is built by Claude Code in a loop against `odd/tasks/desktop-v1.md`, not by the brigade. The v1 brigade is Chief of Staff, Developer and QA; the Architect comes back in v2. Evals and experiments are frozen.
 
 > **Brasa first (D62–D65, `docs/adr/ADR-001-context-layer.md`), pause lifted on 2026-12-07:** steps 0–3 work and the brigade gets its context pack every turn, so Fogón work resumes: #65 (FOGO-89) and #66 (FOGO-85) first, then the `fogond` server (FOGO-88) and the desktop app. Brasa steps 4–6 continue alongside.
@@ -65,15 +82,15 @@
 - [x] `fogon sync` (FOGO-22: FOGO-23 PR #8, FOGO-24 PR #9, FOGO-25 PR #10); the hand-made brigade of project fogon taken over on 2026-12-06
 - [x] Multica emulator: a standalone stateful emulator agents run end to end, plus a "Demo" section with real CLI output in every PR (D48): FOGO-31 (PRs #20, #22, #24); serves contract 1.2.1 since FOGO-45 (PR #26). Open: the roles' policies cannot run `examples/demo.sh`, so the human runs it (a `make demo` target is a policy decision)
 - [x] QA role (D53, FOGO-74): `ROLE.md`, permissions, a `qa` gate after integration in the workflow, tests on the real target environment (macOS, agent user) and against the emulators; deployed with `fogon sync`. Part A1 (`fogon qa run` validation) merged (PR #52); A2 execution merged (PR #55, interrupted runs swept at start); B merged (PR #57: real terminal, Ctrl-C, git fixtures, `--base` diff, first scenarios), C turned the role on (FOGO-77, PR #58, with the guard rules of FOGO-86, PR #59); live since 2026-12-07: the `qa` agent exists and the workflow is integration → qa → security_review. Since D77 QA is QA automation (a specialist invoked by `test_suite` tasks), not a gate
-- [~] Deterministic CI gate (D76) and QA as a specialist (D77), FOGO-143: the `ci-gate` hook decides `integration` (A1 FOGO-144, failure details A2 FOGO-146, criteria mapping A3 FOGO-149), DevOps's `infra` entry (C FOGO-145) and QA's `test_suite` entry (D FOGO-148) merged; part B (FOGO-147) is the one workflow migration: the `ci-gate` role and agent, `integration_gate` and `base_branch` in `factory.yaml`, the `qa` step leaves, install writes the hook settings; the rollout and the live check (AC33) are Andrew's
+- [-] Superseded by D98 and D102 (`fogon check`, E5): deterministic CI gate (D76) and QA as a specialist (D77), FOGO-143: the `ci-gate` hook decides `integration` (A1 FOGO-144, failure details A2 FOGO-146, criteria mapping A3 FOGO-149), DevOps's `infra` entry (C FOGO-145) and QA's `test_suite` entry (D FOGO-148) merged; part B (FOGO-147) is the one workflow migration: the `ci-gate` role and agent, `integration_gate` and `base_branch` in `factory.yaml`, the `qa` step leaves, install writes the hook settings; the rollout and the live check (AC33) are Andrew's
 - [x] Brigade metrics into the Fogón state: `fogon stats` with time per gate, rejections, PR size, tokens and cost per run by provider and model (FOGO-41, PRs #25 and #26); a run against the real Multica is pending
 - [x] Host runtime (`fogon-host-runtime`), with a scripted provider emulator (D48) and `fogon doctor --host`: FOGO-54 (PRs #31, #32, #33)
-- [~] Brigade evals (D48, ADR 0011): parts A-D merged (`fogon eval check`, `grade`, `compare`, `replay`; PRs #34, #35, #36, #38); part E (real runs in a container, D55, ADR 0014): E2 container image and `fogon eval setup` merged (PR #50); E3 core merged; E3b-1 hardening merged (PR #54), E3b-2 provider and workspace in progress (FOGO-83), then E3b-3 `fogon eval run` (FOGO-84); part F (prose graded by Sonnet 5.5) after E
+- [-] Superseded by D98 (evals per task, E8): brigade evals (D48, ADR 0011): parts A-D merged (`fogon eval check`, `grade`, `compare`, `replay`; PRs #34, #35, #36, #38); part E (real runs in a container, D55, ADR 0014): E2 container image and `fogon eval setup` merged (PR #50); E3 core merged; E3b-1 hardening merged (PR #54), E3b-2 provider and workspace in progress (FOGO-83), then E3b-3 `fogon eval run` (FOGO-84); part F (prose graded by Sonnet 5.5) after E
 - [x] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`): FOGO-26; guard (PR #11), install and check (PR #12) and attribution (PR #13, D49) merged; Rust guard rolled out to the brigade on 2026-12-06; FOGO-33 is the rollout test run; `tools/roles/` retired (FOGO-29)
 - [x] Memory MCP server (D54: `rmcp`, SQLite FTS5, local git repo): FOGO-58, PRs #39, #44, #45, #47, #48, #49. Live since 2026-12-06: delivered through Multica's `mcp_config` (ADR 0010 amended), guard allow-list for `multica` (FOGO-79, PR #51); first 9 proposals approved. Next: FOGO-78 (memory in the prompt, expiry, size cap)
 - [x] `fogon init` and `fogon login`: keychain `login`/`logout` (PR #27), `init` with machine choice (PR #40), agent CLI detection and projects (PR #46). All checked in a real pty
 - [~] `fogond` local API (D47, D57-D59): design merged (PR #61: spec, ADR 0015, OpenAPI contract with 35 paths, CoS chat with cards, SSE with replay); 21 sub-issues FOGO-88..FOGO-107, starting with FOGO-88 (the server): what the desktop app needs (factory state, issues and runs, gates, stats, memory proposals); today `fogon-daemon` is a stub
-- [ ] Basic Tauri 2 + React desktop app on top of `fogond`, with the three-role brigade: plan and status in `odd/tasks/desktop-v1.md` (D91, D92)
+- [ ] Basic Tauri 2 + React desktop app on top of `fogond` (the three-role brigade part is superseded by D98; see E7): plan and status in `odd/tasks/desktop-v1.md` (D91, D92)
 - [ ] Distribution without Apple notarization (D56): GitHub releases for macOS (arm64, x64) and Linux, Homebrew tap `fogondev/tap` for the CLI, ad hoc signed `.dmg` for the app with the "Open Anyway" step documented, Tauri updater key
 - [ ] Onboarding documentation, written last against the real install and app, and checked by someone following it from scratch
 - [ ] Before opening to people Andrew does not know: Apple Developer account (99 USD/year), signed and notarized app (D56)
@@ -81,14 +98,14 @@
 
 ## Phase 3: measure
 
-- [ ] Frozen until v1 (D92). Self-measurement (D85, 2026-12-09): every brigade change is an experiment measured against what we have. Stage 0 in progress: the flow and card template (`docs/experiments/`), the guard lists, the CI check, more eval cases, and real-use monitoring by recipe. The brigade is paused (no new issue promoted) until stage 0 is done.
+- [-] Superseded by D98 (metrics per task, E8). Frozen until v1 (D92). Self-measurement (D85, 2026-12-09): every brigade change is an experiment measured against what we have. Stage 0 in progress: the flow and card template (`docs/experiments/`), the guard lists, the CI check, more eval cases, and real-use monitoring by recipe. The brigade is paused (no new issue promoted) until stage 0 is done.
 
 ## After the MVP
 
 - [ ] Second provider adapter (Codex or OpenCode) with its permissions and usage metrics, before charging for anything (D51)
 - [ ] Paid team features: audit trail of gate decisions, shared memory, SSO, policy packs, multi-developer metrics (D51)
 - [ ] Fogón Cloud: hosted orchestrator and runtimes, the user brings their own API keys (D51)
-- [ ] Brigade presets to choose in `fogon init` and onboarding: solo, standard, secure (D52)
-- [ ] Custom brigades in `factory.yaml` (add or remove roles and gates, provider and model per role) with `fogon brigade check`, also run before `sync --apply` (D52)
-- [ ] Community brigade packs, certified by evals (D48, D52)
+- [-] Superseded by D98 and D104 (agent and harness profiles): brigade presets to choose in `fogon init` and onboarding: solo, standard, secure (D52)
+- [-] Superseded by D98 and D104 (agent profiles per project): custom brigades in `factory.yaml` (add or remove roles and gates, provider and model per role) with `fogon brigade check`, also run before `sync --apply` (D52)
+- [-] Superseded by D98 and D99 (community skill packs may follow): community brigade packs, certified by evals (D48, D52)
 - [ ] Open data telemetry (D50): anonymous summary to a Fogón collector, public page fogon.dev/data with CSV/JSON, `fogon telemetry disable`, `FOGON_TELEMETRY=0`, `DO_NOT_TRACK=1`, off in CI
