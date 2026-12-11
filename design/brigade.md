@@ -28,6 +28,6 @@ Inputs for the Rive version (from the design doc): `agentsActive` (number), `wai
 ## Where personality shows up
 
 - Avatar chips everywhere a station is named (chat, the line, activity, PRs).
-- The station's Ember state on Service (burners) and in the sidebar footer ("Cooking · 3 agents at work").
+- The station's role avatar on Service (burners) and The line rows; the Kitchen Ember state in the sidebar footer ("Cooking · 3 agents at work").
 - Copy: empty states, toasts and "Order up!" use the kitchen voice in the UI only. Code and logs stay technical.
 - Brigade config shows the station's Ember live while you move the knobs (strictness up: the face gets more serious).
