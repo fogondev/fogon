@@ -5,16 +5,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::shared::domain::Secret;
-
 use super::*;
 use crate::factory::domain::{
-    AgentProfileDraft, Billing, Factory, FactoryDraft, HumanDraft, LimitsDraft, OrchestratorDraft,
-    OrchestratorKind, PriceDraft, ProjectDraft, Provider, RepoDraft, RuntimeDraft, RuntimeKind,
-    TokenSource,
+    AgentProfileDraft, Billing, Factory, FactoryDraft, HumanDraft, LauncherKind, LimitsDraft,
+    LocalRuntimeDraft, OrchestratorDraft, OrchestratorMode, PriceDraft, ProjectDraft, Provider,
+    RepoDraft,
 };
-
-const TOKEN: &str = "distinctive-token-value-42";
 
 struct FakeSource(Result<FactoryDraft, FactorySourceError>);
 
@@ -42,13 +38,9 @@ impl FakeEnv {
         }
     }
 
-    /// The three variables of the example file.
+    /// The variable of a remote file.
     fn standard() -> Self {
-        Self::with(&[
-            ("MULTICA_URL", "https://multica.example.com"),
-            ("MULTICA_API_TOKEN", TOKEN),
-            ("MULTICA_WORKSPACE", "fogondev"),
-        ])
+        Self::with(&[("FOGON_URL", "https://fogon.example.com")])
     }
 }
 
@@ -63,27 +55,16 @@ fn profile(name: &str) -> AgentProfileDraft {
     AgentProfileDraft {
         name: name.into(),
         provider: "claude-code".into(),
-        runtime: "local".into(),
         ..AgentProfileDraft::default()
     }
 }
 
 fn valid() -> FactoryDraft {
     FactoryDraft {
-        orchestrator: OrchestratorDraft {
-            kind: "multica".into(),
-            url: "${MULTICA_URL}".into(),
-            token: Some("${MULTICA_API_TOKEN}".into()),
-            workspace: "${MULTICA_WORKSPACE}".into(),
-        },
+        orchestrator: OrchestratorDraft::default(),
         providers: vec!["claude-code".into()],
         provider_billing: vec![],
         pricing: vec![],
-        runtimes: vec![RuntimeDraft {
-            name: "local".into(),
-            kind: Some("host".into()),
-            machine: None,
-        }],
         allow: Vec::new(),
         agent_profiles: vec![profile("fast"), profile("frontier"), profile("small")],
         projects: vec![ProjectDraft {
@@ -101,6 +82,7 @@ fn valid() -> FactoryDraft {
             agent_profile: Some("frontier".into()),
             done_criteria: Vec::new(),
             base_branch: None,
+            key_prefix: None,
         }],
         human: Some(HumanDraft {
             language: Some("es-AR".into()),
@@ -116,13 +98,11 @@ fn load(draft: FactoryDraft, env: &FakeEnv) -> Result<Factory, LoadFactoryError>
     load_factory(&FakeSource(Ok(draft)), env)
 }
 
-/// Every issue as `path: message`, and a check that the token never leaks.
+/// Every issue as `path: message`.
 fn issues(draft: FactoryDraft, env: &FakeEnv) -> Vec<String> {
     match load(draft, env) {
         Err(LoadFactoryError::Invalid(issues)) => {
             let lines: Vec<String> = issues.iter().map(ToString::to_string).collect();
-            let all = format!("{lines:?}{issues:?}");
-            assert!(!all.contains(TOKEN), "token leaked: {all}");
             lines
         }
         other => panic!("expected issues, got {other:?}"),
@@ -141,19 +121,11 @@ fn a_valid_draft_loads_into_typed_parts() {
     let factory = load(valid(), &env).unwrap();
 
     let orchestrator = factory.orchestrator();
-    assert_eq!(orchestrator.kind(), OrchestratorKind::Multica);
-    assert_eq!(orchestrator.url(), "https://multica.example.com");
-    assert_eq!(
-        orchestrator.token(),
-        &TokenSource::Environment {
-            variable: "MULTICA_API_TOKEN".into(),
-            secret: Secret::new(TOKEN),
-        }
-    );
-    assert_eq!(orchestrator.workspace(), "fogondev");
+    assert_eq!(orchestrator.mode(), OrchestratorMode::Local);
+    assert_eq!(orchestrator.url(), None);
+    assert_eq!(orchestrator.runtime().launcher, LauncherKind::Sbx);
+    assert_eq!(orchestrator.runtime().max_concurrent, 1);
     assert_eq!(factory.providers(), [Provider::ClaudeCode]);
-    assert_eq!(factory.runtimes()[0].kind, RuntimeKind::Host);
-    assert_eq!(factory.runtimes()[0].name.as_str(), "local");
     let profiles = factory.agent_profiles();
     assert_eq!(profiles.len(), 3);
     assert_eq!(profiles[1].runtime.as_str(), "local");
@@ -240,7 +212,6 @@ fn ac21_bad_billing_and_prices_fail_with_the_field_path() {
 fn omitted_optional_parts_take_their_defaults() {
     let mut draft = valid();
     draft.providers.clear();
-    draft.runtimes.clear();
     draft.agent_profiles.clear();
     draft.projects.clear();
     draft.human = None;
@@ -249,10 +220,8 @@ fn omitted_optional_parts_take_their_defaults() {
     assert_eq!(factory.human().language.as_str(), "en");
 
     let mut draft = valid();
-    draft.runtimes[0].kind = None;
     draft.human = Some(HumanDraft { language: None });
     let factory = load(draft, &FakeEnv::standard()).unwrap();
-    assert_eq!(factory.runtimes()[0].kind, RuntimeKind::Host);
     assert_eq!(factory.human().language.as_str(), "en");
 }
 
@@ -270,11 +239,8 @@ fn broken_references_fail_with_the_field_path() {
     let env = FakeEnv::standard();
 
     let mut draft = valid();
-    draft.agent_profiles[0].runtime = "remote".into();
-    assert_eq!(
-        only_issue(draft, &env),
-        "agent_profiles[0].runtime: unknown runtime \"remote\" (declared runtimes: local)"
-    );
+    draft.agent_profiles[0].runtime = Some("Not A Name".into());
+    assert!(only_issue(draft, &env).starts_with("agent_profiles[0].runtime: invalid name"),);
 
     let mut draft = valid();
     draft.agent_profiles[2].provider = "codex".into();
@@ -329,10 +295,6 @@ fn name_and_kind_rules_fail_with_the_field_path() {
             "agent_profiles[2].name: duplicate agent profile name 'fast'",
         ),
         (
-            Box::new(|d| d.runtimes.push(d.runtimes[0].clone())),
-            "runtimes[1].name: duplicate runtime name 'local'",
-        ),
-        (
             Box::new(|d| d.projects.push(d.projects[0].clone())),
             "projects[1].name: duplicate project name 'fogon'",
         ),
@@ -347,14 +309,6 @@ fn name_and_kind_rules_fail_with_the_field_path() {
         (
             Box::new(|d| d.agent_profiles[0].provider = "gpt".into()),
             "agent_profiles[0].provider: unknown provider \"gpt\" (known: claude-code, codex, gemini)",
-        ),
-        (
-            Box::new(|d| d.runtimes[0].kind = Some("docker".into())),
-            "runtimes[0].type: unknown runtime type \"docker\" (only 'host' is supported)",
-        ),
-        (
-            Box::new(|d| d.orchestrator.kind = "jira".into()),
-            "orchestrator.type: unknown orchestrator type \"jira\" (only 'multica' is supported)",
         ),
     ];
     check_cases(cases);
@@ -398,14 +352,14 @@ fn project_and_setting_rules_fail_with_the_field_path() {
 #[test]
 fn every_problem_is_reported_in_file_order() {
     let mut draft = valid();
-    draft.orchestrator.kind = "jira".into();
+    draft.orchestrator.mode = Some("cloud".into());
     draft.agent_profiles[0].provider = "gpt".into();
-    draft.agent_profiles[2].runtime = "remote".into();
+    draft.agent_profiles[2].runtime = Some("Bad Name".into());
     draft.projects[0].repos[0].home = None;
     draft.human = Some(HumanDraft {
         language: Some("??".into()),
     });
-    let env = FakeEnv::with(&[("MULTICA_URL", "https://x.example")]);
+    let env = FakeEnv::standard();
     let found = issues(draft, &env);
     let paths: Vec<&str> = found
         .iter()
@@ -414,9 +368,7 @@ fn every_problem_is_reported_in_file_order() {
     assert_eq!(
         paths,
         [
-            "orchestrator.type",
-            "orchestrator.token",
-            "orchestrator.workspace",
+            "orchestrator.mode",
             "agent_profiles[0].provider",
             "agent_profiles[2].runtime",
             "projects[0].repos",
@@ -425,75 +377,129 @@ fn every_problem_is_reported_in_file_order() {
     );
 }
 
-#[test]
-fn unset_or_empty_variables_are_all_named() {
-    let env = FakeEnv::with(&[("MULTICA_URL", "  ")]);
-    let found = issues(valid(), &env);
-    assert_eq!(
-        found,
-        [
-            "orchestrator.url: environment variable MULTICA_URL is not set",
-            "orchestrator.token: environment variable MULTICA_API_TOKEN is not set",
-            "orchestrator.workspace: environment variable MULTICA_WORKSPACE is not set",
-        ]
-    );
+fn remote(url: &str) -> FactoryDraft {
+    let mut draft = valid();
+    draft.orchestrator = OrchestratorDraft {
+        mode: Some("remote".into()),
+        url: Some(url.into()),
+        runtime: None,
+    };
+    draft
 }
 
 #[test]
-fn variables_can_be_part_of_a_url_and_a_double_dollar_is_literal() {
+fn the_orchestrator_is_local_unless_the_file_says_remote() {
+    let env = FakeEnv::standard();
     let mut draft = valid();
-    draft.orchestrator.url = "https://${MULTICA_HOST}/multica".into();
-    draft.orchestrator.workspace = "$${MULTICA_X}".into();
-    let env = FakeEnv::with(&[
-        ("MULTICA_HOST", "multica.example.com"),
-        ("MULTICA_API_TOKEN", TOKEN),
-    ]);
+    draft.orchestrator.mode = Some("local".into());
+    draft.orchestrator.runtime = Some(LocalRuntimeDraft {
+        launcher: Some("host".into()),
+        max_concurrent: Some(3),
+    });
     let factory = load(draft, &env).unwrap();
+    assert_eq!(factory.orchestrator().mode(), OrchestratorMode::Local);
+    assert_eq!(
+        factory.orchestrator().runtime().launcher,
+        LauncherKind::Host
+    );
+    assert_eq!(factory.orchestrator().runtime().max_concurrent, 3);
+
+    let factory = load(remote("https://fogon.example.com"), &env).unwrap();
+    assert_eq!(factory.orchestrator().mode(), OrchestratorMode::Remote);
     assert_eq!(
         factory.orchestrator().url(),
-        "https://multica.example.com/multica"
-    );
-    assert_eq!(factory.orchestrator().workspace(), "${MULTICA_X}");
-}
-
-#[test]
-fn a_literal_token_is_rejected_and_never_echoed() {
-    for literal in [
-        TOKEN,
-        "prefix-${MULTICA_API_TOKEN}",
-        "${MULTICA_API_TOKEN}-suffix",
-        "",
-        "$${MULTICA_API_TOKEN}",
-    ] {
-        let mut draft = valid();
-        draft.orchestrator.token = Some(literal.into());
-        let issue = only_issue(draft, &FakeEnv::standard());
-        assert!(
-            issue.starts_with(
-                "orchestrator.token: must be exactly one environment variable reference"
-            ),
-            "{issue}"
-        );
-    }
-}
-
-#[test]
-fn a_file_without_a_token_uses_the_keychain_and_reads_no_variable() {
-    let mut draft = valid();
-    draft.orchestrator.token = None;
-    let factory = load(draft, &FakeEnv::standard()).unwrap();
-    assert_eq!(
-        factory.orchestrator().token(),
-        &TokenSource::CredentialStore
+        Some("https://fogon.example.com")
     );
 }
 
 #[test]
-fn references_outside_the_orchestrator_fields_are_rejected() {
+fn the_orchestrator_rules_fail_with_the_field_path() {
     let env = FakeEnv::standard();
     let cases: Vec<(Mutation, &str)> = vec![
         (
-            Box::new(|d| d.projects[0].repos[0].url = "https://${MULTICA_API_TOKEN}@x".into()),
+            Box::new(|d| d.orchestrator.mode = Some("cloud".into())),
+            "orchestrator.mode: unknown orchestrator mode \"cloud\" (use 'local' or 'remote')",
+        ),
+        (
+            Box::new(|d| d.orchestrator.url = Some("https://x.example".into())),
+            "orchestrator.url: only a remote orchestrator has a url; set mode: remote or remove it",
+        ),
+        (
+            Box::new(|d| {
+                d.orchestrator.runtime = Some(LocalRuntimeDraft {
+                    launcher: Some("vm".into()),
+                    max_concurrent: None,
+                });
+            }),
+            "orchestrator.runtime.launcher: unknown launcher \"vm\" (use 'sbx' or 'host')",
+        ),
+        (
+            Box::new(|d| {
+                d.orchestrator.runtime = Some(LocalRuntimeDraft {
+                    launcher: None,
+                    max_concurrent: Some(0),
+                });
+            }),
+            "orchestrator.runtime.max_concurrent: must be between 1 and 16",
+        ),
+        (
+            Box::new(|d| d.orchestrator = remote("").orchestrator),
+            "orchestrator.url: must not be empty",
+        ),
+        (
+            Box::new(|d| {
+                d.orchestrator = OrchestratorDraft {
+                    mode: Some("remote".into()),
+                    url: None,
+                    runtime: None,
+                };
+            }),
+            "orchestrator.url: a remote orchestrator needs its url (the token comes from 'fogon login')",
+        ),
+        (
+            Box::new(|d| d.orchestrator = remote("ftp://x.example").orchestrator),
+            "orchestrator.url: must start with https:// (http:// only for localhost)",
+        ),
+    ];
+    check_cases(cases);
+    let mut draft = remote("https://fogon.example.com");
+    draft.orchestrator.runtime = Some(LocalRuntimeDraft::default());
+    assert!(
+        only_issue(draft, &env)
+            .starts_with("orchestrator.runtime: the runtime settings are for local mode")
+    );
+}
+
+#[test]
+fn a_remote_url_may_use_a_fogon_variable_and_a_double_dollar_is_literal() {
+    let env = FakeEnv::with(&[("FOGON_HOST", "fogon.example.com")]);
+    let factory = load(remote("https://${FOGON_HOST}/orchestrator"), &env).unwrap();
+    assert_eq!(
+        factory.orchestrator().url(),
+        Some("https://fogon.example.com/orchestrator")
+    );
+    let factory = load(remote("https://x.example/$${FOGON_X}"), &env).unwrap();
+    assert_eq!(
+        factory.orchestrator().url(),
+        Some("https://x.example/${FOGON_X}")
+    );
+}
+
+#[test]
+fn an_unset_variable_is_named() {
+    let env = FakeEnv::with(&[("FOGON_URL", "  ")]);
+    assert_eq!(
+        issues(remote("${FOGON_URL}"), &env),
+        ["orchestrator.url: environment variable FOGON_URL is not set"]
+    );
+}
+
+#[test]
+fn references_outside_the_orchestrator_url_are_rejected() {
+    let env = FakeEnv::standard();
+    let cases: Vec<(Mutation, &str)> = vec![
+        (
+            Box::new(|d| d.projects[0].repos[0].url = "https://${FOGON_URL}@x".into()),
             "projects[0].repos[0].url",
         ),
         (
@@ -524,10 +530,8 @@ fn references_outside_the_orchestrator_fields_are_rejected() {
 
 #[test]
 fn malformed_references_name_the_field() {
-    for bad in ["${", "${MULTICA_A", "${}", "${lower}"] {
-        let mut draft = valid();
-        draft.orchestrator.url = bad.into();
-        let issue = only_issue(draft, &FakeEnv::standard());
+    for bad in ["${", "${FOGON_A", "${}", "${lower}"] {
+        let issue = only_issue(remote(bad), &FakeEnv::standard());
         assert!(
             issue.starts_with("orchestrator.url: malformed environment variable reference"),
             "{issue}"
@@ -536,38 +540,29 @@ fn malformed_references_name_the_field() {
 }
 
 #[test]
-fn an_empty_resolved_value_is_rejected() {
-    let mut draft = valid();
-    draft.orchestrator.workspace = String::new();
-    assert_eq!(
-        only_issue(draft, &FakeEnv::standard()),
-        "orchestrator.workspace: must not be empty"
-    );
-}
-
-#[test]
 fn variables_outside_the_namespace_are_never_read() {
     let env = FakeEnv::with(&[
         ("GITHUB_TOKEN", "ghp_secret"),
         ("CLAUDE_CODE_OAUTH_TOKEN", "oauth_secret"),
         ("HOME", "/home/x"),
-        ("MULTICA_URL", "https://multica.example.com"),
+        ("OTHER_URL", "https://other.example.com"),
     ]);
-    let mut draft = valid();
-    draft.orchestrator.token = Some("${GITHUB_TOKEN}".into());
-    draft.orchestrator.workspace = "${CLAUDE_CODE_OAUTH_TOKEN}".into();
-    draft.orchestrator.url = "https://${HOME}/${MULTICA_URL}".into();
-    let found = issues(draft, &env);
+    let found = issues(remote("https://${HOME}/${GITHUB_TOKEN}/${OTHER_URL}"), &env);
     assert_eq!(
         found,
         [
-            "orchestrator.url: variable HOME is outside the allowed namespace (MULTICA_*, FOGON_*)",
-            "orchestrator.token: variable GITHUB_TOKEN is outside the allowed namespace (MULTICA_*, FOGON_*)",
-            "orchestrator.workspace: variable CLAUDE_CODE_OAUTH_TOKEN is outside the allowed namespace (MULTICA_*, FOGON_*)",
+            "orchestrator.url: variable HOME is outside the allowed namespace (FOGON_*)",
+            "orchestrator.url: variable GITHUB_TOKEN is outside the allowed namespace (FOGON_*)",
+            "orchestrator.url: variable OTHER_URL is outside the allowed namespace (FOGON_*)",
         ]
     );
     let asked = env.asked.borrow();
-    for forbidden in ["GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "HOME"] {
+    for forbidden in [
+        "GITHUB_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "HOME",
+        "OTHER_URL",
+    ] {
         assert!(
             !asked.iter().any(|name| name == forbidden),
             "{forbidden} was read"
@@ -596,15 +591,35 @@ fn file_text_in_messages_is_escaped_and_truncated() {
 }
 
 #[test]
-fn the_token_never_appears_in_any_debug_or_display() {
-    let factory = load(valid(), &FakeEnv::standard()).unwrap();
-    let text = format!(
-        "{factory:?}{:?}{:?}",
-        factory.orchestrator(),
-        factory.orchestrator().token()
+fn a_key_prefix_is_two_to_six_capitals_or_digits_and_unique() {
+    let env = FakeEnv::standard();
+    let mut draft = valid();
+    draft.projects[0].key_prefix = Some("FG2".into());
+    let factory = load(draft, &env).unwrap();
+    let name = factory.projects()[0].name.clone();
+    assert_eq!(factory.key_prefix(&name), Some("FG2"));
+    let plain = load(valid(), &env).unwrap();
+    assert_eq!(plain.key_prefix(&name), None);
+    for bad in ["F", "fogon", "TOOLONG7", "A-B", ""] {
+        let mut draft = valid();
+        draft.projects[0].key_prefix = Some(bad.into());
+        let found = only_issue(draft, &env);
+        assert!(
+            found.starts_with("projects[0].key_prefix: "),
+            "{bad:?}: {found}"
+        );
+    }
+    let mut draft = valid();
+    draft.projects[0].key_prefix = Some("FG".into());
+    draft.projects.push(ProjectDraft {
+        name: "web".into(),
+        key_prefix: Some("FG".into()),
+        ..draft.projects[0].clone()
+    });
+    assert_eq!(
+        only_issue(draft, &env),
+        "projects[1].key_prefix: duplicate key prefix 'FG'"
     );
-    assert!(!text.contains(TOKEN), "{text}");
-    assert!(text.contains("Secret(***)"));
 }
 
 #[test]
@@ -612,35 +627,16 @@ fn the_sync_keys_load_and_are_checked() {
     let env = FakeEnv::standard();
     let mut draft = valid();
     draft.memory_repo = Some("https://github.com/fogondev/project-memory".into());
-    draft.runtimes[0].machine = Some("fogon-mac-mini.local_1".into());
     let factory = load(draft, &env).unwrap();
     assert_eq!(
         factory.memory_repo(),
         Some("https://github.com/fogondev/project-memory")
     );
-    assert_eq!(
-        factory.runtimes()[0].machine.as_deref(),
-        Some("fogon-mac-mini.local_1")
-    );
 
-    let cases: Vec<(Mutation, &str)> = vec![
-        (
-            Box::new(|d| d.memory_repo = Some("http://github.com/a/b".into())),
-            "memory.repo: invalid repository URL: only https:// URLs are allowed",
-        ),
-        (
-            Box::new(|d| d.runtimes[0].machine = Some(String::new())),
-            "runtimes[0].machine: must have 1 to 63 characters: ASCII letters, digits, '.', '-' and '_'",
-        ),
-        (
-            Box::new(|d| d.runtimes[0].machine = Some("a".repeat(64))),
-            "runtimes[0].machine: must have 1 to 63 characters: ASCII letters, digits, '.', '-' and '_'",
-        ),
-        (
-            Box::new(|d| d.runtimes[0].machine = Some("bad host".into())),
-            "runtimes[0].machine: must have 1 to 63 characters: ASCII letters, digits, '.', '-' and '_'",
-        ),
-    ];
+    let cases: Vec<(Mutation, &str)> = vec![(
+        Box::new(|d| d.memory_repo = Some("http://github.com/a/b".into())),
+        "memory.repo: invalid repository URL: only https:// URLs are allowed",
+    )];
     for (mutate, expected) in cases {
         let mut draft = valid();
         mutate(&mut draft);
@@ -722,7 +718,7 @@ fn install_inputs_take_everything_from_the_factory_and_the_flag_wins_for_the_sta
     use crate::factory::application::{MachinePaths, install_inputs};
     use crate::factory::domain::StackCommands;
     let env = FakeEnv::standard();
-    let mut draft = valid();
+    let mut draft = remote("https://fogon.example.com");
     draft.attribution = Some(false);
     draft.stack_commands = Some(vec!["cargo".into(), "make".into()]);
     let factory = load(draft, &env).unwrap();
@@ -731,7 +727,7 @@ fn install_inputs_take_everything_from_the_factory_and_the_flag_wins_for_the_sta
     assert_eq!(options.stack_commands.names(), ["cargo", "make"]);
     assert_eq!(
         options.orchestrator_host.as_deref(),
-        Some("multica.example.com")
+        Some("fogon.example.com")
     );
     assert_eq!(
         options.project_agents[0].repos,

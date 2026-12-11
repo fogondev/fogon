@@ -9,25 +9,23 @@ use std::time::{Duration, Instant};
 use fogon_core::factory::application::{
     Environment, FactorySource, FactorySourceError, LoadFactoryError, load_factory,
 };
-use fogon_core::factory::domain::{Billing, Factory, FactoryDraft, Provider, TokenSource};
+use fogon_core::factory::domain::{
+    Billing, Factory, FactoryDraft, LauncherKind, OrchestratorMode, Provider,
+};
 use fogon_yaml::YamlFactoryFile;
-
-const TOKEN: &str = "distinctive-token-value-42";
 
 struct Env;
 
 impl Environment for Env {
     fn var(&self, name: &str) -> Option<String> {
         match name {
-            "MULTICA_URL" => Some("https://multica.example.com".into()),
-            "MULTICA_API_TOKEN" => Some(TOKEN.into()),
-            "MULTICA_WORKSPACE" => Some("fogondev".into()),
+            "FOGON_URL" => Some("https://fogon.example.com".into()),
             _ => None,
         }
     }
 }
 
-const HEADER: &str = "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\n";
+const HEADER: &str = "orchestrator:\n  mode: remote\n  url: ${FOGON_URL}\n";
 
 fn write(dir: &Path, bytes: &[u8]) -> PathBuf {
     let path = dir.join("factory.yaml");
@@ -64,15 +62,11 @@ fn example_path() -> PathBuf {
 fn the_documented_example_loads_into_the_expected_factory() {
     let factory = load_factory(&YamlFactoryFile::new(example_path()), &Env).unwrap();
 
-    assert_eq!(factory.orchestrator().url(), "https://multica.example.com");
-    assert!(matches!(
-        factory.orchestrator().token(),
-        TokenSource::Environment { variable, secret }
-            if variable == "MULTICA_API_TOKEN" && secret.expose() == TOKEN
-    ));
-    assert_eq!(factory.orchestrator().workspace(), "fogondev");
+    assert_eq!(factory.orchestrator().mode(), OrchestratorMode::Local);
+    assert_eq!(factory.orchestrator().url(), None);
+    assert_eq!(factory.orchestrator().runtime().launcher, LauncherKind::Sbx);
+    assert_eq!(factory.orchestrator().runtime().max_concurrent, 1);
     assert_eq!(factory.providers().len(), 1);
-    assert_eq!(factory.runtimes().len(), 1);
     assert_eq!(factory.agent_profiles().len(), 1);
     let profile = &factory.agent_profiles()[0];
     assert_eq!(profile.name.as_str(), "default");
@@ -84,14 +78,53 @@ fn the_documented_example_loads_into_the_expected_factory() {
     assert_eq!(project.agent_profile.as_str(), "default");
     assert_eq!(project.done_criteria.len(), 2);
     assert_eq!(project.base_branch, "develop");
+    assert_eq!(factory.key_prefix(&project.name), Some("MYPR"));
     assert_eq!(factory.human().language.as_str(), "en");
-    assert!(!format!("{factory:?}").contains(TOKEN));
 }
 
 #[test]
 fn a_minimal_file_loads_with_defaults() {
     let factory = load_all(HEADER).unwrap();
     assert_eq!(factory.human().language.as_str(), "en");
+    assert_eq!(factory.orchestrator().mode(), OrchestratorMode::Remote);
+    assert_eq!(
+        factory.orchestrator().url(),
+        Some("https://fogon.example.com")
+    );
+}
+
+#[test]
+fn a_file_without_an_orchestrator_section_is_local_mode() {
+    let factory = load_all("providers: [claude-code]\n").unwrap();
+    assert_eq!(factory.orchestrator().mode(), OrchestratorMode::Local);
+    assert_eq!(factory.orchestrator().runtime().launcher, LauncherKind::Sbx);
+}
+
+#[test]
+fn the_runtime_block_of_local_mode_and_the_key_prefix_of_a_project_are_read() {
+    let text = "orchestrator:\n  mode: local\n  runtime:\n    launcher: host\n    max_concurrent: 4\nproviders: [claude-code]\nagent_profiles:\n  - name: default\n    provider: claude-code\nprojects:\n  - name: web\n    key_prefix: WB\n    repos:\n      - url: https://github.com/acme/web\n        home: true\n";
+    let factory = load_all(text).unwrap();
+    assert_eq!(
+        factory.orchestrator().runtime().launcher,
+        LauncherKind::Host
+    );
+    assert_eq!(factory.orchestrator().runtime().max_concurrent, 4);
+    let name = factory.projects()[0].name.clone();
+    assert_eq!(factory.key_prefix(&name), Some("WB"));
+}
+
+#[test]
+fn the_old_multi_orchestrator_keys_are_refused_by_name() {
+    for key in ["type", "token", "workspace"] {
+        let text = format!("orchestrator:\n  {key}: x\n");
+        let message = parse_error(&text);
+        assert!(
+            message.contains(&format!("unknown field \"{key}\"")),
+            "{key}: {message}"
+        );
+    }
+    let message = parse_error("runtimes:\n  - name: local\n");
+    assert!(message.contains("unknown field \"runtimes\""), "{message}");
 }
 
 #[test]
@@ -116,10 +149,7 @@ fn invalid_yaml_fails_with_line_and_column() {
 fn an_unknown_field_is_named_at_every_level() {
     let cases = [
         ("extra: 1\n".to_owned() + HEADER, "extra"),
-        (
-            HEADER.replace("workspace:", "bogus: 1\n  workspace:"),
-            "bogus",
-        ),
+        (HEADER.replace("url:", "bogus: 1\n  url:"), "bogus"),
         (
             format!(
                 "{HEADER}allow:
@@ -141,10 +171,6 @@ fn an_unknown_field_is_named_at_every_level() {
             "homes",
         ),
         (format!("{HEADER}human:\n  lang: es\n"), "lang"),
-        (
-            format!("{HEADER}runtimes:\n  - name: a\n    kind: host\n"),
-            "kind",
-        ),
     ];
     for (text, field) in cases {
         let message = parse_error(&text);
@@ -153,26 +179,12 @@ fn an_unknown_field_is_named_at_every_level() {
             "{field}: {message}"
         );
         assert!(message.contains("factory.yaml:"), "{message}");
-        assert!(!message.contains(TOKEN));
     }
-}
-
-#[test]
-fn the_token_is_optional_in_the_file() {
-    let draft = parse(&HEADER.replace("  token: ${MULTICA_API_TOKEN}\n", "")).unwrap();
-    assert_eq!(draft.orchestrator.token, None);
 }
 
 #[test]
 fn a_missing_required_field_is_named() {
     let cases = [
-        ("providers: []\n".to_owned(), "orchestrator"),
-        (HEADER.replace("  url: ${MULTICA_URL}\n", ""), "url"),
-        (
-            HEADER.replace("  workspace: ${MULTICA_WORKSPACE}\n", ""),
-            "workspace",
-        ),
-        (HEADER.replace("  type: multica\n", ""), "type"),
         (format!("{HEADER}projects:\n  - repos: []\n"), "name"),
         (format!("{HEADER}projects:\n  - name: a\n"), "repos"),
         (
@@ -207,16 +219,13 @@ fn values_of_the_wrong_type_name_the_expected_type_only() {
 #[test]
 fn parser_errors_never_contain_values_from_the_file() {
     let cases = [
-        "orchestrator:\n  type: multica\n  url: u\n  token: 123456789012\n  workspace: w\n"
-            .replace("token: 123456789012", "token: [distinctive-a]"),
-        "orchestrator:\n  type: multica\n  url: u\n  token: t\n  workspace: {k: distinctive-b}\n"
-            .to_owned(),
+        "orchestrator:\n  mode: remote\n  url: [distinctive-a]\n".to_owned(),
+        "orchestrator:\n  mode: remote\n  url: {k: distinctive-b}\n".to_owned(),
         "distinctive-whole-file-scalar\n".to_owned(),
         "- distinctive-list\n".to_owned(),
         "orchestrator: distinctive-text\n".to_owned(),
         "distinctive-key: [distinctive-value\n".to_owned(),
-        "orchestrator: {type: multica, url: u, token: 1, workspace: w, distinctive: 1}\n"
-            .to_owned(),
+        "orchestrator: {mode: remote, url: u, distinctive: 1}\n".to_owned(),
     ];
     for text in cases {
         let message = match parse(&text) {
@@ -231,10 +240,6 @@ fn parser_errors_never_contain_values_from_the_file() {
         assert!(!message.contains("distinctive-value"), "{message}");
         assert!(!message.contains("1234567"), "{message}");
     }
-    // A plain number in `token` reaches the core as text and is rejected there, unechoed.
-    let text = HEADER.replace("${MULTICA_API_TOKEN}", "123456789012");
-    let error = load_all(&text).unwrap_err().to_string();
-    assert!(!error.contains("123456789012"), "{error}");
 }
 
 #[test]
@@ -403,19 +408,12 @@ fn the_sync_keys_load_from_a_file() {
         "{HEADER}memory:
   repo: https://github.com/fogondev/project-memory
 providers: [claude-code]
-runtimes:
-  - name: local
-    machine: fogon-mac-mini
 "
     );
     let factory = load_all(&text).unwrap();
     assert_eq!(
         factory.memory_repo(),
         Some("https://github.com/fogondev/project-memory")
-    );
-    assert_eq!(
-        factory.runtimes()[0].machine.as_deref(),
-        Some("fogon-mac-mini")
     );
 }
 
@@ -466,7 +464,7 @@ fn attribution_is_on_unless_the_file_turns_it_off() {
 #[test]
 fn the_sync_keys_are_validated_without_echoing_secrets() {
     let error = load_all(&format!(
-        "{HEADER}memory:\n  repo: http://user:{TOKEN}@github.com/a/b\n"
+        "{HEADER}memory:\n  repo: http://user:distinctive-secret@github.com/a/b\n"
     ))
     .unwrap_err()
     .to_string();
@@ -474,19 +472,12 @@ fn the_sync_keys_are_validated_without_echoing_secrets() {
         error.starts_with("memory.repo: invalid repository URL"),
         "{error}"
     );
-    assert!(!error.contains(TOKEN), "{error}");
+    assert!(!error.contains("distinctive-secret"), "{error}");
 
     let error = parse_error(&format!("{HEADER}memory:\n  other: x\n"));
     assert!(error.contains("unknown field \"other\""), "{error}");
     let error = parse_error(&format!("{HEADER}memory: {{}}\n"));
     assert!(error.contains("missing required field \"repo\""), "{error}");
-
-    let error = load_all(&format!(
-        "{HEADER}runtimes:\n  - name: local\n    machine: \"bad host\"\n"
-    ))
-    .unwrap_err()
-    .to_string();
-    assert!(error.starts_with("runtimes[0].machine:"), "{error}");
 }
 
 #[test]
@@ -543,7 +534,7 @@ fn ac21_bad_billing_and_prices_fail_with_the_field_path() {
 
 // ---- agent profiles (D105) ---------------------------------------------------------------------
 
-const PROFILES: &str = "providers:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n    model: opus\n    effort: high\n    harness: guided\n  - name: small\n    provider: claude-code\n    runtime: local\n";
+const PROFILES: &str = "providers:\n  - claude-code\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    model: opus\n    effort: high\n    harness: guided\n  - name: small\n    provider: claude-code\n";
 
 fn project_with(extra: &str) -> String {
     format!(
@@ -573,7 +564,7 @@ fn agent_profiles_parse_and_a_project_picks_one_with_its_done_criteria() {
 fn a_profile_reads_its_limits_and_pace_and_refuses_an_undersized_budget() {
     let with = |limits: &str| {
         format!(
-            "{HEADER}providers:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n{limits}projects:\n  - name: shop\n    repos:\n      - url: https://github.com/acme/shop\n        home: true\n"
+            "{HEADER}providers:\n  - claude-code\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n{limits}projects:\n  - name: shop\n    repos:\n      - url: https://github.com/acme/shop\n        home: true\n"
         )
     };
     let factory = load_all(&with(

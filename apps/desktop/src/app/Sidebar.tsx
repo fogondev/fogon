@@ -138,7 +138,7 @@ function Monogram({ name, active, flag }: { name: string; active: boolean; flag:
   );
 }
 
-const NOT_SYNCED = "Not synced with Multica yet: it has no chat";
+const NOT_SYNCED = "Not synced yet: it has no chat";
 
 /** The open project's chats under its row, newest last; the open chat is the current page. */
 function ChatLinks({ project }: { project: string }) {

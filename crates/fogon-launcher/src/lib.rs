@@ -24,5 +24,5 @@ pub mod workspace;
 pub use docker::DockerLauncher;
 pub use gateway::Gateway;
 pub use host::HostLauncher;
-pub use sbx::SbxLauncher;
+pub use sbx::{ProjectSbxLauncher, SbxLauncher, gateway_rules};
 pub use workspace::GitWorkspace;

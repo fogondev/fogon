@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::{Completion, EventsAck, HeartbeatReply, PromptPack, RunTask, TicketOutcome};
 use crate::work::domain::{
     AgentProfile, Author, ClaimRequest, DomainError, EventKind, Failure, KeyPrefix, Lease, Message,
-    MessageId, Origin, Outcome, Project, Requirements, Run, RunEvent, RunId, RunStatus, RunUsage,
-    Ticket, TicketId, TicketResult, TicketSession, TicketStatus,
+    MessageId, Origin, Outcome, Project, Repo, Requirements, Run, RunEvent, RunId, RunStatus,
+    RunUsage, Ticket, TicketId, TicketResult, TicketSession, TicketStatus,
 };
 
 fn unknown(kind: &'static str, name: &str) -> DomainError {
@@ -39,6 +39,28 @@ pub struct ProfileDto {
     /// The minutes the profile allows a run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits_minutes: Option<u32>,
+    /// The tokens the profile allows a run (D133).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits_tokens: Option<u64>,
+    /// The model of the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The reasoning effort of the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The system prompt rendered when the configuration was applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+}
+
+/// A repository of a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoDto {
+    /// Its URL.
+    pub url: String,
+    /// Whether it is the home repository.
+    #[serde(default)]
+    pub home: bool,
 }
 
 /// A project with its profile.
@@ -50,6 +72,9 @@ pub struct ProjectDto {
     pub key_prefix: String,
     /// How many runs may be active at once.
     pub max_concurrent_runs: u32,
+    /// Its repositories.
+    #[serde(default)]
+    pub repos: Vec<RepoDto>,
     /// Its agent profile.
     pub profile: ProfileDto,
 }
@@ -60,12 +85,24 @@ impl From<&Project> for ProjectDto {
             name: p.name.clone(),
             key_prefix: p.key_prefix.as_str().to_owned(),
             max_concurrent_runs: p.max_concurrent_runs,
+            repos: p
+                .repos
+                .iter()
+                .map(|repo| RepoDto {
+                    url: repo.url.clone(),
+                    home: repo.home,
+                })
+                .collect(),
             profile: ProfileDto {
                 provider: p.profile.provider.clone(),
                 runtime: p.profile.runtime.clone(),
                 label: p.profile.label.clone(),
                 retry_lost: p.profile.retry_lost,
                 limits_minutes: p.profile.limits_minutes,
+                limits_tokens: p.profile.limits_tokens,
+                model: p.profile.model.clone(),
+                effort: p.profile.effort.clone(),
+                system_prompt: p.profile.system_prompt.clone(),
             },
         }
     }
@@ -80,8 +117,20 @@ impl TryFrom<ProjectDto> for Project {
         profile.label = dto.profile.label;
         profile.retry_lost = dto.profile.retry_lost;
         profile.limits_minutes = dto.profile.limits_minutes;
+        profile.limits_tokens = dto.profile.limits_tokens;
+        profile.model = dto.profile.model;
+        profile.effort = dto.profile.effort;
+        profile.system_prompt = dto.profile.system_prompt;
         let mut project = Project::new(&dto.name, KeyPrefix::new(&dto.key_prefix)?, profile);
         project.max_concurrent_runs = dto.max_concurrent_runs.max(1);
+        project.repos = dto
+            .repos
+            .into_iter()
+            .map(|repo| Repo {
+                url: repo.url,
+                home: repo.home,
+            })
+            .collect();
         Ok(project)
     }
 }

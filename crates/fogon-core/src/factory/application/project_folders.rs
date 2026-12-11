@@ -458,6 +458,7 @@ fn create_project(
         agent_profile: None,
         done_criteria: Vec::new(),
         base_branch: Some(base_branch(ctx.probe, folder)),
+        key_prefix: None,
     };
     ctx.folders
         .write_project(folder, &project)

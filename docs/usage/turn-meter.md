@@ -35,7 +35,7 @@ what is done and what is left`.
 
 ## Enforced and advisory
 
-- **Advisory:** the prompt text, the pace hint and every meter line. The agent runs under Multica, which Fogón does
+- **Advisory:** the prompt text, the pace hint and every meter line. The agent runs under the orchestrator, which Fogón does
   not control, so Fogón cannot kill a run from outside.
 - **Enforced (Claude Code only):** at 120 % of either limit the hook answers `{"continue": false, "stopReason": ...}`
   and Claude Code ends the turn. It is a backstop, not the plan.

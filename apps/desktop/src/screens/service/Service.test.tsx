@@ -178,7 +178,7 @@ function mount(setup: Setup = {}) {
         return (
           setup.kitchen ??
           Response.json({
-            orchestrator: { kind: "multica", url: "x", workspace: "w" },
+            orchestrator: { kind: "remote", url: "x" },
             projects: [
               { name: "fogon", repos: [], agent_profile: "default" },
               { name: "other", repos: [], agent_profile: "default" },
@@ -682,7 +682,7 @@ describe("the service screen", () => {
   it("picks the project from a select when there are many", async () => {
     mount({
       kitchen: Response.json({
-        orchestrator: { kind: "multica", url: "x", workspace: "w" },
+        orchestrator: { kind: "remote", url: "x" },
         projects: ["fogon", "one", "two", "three"].map((name) => ({
           name,
           repos: [],

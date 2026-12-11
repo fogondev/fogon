@@ -1,23 +1,16 @@
-use async_trait::async_trait;
-
-use super::sync_port::LiveRuntime;
 use crate::factory::domain::FactoryDraft;
 
-/// Port to the orchestrator that runs the agents (D5): issues, agents and
-/// their states. Multica is one implementation (`fogon-multica`).
-///
-/// Methods are added as the use cases need them.
-#[async_trait]
+/// Port to a Multica workspace. Legacy: only `fogon-multica` implements it, and it goes with it.
+#[async_trait::async_trait]
 pub trait Orchestrator: Send + Sync {
-    /// Version reported by the orchestrator. Also proves that it is
-    /// reachable and that the credentials are valid.
+    /// Version reported by the orchestrator.
     async fn version(&self) -> Result<String, OrchestratorError>;
 
-    /// The runtimes of the workspace, as `fogon sync` sees them.
-    async fn runtimes(&self) -> Result<Vec<LiveRuntime>, OrchestratorError>;
+    /// The runtimes of the workspace.
+    async fn runtimes(&self) -> Result<Vec<super::sync_port::LiveRuntime>, OrchestratorError>;
 }
 
-/// Failure talking to the orchestrator.
+/// Failure talking to an orchestrator (the metrics and pass contexts still read it, until they go).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OrchestratorError {
     /// The orchestrator could not be reached.
@@ -44,6 +37,12 @@ pub enum OrchestratorError {
         /// The HTTP status.
         status: u16,
     },
+}
+
+/// Port to the clock (the metrics and pass contexts, until they go). The CLI passes the system clock, tests a fixed one.
+pub trait Clock: Send + Sync {
+    /// The current time.
+    fn now(&self) -> crate::factory::domain::Timestamp;
 }
 
 /// Port to where the configuration is stored (`factory.yaml` today).

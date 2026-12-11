@@ -65,19 +65,11 @@ mod tests {
     use fogon_core::factory::domain::{AllowDraft, ProjectAllowDraft};
 
     const FACTORY: &str = "orchestrator:
-  type: multica
-  url: https://multica.example.invalid
-  token: ${MULTICA_API_TOKEN}
-  workspace: fogondev
+  mode: local
 providers: [claude-code]
-runtimes:
-  - name: local
-    type: host
-    machine: mac-mini
 agent_profiles:
   - name: frontier
     provider: claude-code
-    runtime: local
 projects:
   - name: demo
     agent_profile: frontier

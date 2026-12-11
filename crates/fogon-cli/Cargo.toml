@@ -1,6 +1,6 @@
 [package]
 name = "fogon-cli"
-description = "Fogón command line: init, sync, doctor and login."
+description = "Fogón command line: init, login, sync, doctor and project."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,7 @@ name = "fogon"
 path = "src/main.rs"
 
 [dependencies]
+async-trait.workspace = true
 clap.workspace = true
 fogon-app = { path = "../fogon-app" }
 fogon-claude-code = { path = "../fogon-claude-code" }
@@ -23,7 +24,6 @@ fogon-github = { path = "../fogon-github" }
 fogon-host-runtime = { path = "../fogon-host-runtime" }
 fogon-keyring = { path = "../fogon-keyring" }
 fogon-launcher = { path = "../fogon-launcher" }
-fogon-multica = { path = "../fogon-multica" }
 fogon-orchestrator-client = { path = "../fogon-orchestrator-client" }
 fogon-sqlite = { path = "../fogon-sqlite" }
 fogon-yaml = { path = "../fogon-yaml" }
@@ -41,10 +41,6 @@ name = "login"
 required-features = ["test-credential-store"]
 
 [[test]]
-name = "doctor_host"
-required-features = ["test-credential-store"]
-
-[[test]]
 name = "init"
 required-features = ["test-credential-store"]
 
@@ -52,13 +48,7 @@ required-features = ["test-credential-store"]
 name = "doctor"
 required-features = ["test-credential-store"]
 
-[[test]]
-name = "doctor_runtimes"
-required-features = ["test-credential-store"]
-
 [dev-dependencies]
-# Dev and test tool only (D48): never a normal dependency.
-fogon-multica-emulator = { path = "../fogon-multica-emulator" }
 tempfile.workspace = true
 
 [lints]
@@ -74,4 +64,20 @@ required-features = ["test-credential-store"]
 
 [[test]]
 name = "orchestrator_remote"
+required-features = ["test-credential-store"]
+
+[[test]]
+name = "sync"
+required-features = ["test-credential-store"]
+
+[[test]]
+name = "stats"
+required-features = ["test-credential-store"]
+
+[[test]]
+name = "project"
+required-features = ["test-credential-store"]
+
+[[test]]
+name = "sandbox"
 required-features = ["test-credential-store"]

@@ -34,10 +34,7 @@ fn a_missing_or_empty_file_gives_the_defaults() {
         empty.env_file,
         PathBuf::from("/Users/dev/.fogon/sandbox.env")
     );
-    assert_eq!(
-        empty.workspaces,
-        PathBuf::from("/Users/dev/multica_workspaces")
-    );
+    assert_eq!(empty.workspaces, PathBuf::from("/Users/dev/.fogon/work"));
     assert_eq!(empty.sandbox_name("shop"), "fogon-shop");
     assert_eq!(empty.memory, "4g");
     assert_eq!(empty.bridge_port, 47_820);
@@ -136,7 +133,7 @@ fn a_turn_without_an_mcp_config_gets_none() {
         &Run {
             env: &vars,
             args: &args,
-            cwd: Path::new("/Users/dev/multica_workspaces/ws/task"),
+            cwd: Path::new("/Users/dev/.fogon/work/ws/task"),
             pid: 7,
             read_settings: &no_file,
             env_dir: Path::new("/h/.fogon/run/exec-env"),
@@ -186,7 +183,7 @@ fn a_turn_becomes_an_sbx_exec_in_the_station_sandbox() {
         &Run {
             env: &vars,
             args: &with_settings,
-            cwd: Path::new("/Users/dev/multica_workspaces/ws/task"),
+            cwd: Path::new("/Users/dev/.fogon/work/ws/task"),
             pid: 42,
             read_settings: &read,
             env_dir: Path::new("/h/.fogon/run/exec-env"),
@@ -199,7 +196,7 @@ fn a_turn_becomes_an_sbx_exec_in_the_station_sandbox() {
     assert_eq!(plan.run_id, "t-1x-42");
     let joined = plan.sbx_args.join(" ");
     assert!(
-        joined.starts_with("exec -i -w /Users/dev/multica_workspaces/ws/task "),
+        joined.starts_with("exec -i -w /Users/dev/.fogon/work/ws/task "),
         "{joined}"
     );
     // AC1: no value and no `-e` on the command line; one env file.
@@ -254,7 +251,7 @@ fn assert_env_file(plan: &shim::ExecPlan) {
     );
     // D70's clone must enter the run directory with one rename, so it is built on the same mount.
     assert!(
-        file.contains("FOGON_PREPARE_RUN_STAGING=/Users/dev/multica_workspaces/.fogon-staging\n"),
+        file.contains("FOGON_PREPARE_RUN_STAGING=/Users/dev/.fogon/work/.fogon-staging\n"),
         "{file}"
     );
     assert!(file.contains("FOGON_RUN_ID=t-1x-42\n"), "{file}");
@@ -285,7 +282,7 @@ fn a_run_outside_the_workspaces_or_without_a_station_is_refused() {
     )
     .unwrap_err();
     assert!(
-        outside.0.contains("outside /Users/dev/multica_workspaces"),
+        outside.0.contains("outside /Users/dev/.fogon/work"),
         "{outside}"
     );
     let no_station = shim::plan(
@@ -293,7 +290,7 @@ fn a_run_outside_the_workspaces_or_without_a_station_is_refused() {
         &Run {
             env: &env(&[]),
             args: &[],
-            cwd: Path::new("/Users/dev/multica_workspaces/x"),
+            cwd: Path::new("/Users/dev/.fogon/work/x"),
             pid: 1,
             read_settings: &no_file,
             env_dir: Path::new("/h/.fogon/run/exec-env"),
@@ -313,7 +310,7 @@ fn a_cancel_ends_the_process_group_recorded_inside() {
         &Run {
             env: &vars,
             args: &[],
-            cwd: Path::new("/Users/dev/multica_workspaces/x"),
+            cwd: Path::new("/Users/dev/.fogon/work/x"),
             pid: 7,
             read_settings: &no_file,
             env_dir: Path::new("/h/.fogon/run/exec-env"),
@@ -519,7 +516,7 @@ fn the_example_file_parses_to_the_defaults() {
 #[test]
 fn a_value_with_a_line_break_is_refused_and_runs_get_separate_files() {
     let config = SandboxConfig::defaults(&home());
-    let cwd = Path::new("/Users/dev/multica_workspaces/ws/task");
+    let cwd = Path::new("/Users/dev/.fogon/work/ws/task");
     let run = |vars: &BTreeMap<String, String>, pid| {
         shim::plan(
             &config,

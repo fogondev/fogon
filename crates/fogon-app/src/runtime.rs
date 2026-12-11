@@ -15,7 +15,7 @@ use fogon_core::work::runtime::{
     ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, Launcher, ProviderDriver, RunExecutor,
     RuntimeLink, Signal, ToolGateway, Workspace,
 };
-use fogon_launcher::{Gateway, GitWorkspace, HostLauncher, SbxLauncher};
+use fogon_launcher::{Gateway, GitWorkspace, HostLauncher, ProjectSbxLauncher, SbxLauncher};
 use fogon_orchestrator_client::{
     ConfigError, RegisterError, Registration, RuntimeClient, RuntimeSpec, Timeouts,
 };
@@ -78,6 +78,9 @@ pub struct RuntimeParts {
     pub workspace: Arc<dyn Workspace>,
     /// The gateway the agent's tools go through, when the runtime serves one.
     pub gateway: Option<GatewayPlan>,
+    /// The workspace to tell, on every claim, which repositories the project clones (the
+    /// orchestrator owns them, D133).
+    pub repos: Option<GitWorkspace>,
 }
 
 /// Where the runtime's tool gateway listens and how the agent reaches it.
@@ -119,6 +122,8 @@ pub enum LauncherKind {
     Host(HostLauncher),
     /// The project's Docker Sandboxes microVM.
     Sbx(SbxLauncher),
+    /// One microVM per project (D82): the run goes to the sandbox of its project.
+    SbxPerProject(ProjectSbxLauncher),
 }
 
 /// What it takes to run Claude Code for a project set.
@@ -142,12 +147,129 @@ pub fn claude_code_parts(setup: ClaudeCodeSetup) -> RuntimeParts {
     let launcher: Arc<dyn Launcher> = match setup.launcher {
         LauncherKind::Host(host) => Arc::new(host),
         LauncherKind::Sbx(sbx) => Arc::new(sbx),
+        LauncherKind::SbxPerProject(sbx) => Arc::new(sbx),
     };
+    let workspace = GitWorkspace::new(setup.root, setup.repos).with_git_env(setup.git_env);
     RuntimeParts {
         launcher,
-        driver: Arc::new(ClaudeCodeDriver::new(setup.claude)),
-        workspace: Arc::new(GitWorkspace::new(setup.root, setup.repos).with_git_env(setup.git_env)),
+        driver: Arc::new(ProfileDriver::new(setup.claude)),
+        workspace: Arc::new(workspace.clone()),
         gateway: None,
+        repos: Some(workspace),
+    }
+}
+
+/// Claude Code with the model and effort of the project's profile (D105): what the profile sets
+/// wins over the runtime's own configuration.
+pub struct ProfileDriver {
+    base: ClaudeCodeConfig,
+}
+
+impl ProfileDriver {
+    /// A driver whose defaults are `base`.
+    #[must_use]
+    pub fn new(base: ClaudeCodeConfig) -> Self {
+        Self { base }
+    }
+
+    fn driver_for(&self, task: &fogon_core::work::application::RunTask) -> ClaudeCodeDriver {
+        let profile = &task.project.profile;
+        let mut config = self.base.clone();
+        if let Some(model) = &profile.model {
+            config.model = Some(model.clone());
+        }
+        if let Some(effort) = &profile.effort {
+            config.effort = Some(effort.clone());
+        }
+        ClaudeCodeDriver::new(config)
+    }
+}
+
+impl ProviderDriver for ProfileDriver {
+    fn provider(&self) -> &str {
+        PROVIDER
+    }
+
+    fn invocation(
+        &self,
+        turn: &fogon_core::work::runtime::Turn<'_>,
+    ) -> Result<fogon_core::work::runtime::Invocation, fogon_core::work::runtime::DriverError> {
+        self.driver_for(turn.task).invocation(turn)
+    }
+
+    fn release(&self, run: &RunId) {
+        ClaudeCodeDriver::new(self.base.clone()).release(run);
+    }
+
+    fn decoder(&self) -> Box<dyn fogon_core::work::runtime::StreamDecoder> {
+        ClaudeCodeDriver::new(self.base.clone()).decoder()
+    }
+}
+
+/// Tells the workspace the repositories of a project each time a run of it is claimed, then
+/// passes every call on.
+struct RepoRecordingLink {
+    inner: Arc<dyn RuntimeLink>,
+    workspace: GitWorkspace,
+}
+
+#[async_trait::async_trait]
+impl RuntimeLink for RepoRecordingLink {
+    async fn claim(
+        &self,
+        request: &ClaimRequest,
+    ) -> Result<
+        Option<fogon_core::work::application::RunTask>,
+        fogon_core::work::application::WorkError,
+    > {
+        let task = self.inner.claim(request).await?;
+        if let Some(task) = &task {
+            let urls = task
+                .project
+                .repos
+                .iter()
+                .map(|repo| repo.url.clone())
+                .collect();
+            self.workspace.set_repos(&task.project.name, urls);
+        }
+        Ok(task)
+    }
+
+    async fn heartbeat(&self) -> Result<HeartbeatReply, fogon_core::work::application::WorkError> {
+        self.inner.heartbeat().await
+    }
+
+    async fn start(
+        &self,
+        run: &RunId,
+    ) -> Result<fogon_core::work::domain::Run, fogon_core::work::application::WorkError> {
+        self.inner.start(run).await
+    }
+
+    async fn events(
+        &self,
+        run: &RunId,
+        batch: &[fogon_core::work::domain::RunEvent],
+    ) -> Result<fogon_core::work::application::EventsAck, fogon_core::work::application::WorkError>
+    {
+        self.inner.events(run, batch).await
+    }
+
+    async fn tool(
+        &self,
+        run: &RunId,
+        call: &fogon_core::work::runtime::ToolCall,
+    ) -> Result<fogon_core::work::runtime::ToolReply, fogon_core::work::application::WorkError>
+    {
+        self.inner.tool(run, call).await
+    }
+
+    async fn complete(
+        &self,
+        run: &RunId,
+        completion: fogon_core::work::application::Completion,
+    ) -> Result<fogon_core::work::domain::Run, fogon_core::work::application::WorkError> {
+        self.inner.complete(run, completion).await
     }
 }
 
@@ -231,6 +353,13 @@ pub fn start_runtime(
 ) -> RuntimeHandle {
     let (stop, stopping) = watch::channel(false);
     let channels: Channels = Arc::default();
+    let link: Arc<dyn RuntimeLink> = match parts.repos.clone() {
+        Some(workspace) => Arc::new(RepoRecordingLink {
+            inner: link,
+            workspace,
+        }),
+        None => link,
+    };
     // The gateway is the runtime's: it listens on the loopback only and goes down with it.
     let gateway = parts.gateway.and_then(|plan| {
         let bind = std::net::SocketAddr::from(([127, 0, 0, 1], plan.port));
@@ -455,4 +584,137 @@ async fn close(run: &mut ActiveRun, report: &Arc<dyn Fn(&str) + Send + Sync>) ->
         }
     }
     Finish::LeaseLost
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
+
+    use std::path::Path;
+
+    use fogon_core::work::application::{PostMessage, RunTask, WorkStore};
+    use fogon_core::work::domain::Origin;
+    use fogon_core::work::runtime::{LocalLink, Turn};
+    use fogon_core::work::testing::Harness;
+
+    use super::*;
+    use crate::local::NotifyWaker;
+
+    fn claim_request() -> ClaimRequest {
+        ClaimRequest {
+            runtime: "local".to_owned(),
+            free_slots: 1,
+            providers: vec!["claude-code".to_owned()],
+            labels: Vec::new(),
+        }
+    }
+
+    async fn claimed(harness: &Harness) -> RunTask {
+        harness
+            .plane
+            .post_message(PostMessage {
+                project: "fogon".to_owned(),
+                ticket: None,
+                text: "Fix it".to_owned(),
+                submission_id: None,
+                origin: Origin::Chat,
+            })
+            .await
+            .unwrap();
+        harness
+            .plane
+            .claim_once(&claim_request())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn turn(task: &RunTask) -> Turn<'_> {
+        Turn {
+            task,
+            workdir: Path::new("/work/fogon/FOGO-1"),
+            resume: None,
+            session_lost: false,
+            access: None,
+        }
+    }
+
+    fn args(driver: &ProfileDriver, task: &RunTask) -> Vec<String> {
+        driver.invocation(&turn(task)).unwrap().args
+    }
+
+    fn pair(args: &[String], flag: &str) -> Option<String> {
+        args.iter()
+            .position(|arg| arg == flag)
+            .and_then(|at| args.get(at + 1).cloned())
+    }
+
+    #[tokio::test]
+    async fn the_profile_model_and_effort_win_over_the_runtime_defaults() {
+        let harness = Harness::with_profile(|profile| {
+            profile.model = Some("opus".to_owned());
+            profile.effort = Some("high".to_owned());
+        });
+        let task = claimed(&harness).await;
+        let base = ClaudeCodeConfig {
+            model: Some("sonnet".to_owned()),
+            effort: Some("low".to_owned()),
+            ..ClaudeCodeConfig::default()
+        };
+        let args = args(&ProfileDriver::new(base), &task);
+        assert_eq!(pair(&args, "--model").as_deref(), Some("opus"));
+        assert_eq!(pair(&args, "--effort").as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_profile_without_a_model_keeps_the_runtime_default() {
+        let harness = Harness::new();
+        let task = claimed(&harness).await;
+        let base = ClaudeCodeConfig {
+            model: Some("sonnet".to_owned()),
+            ..ClaudeCodeConfig::default()
+        };
+        let args = args(&ProfileDriver::new(base), &task);
+        assert_eq!(pair(&args, "--model").as_deref(), Some("sonnet"));
+        assert_eq!(pair(&args, "--effort"), None);
+    }
+
+    #[tokio::test]
+    async fn a_claim_tells_the_workspace_the_repos_of_the_project() {
+        let harness = Harness::new();
+        let mut project = harness.store.project("fogon").await.unwrap().unwrap();
+        project.repos = vec![fogon_core::work::domain::Repo {
+            url: "https://github.com/fogondev/fogon".to_owned(),
+            home: true,
+        }];
+        harness.store.put_project(&project).await.unwrap();
+        let workspace = GitWorkspace::new(PathBuf::from("/nowhere"), BTreeMap::new());
+        let inner = Arc::new(LocalLink::new(
+            harness.plane.clone(),
+            "local",
+            Arc::new(NotifyWaker::default()),
+        ));
+        let link = RepoRecordingLink {
+            inner,
+            workspace: workspace.clone(),
+        };
+        assert_eq!(workspace.repos_of("fogon"), Vec::<String>::new());
+        harness
+            .plane
+            .post_message(PostMessage {
+                project: "fogon".to_owned(),
+                ticket: None,
+                text: "Fix it".to_owned(),
+                submission_id: None,
+                origin: Origin::Chat,
+            })
+            .await
+            .unwrap();
+        let task = link.claim(&claim_request()).await.unwrap();
+        assert!(task.is_some());
+        assert_eq!(
+            workspace.repos_of("fogon"),
+            ["https://github.com/fogondev/fogon"]
+        );
+    }
 }

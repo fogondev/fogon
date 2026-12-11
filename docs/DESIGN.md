@@ -58,7 +58,7 @@ El producto final es una app de escritorio fácil de instalar, con CLI y, más a
 - La app de escritorio es la interfaz principal; la CLI `fogon` es un cliente liviano del mismo daemon; el móvil se conecta al daemon del usuario.
 - `docker compose` deja de ser la instalación principal y queda como modo servidor del daemon.
 
-**Orquestador:** el piloto (Fases 1 a 3) y el MVP con los primeros usuarios usan Multica a través de `MulticaAdapter`; en el onboarding, el usuario ingresa la URL y el token de su Multica. Si el concepto funciona, se construye un orquestador propio dentro de `fogond`, inspirado en Multica, y Multica queda como opción para quien ya lo use.
+**Orquestador:** `fogond` lleva el orquestador propio (D116 a D134): en modo local corre en el proceso con su base SQLite; en modo remoto el mismo servidor se despliega aparte (`fogon orchestrator serve`) y `fogond` y la CLI hablan con él por HTTP. Multica sale del producto.
 
 **Pantallas de la app (MVP):** la app es la interfaz entre el humano y el agente de cada proyecto.
 
@@ -232,6 +232,9 @@ Las primeras decisiones salen de la sesión de diseño inicial del 4 de diciembr
 | D129 | Autenticación con dos clases de token, ambos guardados con hash y mostrados una sola vez: de usuario (app, CLI y fogond remoto) y de runtime (alcance: ese runtime y los runs que tiene reclamados), más un token de registro de un solo uso que se cambia por el de runtime. El agente nunca habla con el orquestador: lo hace por la pasarela del runtime con un secreto por run | Superficie mínima: un runtime comprometido solo ve sus runs, y el agente no tiene credenciales del orquestador |
 | D130 | Los eventos llegan por push: el orquestador emite un SSE reanudable que `fogond` consume (en proceso o por HTTP) y traduce a sus eventos de siempre; el collector que sondea sale | Menos latencia y menos carga, y el contrato de eventos de la app no cambia |
 | D131 | Actividad, estadísticas, tablero y The Pass leen los runs y eventos que el orquestador ya guarda; los puertos `UsageSource`, `ChatPort`, `RunMessageSource`, `RefusalSource`, `IssueThreads`, `LinkedPrs`, `IssueDone` y `OrchestratorSync` se borran o se reimplementan sobre `ControlPlane` (tabla en "Orquestador y runtimes") | No hay una segunda copia de lo que el orquestador ya sabe |
+| D132 | La pasarela de herramientas es por run: el runtime abre un puerto fijo en el loopback del host (47830) y cada run recibe un secreto aleatorio que vive en el entorno del proceso del agente y en el runtime, nunca en el orquestador ni en disco. Con `sbx`, la microVM de cada proyecto llega a la pasarela con una regla de red que `fogon sandbox up` pone solo en esa sandbox, para `localhost` y `host.docker.internal` en ese puerto | El agente nunca tiene credenciales del orquestador (D129); una regla por sandbox evita que una sandbox use la pasarela de otra |
+| D133 | `max_tokens` viaja en el `PromptPack` y el perfil guarda `limits_tokens`; el proyecto guarda sus repos, el modelo, el esfuerzo y el prompt de sistema ya renderizado (migración 22). `fogon sync` renderiza ese prompt y lo escribe con el proyecto, y el `HarnessPromptSource` lo sirve sin necesitar `factory.yaml` | Un orquestador desplegado (remoto o en Docker) no tiene el archivo de la máquina del usuario; configurarlo es aplicar el proyecto |
+| D134 | `factory.yaml` no tiene sección de Multica. Bloque nuevo `orchestrator:` con `mode: local` (por defecto) o `mode: remote` + `url` (el token va al llavero con `fogon login`), y en modo local `runtime: {launcher: sbx|host, max_concurrent}`. Los proyectos llevan `key_prefix` opcional y los perfiles `runtime` opcional. `fogon sync` pasa a "aplicar la configuración": planifica solo proyectos con sus perfiles, mantiene el plan, la huella y la confirmación de D95, y no borra nada | Un solo modelo de configuración para local y remoto; sin Multica no hay runtimes, workflows ni registro que reconciliar |
 
 **Filas pendientes de marcar:** D6, D50, D51, D68, D72, D82 y D83 todavía nombran roles o compuertas (configurar "roles, workflow", métricas por rol y gate, funciones de equipo sobre los gates, un sandbox por rol). Describen el modelo anterior; el código ya usa un sandbox y un agente por proyecto. Marcarlas "Enmendada por D98" es una decisión de Andrew y queda abierta (`docs/PROGRESS.md`).
 
@@ -465,18 +468,18 @@ fogon/
 **Onboarding de un usuario nuevo:**
 
 1. Instalar la app de escritorio (o la CLI con `brew install fogon`).
-2. Onboarding: Fogón detecta los CLIs ya logueados (`claude`, `codex`) y pide la URL y el token de Multica (durante el MVP).
+2. Onboarding: `fogon init` detecta los CLIs ya logueados (`claude`, `codex`) y pregunta el modo del orquestador: local (por defecto, sin servidor ni login) o remoto (URL; el token de usuario se guarda con `fogon login`). Luego `fogon sync` aplica la configuración.
 3. Agregar proyectos: uno nuevo (Fogón crea `.fogon/` en el repo hogar) o un repo hogar existente, que ya trae repos, rama base, criterios de terminado y perfil de agente.
 4. Elegir el perfil de agente de cada proyecto (provider, modelo, runtime, esfuerzo y perfil de harness).
 5. `fogon doctor` (o el panel de estado de la app) verifica que todo esté conectado.
 
-**`fogon doctor` verifica:** conexión a Multica y versión compatible; token válido con acceso al workspace; runtimes registrados y activos; CLIs logueados dentro de cada runtime; acceso a los repos de los proyectos con `gh`.
+**`fogon doctor` verifica:** el orquestador responde y su versión; el runtime registrado y en línea; una sandbox por proyecto y en marcha; `claude` disponible dentro de la sandbox; la regla de red de la pasarela presente; acceso a los repos de los proyectos con `gh`.
 
 **Estado de la migración:** terminada. `roles/`, `templates/workflow/`, los casos de evals por rol y el flujo de experimentos se borraron en la etapa E4b del harness v2; `skills/` los reemplaza. La historia de la brigada queda en la tabla de decisiones y en git (`docs/PROGRESS.md`).
 
 ## factory.yaml, estado y persistencia
 
-`factory.yaml` es la fuente de configuración de la máquina (orquestador, providers, runtimes y perfiles de agente); desde D94 los proyectos vienen de `.fogon/project.yaml` en cada carpeta abierta. El estado en SQLite guarda los IDs que el orquestador asignó a cada cosa.
+`factory.yaml` es la fuente de configuración de la máquina (el bloque `orchestrator:`, providers y perfiles de agente); desde D94 los proyectos vienen de `.fogon/project.yaml` en cada carpeta abierta. `fogon sync` aplica esa configuración al orquestador (D134): el almacén local en modo local, o `PUT /v1/projects/{project}` en modo remoto. El orquestador guarda los proyectos con sus repos, el perfil y el prompt renderizado (D133).
 
 **Proyectos desde una carpeta (D93, D94).** `~/.fogon/folders.yaml` (`schema: 1`, `folders:` con una entrada por carpeta: `path` (ruta absoluta) y un `name` opcional, el del proyecto, que permite quitar una carpeta que ya no existe; una cadena suelta con la ruta también se lee) lista las carpetas abiertas en la máquina; `fogon project add <ruta> [--name <n>]` agrega una y `fogon project remove <nombre>` la quita (nunca toca la carpeta; el próximo `fogon sync` archiva el proyecto en Multica). Cada carpeta trae su proyecto en `.fogon/project.yaml`: `schema: 1` más los campos de una entrada de `projects[]` (`name`, `repos`, `base_branch`, `done_criteria` y `agent_profile`), con las mismas validaciones y claves desconocidas rechazadas. Un `agent_profile` ausente significa el perfil por defecto de `factory.yaml` (los perfiles son de la máquina, el repo solo nombra uno). Al cargar, los proyectos son los de `factory.yaml` y después uno por carpeta, en el orden de la lista; un nombre repetido es un error que nombra las dos fuentes, un `project.yaml` inválido es un error de carga que nombra el archivo, y una carpeta que ya no existe se saltea con un aviso. La lista de carpetas se busca junto al `factory.yaml` en uso cuando este vive en una carpeta `.fogon/` (`~/.fogon/factory.yaml`); con un `factory.yaml` en otro lugar no hay carpetas abiertas.
 
@@ -484,22 +487,18 @@ fogon/
 
 ```yaml
 orchestrator:
-  type: multica
-  url: https://multica.my-server.com
-  token: ${MULTICA_TOKEN}
-  workspace: fogon-dev
+  mode: local               # local (por defecto) o remote
+  # url: https://fogon.my-server.com   # solo en modo remote; el token va al llavero (`fogon login`)
+  runtime:                  # solo en modo local
+    launcher: sbx           # sbx (una sandbox por proyecto) o host
+    max_concurrent: 2
 
 providers: [claude-code, codex]
-
-runtimes:
-  - name: local
-    type: host
 
 agent_profiles:
   - name: default
     provider: claude-code
     model: opus
-    runtime: local          # nombre o ID; si no existe se crea
     effort: high
     harness: lean           # lean o guided; sin él depende del modelo (D111)
     limits:                 # límites reales de una corrida (D103); opcional
@@ -509,12 +508,12 @@ agent_profiles:
   - name: local-small
     provider: codex
     model: qwen-local       # ejemplo de modelo chico
-    runtime: local
     effort: medium
     harness: guided
 
 projects:
   - name: my-saas
+    key_prefix: SAAS        # opcional; sin él se deriva del nombre
     repos: [{ url: github.com/me/my-saas, home: true }]
     base_branch: develop
     agent_profile: default
@@ -525,7 +524,7 @@ human:
   language: es-AR
 ```
 
-**Estado (SQLite):** mapeos al estilo Terraform entre las entidades de Fogón y las del orquestador.
+**Estado (SQLite):** el almacén del orquestador (proyectos, tickets, mensajes, runs y eventos, migración 22 incluida) y las tablas de Fogón. Las tablas `runtimes`, `agents`, `workflows`, `registry_repos` y `sync_*` de abajo son de la época de Multica y se borran junto con sus adapters.
 
 | Tabla | Qué guarda |
 | --- | --- |

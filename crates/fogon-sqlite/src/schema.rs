@@ -350,6 +350,11 @@ pub(crate) enum WorkProjects {
     RetryLost,
     LimitsMinutes,
     NextNumber,
+    LimitsTokens,
+    Model,
+    Effort,
+    SystemPrompt,
+    Repos,
 }
 
 #[derive(Iden, Clone, Copy)]

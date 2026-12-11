@@ -1,13 +1,9 @@
+//! Legacy Multica port. Only `fogon-multica` still implements it; it goes with that crate.
+
 use async_trait::async_trait;
 
 use super::ports::OrchestratorError;
-use crate::factory::domain::{RemoteId, Timestamp};
-
-/// Port to the clock. The CLI passes the system clock, tests a fixed one.
-pub trait Clock: Send + Sync {
-    /// The current time.
-    fn now(&self) -> Timestamp;
-}
+use crate::factory::domain::RemoteId;
 
 /// A repository of the workspace registry, as the orchestrator holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]

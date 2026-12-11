@@ -87,7 +87,7 @@ pub struct AgentWiring {
 }
 
 /// The prompt source and the tool host the orchestrator serves agents with.
-async fn agent_ports(
+pub(crate) async fn agent_ports(
     wiring: &AgentWiring,
     plane: &ControlPlane,
 ) -> Result<(Arc<dyn PromptSource>, Arc<dyn ToolHost>), WorkError> {

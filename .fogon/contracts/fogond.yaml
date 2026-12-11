@@ -1,4 +1,10 @@
-# R5 (Multica exit, D116 to D131) makes it 2.1.0, changed in place because only the desktop reads it: fogond works
+# R6 (the orchestrator exit, config): `fogond` is free of the orchestrator. `Kitchen.orchestrator` is `{kind: local|remote, url}` (`url` null
+# for local) and `Kitchen.runtimes` is gone; the sync plans and applies projects only (`SyncChange.kind` is `project`,
+# `action` is `create|update`, `confirm_deletes` is gone: nothing is deleted); `GET /v1/setup/orchestrator` answers
+# `{mode, url, token_stored}` and `POST /v1/setup/orchestrator` (the old login with a workspace) is removed (a remote
+# orchestrator's user token comes from `fogon login`); the doctor checks the orchestrator inside fogond or the remote
+# one, its runtime and the sandboxes. Changed in place like R5: only the desktop reads it.
+# R5 (the orchestrator exit, D116 to D131) makes it 2.1.0, changed in place because only the desktop reads it: fogond works
 # on the fogon orchestrator, local or remote (D124). A chat is the thread of a ticket and its id is the ticket key
 # (`FOGO-12`); `listChats`, `createChat`, `getChat`, `listChatMessages` and `sendChatMessage` read and write that
 # thread; the N3 guard (D32), `409 session_missing`, `Health.chat` and `collector.poll_interval_seconds` are gone (the
@@ -18,7 +24,7 @@
 # 1.2.0: the `chat.quick_actions` event, `listChatMessages` pages from the newest backwards (changed in place: no
 # daemon served it yet), `400 invalid_query` for a bad cursor, and a repeated card id is no longer an error in the
 # session thread (spec `.fogon/specs/FOGO-96.md`, "Decisions taken here"). FOGO-96 revision 2, still 1.2.0 since
-# nothing is served yet: `listChatMessages` `limit` at most 100 (Multica's bound), the N3 guard's `409 not_allowed`
+# nothing is served yet: `listChatMessages` `limit` at most 100 (the orchestrator's bound), the N3 guard's `409 not_allowed`
 # on the CH1 chat routes, and `Health.chat`.
 # C7 (FOGO-94) makes it 1.3.0: `Pass` loses `memory` (D63: memory is Brasa, with no pending proposals for the human)
 # and gains `github_reason`, `prs_ignored` and `checks_truncated`; no fork PRs (CISO F1); `checks` come from the gates' verdict comments, with `station` and `at`,
@@ -44,16 +50,16 @@
 # consumed them.
 # E7 (still 2.0.0, nothing released): a project has several chats (D105). `GET /v1/chat/{project}` lists them,
 # `POST /v1/chat/{project}/chats` opens one (it replaces `POST .../session`), `GET .../chats/{chat}` reads one and
-# the messages routes live under `.../chats/{chat}/messages`; a chat is one Multica chat session and its id is the
+# the messages routes live under `.../chats/{chat}/messages`; a chat is one ticket of the orchestrator and its id is the
 # session id. `ChatSession` becomes `Chat` (+ `ChatList`) and gains `perspectives`, the skills the agent loaded in
 # the chat (D99); every chat event but a notice names its `chat`; `chat.perspective` is new; `409 session_missing`
-# means the chat's session is gone in Multica and `404 not_found` that the project has no such chat.
+# means the chat's session is gone in the orchestrator and `404 not_found` that the project has no such chat.
 # E7 also adds the optional `project` filter to `listActivity` and `getStats` (Activity is per project).
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
 #
-# `x-fogon-untrusted: true` marks text that comes from Multica, GitHub or files agents write. Clients render it as
+# `x-fogon-untrusted: true` marks text that comes from the orchestrator, GitHub or files agents write. Clients render it as
 # text, or as markdown with raw HTML disabled; the daemon already shows hidden and format characters as `<U+XXXX>`.
 # `x-fogon-part` names the sub-issue of the spec's split that implements each operation.
 openapi: 3.1.0
@@ -170,11 +176,12 @@ paths:
       tags: [setup]
       operationId: getSetupOrchestrator
       x-fogon-part: C8
-      summary: The orchestrator in `factory.yaml` and whether a token is stored. Never the token.
+      summary: Where the orchestrator is (D134) and, for a remote one, whether a user token is stored. Never the token.
       description: >-
-        `token_stored` is whether the keychain has an entry for the orchestrator's URL, asked at each request (a
-        token given by the file's variable does not count). In setup mode: `null`, `null`, `false`. A keychain
-        that cannot answer is `500 internal`.
+        `mode` is `local` (the orchestrator is inside fogond; `url` null and `token_stored` false) or `remote`
+        (`url` is the one of `factory.yaml`). `token_stored` is whether the keychain has an entry for that URL, asked
+        at each request (a token in `FOGON_ORCHESTRATOR_TOKEN` does not count). In setup mode: `local`, `null`,
+        `false`. A keychain that cannot answer is `500 internal`.
       responses:
         "200":
           description: OK.
@@ -182,41 +189,11 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [url, workspace, token_stored]
+                required: [mode, url, token_stored]
                 properties:
+                  mode: { type: string, enum: [local, remote] }
                   url: { type: [string, "null"] }
-                  workspace: { type: [string, "null"] }
                   token_stored: { type: boolean }
-        default: { $ref: "#/components/responses/Error" }
-    post:
-      tags: [setup, writes]
-      operationId: connectOrchestrator
-      x-fogon-part: W5
-      summary: The `fogon login` use case. The body is never logged and the token is never echoed.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [url, workspace, token]
-              properties:
-                url: { type: string, minLength: 1, maxLength: 2048 }
-                workspace: { type: string, minLength: 1, maxLength: 128 }
-                token: { type: string, minLength: 1, maxLength: 4096, writeOnly: true }
-      responses:
-        "200":
-          description: Checked with the orchestrator, stored in the keychain, written to `factory.yaml`.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [url, workspace, orchestrator_version]
-                properties:
-                  url: { type: string }
-                  workspace: { type: string }
-                  orchestrator_version: { type: string, x-fogon-untrusted: true }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/setup/github/device:
@@ -541,7 +518,7 @@ paths:
                   name: { type: string }
                   path: { type: string }
                   created: { type: array, items: { type: string } }
-                  sync_needed: { type: boolean, description: The project is not in Multica yet. }
+                  sync_needed: { type: boolean, description: The project is not in the orchestrator yet. }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/projects:
@@ -581,7 +558,7 @@ paths:
       summary: Removes a project that was opened from a folder (D93, D95).
       description: >-
         Takes the folder out of the machine's list of opened folders; the folder and its `.fogon/` are never touched.
-        The project is archived in Multica at the next sync (`sync_needed` is always true). A project that
+        The project stays in the orchestrator, which a sync never deletes from (`sync_needed` is always true). A project that
         `factory.yaml` lists is `409 not_allowed` (remove it from `factory.yaml`); an unknown one is `404 not_found`.
         Emits `kitchen.changed`.
       responses:
@@ -602,9 +579,9 @@ paths:
       tags: [sync]
       operationId: planSync
       x-fogon-part: SY1
-      summary: What `fogon sync` would change in Multica, with the plan's fingerprint (D95).
+      summary: What `fogon sync` would change in the orchestrator, with the plan's fingerprint (D95).
       description: >-
-        The same plan and fingerprint `fogon sync` prints. Reads Multica; `502 orchestrator_unavailable` when it
+        The same plan and fingerprint `fogon sync` prints. Reads the orchestrator (the local one or the remote one); `502 orchestrator_unavailable` when it
         cannot be reached. `409 setup_required` in setup mode.
       responses:
         "200":
@@ -622,13 +599,12 @@ paths:
       summary: Applies the plan whose fingerprint the human confirmed (D95).
       description: >-
         Applies only if the current plan's fingerprint equals `fingerprint` (else `409 conflict` with the current
-        plan as `error.details.plan`) and, when the plan deletes or archives something, `confirm_deletes` is true
-        (else `409 not_allowed`). A plan with blockers is `409 refused`. It stops at the first change that fails: that
+        plan as `error.details.plan`). A plan with blockers is `409 refused`. The sync never deletes anything. It stops at the first change that fails: that
         one is in `failed` and the changes before it are in `applied`. Emits `kitchen.changed`; after it the chat
         roster holds the projects the sync created.
         One change of projects or sync runs at a time: a second apply waits for the first and, its fingerprint then
         no longer being the plan's, gets `409 conflict` with the new plan. The orchestrator is the daemon's own
-        connection (`orchestrator.token` of the factory). `502 orchestrator_unavailable` when it cannot be reached;
+        (local mode) or its connection to the remote one. `502 orchestrator_unavailable` when it cannot be reached;
         `409 setup_required` in setup mode.
       requestBody:
         required: true
@@ -640,7 +616,6 @@ paths:
               required: [fingerprint]
               properties:
                 fingerprint: { type: string, pattern: "^[0-9a-f]{16}$" }
-                confirm_deletes: { type: boolean, default: false }
       responses:
         "200":
           description: Done, or stopped at a failure (see `failed`).
@@ -777,10 +752,10 @@ paths:
       x-fogon-part: C7
       summary: The pass of one issue (screen 7) - linked PRs with CI and reviews.
       description: |
-        Spec `.fogon/specs/FOGO-94.md`. Read on demand: Multica's linked PRs and, per PR of the project's repositories,
+        Spec `.fogon/specs/FOGO-94.md`. Read on demand: the orchestrator's linked PRs and, per PR of the project's repositories,
         GitHub's pull, reviews and check runs through the human's `gh`.
         At most 2 pass reads run at once. Errors: `404 not_found` (a key the state does not hold, or an issue of a
-        project outside the factory), `409 setup_required`, `502 orchestrator_unavailable` (Multica failed, or no read
+        project outside the factory), `409 setup_required`, `502 orchestrator_unavailable` (the orchestrator failed, or no read
         slot within 10 seconds, as the other bounded reads). A GitHub failure is not an error:
         `github: unavailable` with its reason and `prs: []`.
       parameters:
@@ -1186,16 +1161,15 @@ components:
 
     Kitchen:
       type: object
-      required: [orchestrator, projects, agent_profiles, runtimes]
+      required: [orchestrator, projects, agent_profiles]
       properties:
         orchestrator:
           type: object
           additionalProperties: false
-          required: [kind, url, workspace]
+          required: [kind, url]
           properties:
-            kind: { type: string, enum: [multica] }
-            url: { type: string }
-            workspace: { type: string }
+            kind: { type: string, enum: [local, remote] }
+            url: { type: [string, "null"], description: The remote orchestrator's URL; null when it is local. }
         projects:
           type: array
           items:
@@ -1224,15 +1198,6 @@ components:
               model: { type: [string, "null"] }
               effort: { type: [string, "null"] }
               harness: { type: string, enum: [lean, guided] }
-        runtimes:
-          type: array
-          items:
-            type: object
-            required: [name, kind, machine]
-            properties:
-              name: { type: string }
-              kind: { type: string }
-              machine: { type: [string, "null"] }
 
     KitchenState:
       type: object
@@ -1264,7 +1229,7 @@ components:
               name:
                 type: string
                 maxLength: 200
-                description: May hold Multica runtime names; hidden characters escaped as `<U+XXXX>`.
+                description: May hold runtime names; hidden characters escaped as `<U+XXXX>`.
                 x-fogon-untrusted: true
               status: { type: string, enum: [passed, failed, skipped] }
               detail:
@@ -1381,7 +1346,7 @@ components:
               url: { type: string }
               home: { type: boolean }
         base_branch: { type: string }
-        synced: { type: boolean, description: The state holds the project's Multica id. }
+        synced: { type: boolean, description: The orchestrator has the project. }
         chat:
           type: boolean
           description: The chat can open (the project is synced and has its agent).
@@ -1390,8 +1355,8 @@ components:
       type: object
       required: [action, kind, target]
       properties:
-        action: { type: string, enum: [create, update, delete] }
-        kind: { type: string, enum: [status, agent, workflow, project, repo] }
+        action: { type: string, enum: [create, update] }
+        kind: { type: string, enum: [project] }
         target: { type: string, x-fogon-untrusted: true }
 
     SyncPlan:
@@ -1402,7 +1367,7 @@ components:
         empty: { type: boolean, description: There is nothing to apply. }
         changes:
           type: array
-          description: In the order apply runs them. A `delete` needs `confirm_deletes`.
+          description: In the order apply runs them.
           items:
             allOf:
               - $ref: "#/components/schemas/SyncChange"
@@ -1545,7 +1510,7 @@ components:
       description: >-
         One linked PR of one of the project's repositories, as GitHub shows it now, never from a fork: GitHub's
         `head.repo` and `base.repo` both equal the linked repository (spec FOGO-94, CISO F1). `url` is built by
-        the daemon as `https://github.com/<repo>/pull/<number>`, never copied from Multica or GitHub. `repo` is
+        the daemon as `https://github.com/<repo>/pull/<number>`, never copied from the orchestrator or GitHub. `repo` is
         `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest
         review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later).
         `ci` rolls up the check runs of `head_sha` (commit statuses are not read).
@@ -1583,7 +1548,7 @@ components:
           type: integer
           minimum: 0
           description: >-
-            Linked PRs Multica returned that are not shown: another provider than GitHub, a malformed owner, name or
+            Linked PRs the orchestrator returned that are not shown: another provider than GitHub, a malformed owner, name or
             number, a repository that is not one of the project's in `factory.yaml`, a PR GitHub shows coming from a
             fork (`head.repo` not equal to `base.repo` and the linked repository, or null), or beyond the first 20.
 
@@ -1718,7 +1683,7 @@ components:
             `agent` only for assistant messages of a thread whose agent is the project's own agent.
         quick_actions:
           description: >-
-            Reply chips Multica created with the newest agent reply of the session; `[]` on every other message. Agent-made
+            Reply chips the orchestrator created with the newest agent reply of the session; `[]` on every other message. Agent-made
             and untrusted. Tapping one sends a normal human message with the label as text.
           type: array
           maxItems: 6
@@ -1955,7 +1920,7 @@ components:
               description: >-
                 Once per issue per daemon run (C7, spec FOGO-94): the collector saw the issue move to `done` and at
                 least one linked PR of the project's repositories is `merged` on GitHub and not from a fork (GitHub's
-                `head.repo` equals `base.repo` and the linked repository; Multica's list alone never ships a PR).
+                `head.repo` equals `base.repo` and the linked repository; the orchestrator's list alone never ships a PR).
                 `prs` are those PRs' URLs, built as in `PullRequest.url`. W4's merge emits it through the same
                 de-duplication.
               type: object
@@ -2007,7 +1972,7 @@ components:
                 skill: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,39}$" }
             - title: chat.quick_actions
               description: >-
-                The chips of the newest agent message changed after its `chat.message` (Multica can add them
+                The chips of the newest agent message changed after its `chat.message` (the orchestrator can add them
                 after the reply). A newer agent message clears the older one's chips without this event.
               type: object
               required: [project, chat, message_id, quick_actions]

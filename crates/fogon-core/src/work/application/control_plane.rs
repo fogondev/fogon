@@ -13,6 +13,8 @@ use crate::work::domain::{
 };
 
 /// How many times a use case reads and writes again after a conflicting writer got in between.
+/// The title of a chat before anything is said in it; the first message replaces it.
+pub(crate) const PLACEHOLDER_TITLE: &str = "New chat";
 const CONFLICT_TRIES: u32 = 5;
 
 /// Messages a task carries at most.
@@ -356,7 +358,16 @@ impl ControlPlane {
         let mut moved = existing.clone();
         if let Some(ticket) = moved.as_mut() {
             (queue, reopened) = self.reopen(ticket, now).await?;
-            if reopened.is_some() {
+            // A chat opened empty is titled with the first line of what is said in it.
+            let titled = ticket.origin == Origin::Chat && ticket.title == PLACEHOLDER_TITLE && {
+                let title = crate::work::domain::title_from(&post.text);
+                let differs = !title.is_empty() && title != ticket.title;
+                if differs {
+                    ticket.title = title;
+                }
+                differs
+            };
+            if reopened.is_some() || titled {
                 changes.tickets.push(ticket.clone());
             }
         }

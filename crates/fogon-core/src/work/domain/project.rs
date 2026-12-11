@@ -19,6 +19,15 @@ pub struct AgentProfile {
     pub retry_lost: bool,
     /// The profile's `limits.minutes` (D103).
     pub limits_minutes: Option<u32>,
+    /// The profile's `limits.tokens` (D103, D133): the runtime stops the run at 120 % of it.
+    pub limits_tokens: Option<u64>,
+    /// The model the agent runs with; the provider's own default when absent.
+    pub model: Option<String>,
+    /// The reasoning effort (`low`, `medium`, `high`); the provider's default when absent.
+    pub effort: Option<String>,
+    /// The system prompt rendered when the configuration was applied (base prompt plus the
+    /// harness profile, D133); the orchestrator serves it to every run of the project.
+    pub system_prompt: Option<String>,
 }
 
 impl AgentProfile {
@@ -31,6 +40,10 @@ impl AgentProfile {
             label: None,
             retry_lost: false,
             limits_minutes: None,
+            limits_tokens: None,
+            model: None,
+            effort: None,
+            system_prompt: None,
         }
     }
 
@@ -51,6 +64,15 @@ impl AgentProfile {
     }
 }
 
+/// A repository of a project: the runtime clones each one into the ticket's workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repo {
+    /// Its URL.
+    pub url: String,
+    /// Whether it is the home repository (project memory and decisions).
+    pub home: bool,
+}
+
 /// A project as the orchestrator keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
@@ -60,6 +82,8 @@ pub struct Project {
     pub key_prefix: KeyPrefix,
     /// Active runs it may have at once.
     pub max_concurrent_runs: u32,
+    /// Its repositories.
+    pub repos: Vec<Repo>,
     /// Its agent.
     pub profile: AgentProfile,
 }
@@ -72,6 +96,7 @@ impl Project {
             name: name.to_owned(),
             key_prefix,
             max_concurrent_runs: DEFAULT_MAX_CONCURRENT_RUNS,
+            repos: Vec::new(),
             profile,
         }
     }

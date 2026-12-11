@@ -13,8 +13,6 @@ pub struct FactoryDraft {
     pub provider_billing: Vec<Option<String>>,
     /// The `pricing` map, in file order.
     pub pricing: Vec<PriceDraft>,
-    /// The `runtimes` list.
-    pub runtimes: Vec<RuntimeDraft>,
     /// The `allow` map: what the human allowed for each project's agent (D59).
     pub allow: Vec<ProjectAllowDraft>,
     /// The `agent_profiles` list.
@@ -34,29 +32,24 @@ pub struct FactoryDraft {
     pub telemetry: Option<bool>,
 }
 
-/// The `orchestrator` section, unvalidated.
+/// The `orchestrator` section, unvalidated. Absent in the file means local mode with the defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OrchestratorDraft {
-    /// Orchestrator type (`multica`).
-    pub kind: String,
-    /// Base URL; may hold `${VAR}` references.
-    pub url: String,
-    /// Token; when present it must be a single `${VAR}` reference. Absent means the system
-    /// keychain.
-    pub token: Option<String>,
-    /// Workspace slug; may hold `${VAR}` references.
-    pub workspace: String,
+    /// `local` (the default) or `remote`.
+    pub mode: Option<String>,
+    /// Base URL of a remote orchestrator; may hold `${VAR}` references.
+    pub url: Option<String>,
+    /// The `runtime` block of local mode, when present.
+    pub runtime: Option<LocalRuntimeDraft>,
 }
 
-/// One entry of `runtimes`, unvalidated.
+/// The `orchestrator.runtime` block, unvalidated.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RuntimeDraft {
-    /// Runtime name.
-    pub name: String,
-    /// Runtime type; `host` when omitted.
-    pub kind: Option<String>,
-    /// Host name of the machine.
-    pub machine: Option<String>,
+pub struct LocalRuntimeDraft {
+    /// `sbx` (the default) or `host`.
+    pub launcher: Option<String>,
+    /// Runs at once.
+    pub max_concurrent: Option<i64>,
 }
 
 /// One entry of `agent_profiles`, unvalidated.
@@ -66,8 +59,8 @@ pub struct AgentProfileDraft {
     pub name: String,
     /// Provider id.
     pub provider: String,
-    /// Name of a runtime.
-    pub runtime: String,
+    /// Name of the runtime it must run on, when pinned.
+    pub runtime: Option<String>,
     /// Model id.
     pub model: Option<String>,
     /// `low`, `medium` or `high`.
@@ -120,6 +113,8 @@ pub struct ProjectDraft {
     pub done_criteria: Vec<String>,
     /// The branch pull requests target; `develop` when absent.
     pub base_branch: Option<String>,
+    /// The prefix of the ticket keys; derived from the name when absent.
+    pub key_prefix: Option<String>,
 }
 
 /// One entry of a project's `repos`, unvalidated.

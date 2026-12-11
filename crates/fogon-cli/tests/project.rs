@@ -7,10 +7,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fogon_multica_emulator::{Emulator, Seed};
-use serde_json::json;
-
-const TOKEN: &str = "mul_s3cr3t_t0k3n";
 struct Run {
     code: Option<i32>,
     stdout: String,
@@ -40,7 +36,7 @@ impl Machine {
 
     /// A factory that lists one project, `listed`.
     fn write_factory(&self) {
-        let text = "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/acme/project-memory\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\nprojects:\n  - name: listed\n    repos:\n      - url: https://github.com/acme/listed\n        home: true\n";
+        let text = "orchestrator:\n  mode: local\n  runtime:\n    launcher: host\nproviders:\n  - claude-code\nmemory:\n  repo: https://github.com/acme/project-memory\nagent_profiles:\n  - name: frontier\n    provider: claude-code\nprojects:\n  - name: listed\n    agent_profile: frontier\n    repos:\n      - url: https://github.com/acme/listed\n        home: true\n";
         std::fs::write(self.config(), text).unwrap();
     }
 
@@ -246,54 +242,32 @@ fn a_project_listed_in_factory_yaml_cannot_be_removed_from_here() {
 
 // ---- sync sees the folder projects -----------------------------------------------------------
 
-fn empty_multica() -> Emulator {
-    let uuid = |n: u32| format!("00000000-0000-4000-8000-{n:012x}");
-    let seed = json!({
-        "token": TOKEN,
-        "workspace": {"id": uuid(1), "name": "Fogón dev", "slug": "fogondev", "role": "owner", "repos": []},
-        "statuses": [
-            {"key": "backlog", "name": "Backlog", "category": "backlog"},
-            {"key": "todo", "name": "Todo", "category": "unstarted"},
-            {"key": "blocked", "name": "Blocked", "category": "started"},
-            {"key": "done", "name": "Done", "category": "done"},
-            {"key": "cancelled", "name": "Cancelled", "category": "closed"}
-        ],
-        "runtimes": [{
-            "id": uuid(0xa1), "daemon_id": uuid(0xd1), "name": "Claude (m1)", "custom_name": null,
-            "provider": "claude", "runtime_mode": "local", "status": "online"
-        }],
-        "workflows": [{
-            "id": uuid(2), "name": "Default", "description": "", "is_default": true, "steps": []
-        }]
-    });
-    Emulator::start(Seed::from_json(&seed.to_string()).unwrap()).unwrap()
-}
-
 #[test]
-fn sync_creates_the_projects_of_the_opened_folders_and_a_removal_archives_them() {
+fn sync_creates_the_projects_of_the_opened_folders_and_a_removal_deletes_nothing() {
     let machine = Machine::new();
     machine.write_factory();
-    let multica = empty_multica();
     let repo = machine.clone("shop", Some("https://github.com/acme/shop"));
-    let env = [
-        ("MULTICA_URL", multica.url()),
-        ("MULTICA_API_TOKEN", TOKEN),
-        ("MULTICA_WORKSPACE", "fogondev"),
-    ];
     let state = machine.home.join("state.db");
     let sync = |extra: &[&str]| {
         let mut args = vec!["--state", path_arg(&state), "sync"];
         args.extend_from_slice(extra);
-        machine.fogon_with(&args, &env)
+        machine.fogon(&args)
     };
     let before = sync(&[]);
     assert_eq!(before.code, Some(0), "{}{}", before.stdout, before.stderr);
     assert!(!before.stdout.contains("shop"), "{}", before.stdout);
     let added = machine.fogon(&["project", "add", path_arg(&repo), "--name", "shop"]);
     assert_eq!(added.code, Some(0), "{}", added.stderr);
+    assert!(
+        added
+            .stdout
+            .contains("to apply the project to the orchestrator"),
+        "{}",
+        added.stdout
+    );
     let plan = sync(&[]);
     assert_eq!(plan.code, Some(0), "{}{}", plan.stdout, plan.stderr);
-    assert!(plan.stdout.contains("create shop"), "{}", plan.stdout);
+    assert!(plan.stdout.contains("+ create shop"), "{}", plan.stdout);
     let fingerprint = plan
         .stdout
         .lines()
@@ -310,13 +284,20 @@ fn sync_creates_the_projects_of_the_opened_folders_and_a_removal_archives_them()
     );
     let removed = machine.fogon(&["project", "remove", "shop"]);
     assert_eq!(removed.code, Some(0), "{}", removed.stderr);
-    let archive = sync(&[]);
     assert!(
-        archive.stdout.contains("archive project shop"),
-        "{}{}",
-        archive.stdout,
-        archive.stderr
+        removed.stdout.contains("deletes nothing"),
+        "{}",
+        removed.stdout
     );
+    let after = sync(&[]);
+    assert!(
+        after.stdout.contains("shop"),
+        "{}{}",
+        after.stdout,
+        after.stderr
+    );
+    assert!(after.stdout.contains("left as it is"), "{}", after.stdout);
+    assert!(!after.stdout.contains("archive"), "{}", after.stdout);
 }
 
 #[test]

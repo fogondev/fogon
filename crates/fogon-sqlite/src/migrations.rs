@@ -179,6 +179,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_project_chats(),
         add_work_tables(),
         add_auth_tables(),
+        add_work_project_config(),
     ]
 }
 
@@ -202,6 +203,30 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 22: what `fogon sync` applies to a project besides its key and provider (D133): the
+/// repositories, the model and effort of the agent, the token limit of a run and the system prompt
+/// rendered from the profile. Additive: five nullable columns, no pre-migration backup, and the
+/// previous build keeps working on the file (it never reads them).
+fn add_work_project_config() -> Migration {
+    Migration {
+        version: 22,
+        name: "add_work_project_config",
+        statements: vec![
+            add_to(
+                WorkProjects::Table,
+                null_big_col(WorkProjects::LimitsTokens),
+            ),
+            add_to(WorkProjects::Table, null_text_col(WorkProjects::Model)),
+            add_to(WorkProjects::Table, null_text_col(WorkProjects::Effort)),
+            add_to(
+                WorkProjects::Table,
+                null_text_col(WorkProjects::SystemPrompt),
+            ),
+            add_to(WorkProjects::Table, null_text_col(WorkProjects::Repos)),
+        ],
     }
 }
 

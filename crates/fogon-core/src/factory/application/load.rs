@@ -4,14 +4,14 @@ use super::ports::{Environment, FactorySource, FactorySourceError};
 use super::substitution::{self, Piece, TemplateError};
 use crate::factory::domain::{
     AgentProfile, AgentProfileDraft, AllowDraft, AllowRule, Billing, Factory, FactoryDraft,
-    HarnessProfile, Human, LanguageTag, Level, Limits, LimitsDraft, MAX_LIMIT_MINUTES,
-    MAX_LIMIT_TOKENS, MIN_LIMIT_MINUTES, MIN_LIMIT_TOKENS, Orchestrator, OrchestratorDraft,
-    OrchestratorKind, Pace, Price, PriceDraft, Project, ProjectAllowDraft, ProjectDraft, Provider,
-    Repo, Runtime, RuntimeKind, StackCommands, StackCommandsError, TokenSource, parse_micro_usd,
+    HarnessProfile, Human, LanguageTag, LauncherKind, Level, Limits, LimitsDraft, LocalRuntime,
+    MAX_CONCURRENT_LIMIT, MAX_LIMIT_MINUTES, MAX_LIMIT_TOKENS, MIN_LIMIT_MINUTES, MIN_LIMIT_TOKENS,
+    Orchestrator, OrchestratorDraft, OrchestratorMode, Pace, Price, PriceDraft, Project,
+    ProjectAllowDraft, ProjectDraft, Provider, Repo, StackCommands, StackCommandsError,
+    parse_micro_usd,
 };
 use crate::shared::domain::{
-    InvalidName, Name, Secret, check_repo_url, is_multica_words, is_program_name, quote,
-    valid_branch,
+    InvalidName, Name, check_repo_url, is_multica_words, is_program_name, quote, valid_branch,
 };
 
 const PROVIDERS: &str = "claude-code, codex, gemini";
@@ -84,14 +84,8 @@ pub(super) fn validate(
     let orchestrator = v.orchestrator(&draft.orchestrator);
     let (providers, billing) = v.providers(&draft);
     let pricing = v.pricing(&draft.pricing);
-    let runtimes = v.runtimes(&draft);
-    let runtime_names: Vec<&str> = draft
-        .runtimes
-        .iter()
-        .map(|runtime| runtime.name.as_str())
-        .collect();
-    let agent_profiles = v.agent_profiles(&draft.agent_profiles, &providers, &runtime_names);
-    let projects = v.projects(&draft.projects, &agent_profiles);
+    let agent_profiles = v.agent_profiles(&draft.agent_profiles, &providers);
+    let (projects, key_prefixes) = v.projects(&draft.projects, &agent_profiles);
     let allow = v.project_allow(&draft.allow);
     let human = v.human(draft.human.and_then(|human| human.language));
     let memory_repo = v.memory_repo(draft.memory_repo.as_deref());
@@ -102,10 +96,10 @@ pub(super) fn validate(
             providers,
             billing,
             pricing,
-            runtimes,
             allow,
             agent_profiles,
             projects,
+            key_prefixes,
             human,
             memory_repo,
             attribution: draft.attribution.unwrap_or(true),
@@ -134,7 +128,7 @@ impl Validator<'_> {
         if value.contains("${") {
             self.issue(
                 path,
-                "environment variable references are only allowed in orchestrator.url, orchestrator.token and orchestrator.workspace",
+                "environment variable references are only allowed in orchestrator.url",
             );
             return false;
         }
@@ -164,27 +158,95 @@ impl Validator<'_> {
     // ---- orchestrator -------------------------------------------------------------------
 
     fn orchestrator(&mut self, draft: &OrchestratorDraft) -> Option<Orchestrator> {
-        let kind = if draft.kind == "multica" {
-            Some(OrchestratorKind::Multica)
-        } else {
-            self.issue(
-                "orchestrator.type",
-                format!(
-                    "unknown orchestrator type {} (only 'multica' is supported)",
-                    quote(&draft.kind)
-                ),
-            );
-            None
+        let mode = match draft.mode.as_deref() {
+            None | Some("local") => Some(OrchestratorMode::Local),
+            Some("remote") => Some(OrchestratorMode::Remote),
+            Some(other) => {
+                self.issue(
+                    "orchestrator.mode",
+                    format!(
+                        "unknown orchestrator mode {} (use 'local' or 'remote')",
+                        quote(other)
+                    ),
+                );
+                None
+            }
+        }?;
+        match mode {
+            OrchestratorMode::Local => {
+                if draft.url.is_some() {
+                    self.issue(
+                        "orchestrator.url",
+                        "only a remote orchestrator has a url; set mode: remote or remove it",
+                    );
+                    return None;
+                }
+                let runtime = self.local_runtime(draft)?;
+                Some(Orchestrator {
+                    mode,
+                    url: None,
+                    runtime,
+                })
+            }
+            OrchestratorMode::Remote => {
+                if draft.runtime.is_some() {
+                    self.issue(
+                        "orchestrator.runtime",
+                        "the runtime settings are for local mode; a runtime of a remote orchestrator is started with 'fogon runtime serve'",
+                    );
+                    return None;
+                }
+                let Some(raw) = draft.url.as_deref() else {
+                    self.issue(
+                        "orchestrator.url",
+                        "a remote orchestrator needs its url (the token comes from 'fogon login')",
+                    );
+                    return None;
+                };
+                let url = self.substituted("orchestrator.url", raw)?;
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    self.issue(
+                        "orchestrator.url",
+                        "must start with https:// (http:// only for localhost)",
+                    );
+                    return None;
+                }
+                Some(Orchestrator {
+                    mode,
+                    url: Some(url),
+                    runtime: LocalRuntime::default(),
+                })
+            }
+        }
+    }
+
+    fn local_runtime(&mut self, draft: &OrchestratorDraft) -> Option<LocalRuntime> {
+        let Some(raw) = &draft.runtime else {
+            return Some(LocalRuntime::default());
         };
-        let url = self.substituted("orchestrator.url", &draft.url);
-        let token = self.token(draft.token.as_deref());
-        let workspace = self.substituted("orchestrator.workspace", &draft.workspace);
-        Some(Orchestrator {
-            kind: kind?,
-            url: url?,
-            token: token?,
-            workspace: workspace?,
-        })
+        let mut runtime = LocalRuntime::default();
+        let before = self.issues.len();
+        if let Some(launcher) = raw.launcher.as_deref() {
+            match LauncherKind::parse(launcher) {
+                Some(kind) => runtime.launcher = kind,
+                None => self.issue(
+                    "orchestrator.runtime.launcher",
+                    format!("unknown launcher {} (use 'sbx' or 'host')", quote(launcher)),
+                ),
+            }
+        }
+        if let Some(count) = raw.max_concurrent {
+            match u32::try_from(count) {
+                Ok(count) if (1..=MAX_CONCURRENT_LIMIT).contains(&count) => {
+                    runtime.max_concurrent = count;
+                }
+                _ => self.issue(
+                    "orchestrator.runtime.max_concurrent",
+                    format!("must be between 1 and {MAX_CONCURRENT_LIMIT}"),
+                ),
+            }
+        }
+        (self.issues.len() == before).then_some(runtime)
     }
 
     /// Resolves the references of a template. `None` (and issues) when it cannot be.
@@ -196,9 +258,7 @@ impl Validator<'_> {
                 Piece::Text(text) => out.push_str(text),
                 Piece::Var(name) if !substitution::in_namespace(name) => self.issue(
                     path,
-                    format!(
-                        "variable {name} is outside the allowed namespace (MULTICA_*, FOGON_*)"
-                    ),
+                    format!("variable {name} is outside the allowed namespace (FOGON_*)"),
                 ),
                 Piece::Var(name) => match self.env.var(name).filter(|v| !v.trim().is_empty()) {
                     Some(value) => out.push_str(&value),
@@ -238,29 +298,6 @@ impl Validator<'_> {
             return None;
         }
         Some(value)
-    }
-
-    /// The token: absent (the keychain) or exactly one reference, nothing else. A literal is
-    /// never accepted nor echoed.
-    fn token(&mut self, raw: Option<&str>) -> Option<TokenSource> {
-        const PATH: &str = "orchestrator.token";
-        let Some(raw) = raw else {
-            return Some(TokenSource::CredentialStore);
-        };
-        let pieces = self.template(PATH, raw)?;
-        let [Piece::Var(variable)] = pieces.as_slice() else {
-            self.issue(
-                PATH,
-                "must be exactly one environment variable reference such as ${MULTICA_API_TOKEN}; secrets never live in the file",
-            );
-            return None;
-        };
-        let variable = variable.clone();
-        self.resolve(PATH, &pieces)
-            .map(|value| TokenSource::Environment {
-                variable,
-                secret: Secret::new(value),
-            })
     }
 
     // ---- lists ----------------------------------------------------------------------------
@@ -354,68 +391,6 @@ impl Validator<'_> {
             }
         }
         out
-    }
-
-    fn runtimes(&mut self, draft: &FactoryDraft) -> Vec<Runtime> {
-        let mut out: Vec<Runtime> = Vec::new();
-        for (index, raw) in draft.runtimes.iter().enumerate() {
-            let name = self.name(&format!("runtimes[{index}].name"), &raw.name);
-            let type_path = format!("runtimes[{index}].type");
-            let kind = match raw.kind.as_deref() {
-                None | Some("host") => Some(RuntimeKind::Host),
-                Some(other) => {
-                    if self.plain(&type_path, other) {
-                        self.issue(
-                            &type_path,
-                            format!(
-                                "unknown runtime type {} (only 'host' is supported)",
-                                quote(other)
-                            ),
-                        );
-                    }
-                    None
-                }
-            };
-            let machine_ok = self.machine_ok(
-                &format!("runtimes[{index}].machine"),
-                raw.machine.as_deref(),
-            );
-            let Some(name) = name else { continue };
-            if out.iter().any(|runtime| runtime.name == name) {
-                self.issue(
-                    &format!("runtimes[{index}].name"),
-                    format!("duplicate runtime name '{name}'"),
-                );
-                continue;
-            }
-            if let (Some(kind), true) = (kind, machine_ok) {
-                out.push(Runtime {
-                    name,
-                    kind,
-                    machine: raw.machine.clone(),
-                });
-            }
-        }
-        out
-    }
-
-    /// Whether the machine (when present) is valid; reports why not.
-    fn machine_ok(&mut self, path: &str, raw: Option<&str>) -> bool {
-        let Some(raw) = raw else { return true };
-        if !self.plain(path, raw) {
-            return false;
-        }
-        let valid = (1..=63).contains(&raw.len())
-            && raw
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
-        if !valid {
-            self.issue(
-                path,
-                "must have 1 to 63 characters: ASCII letters, digits, '.', '-' and '_'",
-            );
-        }
-        valid
     }
 
     fn repo_url(&mut self, path: &str, raw: &str) -> bool {
@@ -549,48 +524,22 @@ impl Validator<'_> {
         Some(provider)
     }
 
-    /// `runtimes` are the names declared in the file, valid or not: a broken runtime entry is
-    /// reported once under `runtimes`, not again for every agent that uses it.
-    fn agent_runtime(&mut self, path: &str, raw: &str, runtimes: &[&str]) -> Option<Name> {
-        if !self.plain(path, raw) {
-            return None;
-        }
-        if runtimes.contains(&raw) {
-            // An invalid declared name was already reported under `runtimes`.
-            return raw.parse::<Name>().ok();
-        }
-        let valid: Vec<&str> = runtimes
-            .iter()
-            .copied()
-            .filter(|name| name.parse::<Name>().is_ok())
-            .collect();
-        let declared = if valid.is_empty() {
-            "none".to_owned()
-        } else {
-            valid.join(", ")
-        };
-        self.issue(
-            path,
-            format!(
-                "unknown runtime {} (declared runtimes: {declared})",
-                quote(raw)
-            ),
-        );
-        None
+    /// The runtime a profile pins, by name; none when it runs on any runtime that has its provider.
+    fn agent_runtime(&mut self, path: &str, raw: Option<&str>) -> Result<Name, ()> {
+        self.name(path, raw.unwrap_or("local")).ok_or(())
     }
 
     fn agent_profiles(
         &mut self,
         raw: &[AgentProfileDraft],
         providers: &[Provider],
-        runtimes: &[&str],
     ) -> Vec<AgentProfile> {
         let mut out: Vec<AgentProfile> = Vec::new();
         for (index, profile) in raw.iter().enumerate() {
             let at = |field: &str| format!("agent_profiles[{index}].{field}");
             let name = self.name(&at("name"), &profile.name);
             let provider = self.agent_provider(&at("provider"), &profile.provider, providers);
-            let runtime = self.agent_runtime(&at("runtime"), &profile.runtime, runtimes);
+            let runtime = self.agent_runtime(&at("runtime"), profile.runtime.as_deref());
             let model_ok = self.model_ok(&at("model"), profile.model.as_deref());
             let effort = self.effort(&at("effort"), profile.effort.as_deref());
             let harness = self.harness(&at("harness"), profile.harness.as_deref());
@@ -599,7 +548,7 @@ impl Validator<'_> {
             let (
                 Some(name),
                 Some(provider),
-                Some(runtime),
+                Ok(runtime),
                 true,
                 Ok(effort),
                 Ok(harness),
@@ -853,8 +802,13 @@ impl Validator<'_> {
         (self.issues.len() == before).then_some(out)
     }
 
-    fn projects(&mut self, raw: &[ProjectDraft], profiles: &[AgentProfile]) -> Vec<Project> {
+    fn projects(
+        &mut self,
+        raw: &[ProjectDraft],
+        profiles: &[AgentProfile],
+    ) -> (Vec<Project>, Vec<(Name, String)>) {
         let mut out: Vec<Project> = Vec::new();
+        let mut prefixes: Vec<(Name, String)> = Vec::new();
         for (index, project) in raw.iter().enumerate() {
             let name_path = format!("projects[{index}].name");
             let name = self.name(&name_path, &project.name);
@@ -862,19 +816,40 @@ impl Validator<'_> {
             let agent_profile = self.agent_profile(index, project, profiles);
             let done_criteria = self.done_criteria(index, project);
             let base_branch = self.base_branch(index, project);
+            let key_prefix = self.key_prefix(index, project);
             let (
                 Some(name),
                 Some(repos),
                 Ok(agent_profile),
                 Some(done_criteria),
                 Some(base_branch),
-            ) = (name, repos, agent_profile, done_criteria, base_branch)
+                Ok(key_prefix),
+            ) = (
+                name,
+                repos,
+                agent_profile,
+                done_criteria,
+                base_branch,
+                key_prefix,
+            )
             else {
                 continue;
             };
+            if let Some(prefix) = &key_prefix
+                && prefixes.iter().any(|(_, other)| other == prefix)
+            {
+                self.issue(
+                    &format!("projects[{index}].key_prefix"),
+                    format!("duplicate key prefix '{prefix}'"),
+                );
+                continue;
+            }
             if out.iter().any(|existing| existing.name == name) {
                 self.issue(&name_path, format!("duplicate project name '{name}'"));
                 continue;
+            }
+            if let Some(prefix) = key_prefix {
+                prefixes.push((name.clone(), prefix));
             }
             out.push(Project {
                 name,
@@ -884,7 +859,34 @@ impl Validator<'_> {
                 base_branch,
             });
         }
-        out
+        (out, prefixes)
+    }
+
+    /// The ticket-key prefix of a project: 2 to 6 characters of `A-Z0-9`, or absent (derived).
+    fn key_prefix(&mut self, index: usize, project: &ProjectDraft) -> Result<Option<String>, ()> {
+        let path = format!("projects[{index}].key_prefix");
+        let Some(raw) = project.key_prefix.as_deref() else {
+            return Ok(None);
+        };
+        if !self.plain(&path, raw) {
+            return Err(());
+        }
+        let valid = (2..=6).contains(&raw.len())
+            && raw
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+        if valid {
+            Ok(Some(raw.to_owned()))
+        } else {
+            self.issue(
+                &path,
+                format!(
+                    "{} is not a key prefix: use 2 to 6 characters of A-Z and 0-9",
+                    quote(raw)
+                ),
+            );
+            Err(())
+        }
     }
 
     fn base_branch(&mut self, index: usize, project: &ProjectDraft) -> Option<String> {

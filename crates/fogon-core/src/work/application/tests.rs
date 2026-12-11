@@ -105,6 +105,35 @@ fn a_message_on_a_ticket_continues_its_thread() {
 }
 
 #[test]
+fn the_first_message_of_an_empty_chat_titles_it_and_a_titled_ticket_keeps_its_title() {
+    let harness = Harness::new();
+    let chat = block_on(harness.plane.create_ticket(CreateTicket {
+        project: "fogon".to_owned(),
+        title: "New chat".to_owned(),
+        description: String::new(),
+        origin: Origin::Chat,
+        send_to_work: false,
+    }))
+    .expect("chat");
+    let say = |text: &str| {
+        block_on(harness.plane.post_message(PostMessage {
+            project: "fogon".to_owned(),
+            ticket: Some(chat.ticket.key.clone()),
+            text: text.to_owned(),
+            submission_id: None,
+            origin: Origin::Chat,
+        }))
+        .expect("message")
+    };
+    let first = say("Fix the login\nit fails on Safari");
+    assert_eq!(first.ticket.title, "Fix the login");
+    let stored = block_on(harness.plane.ticket(&chat.ticket.key)).expect("ticket");
+    assert_eq!(stored.title, "Fix the login");
+    let second = say("another thing");
+    assert_eq!(second.ticket.title, "Fix the login");
+}
+
+#[test]
 fn a_message_while_the_agent_works_queues_one_follow_up_and_the_ticket_ends_in_todo() {
     let harness = Harness::new();
     let key = first_message(&harness, "hello", None).ticket.key;

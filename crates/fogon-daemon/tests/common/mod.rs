@@ -12,22 +12,17 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-pub(crate) const SECRET: &str = "mul_s3cr3t_t0k3n";
+pub(crate) const SECRET: &str = "orc_s3cr3t_t0k3n";
 
 pub(crate) const FACTORY: &str = "orchestrator:
-  type: multica
-  url: https://multica.example.invalid
-  token: ${MULTICA_API_TOKEN}
-  workspace: fogondev
+  mode: local
+  runtime:
+    launcher: host
+    max_concurrent: 1
 providers: [claude-code]
-runtimes:
-  - name: local
-    type: host
-    machine: mac-mini
 agent_profiles:
   - name: frontier
     provider: claude-code
-    runtime: local
     model: opus
 projects:
   - name: demo
@@ -41,6 +36,8 @@ projects:
 pub(crate) struct Home {
     pub(crate) dir: tempfile::TempDir,
     pub(crate) keychain: tempfile::TempDir,
+    /// The daemon hosts its runtime (`--launcher factory`); by default it hosts none.
+    pub(crate) hosts_runtime: bool,
 }
 
 impl Home {
@@ -48,6 +45,7 @@ impl Home {
         let home = Self {
             dir: tempfile::tempdir().unwrap(),
             keychain: tempfile::tempdir().unwrap(),
+            hosts_runtime: false,
         };
         fs::write(home.factory(), FACTORY).unwrap();
         home
@@ -68,10 +66,17 @@ impl Home {
             .arg(self.factory())
             .args(args)
             .env("HOME", self.dir.path())
-            .env("MULTICA_API_TOKEN", SECRET)
+            .env_remove("FOGON_ORCHESTRATOR_TOKEN")
             .env("TZ", "UTC")
             .env("FOGON_TEST_CREDENTIAL_STORE", self.keychain.path())
-            .args(["--launcher", "none"])
+            .args([
+                "--launcher",
+                if self.hosts_runtime {
+                    "factory"
+                } else {
+                    "none"
+                },
+            ])
             .env_remove("FOGON_STATE_PATH")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

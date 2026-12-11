@@ -100,13 +100,12 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The orchestrator in `factory.yaml` and whether a token is stored. Never the token.
-         * @description `token_stored` is whether the keychain has an entry for the orchestrator's URL, asked at each request (a token given by the file's variable does not count). In setup mode: `null`, `null`, `false`. A keychain that cannot answer is `500 internal`.
+         * Where the orchestrator is (D134) and, for a remote one, whether a user token is stored. Never the token.
+         * @description `mode` is `local` (the orchestrator is inside fogond; `url` null and `token_stored` false) or `remote` (`url` is the one of `factory.yaml`). `token_stored` is whether the keychain has an entry for that URL, asked at each request (a token in `FOGON_ORCHESTRATOR_TOKEN` does not count). In setup mode: `local`, `null`, `false`. A keychain that cannot answer is `500 internal`.
          */
         get: operations["getSetupOrchestrator"];
         put?: never;
-        /** The `fogon login` use case. The body is never logged and the token is never echoed. */
-        post: operations["connectOrchestrator"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -365,7 +364,7 @@ export interface paths {
         post?: never;
         /**
          * Removes a project that was opened from a folder (D93, D95).
-         * @description Takes the folder out of the machine's list of opened folders; the folder and its `.fogon/` are never touched. The project is archived in Multica at the next sync (`sync_needed` is always true). A project that `factory.yaml` lists is `409 not_allowed` (remove it from `factory.yaml`); an unknown one is `404 not_found`. Emits `kitchen.changed`.
+         * @description Takes the folder out of the machine's list of opened folders; the folder and its `.fogon/` are never touched. The project stays in the orchestrator, which a sync never deletes from (`sync_needed` is always true). A project that `factory.yaml` lists is `409 not_allowed` (remove it from `factory.yaml`); an unknown one is `404 not_found`. Emits `kitchen.changed`.
          */
         delete: operations["removeProject"];
         options?: never;
@@ -381,8 +380,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * What `fogon sync` would change in Multica, with the plan's fingerprint (D95).
-         * @description The same plan and fingerprint `fogon sync` prints. Reads Multica; `502 orchestrator_unavailable` when it cannot be reached. `409 setup_required` in setup mode.
+         * What `fogon sync` would change in the orchestrator, with the plan's fingerprint (D95).
+         * @description The same plan and fingerprint `fogon sync` prints. Reads the orchestrator (the local one or the remote one); `502 orchestrator_unavailable` when it cannot be reached. `409 setup_required` in setup mode.
          */
         get: operations["planSync"];
         put?: never;
@@ -404,7 +403,7 @@ export interface paths {
         put?: never;
         /**
          * Applies the plan whose fingerprint the human confirmed (D95).
-         * @description Applies only if the current plan's fingerprint equals `fingerprint` (else `409 conflict` with the current plan as `error.details.plan`) and, when the plan deletes or archives something, `confirm_deletes` is true (else `409 not_allowed`). A plan with blockers is `409 refused`. It stops at the first change that fails: that one is in `failed` and the changes before it are in `applied`. Emits `kitchen.changed`; after it the chat roster holds the projects the sync created. One change of projects or sync runs at a time: a second apply waits for the first and, its fingerprint then no longer being the plan's, gets `409 conflict` with the new plan. The orchestrator is the daemon's own connection (`orchestrator.token` of the factory). `502 orchestrator_unavailable` when it cannot be reached; `409 setup_required` in setup mode.
+         * @description Applies only if the current plan's fingerprint equals `fingerprint` (else `409 conflict` with the current plan as `error.details.plan`). A plan with blockers is `409 refused`. The sync never deletes anything. It stops at the first change that fails: that one is in `failed` and the changes before it are in `applied`. Emits `kitchen.changed`; after it the chat roster holds the projects the sync created. One change of projects or sync runs at a time: a second apply waits for the first and, its fingerprint then no longer being the plan's, gets `409 conflict` with the new plan. The orchestrator is the daemon's own (local mode) or its connection to the remote one. `502 orchestrator_unavailable` when it cannot be reached; `409 setup_required` in setup mode.
          */
         post: operations["applySync"];
         delete?: never;
@@ -486,10 +485,10 @@ export interface paths {
         };
         /**
          * The pass of one issue (screen 7) - linked PRs with CI and reviews.
-         * @description Spec `.fogon/specs/FOGO-94.md`. Read on demand: Multica's linked PRs and, per PR of the project's repositories,
+         * @description Spec `.fogon/specs/FOGO-94.md`. Read on demand: the orchestrator's linked PRs and, per PR of the project's repositories,
          *     GitHub's pull, reviews and check runs through the human's `gh`.
          *     At most 2 pass reads run at once. Errors: `404 not_found` (a key the state does not hold, or an issue of a
-         *     project outside the factory), `409 setup_required`, `502 orchestrator_unavailable` (Multica failed, or no read
+         *     project outside the factory), `409 setup_required`, `502 orchestrator_unavailable` (the orchestrator failed, or no read
          *     slot within 10 seconds, as the other bounded reads). A GitHub failure is not an error:
          *     `github: unavailable` with its reason and `prs: []`.
          */
@@ -718,9 +717,9 @@ export interface components {
         Kitchen: {
             orchestrator: {
                 /** @enum {string} */
-                kind: "multica";
-                url: string;
-                workspace: string;
+                kind: "local" | "remote";
+                /** @description The remote orchestrator's URL; null when it is local. */
+                url: string | null;
             };
             projects: {
                 name: string;
@@ -740,11 +739,6 @@ export interface components {
                 /** @enum {string} */
                 harness: "lean" | "guided";
             }[];
-            runtimes: {
-                name: string;
-                kind: string;
-                machine: string | null;
-            }[];
         };
         KitchenState: {
             agents_active: number;
@@ -758,7 +752,7 @@ export interface components {
         DoctorReport: {
             healthy: boolean;
             checks: {
-                /** @description May hold Multica runtime names; hidden characters escaped as `<U+XXXX>`. */
+                /** @description May hold runtime names; hidden characters escaped as `<U+XXXX>`. */
                 name: string;
                 /** @enum {string} */
                 status: "passed" | "failed" | "skipped";
@@ -822,23 +816,23 @@ export interface components {
                 home: boolean;
             }[];
             base_branch: string;
-            /** @description The state holds the project's Multica id. */
+            /** @description The orchestrator has the project. */
             synced: boolean;
             /** @description The chat can open (the project is synced and has its agent). */
             chat: boolean;
         };
         SyncChange: {
             /** @enum {string} */
-            action: "create" | "update" | "delete";
+            action: "create" | "update";
             /** @enum {string} */
-            kind: "status" | "agent" | "workflow" | "project" | "repo";
+            kind: "project";
             target: string;
         };
         SyncPlan: {
             fingerprint: string;
             /** @description There is nothing to apply. */
             empty: boolean;
-            /** @description In the order apply runs them. A `delete` needs `confirm_deletes`. */
+            /** @description In the order apply runs them. */
             changes: (components["schemas"]["SyncChange"] & {
                 /** @description Why, and the fields that change. */
                 detail: string;
@@ -928,7 +922,7 @@ export interface components {
             unpriced_models: string[];
             subscription_providers: string[];
         };
-        /** @description One linked PR of one of the project's repositories, as GitHub shows it now, never from a fork: GitHub's `head.repo` and `base.repo` both equal the linked repository (spec FOGO-94, CISO F1). `url` is built by the daemon as `https://github.com/<repo>/pull/<number>`, never copied from Multica or GitHub. `repo` is `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later). `ci` rolls up the check runs of `head_sha` (commit statuses are not read). */
+        /** @description One linked PR of one of the project's repositories, as GitHub shows it now, never from a fork: GitHub's `head.repo` and `base.repo` both equal the linked repository (spec FOGO-94, CISO F1). `url` is built by the daemon as `https://github.com/<repo>/pull/<number>`, never copied from the orchestrator or GitHub. `repo` is `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later). `ci` rolls up the check runs of `head_sha` (commit statuses are not read). */
         PullRequest: {
             url: string;
             number: number;
@@ -953,7 +947,7 @@ export interface components {
             github_reason: "gh_missing" | "gh_signed_out" | "github_failed" | null;
             /** @description Empty when `github` is `unavailable`. Ordered by `repo`, then `number`. */
             prs: components["schemas"]["PullRequest"][];
-            /** @description Linked PRs Multica returned that are not shown: another provider than GitHub, a malformed owner, name or number, a repository that is not one of the project's in `factory.yaml`, a PR GitHub shows coming from a fork (`head.repo` not equal to `base.repo` and the linked repository, or null), or beyond the first 20. */
+            /** @description Linked PRs the orchestrator returned that are not shown: another provider than GitHub, a malformed owner, name or number, a repository that is not one of the project's in `factory.yaml`, a PR GitHub shows coming from a fork (`head.repo` not equal to `base.repo` and the linked repository, or null), or beyond the first 20. */
             prs_ignored: number;
         };
         Check: {
@@ -1048,7 +1042,7 @@ export interface components {
              * @enum {string}
              */
             author: "human" | "agent" | "fogond" | "other";
-            /** @description Reply chips Multica created with the newest agent reply of the session; `[]` on every other message. Agent-made and untrusted. Tapping one sends a normal human message with the label as text. */
+            /** @description Reply chips the orchestrator created with the newest agent reply of the session; `[]` on every other message. Agent-made and untrusted. Tapping one sends a normal human message with the label as text. */
             quick_actions: {
                 label: string;
             }[];
@@ -1372,42 +1366,10 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        /** @enum {string} */
+                        mode: "local" | "remote";
                         url: string | null;
-                        workspace: string | null;
                         token_stored: boolean;
-                    };
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    connectOrchestrator: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    url: string;
-                    workspace: string;
-                    token: string;
-                };
-            };
-        };
-        responses: {
-            /** @description Checked with the orchestrator, stored in the keychain, written to `factory.yaml`. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        url: string;
-                        workspace: string;
-                        orchestrator_version: string;
                     };
                 };
             };
@@ -1756,7 +1718,7 @@ export interface operations {
                         name: string;
                         path: string;
                         created: string[];
-                        /** @description The project is not in Multica yet. */
+                        /** @description The project is not in the orchestrator yet. */
                         sync_needed: boolean;
                     };
                 };
@@ -1848,8 +1810,6 @@ export interface operations {
             content: {
                 "application/json": {
                     fingerprint: string;
-                    /** @default false */
-                    confirm_deletes?: boolean;
                 };
             };
         };

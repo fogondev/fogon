@@ -23,7 +23,9 @@ pub use ids::{MessageId, RunId, TicketId};
 pub use key::{KeyPrefix, TicketKey};
 pub use lease::{Expiry, HEARTBEAT_MS, LEASE_TTL_MS, MAX_ATTEMPTS, expiry};
 pub use message::{Author, MAX_MESSAGE_BYTES, Message, NewMessage};
-pub use project::{AgentProfile, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_MAX_RUN_MINUTES, Project};
+pub use project::{
+    AgentProfile, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_MAX_RUN_MINUTES, Project, Repo,
+};
 pub use run::{
     CancelEffect, ClaimGrant, Failure, Lease, Outcome, Requirements, Run, RunStatus, RunUsage,
     WATCHDOG_GRACE_MS,

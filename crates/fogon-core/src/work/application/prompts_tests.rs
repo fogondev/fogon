@@ -32,7 +32,7 @@ fn profile(harness: HarnessProfile) -> AgentProfile {
     AgentProfile {
         name: "default".parse().unwrap(),
         provider: Provider::ClaudeCode,
-        runtime: "local".parse().unwrap(),
+        runtime: "local".parse().expect("a name"),
         model: None,
         effort: None,
         harness,
@@ -129,6 +129,30 @@ fn a_project_without_a_rendered_harness_still_gets_a_prompt_that_names_its_tools
     assert!(pack.system.contains("project \"fogon\""));
     assert!(pack.system.contains("deliver_result"));
     assert_eq!(pack.max_tokens, None);
+}
+
+#[test]
+fn a_project_applied_with_its_prompt_serves_it_without_a_catalog() {
+    let harness = Harness::new();
+    let (mut project, ticket) = work_project(&harness);
+    project.profile.system_prompt = Some("You are the agent of acme.".to_owned());
+    project.profile.limits_tokens = Some(250_000);
+    let empty = HarnessPromptSource::new(Arc::new(StaticHarnessCatalog::default()));
+    let pack = block_on(empty.pack(&ticket, &project, &[])).unwrap();
+    assert!(pack.system.starts_with("You are the agent of acme."));
+    assert!(pack.system.contains("deliver_result"));
+    assert_eq!(pack.max_tokens, Some(250_000));
+}
+
+#[test]
+fn the_token_limit_of_the_project_reaches_the_pack_even_when_the_catalog_has_none() {
+    let harness = Harness::new();
+    let (mut project, ticket) = work_project(&harness);
+    project.profile.limits_tokens = Some(300_000);
+    let empty = HarnessPromptSource::new(Arc::new(StaticHarnessCatalog::default()));
+    let pack = block_on(empty.pack(&ticket, &project, &[])).unwrap();
+    assert!(pack.system.contains("project \"fogon\""));
+    assert_eq!(pack.max_tokens, Some(300_000));
 }
 
 struct Packs(Result<Option<String>, WorkError>);

@@ -25,7 +25,7 @@ pub(crate) enum ProjectCommand {
     /// created; without one, the `.fogon/` skeleton of `fogon init project` and a
     /// `.fogon/project.yaml` are created (`--name` is required then) and the folder is added to
     /// `~/.fogon/folders.yaml`. Commit what it created. Run `fogon sync` afterwards to create the
-    /// project in Multica. Exit code 0 when done, 1 when refused or a file operation failed, 2 on
+    /// project in the orchestrator. Exit code 0 when done, 1 when refused or a file operation failed, 2 on
     /// a usage error.
     Add {
         /// The folder (relative paths are taken from the current directory).
@@ -39,8 +39,8 @@ pub(crate) enum ProjectCommand {
     /// Close a project that was opened from a folder.
     ///
     /// Takes the folder off `~/.fogon/folders.yaml`; the folder and its `.fogon/` are never
-    /// touched. The next `fogon sync` archives the project in Multica. A project that
-    /// `factory.yaml` lists is refused: remove it from the file. Exit code 0 when done, 1 when
+    /// touched. `fogon sync` never deletes: the orchestrator keeps the project and its tickets, and
+    /// reports it as absent from the file. A project that `factory.yaml` lists is refused: remove it from the file. Exit code 0 when done, 1 when
     /// refused.
     Remove {
         /// The project's name.
@@ -150,7 +150,10 @@ fn add(
                     ),
                 );
             }
-            say(out, "Run `fogon sync` to create the project in Multica.");
+            say(
+                out,
+                "Run `fogon sync` to apply the project to the orchestrator.",
+            );
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -177,7 +180,10 @@ fn remove(
                     removed.path.display()
                 ),
             );
-            say(out, "Run `fogon sync` to archive the project in Multica.");
+            say(
+                out,
+                "The orchestrator keeps the project and its tickets: `fogon sync` deletes nothing.",
+            );
             ExitCode::SUCCESS
         }
         Err(

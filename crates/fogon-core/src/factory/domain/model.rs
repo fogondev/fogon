@@ -1,7 +1,7 @@
 use std::fmt;
 
 use super::{AllowRule, Billing, Price, StackCommands};
-use crate::shared::domain::{Name, Secret};
+use crate::shared::domain::Name;
 
 /// The validated configuration of a factory. It can only be built by `load_factory`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,10 +10,10 @@ pub struct Factory {
     pub(crate) providers: Vec<Provider>,
     pub(crate) billing: Vec<Billing>,
     pub(crate) pricing: Vec<(String, Price)>,
-    pub(crate) runtimes: Vec<Runtime>,
     pub(crate) allow: Vec<(Name, Vec<AllowRule>)>,
     pub(crate) agent_profiles: Vec<AgentProfile>,
     pub(crate) projects: Vec<Project>,
+    pub(crate) key_prefixes: Vec<(Name, String)>,
     pub(crate) human: Human,
     pub(crate) memory_repo: Option<String>,
     pub(crate) attribution: bool,
@@ -26,6 +26,16 @@ impl Factory {
     #[must_use]
     pub fn orchestrator(&self) -> &Orchestrator {
         &self.orchestrator
+    }
+
+    /// The prefix of the ticket keys of a project (`FOGO-12`) when the file sets one; else the
+    /// orchestrator derives it from the name (D134).
+    #[must_use]
+    pub fn key_prefix(&self, project: &Name) -> Option<&str> {
+        self.key_prefixes
+            .iter()
+            .find(|(name, _)| name == project)
+            .map(|(_, prefix)| prefix.as_str())
     }
 
     /// Providers, in file order.
@@ -51,28 +61,10 @@ impl Factory {
         &self.pricing
     }
 
-    /// Runtimes, in file order.
-    #[must_use]
-    pub fn runtimes(&self) -> &[Runtime] {
-        &self.runtimes
-    }
-
     /// The agent profiles (D104), in file order.
     #[must_use]
     pub fn agent_profiles(&self) -> &[AgentProfile] {
         &self.agent_profiles
-    }
-
-    /// The providers whose agents run on `runtime`: the declared agent profiles' (D105).
-    #[must_use]
-    pub fn providers_on(&self, runtime: &Name) -> Vec<Provider> {
-        let mut providers: Vec<Provider> = Vec::new();
-        for profile in self.agent_profiles.iter().filter(|p| &p.runtime == runtime) {
-            if !providers.contains(&profile.provider) {
-                providers.push(profile.provider);
-            }
-        }
-        providers
     }
 
     /// What the human allowed for a project's agent from an approval card (D59), in file order.
@@ -137,59 +129,108 @@ impl Factory {
     }
 }
 
-/// Kind of orchestrator (D5, D27).
+/// Where the orchestrator lives (D134).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OrchestratorMode {
+    /// In this machine's `fogond`, with one runtime of its own (the default).
+    #[default]
+    Local,
+    /// A deployed orchestrator at a URL; the token is the one `fogon login` keeps in the keychain.
+    Remote,
+}
+
+impl OrchestratorMode {
+    /// The id used in `factory.yaml`.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Remote => "remote",
+        }
+    }
+}
+
+/// How the local runtime isolates the agent (D118).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LauncherKind {
+    /// One Docker Sandboxes microVM per project (the default).
+    #[default]
+    Sbx,
+    /// A plain process of the user: development and tests only.
+    Host,
+}
+
+impl LauncherKind {
+    /// Parses the id used in `factory.yaml`.
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "sbx" => Some(Self::Sbx),
+            "host" => Some(Self::Host),
+            _ => None,
+        }
+    }
+
+    /// The id used in `factory.yaml`.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Sbx => "sbx",
+            Self::Host => "host",
+        }
+    }
+}
+
+/// How many runs the local runtime may run at once unless the file says otherwise.
+pub const DEFAULT_MAX_CONCURRENT: u32 = 1;
+/// The most runs `orchestrator.runtime.max_concurrent` accepts (a typo guard).
+pub const MAX_CONCURRENT_LIMIT: u32 = 16;
+
+/// The runtime of local mode (D134): where its agents run and how many at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OrchestratorKind {
-    /// Multica.
-    Multica,
+pub struct LocalRuntime {
+    /// How the agent is isolated.
+    pub launcher: LauncherKind,
+    /// Runs at once, at least 1.
+    pub max_concurrent: u32,
 }
 
-/// The orchestrator section, after `${VAR}` substitution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl Default for LocalRuntime {
+    fn default() -> Self {
+        Self {
+            launcher: LauncherKind::default(),
+            max_concurrent: DEFAULT_MAX_CONCURRENT,
+        }
+    }
+}
+
+/// The `orchestrator` section, after `${VAR}` substitution (D134). There is no token here: a remote
+/// orchestrator's user token lives in the keychain (`fogon login`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Orchestrator {
-    pub(crate) kind: OrchestratorKind,
-    pub(crate) url: String,
-    pub(crate) token: TokenSource,
-    pub(crate) workspace: String,
-}
-
-/// Where the orchestrator's API token comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TokenSource {
-    /// `orchestrator.token: ${VAR}`: the value of the variable, already read.
-    Environment {
-        /// The variable's name.
-        variable: String,
-        /// Its value.
-        secret: Secret,
-    },
-    /// `orchestrator.token` is absent: the system keychain, read when the adapter is built.
-    CredentialStore,
+    pub(crate) mode: OrchestratorMode,
+    pub(crate) url: Option<String>,
+    pub(crate) runtime: LocalRuntime,
 }
 
 impl Orchestrator {
-    /// The kind of orchestrator.
+    /// Local or remote.
     #[must_use]
-    pub fn kind(&self) -> OrchestratorKind {
-        self.kind
+    pub fn mode(&self) -> OrchestratorMode {
+        self.mode
     }
 
-    /// Base URL, not yet checked by the adapter that will use it.
+    /// Base URL of a remote orchestrator, not yet checked by the adapter that will use it; none in
+    /// local mode.
     #[must_use]
-    pub fn url(&self) -> &str {
-        &self.url
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref()
     }
 
-    /// Where the API token comes from.
+    /// The settings of the local runtime (the defaults when the file has none).
     #[must_use]
-    pub fn token(&self) -> &TokenSource {
-        &self.token
-    }
-
-    /// Workspace slug.
-    #[must_use]
-    pub fn workspace(&self) -> &str {
-        &self.workspace
+    pub fn runtime(&self) -> &LocalRuntime {
+        &self.runtime
     }
 }
 
@@ -232,43 +273,6 @@ impl Provider {
     pub fn loads_skills_on_demand(self) -> bool {
         matches!(self, Self::ClaudeCode)
     }
-}
-
-/// Kind of runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuntimeKind {
-    /// The machine Fogón runs on.
-    Host,
-}
-
-impl RuntimeKind {
-    /// Parses the id used in `factory.yaml`.
-    #[must_use]
-    pub fn parse(id: &str) -> Option<Self> {
-        match id {
-            "host" => Some(Self::Host),
-            _ => None,
-        }
-    }
-
-    /// The id used in `factory.yaml`.
-    #[must_use]
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Host => "host",
-        }
-    }
-}
-
-/// A place where agents run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Runtime {
-    /// Unique name.
-    pub name: Name,
-    /// Kind of runtime.
-    pub kind: RuntimeKind,
-    /// Host name the orchestrator daemon of that machine registers with.
-    pub machine: Option<String>,
 }
 
 /// A low/medium/high setting of an agent (D18).
@@ -366,7 +370,8 @@ pub struct AgentProfile {
     pub name: Name,
     /// Provider that runs it.
     pub provider: Provider,
-    /// Name of the runtime it runs on.
+    /// Legacy: the runtime it asked for (`local` when the file says nothing). The orchestrator
+    /// does not pin runs to it (D134); it goes with the other Multica-era fields.
     pub runtime: Name,
     /// Model id; the runtime's own default when absent.
     pub model: Option<String>,

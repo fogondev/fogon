@@ -470,7 +470,7 @@ export class Kitchen {
       throw new Error("the orchestrator did not report its URL and token");
     }
     mkdirSync(join(this.home, ".fogon"), { recursive: true });
-    writeFileSync(join(this.home, ".fogon", "factory.yaml"), factory());
+    writeFileSync(join(this.home, ".fogon", "factory.yaml"), factory(url));
     this.world = new World(url, token);
     await this.world.api("PUT", "/v1/projects/fogon", {
       name: "fogon",
@@ -481,7 +481,7 @@ export class Kitchen {
     await this.world.register();
     await this.shape(this.world);
 
-    await this.daemon.startWith(["--orchestrator", url, "--launcher", "none"], {
+    await this.daemon.startWith(["--launcher", "none"], {
       FOGON_ORCHESTRATOR_TOKEN: token,
     });
     // The daemon put the project at one run at a time; a run left open by the seed must not block the chat's turn.
@@ -568,22 +568,16 @@ export class Kitchen {
   }
 }
 
-function factory(): string {
+function factory(url: string): string {
   return `orchestrator:
-  type: multica
-  url: https://orchestrator.invalid
-  workspace: fogondev
+  mode: remote
+  url: ${url}
 providers: [claude-code]
 memory:
   repo: https://github.com/fogondev/project-memory
-runtimes:
-  - name: local
-    type: host
-    machine: m1
 agent_profiles:
   - name: frontier
     provider: claude-code
-    runtime: local
     model: opus
 projects:
   - name: fogon

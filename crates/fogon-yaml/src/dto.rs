@@ -1,8 +1,8 @@
 //! The shape of `factory.yaml`, as private serde types that map 1:1 into the core's draft.
 
 use fogon_core::factory::domain::{
-    AgentProfileDraft, AllowDraft, FactoryDraft, HumanDraft, LimitsDraft, OrchestratorDraft,
-    PriceDraft, ProjectAllowDraft, ProjectDraft, RepoDraft, RuntimeDraft,
+    AgentProfileDraft, AllowDraft, FactoryDraft, HumanDraft, LimitsDraft, LocalRuntimeDraft,
+    OrchestratorDraft, PriceDraft, ProjectAllowDraft, ProjectDraft, RepoDraft,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -10,13 +10,12 @@ use std::collections::BTreeMap;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FileDto {
+    #[serde(default)]
     orchestrator: OrchestratorDto,
     #[serde(default)]
     providers: Vec<ProviderDto>,
     #[serde(default)]
     pricing: BTreeMap<String, PriceDto>,
-    #[serde(default)]
-    runtimes: Vec<RuntimeDto>,
     #[serde(default)]
     allow: BTreeMap<String, Vec<AllowDto>>,
     #[serde(default)]
@@ -61,23 +60,21 @@ struct MemoryDto {
     repo: String,
 }
 
-#[derive(Deserialize)]
+/// `orchestrator:` (D134): `mode` local (the default) or remote, the `url` of a remote one and the
+/// `runtime` block of local mode. The token is never in the file.
+#[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct OrchestratorDto {
-    #[serde(rename = "type")]
-    kind: String,
-    url: String,
-    token: Option<String>,
-    workspace: String,
+    mode: Option<String>,
+    url: Option<String>,
+    runtime: Option<LocalRuntimeDto>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RuntimeDto {
-    name: String,
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    machine: Option<String>,
+struct LocalRuntimeDto {
+    launcher: Option<String>,
+    max_concurrent: Option<i64>,
 }
 
 /// An agent profile (D104): what runs a project's agent.
@@ -86,7 +83,7 @@ struct RuntimeDto {
 struct AgentProfileDto {
     name: String,
     provider: String,
-    runtime: String,
+    runtime: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     harness: Option<String>,
@@ -120,6 +117,7 @@ pub(crate) struct ProjectDto {
     #[serde(default)]
     done_criteria: Vec<String>,
     base_branch: Option<String>,
+    key_prefix: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -162,6 +160,7 @@ impl ProjectDto {
             agent_profile: self.agent_profile,
             done_criteria: self.done_criteria,
             base_branch: self.base_branch,
+            key_prefix: self.key_prefix,
         }
     }
 }
@@ -177,6 +176,7 @@ pub(crate) struct ProjectFileDto {
     #[serde(default)]
     done_criteria: Vec<String>,
     base_branch: Option<String>,
+    key_prefix: Option<String>,
 }
 
 impl ProjectFileDto {
@@ -187,6 +187,7 @@ impl ProjectFileDto {
             agent_profile: self.agent_profile,
             done_criteria: self.done_criteria,
             base_branch: self.base_branch,
+            key_prefix: self.key_prefix,
         }
         .into_draft()
     }
@@ -222,10 +223,12 @@ impl FileDto {
     pub(crate) fn into_draft(self) -> FactoryDraft {
         FactoryDraft {
             orchestrator: OrchestratorDraft {
-                kind: self.orchestrator.kind,
+                mode: self.orchestrator.mode,
                 url: self.orchestrator.url,
-                token: self.orchestrator.token,
-                workspace: self.orchestrator.workspace,
+                runtime: self.orchestrator.runtime.map(|runtime| LocalRuntimeDraft {
+                    launcher: runtime.launcher,
+                    max_concurrent: runtime.max_concurrent,
+                }),
             },
             providers: self
                 .providers
@@ -247,15 +250,6 @@ impl FileDto {
                 .pricing
                 .into_iter()
                 .map(|(model, price)| price.into_draft(model))
-                .collect(),
-            runtimes: self
-                .runtimes
-                .into_iter()
-                .map(|runtime| RuntimeDraft {
-                    name: runtime.name,
-                    kind: runtime.kind,
-                    machine: runtime.machine,
-                })
                 .collect(),
             allow: self
                 .allow

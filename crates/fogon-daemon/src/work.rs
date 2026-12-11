@@ -21,9 +21,7 @@ use fogon_core::metrics::domain::{
 };
 use fogon_core::shared::domain::Name;
 use fogon_core::work::application::{TicketFilter, WorkError};
-use fogon_core::work::domain::{
-    AgentProfile, KeyPrefix, Project, Run, RunStatus, Ticket, TicketStatus,
-};
+use fogon_core::work::domain::{Run, RunStatus, Ticket, TicketStatus};
 
 /// The most tickets one read holds.
 const TICKETS: u32 = 300;
@@ -119,39 +117,6 @@ impl Roster {
             }
         }
         roster
-    }
-
-    /// The projects as the orchestrator keeps them: a name, a key prefix and the agent's provider.
-    /// Prefixes are made from the name; a taken one gets a digit.
-    pub(crate) fn orchestrator_projects(factory: &Factory) -> Vec<Project> {
-        let mut taken: Vec<String> = Vec::new();
-        let mut out = Vec::new();
-        for project in factory.projects() {
-            let Ok(base) = KeyPrefix::from_name(project.name.as_str()) else {
-                continue;
-            };
-            let mut prefix = base.as_str().to_owned();
-            let mut n = 2;
-            while taken.contains(&prefix) {
-                prefix = format!("{}{n}", &base.as_str()[..base.as_str().len().min(5)]);
-                n += 1;
-            }
-            let Ok(key_prefix) = KeyPrefix::new(&prefix) else {
-                continue;
-            };
-            taken.push(prefix);
-            let provider = factory
-                .agent_profiles()
-                .iter()
-                .find(|profile| profile.name == project.agent_profile)
-                .map_or("claude-code", |profile| profile.provider.id());
-            out.push(Project::new(
-                project.name.as_str(),
-                key_prefix,
-                AgentProfile::new(provider),
-            ));
-        }
-        out
     }
 
     fn model_of(&self, project: &str) -> (String, String) {

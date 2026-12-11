@@ -8,13 +8,16 @@
 //! runtime in memory. R3 adds the HTTP server (`orchestrator`) and the remote runtime (`build_remote_runtime`).
 
 mod local;
+mod production;
 mod runtime;
 
 pub use local::{
     LocalBus, LocalControl, LocalNode, NotifyWaker, SWEEP_EVERY, build_local, build_local_over,
+    build_local_wired, open_local_config,
 };
+pub use production::{Placement, ProductionSetup, production_runtime};
 pub use runtime::{
-    ClaudeCodeSetup, LauncherKind, RuntimeHandle, RuntimeParts, RuntimeSettings,
+    ClaudeCodeSetup, LauncherKind, ProfileDriver, RuntimeHandle, RuntimeParts, RuntimeSettings,
     build_remote_runtime, claude_code_parts, register_runtime, start_runtime,
 };
 

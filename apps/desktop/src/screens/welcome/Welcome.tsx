@@ -54,7 +54,7 @@ export function reasonText(reason: string): string {
   }
 }
 
-/** The command that sets up the kitchen: Multica, the sign-in and factory.yaml. */
+/** The command that sets up the kitchen: the orchestrator, the provider and factory.yaml. */
 export const INIT_COMMAND = "fogon init";
 
 /** One line of "Checking your stove": what is checked, how it is, in words. */
@@ -289,7 +289,7 @@ export function Welcome() {
         media={<Ember perspective="agent" face="sleepy" size={72} />}
         title="Fogón has no kitchen set up yet"
         description={
-          <InlineCode text="One command connects Multica, signs you in and writes `factory.yaml`." />
+          <InlineCode text="One command picks where the orchestrator runs and writes `factory.yaml`." />
         }
         checks={[
           { name: "fogond", status: "ok", text: "Local daemon running" },
