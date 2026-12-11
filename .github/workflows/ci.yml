@@ -43,7 +43,10 @@ jobs:
           fi
           cat "$GITHUB_OUTPUT"
 
+  # Formatting, clippy, docs, machete and typos on every pull request; the doctests (which llvm-cov does not run) only
+  # when the Rust jobs run (D97): here they compile in parallel with `coverage` instead of after it.
   lint:
+    needs: scope
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,9 +59,11 @@ jobs:
       - run: make docs
       - run: make machete
       - run: make typos
+      - if: needs.scope.outputs.code == 'true'
+        run: make doctest
 
   # The tests and the coverage gate in one job (D97): `make coverage` runs the whole nextest suite, instrumented, so a
-  # separate `make test` job would run the same tests twice. The doctests, which llvm-cov does not run, follow it.
+  # separate `make test` job would run the same tests twice. The doctests run in `lint`.
   coverage:
     needs: scope
     if: needs.scope.outputs.code == 'true'
@@ -70,7 +75,6 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152,cargo-llvm-cov@0.9.3
       - run: make coverage
-      - run: make doctest
       - name: Coverage summary
         run: |
           {

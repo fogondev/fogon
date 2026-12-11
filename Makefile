@@ -14,7 +14,7 @@ lint:
 test: doctest
 	cargo nextest run --workspace --all-features --locked
 
-# The doctests: llvm-cov does not run them, so CI's `coverage` job runs this target after `make coverage` (D97).
+# The doctests: llvm-cov does not run them, so CI's `lint` job runs this target when the Rust jobs run (D97).
 doctest:
 	cargo test --workspace --doc --locked
 
