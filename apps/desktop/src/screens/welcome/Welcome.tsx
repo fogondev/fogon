@@ -184,7 +184,11 @@ function Frame({ media, title, description, checks, action, children }: FramePro
       <Hearth />
       <div className="flex justify-center px-(--fogon-page-gutter) py-10 rail:items-center rail:py-12">
         <div className="flex w-full max-w-110 flex-col gap-6">
-          <div className="flex shrink-0">{media}</div>
+          {/* One mascot at a time: stacked under the hearth's band (below 1100 px), the moment's face would sit
+              right under the mark; it shows beside the hearth only. */}
+          <div data-welcome-face className="hidden shrink-0 rail:flex">
+            {media}
+          </div>
           <div className="flex flex-col gap-3">
             <PageTitle className="text-display leading-tight tracking-display text-balance">
               {title}
