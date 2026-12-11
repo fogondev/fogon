@@ -220,6 +220,7 @@ function Runs() {
       ) : (
         <>
           <DataTable
+            surface="card"
             label="Runs"
             columns={COLUMNS}
             rows={runs}

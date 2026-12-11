@@ -190,6 +190,38 @@ describe("the line board", () => {
     expect(fetched).toBe(2);
   });
 
+  it("leads with what needs a look: cooking, then waiting, then the quiet stations", async () => {
+    mount("/line");
+    const stations = await screen.findAllByRole("listitem", { name: /station$/ });
+    expect(stations.map((station) => station.getAttribute("aria-label"))).toEqual([
+      "developer station",
+      "qa station",
+      // The daemon's order among stations in the same state stays.
+      "chief-of-staff station",
+      "ci-gate station",
+    ]);
+  });
+
+  it("opens a station's detail from its card, with its state and its issue's title in the header", async () => {
+    const user = userEvent.setup();
+    mount("/line", {
+      actions: () =>
+        Response.json({
+          agent: "developer",
+          run: "run-1",
+          issue: "FOGO-7",
+          actions: [action(1)],
+          files_touched: [],
+        }),
+    });
+    await user.click(await screen.findByRole("link", { name: "Developer" }));
+    const header = screen.getByRole("banner");
+    // What the board already knows: the station's state and the issue's title, nothing asked again.
+    expect(await within(header).findByText("Cooking")).toBeTruthy();
+    const issue = within(header).getByRole("link", { name: "FOGO-7 Add the waitlist" });
+    expect(issue.getAttribute("href")).toBe("/service?issue=FOGO-7");
+  });
+
   it("opens a station's detail from its card", async () => {
     const user = userEvent.setup();
     const { router } = mount("/line");

@@ -117,18 +117,26 @@ function IssueBody({ issueKey, issue }: { issueKey: string; issue: IssueRef | nu
     facts.push({ label: "Project", value: project });
   }
 
+  // The pass is where a human decides: offered only once the issue is there.
+  const atPass = issue?.status === "ready_for_human";
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap gap-2">
-        <Button asChild size="sm">
-          <Link to={`/pass/${issueKey}`}>Open the pass</Link>
-        </Button>
-        {project === null ? null : (
-          <Button asChild size="sm">
-            <Link to={`/chat/${project}`}>Ask in the chat</Link>
-          </Button>
-        )}
-      </div>
+    // The reading width even when the sheet takes a narrow window's whole width: four short columns of runs stay
+    // close together instead of spreading across the window.
+    <div className="flex max-w-(--fogon-page-max-reading) flex-col gap-6">
+      {atPass || project !== null ? (
+        <div className="flex flex-wrap gap-2">
+          {atPass ? (
+            <Button asChild size="sm">
+              <Link to={`/pass/${issueKey}`}>Open the pass</Link>
+            </Button>
+          ) : null}
+          {project === null ? null : (
+            <Button asChild size="sm">
+              <Link to={`/chat/${project}`}>Ask in the chat</Link>
+            </Button>
+          )}
+        </div>
+      ) : null}
       {facts.length === 0 ? null : <KeyValue items={facts} />}
       <Section title="Runs" count={runs.data?.runs.length}>
         {runs.isError ? (
@@ -139,6 +147,7 @@ function IssueBody({ issueKey, issue }: { issueKey: string; issue: IssueRef | nu
           />
         ) : (
           <DataTable
+            surface="card"
             label="Runs"
             columns={RUN_COLUMNS}
             rows={runs.data?.runs ?? []}
@@ -172,7 +181,7 @@ export interface IssueDetailProps {
 
 /** The detail of one issue: who holds it now, its facts, its runs, and the way to its pass and its chat. */
 export function IssueDetail({ issueKey, issue, handler, presentation, onClose }: IssueDetailProps) {
-  const title = <IssueLink issueKey={issueKey} title={issue?.title ?? "Untitled issue"} />;
+  const title = <IssueLink issueKey={issueKey} title={issue?.title ?? "Untitled issue"} wrap />;
   if (presentation === "panel") {
     return (
       <SidePanel label={issueKey} title={title} description={holder(handler)} onClose={onClose}>

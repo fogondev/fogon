@@ -115,7 +115,7 @@ test("the overlay floats over the content: the page keeps its place", async ({ p
   await page.waitForTimeout(300);
   expect(await heading.boundingBox()).toEqual(before);
   // The rail is 56 px; the overlay is the expanded width over the content.
-  const panel = sidebar(page).locator("> div").first();
+  const panel = sidebar(page).locator("[data-sidebar-panel]");
   expect((await sidebar(page).boundingBox())?.width).toBe(56);
   expect((await panel.boundingBox())?.width).toBe(240);
   await page.mouse.click(700, 450);

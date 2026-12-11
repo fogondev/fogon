@@ -7,8 +7,8 @@ import {
   ListRow,
   Notice,
   Section,
+  StationAvatar,
   StatusBadge,
-  StatusDot,
   stationName,
   Timestamp,
   verdictLabel,
@@ -21,7 +21,8 @@ function CheckRow({ check }: { check: Check }) {
   const verdict = verdictLabel(check.verdict);
   return (
     <ListRow
-      leading={<StatusDot status={verdict.status} decorative />}
+      // Who checked leads, in its role color; the badge alone carries the verdict (a dot too said it twice).
+      leading={<StationAvatar station={check.station} />}
       title={issueStatusLabel(check.gate)}
       description={
         <>
@@ -54,7 +55,7 @@ export function Checks({ pass }: { pass: Pass }) {
           Multica cut the issue's comments, so a newer verdict may be missing.
         </Notice>
       ) : null}
-      <Card padding="sm">
+      <Card padding={pass.checks.length === 0 ? "sm" : "list"}>
         {pass.checks.length === 0 ? (
           <EmptyState
             title="No verdict yet"

@@ -14,8 +14,10 @@ describe("Chip", () => {
     render(<Chip size="sm">claude-code</Chip>);
     const chip = screen.getByText("claude-code");
     expect(chip.className).toContain("h-5");
-    // Inter's tabular figures give the hyphen a figure's width: `claude - code`.
+    // Inter's tabular figures give the hyphen a figure's width: `claude - code`. A row's trailing slot sets them,
+    // and they inherit, so the chip resets them.
     expect(chip.className).not.toContain("tabular-nums");
+    expect(chip.className).toContain("normal-nums");
   });
 });
 

@@ -65,7 +65,13 @@ function PanelHeader({
       data-panel-header
       className="flex shrink-0 items-start gap-3 border-b border-surface-border px-4 pt-6 pb-4"
     >
-      <div className="flex min-h-(--fogon-control-height-lg) min-w-0 flex-1 flex-col justify-center">
+      {/* With a description under it, the title starts 6 px lower so it stays on the page title's line. */}
+      <div
+        className={cn(
+          "flex min-h-(--fogon-control-height-lg) min-w-0 flex-1 flex-col justify-center",
+          description !== undefined && description !== false && "pt-1.5",
+        )}
+      >
         {title}
         {description}
       </div>

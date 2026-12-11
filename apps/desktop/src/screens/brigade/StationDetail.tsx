@@ -112,11 +112,14 @@ function Loading() {
 function Body({ station }: { station: Detail }) {
   return (
     <>
-      <Section title="Setup" description="Change it in factory.yaml.">
+      <Section title="Setup" description={<InlineCode text="Change it in `factory.yaml`." />}>
         <KeyValue
           className={LABELS}
           items={[
-            { label: "Role", value: stationName(station.role) },
+            // A single-role station is named after its role: the title says it already.
+            ...(stationName(station.role) === displayName(station)
+              ? []
+              : [{ label: "Role", value: stationName(station.role) }]),
             { label: "Provider", value: station.provider },
             { label: "Runtime", value: station.runtime },
           ]}
@@ -290,6 +293,7 @@ function Advanced({ station }: { station: Detail }) {
             </p>
           ) : (
             <DataTable
+              surface="card"
               label="Permissions"
               columns={PERMISSION_COLUMNS}
               rows={station.permissions}

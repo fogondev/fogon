@@ -447,6 +447,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
   "data-table": () => (
     <div className="flex flex-col gap-8">
       <DataTable
+        surface="card"
         label="Runs"
         columns={RUN_COLUMNS}
         rows={RUNS}

@@ -1,13 +1,13 @@
 import { Ember } from "@fogon/brand";
 import { buildPath, type components, keys } from "@fogon/fogond-client";
-import { Card, EmptyState, ListSkeleton, Page, PageHeader } from "@fogon/ui";
+import { Card, EmptyState, InlineCode, ListSkeleton, Page, PageHeader } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
 import { FogondErrorNotice } from "../../app/errors.tsx";
 import { Station } from "./Station.tsx";
 import { StationDetail } from "./StationDetail.tsx";
-import { LINE_ERRORS, lineSummary } from "./shared.tsx";
+import { byAttention, LINE_ERRORS, lineSummary } from "./shared.tsx";
 
 type Board = { stations: components["schemas"]["LineCard"][] };
 
@@ -49,12 +49,12 @@ function Board() {
           variant="page"
           media={<Ember size={56} label="An empty kitchen" />}
           title="No stations yet"
-          description="The factory has no agents; add them in factory.yaml."
+          description={<InlineCode text="The factory has no agents; add them in `factory.yaml`." />}
         />
       ) : (
         <Card padding="none" className="@container overflow-hidden">
           <ul aria-label="Stations" className="flex flex-col divide-y divide-surface-border">
-            {stations.map((card) => (
+            {byAttention(stations).map((card) => (
               <Station key={card.agent} card={card} />
             ))}
           </ul>

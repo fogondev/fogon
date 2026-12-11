@@ -29,9 +29,8 @@ export interface ChipProps extends HTMLAttributes<HTMLSpanElement> {
    */
   tone?: ChipTone;
   /**
-   * `sm` (20 px) for counts and meta beside a title; `default` (24 px) for labels and filters. No tabular figures:
-   * in Inter they widen the hyphen too (`claude-code` read `claude - code`); a count that changes in place adds
-   * `tabular-nums` itself.
+   * `sm` (20 px) for counts and meta beside a title; `default` (24 px) for labels and filters. Proportional figures
+   * even inside a tabular row: in Inter tabular figures widen the hyphen too (`claude-code` read `claude - code`).
    */
   size?: "sm" | "default";
 }
@@ -46,7 +45,7 @@ export function Chip({ tone = "neutral", size = "default", className, ...props }
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded-chip border whitespace-nowrap",
+        "inline-flex shrink-0 items-center gap-1 rounded-chip border whitespace-nowrap normal-nums",
         CHIP_SIZE[size],
         TONES[tone],
         className,

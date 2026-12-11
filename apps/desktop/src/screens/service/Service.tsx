@@ -223,11 +223,11 @@ export function Service() {
   } else {
     const loading = data === undefined;
     // One grid of three columns for the figures and the board, so every edge lines up: the burners take two
-    // columns and the pass and the rail the third once the board has 56rem (whatever the window and the detail
-    // panel leave); under that, the board is one column, burners first.
+    // columns and the pass and the rail the third once the board has 48rem (whatever the window and the detail
+    // panel leave), so a 1100 px window keeps two; under that, the board is one column, burners first.
     content = (
       <div className="@container">
-        <div className="grid gap-x-4 gap-y-8 @min-[56rem]:grid-cols-3">
+        <div className="grid gap-x-4 gap-y-8 @min-[48rem]:grid-cols-3">
           {/* Today's three figures as a labeled group once they are in (a fieldset would break the grid). */}
           <div
             {...(loading ? { "aria-busy": true } : { role: "group", "aria-label": "Today" })}
@@ -249,7 +249,7 @@ export function Service() {
               hint="Blocked now"
             />
           </div>
-          <Section title="Burners" count={data?.burners.length} className="@min-[56rem]:col-span-2">
+          <Section title="Burners" count={data?.burners.length} className="@min-[48rem]:col-span-2">
             <Surface>
               {loading ? (
                 <ListSkeleton label="Loading the burners" rows={3} twoLine leading />
@@ -274,23 +274,22 @@ export function Service() {
                             label={`${stationName(burner.agent)}: ${stationStateLabel(burner.state)}`}
                           />
                         }
-                        title={
-                          <span className="flex min-w-0 items-baseline gap-2">
-                            <span className="truncate">{stationName(burner.agent)}</span>
-                            {since === null ? null : (
-                              <Timestamp at={since} className="text-label text-ink-faint" />
-                            )}
-                          </span>
-                        }
+                        title={stationName(burner.agent)}
                         description={
                           on === null ? "Nothing on the burner" : <IssueTitle issue={on} />
                         }
+                        // Time in one place on every list of the board: trailing, before the state.
                         trailing={
-                          <StatusBadge
-                            status={stationStatus(burner.state)}
-                            label={stationStateLabel(burner.state)}
-                            size="sm"
-                          />
+                          <>
+                            {since === null ? null : (
+                              <Timestamp at={since} className="text-label text-ink-faint" />
+                            )}
+                            <StatusBadge
+                              status={stationStatus(burner.state)}
+                              label={stationStateLabel(burner.state)}
+                              size="sm"
+                            />
+                          </>
                         }
                         {...(on === null
                           ? {}

@@ -11,6 +11,18 @@ export function StationBadge({ state, size }: { state: StationState; size?: "sm"
   return <StatusBadge status={stationStatus(state)} label={stationStateLabel(state)} size={size} />;
 }
 
+// What needs a look first: a cooking burner, then one waiting on the human, then trouble, then the quiet ones.
+const ATTENTION = ["cooking", "waiting", "blocked", "failed", "idle", "done"] as const;
+
+/** The stations in the order a look needs them; the daemon's order stays among stations in the same state. */
+export function byAttention<T extends { state: StationState }>(cards: readonly T[]): T[] {
+  const rank = (card: T) => ATTENTION.indexOf(stationStatus(card.state));
+  return cards
+    .map((card, index) => ({ card, index }))
+    .sort((a, b) => rank(a.card) - rank(b.card) || a.index - b.index)
+    .map(({ card }) => card);
+}
+
 /** "2 cooking · 1 waiting on you": what needs a look, at one glance. */
 export function lineSummary(states: readonly StationState[]): string {
   const cooking = states.filter((state) => stationStatus(state) === "cooking").length;

@@ -3,6 +3,7 @@ import {
   Card,
   Chip,
   EmptyState,
+  InlineCode,
   List,
   ListColumns,
   ListRow,
@@ -43,7 +44,9 @@ function Stations() {
       header={
         <PageHeader
           title="Brigade"
-          description="The stations that cook your issues. They come from factory.yaml."
+          description={
+            <InlineCode text="The stations that cook your issues. They come from `factory.yaml`." />
+          }
         />
       }
     >
@@ -61,7 +64,9 @@ function Stations() {
           ) : query.data.stations.length === 0 ? (
             <EmptyState
               title="No stations yet"
-              description="The factory has no agents; add them in factory.yaml."
+              description={
+                <InlineCode text="The factory has no agents; add them in `factory.yaml`." />
+              }
             />
           ) : (
             <List label="Stations" className="p-1">

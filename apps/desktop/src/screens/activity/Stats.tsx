@@ -320,6 +320,7 @@ function Document({ doc }: { doc: Doc }) {
       </div>
       {byStage.length === 0 ? null : (
         <DataTable
+          surface="card"
           title="Time per gate"
           label="Time per gate"
           columns={GATE_COLUMNS}
@@ -332,6 +333,7 @@ function Document({ doc }: { doc: Doc }) {
           <div className="grid gap-x-8 gap-y-6 @min-[60rem]:grid-cols-2">
             {byRole.length === 0 ? null : (
               <DataTable
+                surface="card"
                 title="Per role"
                 label="Tokens and cost per role"
                 columns={ROLE_COLUMNS}
@@ -341,6 +343,7 @@ function Document({ doc }: { doc: Doc }) {
             )}
             {byModel.length === 0 ? null : (
               <DataTable
+                surface="card"
                 title="Per model"
                 label="Tokens and cost per model"
                 columns={MODEL_COLUMNS}
@@ -350,6 +353,7 @@ function Document({ doc }: { doc: Doc }) {
             )}
             {byIssue.length === 0 ? null : (
               <DataTable
+                surface="card"
                 title="Per issue"
                 label="Tokens and cost per issue"
                 columns={ISSUE_COLUMNS}

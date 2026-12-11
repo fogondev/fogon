@@ -36,8 +36,8 @@ export function IssueLink({
     <>
       <span
         className={cn(
-          // Proportional figures: tabular ones widen the hyphen in Inter (`FOGO-1` read `FOGO - 1`).
-          "shrink-0 font-medium text-ink-muted",
+          // Proportional figures, even in a tabular row or cell: tabular ones widen Inter's hyphen (`FOGO - 1`).
+          "shrink-0 font-medium text-ink-muted normal-nums",
           // Without a title, the key is what underlines: a link must show it is one on hover.
           href !== undefined &&
             title === undefined &&

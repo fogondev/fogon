@@ -1,5 +1,5 @@
 import { Ember, Wordmark } from "@fogon/brand";
-import { Button, CodeSnippet, PageTitle, Step, Steps } from "@fogon/ui";
+import { Button, CodeSnippet, InlineCode, PageTitle, Step, Steps } from "@fogon/ui";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Navigate } from "react-router";
 import { useConnectionState, useFogond, useFogondStarter } from "../../app/connection.tsx";
@@ -163,7 +163,9 @@ export function Welcome() {
       <Frame
         media={<Ember station="chief-of-staff" face="sleepy" size={88} />}
         title="Fogón has no kitchen set up yet"
-        description="One command connects Multica, signs you in and writes factory.yaml."
+        description={
+          <InlineCode text="One command connects Multica, signs you in and writes `factory.yaml`." />
+        }
       >
         <Steps className="w-full max-w-sm">
           <Step title="In a terminal, set up the kitchen:">

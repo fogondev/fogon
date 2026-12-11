@@ -89,6 +89,28 @@ describe("SidePanel", () => {
     );
   });
 
+  it("keeps the title on the page title's line when a description sits under it", () => {
+    const { rerender } = render(
+      <SidePanel
+        label="FOGO-1"
+        title="Waitlist"
+        description="On the burner of Developer"
+        onClose={() => {}}
+      >
+        detail
+      </SidePanel>,
+    );
+    const block = () => screen.getByRole("heading", { level: 2 }).parentElement as HTMLElement;
+    // Centred against the close button, two lines would lift the title above the page title.
+    expect(block().className).toContain("pt-1.5");
+    rerender(
+      <SidePanel label="FOGO-1" title="Waitlist" onClose={() => {}}>
+        detail
+      </SidePanel>,
+    );
+    expect(block().className).not.toContain("pt-1.5");
+  });
+
   it("closes with Escape, unless a layer above it took the key", () => {
     const onClose = vi.fn();
     render(

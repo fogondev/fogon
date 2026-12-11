@@ -425,7 +425,8 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       ).toBeVisible({ timeout: 30_000 });
     });
 
-    await page.goto("/line/developer");
+    // From the board, as a human gets there: the header shows the state and the issue's title the board holds.
+    await page.getByRole("link", { name: "Developer", exact: true }).click();
     await capture(page, "line-developer", async () => {
       await expect(page.getByRole("region", { name: "Station developer" })).toBeVisible({
         timeout: 30_000,

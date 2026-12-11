@@ -319,11 +319,21 @@ describe("the service screen", () => {
     expect(first?.textContent).toContain("1.2k");
     expect(second?.textContent).toContain("Failed");
     expect(second?.textContent).toContain("No station");
-    expect(within(detail).getByRole("link", { name: "Open the pass" }).getAttribute("href")).toBe(
-      "/pass/FOGO-10",
-    );
+    // Not at the pass yet: nothing to decide there.
+    expect(within(detail).queryByRole("link", { name: "Open the pass" })).toBeNull();
     expect(within(detail).getByRole("link", { name: "Ask in the chat" }).getAttribute("href")).toBe(
       "/chat/fogon",
+    );
+  });
+
+  it("offers the pass in the detail only for an issue that is at the pass", async () => {
+    const user = userEvent.setup();
+    mount();
+    const atPass = await screen.findByRole("list", { name: "The pass" });
+    await user.click(within(atPass).getByRole("button", { name: /FOGO-30/ }));
+    const detail = await screen.findByRole("region", { name: "FOGO-30" });
+    expect(within(detail).getByRole("link", { name: "Open the pass" }).getAttribute("href")).toBe(
+      "/pass/FOGO-30",
     );
   });
 
@@ -385,9 +395,7 @@ describe("the service screen", () => {
     const sheet = await screen.findByRole("dialog");
     expect(sheet.textContent).toContain("FOGO-12");
     expect(within(sheet).getByRole("region", { name: "FOGO-12" })).toBeTruthy();
-    expect(within(sheet).getByRole("link", { name: "Open the pass" }).getAttribute("href")).toBe(
-      "/pass/FOGO-12",
-    );
+    expect(within(sheet).getByRole("link", { name: "Ask in the chat" })).toBeTruthy();
     // The sheet holds the focus while it is open.
     await waitFor(() => expect(sheet.contains(document.activeElement)).toBe(true));
     await user.keyboard("{Escape}");

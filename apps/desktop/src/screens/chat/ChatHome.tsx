@@ -1,5 +1,5 @@
 import { Ember } from "@fogon/brand";
-import { EmptyState, Notice, Page, Skeleton } from "@fogon/ui";
+import { EmptyState, InlineCode, Notice, Page, Skeleton } from "@fogon/ui";
 import { Navigate } from "react-router";
 import { OpenFolderButton } from "../../app/OpenFolder.tsx";
 import { ErrorText, useProjects } from "../../app/projects.tsx";
@@ -37,7 +37,9 @@ export function ChatHome() {
         variant="page"
         media={<Ember state="idle" station="chief-of-staff" size={72} />}
         title="No projects yet"
-        description="Open a folder with your project's git clone. Fogón loads its .fogon/, or creates it."
+        description={
+          <InlineCode text="Open a folder with your project's git clone. Fogón loads its `.fogon/`, or creates it." />
+        }
         action={<OpenFolderButton variant="primary">Open a folder…</OpenFolderButton>}
       />
     </Page>

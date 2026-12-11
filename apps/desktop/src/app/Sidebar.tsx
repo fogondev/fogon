@@ -451,6 +451,7 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
       <div
         ref={panel}
         id={panelId}
+        data-sidebar-panel
         style={{ width: rail ? railWidth : expandedWidth }}
         className={`absolute inset-y-0 left-0 flex flex-col overflow-hidden border-r border-surface-border bg-surface-sidebar ${motion} ${
           mode === "overlay" ? "shadow-overlay" : ""

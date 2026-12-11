@@ -121,6 +121,7 @@ export function Things() {
           <FogondErrorNotice error={query.error} onRetry={() => void query.refetch()} words={THINGS_ERRORS} />
         ) : (
           <DataTable
+            surface="card"
             label="Things"
             columns={COLUMNS}
             rows={query.data ?? []}
@@ -251,7 +252,7 @@ of cards.
 | `ListGroup` | A labeled run of rows inside a `List` ("Today", "At the pass"); its heading sticks. | `title`, `count` | `list` |
 | `ListColumns` | The column names over a list whose rows line up their trailing items (provider, runtime). | `title`, `columns` (`ListColumn`: `label`, `width` the rows use too), `leading`, `chevron` | `list-columns` |
 | `ListSkeleton` | A list's shape while it loads. | `label`, `rows`, `twoLine`, `leading` | `list-skeleton` |
-| `DataTable` | A real table: aligned columns, numbers right-aligned and tabular, sorting with `aria-sort`, a sticky header, row links, empty and loading rows, low-priority columns that hide in a narrow container. | `label`, `columns` (`DataTableColumn`: `key`, `header`, `cell`, `align`, `priority` as a `ColumnPriority`, `grow`, `width`, `sortValue`), `rows`, `rowKey`, `rowHref` + `linkColumn` + `renderLink`, `selectedKey`, `sort`/`defaultSort` (`DataTableSort`: `key` and a `SortDirection`), `loading`, `empty`, `title` (visible), `hideBelow` (`TableBreakpoint`s for `medium` and `low`) | `data-table`, `data-table-states`, `data-table-title` |
+| `DataTable` | A real table: aligned columns, numbers right-aligned and tabular, sorting with `aria-sort`, a sticky header, row links, empty and loading rows, low-priority columns that hide in a narrow container. | `label`, `columns` (`DataTableColumn`: `key`, `header`, `cell`, `align`, `priority` as a `ColumnPriority`, `grow`, `width`, `sortValue`), `rows`, `rowKey`, `rowHref` + `linkColumn` + `renderLink`, `selectedKey`, `sort`/`defaultSort` (`DataTableSort`: `key` and a `SortDirection`), `loading`, `empty`, `title` (visible), `hideBelow` (`TableBreakpoint`s for `medium` and `low`), `surface` (`page` bare, or `card`: boxed like a `List` in a `Card`, with its header strip inside; a screen's tables use `card`) | `data-table`, `data-table-states`, `data-table-title` |
 | `CellValue` | A table cell's value, or a faint dash when there is none, so nothing never reads as a zero. | `value` | `labels` |
 
 ### Status and identity
