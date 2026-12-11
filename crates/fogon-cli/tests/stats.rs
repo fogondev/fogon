@@ -101,16 +101,51 @@ async fn the_runs_of_the_period_are_grouped_by_project_and_ticket() {
     );
     assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
     let report = json(&run);
-    assert_eq!(report["schema"], "fogon.stats/v3");
+    assert_eq!(report["schema"], "fogon.stats/v2");
     assert_eq!(report["total"]["runs"], 3);
-    assert_eq!(report["total"]["output"], 85);
-    assert_eq!(report["total"]["cache_read"], 30);
-    assert_eq!(report["total"]["total"], 418);
+    assert_eq!(report["total"]["output_tokens"], 85);
+    assert_eq!(report["total"]["cache_read_tokens"], 30);
+    assert_eq!(report["total"]["total_tokens"], 418);
     let projects = report["by_project"].as_array().unwrap();
     assert_eq!(projects[0]["project"], "web", "the biggest first");
     assert_eq!(projects[0]["runs"], 2);
     assert_eq!(projects[1]["project"], "api");
-    assert_eq!(report["by_ticket"].as_array().unwrap().len(), 3);
+    assert_eq!(report["by_issue"].as_array().unwrap().len(), 3);
+}
+
+/// `fogon stats --json` and `GET /v1/stats` are one document: the CLI's output has every field
+/// the contract of `fogond` requires of `StatsDocument`, under the schema it names.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_json_is_the_document_the_fogond_contract_describes() {
+    let contract = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.fogon/contracts/fogond.yaml"),
+    )
+    .unwrap();
+    let block = &contract[contract.find("    StatsDocument:").unwrap()..];
+    let required = {
+        let from = block.find("required: [").unwrap() + "required: [".len();
+        let to = block[from..].find(']').unwrap() + from;
+        block[from..to]
+            .split(',')
+            .map(|name| name.trim().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let schema_name = block
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("schema: { type: string, const: "))
+        .map(|rest| rest.trim_end_matches(" }").to_owned())
+        .unwrap();
+    let machine = Machine::new();
+    write_factory(&machine);
+    let state = machine.home.path().join("state.db");
+    seed(&state, "web", "WEB", &[(50, NOW_MS)]).await;
+    let run = stats(&machine, &state, &["--since", "2026-11-01", "--until", "2027-01-01", "--json"]);
+    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
+    let report = json(&run);
+    assert_eq!(report["schema"], schema_name.as_str());
+    for name in &required {
+        assert!(report.get(name.as_str()).is_some(), "{name} is missing");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -373,7 +373,7 @@ struct StatsArgs {
     /// End of the period, excluded (default: now).
     #[arg(long, value_name = "WHEN")]
     until: Option<String>,
-    /// Print one JSON object (`fogon.stats/v3`) instead of tables.
+    /// Print one JSON object (`fogon.stats/v2`, the document of `GET /v1/stats`) instead of tables.
     #[arg(long)]
     json: bool,
 }

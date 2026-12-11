@@ -721,7 +721,7 @@ paths:
       tags: [activity]
       operationId: getStats
       x-fogon-part: C4
-      summary: The `fogon.stats/v1` document for a period, from the state.
+      summary: The `fogon.stats/v2` document for a period, from the state.
       description: |
         The document `fogon stats --no-collect --json` prints for the same period and state, except `collection`.
         `since` and `until` are RFC 3339 only (not the CLI's dates or `7d`); a bad value, `since` before 1970 or
