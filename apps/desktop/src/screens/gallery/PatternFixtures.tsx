@@ -49,11 +49,15 @@ import {
   AnswerOptionFixture,
   BubbleFixture,
   BurnerCardFixture,
+  BurnerFixture,
   OrderUpFixture,
   PassLampFixture,
   QuickReplyFixture,
   RailFixture,
   TerminalTailFixture,
+  TicketJourneyFixture,
+  TicketLogFixture,
+  TicketPaperFixture,
 } from "./KitchenFixtures.tsx";
 
 const CONFIG = JSON.stringify(
@@ -484,9 +488,13 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
     </div>
   ),
   rail: () => <RailFixture />,
+  "ticket-paper": () => <TicketPaperFixture />,
+  "ticket-log": () => <TicketLogFixture />,
+  burner: () => <BurnerFixture />,
   "burner-card": () => <BurnerCardFixture />,
   "pass-lamp": () => <PassLampFixture />,
   "order-up": () => <OrderUpFixture />,
+  "ticket-journey": () => <TicketJourneyFixture />,
   "terminal-tail": () => <TerminalTailFixture />,
   bubble: () => <BubbleFixture />,
   "answer-option": () => <AnswerOptionFixture />,

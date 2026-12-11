@@ -233,9 +233,16 @@ describe("Andrew's reference (design/critique/reference-study.md, 5.1)", () => {
   });
 
   it("has the brand glows as gradients over a themed color, at half strength in the light theme", () => {
-    expect(Object.keys(source.glow)).toEqual(["lamp", "hearth"]);
+    // The lamp's light, its beam down to the pass and the pool it leaves on the first order, and the hearth.
+    expect(Object.keys(source.glow)).toEqual(["lamp", "hearth", "beam", "pool"]);
+    const colorOf: Record<string, string> = {
+      lamp: "lamp",
+      hearth: "hearth",
+      beam: "lamp",
+      pool: "lamp",
+    };
     for (const [key, value] of Object.entries(source.glow)) {
-      expect(value).toContain(`var(--fogon-color-glow-${key})`);
+      expect(value).toContain(`var(--fogon-color-glow-${colorOf[key]})`);
       expect(css).toContain(`--fogon-glow-${key}: ${value};`);
     }
     const alpha = (colors: Tokens["color"], name: string) =>

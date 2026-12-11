@@ -108,3 +108,58 @@ test("a disabled primary button stays readable in both themes (at least 4.5:1)",
     expect(ratio, theme).toBeGreaterThanOrEqual(4.5);
   }
 });
+
+// A ticket's journey (T6 round 2): rail → burner → pass with the screens' `useArrivals`, each step moving one ticket
+// and only that one animating. Frames under e2e/screenshots/frames/ (gitignored; looked at, not compared): each step
+// at 0, 120, 300, 700 and 1500 ms after the click, both themes, and the landing again with reduced motion.
+test("records a ticket's journey from the rail onto a burner and up to the pass", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1240, height: 760 });
+  const open = async (theme: "dark" | "light") => {
+    await page.goto(`/dev/gallery/components?theme=${theme}&fixture=ticket-journey`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const fixture = page.locator('[data-fixture-name="ticket-journey"]');
+    await expect(fixture.locator("[data-journey-step]")).toBeVisible();
+    await page.mouse.move(1239, 759);
+    return fixture;
+  };
+  const steps = ["fired", "landed", "up"] as const;
+  for (const theme of ["dark", "light"] as const) {
+    const fixture = await open(theme);
+    // The first render is still: nothing drops, lands or rises.
+    await expect(fixture.locator(".fogon-hang, .fogon-land, .fogon-rise-up")).toHaveCount(0);
+    await page.waitForTimeout(300);
+    await fixture.screenshot({ path: `e2e/screenshots/frames/journey-${theme}-0-start.png` });
+    for (const [index, name] of steps.entries()) {
+      await fixture.getByRole("button", { name: /onto the rail|takes|up to the pass/ }).click();
+      let elapsed = 0;
+      for (const at of [0, 120, 300, 700, 1500]) {
+        await page.waitForTimeout(at - elapsed);
+        elapsed = at;
+        await fixture.screenshot({
+          path: `e2e/screenshots/frames/journey-${theme}-${index + 1}-${name}-${at}ms.png`,
+        });
+      }
+      // Only what moved animates.
+      if (name === "fired") {
+        await expect(fixture.locator(".fogon-hang")).toHaveCount(1);
+      } else if (name === "landed") {
+        await expect(fixture.locator("[data-landing]")).toHaveAttribute("data-landing", "FOGO-4");
+      } else {
+        await expect(fixture.locator(".fogon-rise-up")).toHaveCount(1);
+        await expect(fixture.locator("[data-order-up]")).toHaveAttribute("data-lit", "true");
+      }
+    }
+  }
+  // Reduced motion: the landing fades in place, the scrap of paper never shows, the petals do not catch.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const fixture = await open("dark");
+  await fixture.getByRole("button", { name: /onto the rail/ }).click();
+  await fixture.getByRole("button", { name: /takes/ }).click();
+  await expect(fixture.locator("[data-landing]")).toHaveCount(1);
+  await expect(fixture.locator(".fogon-land")).toBeHidden();
+  await page.waitForTimeout(120);
+  await fixture.screenshot({ path: "e2e/screenshots/frames/journey-dark-reduced-landed.png" });
+});

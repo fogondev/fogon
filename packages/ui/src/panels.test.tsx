@@ -123,6 +123,25 @@ describe("SidePanel", () => {
     expect(within(block).getByText("On the burner of Developer")).toBeTruthy();
   });
 
+  it("shows its bar instead of the title when the body draws the thing itself", () => {
+    render(
+      <SidePanel
+        label="FOGO-2"
+        title="FOGO-2 Waitlist API"
+        bar={<span>In progress</span>}
+        onClose={() => {}}
+      >
+        <p>the paper ticket</p>
+      </SidePanel>,
+    );
+    // The heading stays for screen readers; the bar shows the status and the close.
+    const heading = screen.getByRole("heading", { level: 2, name: "FOGO-2 Waitlist API" });
+    expect(heading.closest(".sr-only")).not.toBeNull();
+    const header = heading.closest("[data-panel-header]") as HTMLElement;
+    expect(within(header).getByText("In progress").closest(".sr-only")).toBeNull();
+    expect(within(header).getByRole("button", { name: "Close" })).toBeTruthy();
+  });
+
   it("closes with Escape, unless a layer above it took the key", () => {
     const onClose = vi.fn();
     render(

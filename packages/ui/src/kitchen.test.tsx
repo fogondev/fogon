@@ -2,6 +2,7 @@ import { fireEvent, render, renderHook, screen, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
+  Burner,
   BurnerCard,
   OrderUp,
   PassLamp,
@@ -9,6 +10,8 @@ import {
   RailTicket,
   roleInk,
   TerminalTail,
+  TicketLog,
+  TicketPaper,
   useArrivals,
 } from "./index.ts";
 
@@ -83,14 +86,15 @@ describe("Rail and RailTicket", () => {
         <RailTicket issueKey="A-1" title="a" />
       </Rail>,
     );
-    expect(document.querySelector(".fogon-rise")).toBeNull();
+    expect(document.querySelector(".fogon-hang")).toBeNull();
     rerender(
       <Rail label="The rail">
         <RailTicket issueKey="A-1" title="a" />
         <RailTicket issueKey="A-2" title="b" arriving />
       </Rail>,
     );
-    const risen = [...document.querySelectorAll(".fogon-rise")].map((li) => li.textContent);
+    // Fired onto the rail, it drops onto its clip and swings into its tilt.
+    const risen = [...document.querySelectorAll(".fogon-hang")].map((li) => li.textContent);
     expect(risen).toEqual(["A-2b"]);
   });
 });
@@ -187,6 +191,40 @@ describe("roleInk", () => {
   });
 });
 
+describe("a ticket's journey", () => {
+  it("lands the ticket's key on the burner it was taken to, and the petals catch, only when told", () => {
+    const card = (landing?: string) => (
+      <ul>
+        <BurnerCard
+          station="developer"
+          name="Developer"
+          state="cooking"
+          issue="FOGO-4 Rate-limit"
+          landing={landing}
+        />
+      </ul>
+    );
+    const { container, rerender } = render(card());
+    expect(container.querySelector("[data-landing]")).toBeNull();
+    expect(container.querySelector(".fogon-land")).toBeNull();
+    rerender(card("FOGO-4"));
+    const li = container.querySelector<HTMLElement>("[data-burner-card]");
+    expect(li?.dataset.landing).toBe("FOGO-4");
+    const scrap = li?.querySelector<HTMLElement>(".fogon-land");
+    // A scrap of paper with the key, decorative: the card already says what is on the burner.
+    expect(scrap?.textContent).toBe("FOGO-4");
+    expect(scrap?.getAttribute("aria-hidden")).toBe("true");
+    expect(scrap?.className).toContain("bg-surface-paper");
+  });
+
+  it("raises an order that comes up under the lamp from further down than a plain arrival", () => {
+    const { container, rerender } = render(<OrderUp title="Order up!" issue="FOGO-1" />);
+    expect(container.querySelector(".fogon-rise-up")).toBeNull();
+    rerender(<OrderUp title="Order up!" issue="FOGO-1" arriving />);
+    expect(container.querySelector("[data-order-up]")?.className).toContain("fogon-rise-up");
+  });
+});
+
 describe("PassLamp and OrderUp", () => {
   it("lights the lamp and its glow only when something is at the pass", () => {
     const { container, rerender } = render(<PassLamp lit />);
@@ -196,6 +234,22 @@ describe("PassLamp and OrderUp", () => {
     expect(container.querySelector(".fogon-lamp-glow")).not.toBeNull();
     rerender(<PassLamp lit={false} />);
     expect(container.querySelector(".fogon-lamp-glow")).toBeNull();
+  });
+
+  it("throws the lit lamp's beam down to the pass, and the pool it leaves on the order under it", () => {
+    const { container, rerender } = render(<PassLamp lit />);
+    expect(container.querySelector("[data-lamp-beam]")).not.toBeNull();
+    rerender(<PassLamp lit={false} />);
+    expect(container.querySelector("[data-lamp-beam]")).toBeNull();
+
+    rerender(<OrderUp title="Order up!" issue="FOGO-1" lit />);
+    const card = container.querySelector<HTMLElement>("[data-order-up]");
+    expect(card?.dataset.lit).toBe("true");
+    // The light that landed is a layer of the card itself, still: only the beam above it breathes.
+    expect(card?.className).toContain("bg-(image:--fogon-glow-pool)");
+    expect(card?.className).not.toContain("fogon-lamp-glow");
+    rerender(<OrderUp title="Order up!" issue="FOGO-8" />);
+    expect(container.querySelector("[data-order-up]")?.className).not.toContain("glow-pool");
   });
 
   it("calls the order with its bell, the issue, a line about it and its action", async () => {
@@ -250,6 +304,23 @@ describe("TerminalTail", () => {
     expect(items[0]?.querySelector("[data-cursor]")).toBeNull();
   });
 
+  it("prints a line's time at its end when the log is given one (a station's page)", () => {
+    render(
+      <TerminalTail
+        label="Log"
+        numbered
+        lines={[
+          { id: 1, text: "Read index.astro", meta: "10:42" },
+          { id: 2, text: "Grep" },
+        ]}
+      />,
+    );
+    const [first, second] = screen.getAllByRole("listitem");
+    expect(first?.textContent).toBe("01Read index.astro10:42");
+    expect(within(first as HTMLElement).getByText("10:42").className).toContain("text-ink-faint");
+    expect(second?.textContent).toBe("02Grep");
+  });
+
   it("raises only the lines that arrive after it first showed", () => {
     const { rerender } = render(<TerminalTail label="Log" lines={lines} />);
     expect(document.querySelector(".fogon-rise")).toBeNull();
@@ -257,5 +328,72 @@ describe("TerminalTail", () => {
     expect([...document.querySelectorAll(".fogon-rise")].map((li) => li.textContent)).toEqual([
       "›Bash pnpm test",
     ]);
+  });
+});
+
+describe("TicketPaper", () => {
+  it("prints the ticket taken off the rail: key, title, age and where it goes, on paper with its clip", () => {
+    render(
+      <TicketPaper
+        issueKey="FOGO-2"
+        title="Landing page hero"
+        meta="lit 40m ago"
+        footer="for fogondev/fogon"
+      />,
+    );
+    const paper = document.querySelector("[data-ticket-paper]") as HTMLElement;
+    expect(paper.textContent).toBe("FOGO-2lit 40m agoLanding page herofor fogondev/fogon");
+    expect(paper.querySelector(".bg-surface-paper")).not.toBeNull();
+    expect(screen.getByText("Landing page hero").className).toContain("text-title");
+  });
+
+  it("hides the key and the title from screen readers when a heading already says them", () => {
+    render(
+      <TicketPaper issueKey="FOGO-2" title="Landing page hero" meta="fired 10:42" titleHidden />,
+    );
+    expect(screen.getByText("FOGO-2").getAttribute("aria-hidden")).toBe("true");
+    expect(screen.getByText("Landing page hero").getAttribute("aria-hidden")).toBe("true");
+    expect(screen.getByText("fired 10:42").closest("[aria-hidden]")).toBeNull();
+  });
+});
+
+describe("TicketLog", () => {
+  it("lists each station's turn with its character wearing how it went, newest first as given", () => {
+    render(
+      <TicketLog
+        label="Runs"
+        entries={[
+          { id: "b", station: "qa", name: "QA", status: "cooking", at: "now", detail: "2m" },
+          {
+            id: "a",
+            station: "developer",
+            name: "Developer",
+            status: "done",
+            at: "1h ago",
+            detail: "5m · 1.2k tokens",
+          },
+        ]}
+      />,
+    );
+    const list = screen.getByRole("list", { name: "Runs" });
+    const [first, second] = within(list).getAllByRole("listitem");
+    // Without the brand's characters (no provider here) the tile shows initials: read the words beside it.
+    expect(first?.lastElementChild?.textContent).toBe("QAnowCooking2m");
+    expect(second?.lastElementChild?.textContent).toBe("Developer1h agoDone5m · 1.2k tokens");
+    expect(within(first as HTMLElement).getByText("QA").className).toContain("text-role-qa");
+    // The character tile of each station, decorative beside its name.
+    expect(first?.querySelector('[data-station="qa"]')?.getAttribute("aria-hidden")).toBe("true");
+    // A hairline joins a turn to the next one; the last has none.
+    expect(first?.querySelector("span.w-px")).not.toBeNull();
+    expect(second?.querySelector("span.w-px")).toBeNull();
+  });
+});
+
+describe("Burner", () => {
+  it("draws the stove on its own, lit by the state, outside a burner card", () => {
+    render(<Burner station="developer" state="cooking" />);
+    const stove = document.querySelector("[data-burner]") as HTMLElement;
+    expect(stove.getAttribute("data-lit")).toBe("8");
+    expect(stove.getAttribute("aria-hidden")).toBe("true");
   });
 });

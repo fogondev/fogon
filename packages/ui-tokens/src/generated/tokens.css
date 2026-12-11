@@ -59,6 +59,8 @@
   --fogon-elevation-paper: 0 12px 24px color-mix(in srgb, var(--fogon-color-shadow) 70%, transparent);
   --fogon-glow-lamp: radial-gradient(closest-side, var(--fogon-color-glow-lamp), transparent 70%);
   --fogon-glow-hearth: radial-gradient(closest-side, var(--fogon-color-glow-hearth), color-mix(in srgb, var(--fogon-color-glow-hearth) 24%, transparent) 42%, transparent 70%);
+  --fogon-glow-beam: conic-gradient(from 148deg at 50% 0%, transparent, color-mix(in srgb, var(--fogon-color-glow-lamp) 60%, transparent) 26deg, color-mix(in srgb, var(--fogon-color-glow-lamp) 60%, transparent) 38deg, transparent 64deg);
+  --fogon-glow-pool: radial-gradient(ellipse 75% 100% at 50% 0%, color-mix(in srgb, var(--fogon-color-glow-lamp) 55%, transparent), transparent 72%);
   --fogon-z-base: 0;
   --fogon-z-sticky: 10;
   --fogon-z-rail-overlay: 20;
@@ -130,6 +132,7 @@
   --fogon-color-line-control: #3A302A;
   --fogon-color-line-hot: #5A3F22;
   --fogon-color-line-paper: #CDBFAE;
+  --fogon-color-line-steel: #3A302A;
   --fogon-color-fire-ember: #FF6B2C;
   --fogon-color-fire-flame: #FF9A3D;
   --fogon-color-fire-core: #FFD166;
@@ -185,6 +188,7 @@
     --fogon-color-line-control: #CFC3B8;
     --fogon-color-line-hot: #E8C9A3;
     --fogon-color-line-paper: #CDBFAE;
+    --fogon-color-line-steel: #A89889;
     --fogon-color-fire-ember: #D9480F;
     --fogon-color-fire-flame: #C2570C;
     --fogon-color-fire-core: #B07A00;
@@ -240,6 +244,7 @@
   --fogon-color-line-control: #CFC3B8;
   --fogon-color-line-hot: #E8C9A3;
   --fogon-color-line-paper: #CDBFAE;
+  --fogon-color-line-steel: #A89889;
   --fogon-color-fire-ember: #D9480F;
   --fogon-color-fire-flame: #C2570C;
   --fogon-color-fire-core: #B07A00;
@@ -294,6 +299,7 @@
   --color-line-control: var(--fogon-color-line-control);
   --color-line-hot: var(--fogon-color-line-hot);
   --color-line-paper: var(--fogon-color-line-paper);
+  --color-line-steel: var(--fogon-color-line-steel);
   --color-fire-ember: var(--fogon-color-fire-ember);
   --color-fire-flame: var(--fogon-color-fire-flame);
   --color-fire-core: var(--fogon-color-fire-core);

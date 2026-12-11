@@ -216,9 +216,13 @@ describe("the pass screen", () => {
     expect(character?.getAttribute("data-state")).toBe("done");
   });
 
-  it("titles the page with the issue, with the way back to Service and the issue", async () => {
+  it("headlines the page with the issue in the hero, the bar keeping the way back and the status", async () => {
     mount();
-    expect(await screen.findByRole("heading", { level: 1, name: "Waitlist" })).toBeTruthy();
+    // One headline: the issue's key and title in the hero, never a second title in the bar.
+    const headline = await screen.findByRole("heading", { level: 1, name: "FOGO-7 Waitlist" });
+    expect(headline.closest("[data-pass-hero]")).not.toBeNull();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole("banner").querySelector("h1")).toBeNull();
     const back = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
     expect(back.getByRole("link", { name: "Service" }).getAttribute("href")).toBe("/service");
     expect(back.getByRole("link", { name: "FOGO-7" }).getAttribute("href")).toBe(
@@ -493,6 +497,9 @@ describe("approval cards", () => {
     expect(screen.getByText(/it runs the repository's build scripts/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Allow always" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    // Deny and Allow always stay near the refusal they answer: the list holds the reading measure.
+    const list = screen.getByRole("list", { name: "Approval cards" });
+    expect(list.closest("[class*='max-w-(--fogon-page-max-reading)']")).not.toBeNull();
   });
 
   it("does not offer Allow always for a card that is not allowable", async () => {
@@ -648,10 +655,18 @@ describe("the pass's moment", () => {
     });
   });
 
-  it("puts the moment over the facts, with no kicker above it", async () => {
+  it("puts the issue over the facts with the call as its status line, no kicker above it", async () => {
     mount();
     const hero = (await screen.findByText("Order up: ready to taste")).closest("[data-pass-hero]");
-    expect(hero?.textContent).toBe("Order up: ready to taste1 pull request linked.");
+    expect(hero?.textContent).toBe(
+      "FOGO-7 WaitlistOrder up: ready to taste 1 pull request linked.",
+    );
+    // The headline is the first text of the hero: nothing sits above it.
+    const heading = within(hero as HTMLElement).getByRole("heading", { level: 1 });
+    expect(heading.previousElementSibling).toBeNull();
+    const status = within(hero as HTMLElement).getByRole("status");
+    expect(heading.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(status.querySelector("[data-status-dot]")).not.toBeNull();
     expect(hero?.querySelector("svg[data-ember]")).not.toBeNull();
   });
 });

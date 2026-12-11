@@ -32,7 +32,7 @@ import { useConnectionState, useFogond, useKitchenClosed } from "../../app/conne
 import { FogondErrorNotice, type FogondErrorWords } from "../../app/errors.tsx";
 import { useKitchenState } from "../../app/KitchenEmber.tsx";
 import { useNarrowWindow } from "../../app/sidebar-layout.ts";
-import { IssueDetail } from "./IssueDetail.tsx";
+import { IssueDetail, type IssuePlace } from "./IssueDetail.tsx";
 import { kitchenPill, useWindowAtMost } from "./kitchen-pill.ts";
 
 type ServiceBoard = components["schemas"]["Service"];
@@ -70,6 +70,40 @@ export function repoName(repo: string): string {
   } catch {
     return repo;
   }
+}
+
+/** Where the selected issue stands on the board (rail, burner, pass), from the board itself; null elsewhere. */
+function placeOf(
+  data: ServiceBoard | undefined,
+  key: string | null,
+  base: number,
+): IssuePlace | null {
+  if (data === undefined || key === null) {
+    return null;
+  }
+  const burner = data.burners.find((b) => b.issue?.key === key);
+  if (burner !== undefined) {
+    return {
+      kind: "burner",
+      agent: burner.agent,
+      role: burner.role,
+      state: burner.state,
+      since: secondsBefore(base, burner.on_burner_seconds),
+    };
+  }
+  const order = data.pass.find((i) => i.key === key);
+  if (order !== undefined) {
+    return { kind: "pass", prCount: order.pr_count, waitingSeconds: order.waiting_seconds };
+  }
+  const ticket = data.rail.find((i) => i.key === key);
+  if (ticket !== undefined) {
+    return {
+      kind: "rail",
+      firedAt: ticket.fired_at,
+      repo: ticket.repo === null ? null : repoName(ticket.repo),
+    };
+  }
+  return null;
 }
 
 /** "2 PRs ready to taste", or "Ready to taste" when no pull request is linked. */
@@ -218,6 +252,10 @@ export function Service() {
   const burners = [...(data?.burners ?? [])].sort((a, b) => rank(a) - rank(b));
   const fired = useArrivals(data === undefined ? undefined : rail.map((issue) => issue.key));
   const upNow = useArrivals(data?.pass.map((issue) => issue.key));
+  // A ticket a station just took (a burner with an issue it did not have when the board first showed): it lands.
+  const landed = useArrivals(
+    data?.burners.flatMap((b) => (b.issue === null ? [] : [`${b.agent}:${b.issue.key}`])),
+  );
 
   const known: IssueRef | null =
     selected === null || data === undefined
@@ -226,10 +264,7 @@ export function Service() {
         data.pass.find((i) => i.key === selected) ??
         data.burners.find((b) => b.issue?.key === selected)?.issue ??
         null);
-  const handler =
-    selected === null
-      ? null
-      : (data?.burners.find((b) => b.issue?.key === selected)?.agent ?? null);
+  const place = placeOf(data, selected, base);
 
   const projects = (kitchen.data?.projects ?? []).map((p) => p.name);
   const pill = kitchenPill(kitchenState.data, closed === null);
@@ -363,6 +398,9 @@ export function Service() {
                 status={stationStatus(burner.state)}
                 statusLabel={stationStateLabel(burner.state)}
                 highlightKey={burner.state}
+                landing={
+                  on !== null && landed.has(`${burner.agent}:${on.key}`) ? on.key : undefined
+                }
                 issue={
                   on === null ? (
                     "Nothing on the burner"
@@ -418,6 +456,7 @@ export function Service() {
                   <OrderUp
                     title="Order up!"
                     ringing={index === 0}
+                    lit={index === 0}
                     arriving={upNow.has(issue.key)}
                     issue={
                       <IssueLink
@@ -485,7 +524,7 @@ export function Service() {
       <IssueDetail
         issueKey={selected}
         issue={known}
-        handler={handler}
+        place={place}
         presentation={narrow ? "sheet" : "panel"}
         onClose={close}
       />

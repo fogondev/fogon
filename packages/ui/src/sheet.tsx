@@ -16,6 +16,11 @@ export interface SheetProps {
   title: ReactNode;
   /** One line under the title. */
   description?: ReactNode;
+  /**
+   * What the 64 px bar shows instead of the title and description, when the body opens with the thing itself (an
+   * issue's paper ticket): its status, say. The title stays the sheet's accessible name, for screen readers only.
+   */
+  bar?: ReactNode;
   /** The header's actions, before the close button (secondary buttons; at most one primary). */
   actions?: ReactNode;
   /** A row of buttons at the bottom that stays in view. */
@@ -50,11 +55,13 @@ function CloseButton(props: { onClick?: () => void }) {
 function PanelHeader({
   title,
   description,
+  bar,
   actions,
   close,
 }: {
   title: ReactNode;
   description: ReactNode;
+  bar?: ReactNode;
   actions: ReactNode;
   close: ReactNode;
 }) {
@@ -64,10 +71,21 @@ function PanelHeader({
       data-panel-header
       className="flex min-h-(--fogon-header-height) shrink-0 items-center gap-3 border-b border-line-divider px-5 py-3"
     >
-      <div className="flex min-w-0 flex-1 flex-col justify-center">
-        {title}
-        {description}
-      </div>
+      {bar === undefined ? (
+        <div className="flex min-w-0 flex-1 flex-col justify-center">
+          {title}
+          {description}
+        </div>
+      ) : (
+        // The body draws the title (the paper ticket); the heading stays here for screen readers.
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="sr-only">
+            {title}
+            {description}
+          </div>
+          {bar}
+        </div>
+      )}
       {(actions !== undefined || close !== undefined) && (
         <div className="flex h-(--fogon-control-height-lg) shrink-0 items-center gap-2">
           {actions}
@@ -102,6 +120,7 @@ export function Sheet({
   onOpenChange,
   title,
   description,
+  bar,
   actions,
   footer,
   modal = true,
@@ -149,6 +168,7 @@ export function Sheet({
                 </Primitive.Description>
               )
             }
+            bar={bar}
             actions={actions}
             close={
               <Primitive.Close asChild>
@@ -170,6 +190,8 @@ export interface SidePanelProps {
   title: ReactNode;
   /** One line under the title. */
   description?: ReactNode;
+  /** What the bar shows instead of the title, when the body opens with the thing itself (see {@link Sheet}). */
+  bar?: ReactNode;
   /** The header's actions, before the close button. */
   actions?: ReactNode;
   /** A row of buttons at the bottom that stays in view. */
@@ -196,6 +218,7 @@ export function SidePanel({
   label,
   title,
   description,
+  bar,
   actions,
   footer,
   onClose,
@@ -237,6 +260,7 @@ export function SidePanel({
             </p>
           )
         }
+        bar={bar}
         actions={actions}
         close={<CloseButton onClick={onClose} />}
       />

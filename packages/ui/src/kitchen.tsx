@@ -162,7 +162,7 @@ export interface RailTicketProps extends Omit<ButtonHTMLAttributes<HTMLButtonEle
   index?: number;
   /** The ticket whose detail is open. */
   selected?: boolean;
-  /** It was just fired onto the rail (see {@link useArrivals}): it drops onto its clip once. */
+  /** It was just fired onto the rail (see {@link useArrivals}): it drops onto its clip and swings once. */
   arriving?: boolean;
   /** Opens the ticket; without it the paper is not a button. */
   onSelect?: () => void;
@@ -213,7 +213,7 @@ export function RailTicket({
       data-rail-ticket
       className={cn(
         "relative flex shrink-0 flex-col items-center pt-1.5",
-        arriving && "fogon-rise",
+        arriving && "fogon-hang",
       )}
     >
       {onSelect === undefined ? (
@@ -241,6 +241,165 @@ export function RailTicket({
   );
 }
 
+/** Props of {@link TicketPaper}. */
+export interface TicketPaperProps extends Omit<HTMLAttributes<HTMLDivElement>, "title"> {
+  /** The issue's key, printed big on the paper (`FOGO-12`). */
+  issueKey: string;
+  /** The issue's title, at the panel's heading size. */
+  title: ReactNode;
+  /** The paper's corner: how old the ticket is where it stands ("fired 10:42", "lit 40m ago"). */
+  meta?: ReactNode;
+  /** Under the dashed rule: where it goes ("for fogondev/fogon"). */
+  footer?: ReactNode;
+  /**
+   * The key and the title are already a heading elsewhere (the panel's, for screen readers): hide them here, so they
+   * are not read twice. The corner and the footer stay readable.
+   */
+  titleHidden?: boolean;
+}
+
+/**
+ * One issue's ticket taken off the rail, at the size of a panel's head: the same paper, clip and dashed tear line as
+ * a {@link RailTicket}, the key in mono heavy type, the title at the heading size, how old it is and where it goes.
+ * Slightly tilted (static: reduced motion keeps it), so it reads as the paper the rail holds, not as a card.
+ */
+export function TicketPaper({
+  issueKey,
+  title,
+  meta,
+  footer,
+  titleHidden = false,
+  className,
+  ...props
+}: TicketPaperProps) {
+  return (
+    <div
+      data-ticket-paper
+      // A ticket stays ticket-sized (28 rem at most): in a full-width sheet it does not stretch into a banner.
+      className={cn("relative flex w-full max-w-md min-w-0 flex-col pt-1.5", className)}
+      {...props}
+    >
+      <div
+        className="flex min-w-0 flex-col gap-2 rounded-paper border-t-2 border-dashed border-line-paper bg-surface-paper px-5 pt-4 pb-4 text-ink-on-paper shadow-paper rotate-(--fogon-ticket-tilt)"
+        style={{ "--fogon-ticket-tilt": "-0.6deg" } as CSSProperties}
+      >
+        <span className="flex min-w-0 items-baseline justify-between gap-3 font-mono text-label text-ink-on-paper/70">
+          <span
+            aria-hidden={titleHidden || undefined}
+            className="text-body-lg font-extrabold tracking-tight text-ink-on-paper"
+          >
+            {issueKey}
+          </span>
+          {meta === undefined ? null : <span className="min-w-0 truncate">{meta}</span>}
+        </span>
+        <span
+          aria-hidden={titleHidden || undefined}
+          className="line-clamp-3 text-title leading-7 font-bold tracking-title text-balance"
+        >
+          {title}
+        </span>
+        {footer === undefined ? null : (
+          <span className="truncate border-t border-dashed border-line-paper pt-2 font-mono text-label text-ink-on-paper/70">
+            {footer}
+          </span>
+        )}
+      </div>
+      {/* The clip that held it on the rail, over the paper's top edge. */}
+      <span
+        aria-hidden
+        className="absolute top-0 left-1/2 h-3 w-9 -translate-x-1/2 rounded-paper bg-ink-quiet"
+      />
+    </div>
+  );
+}
+
+/** One entry of a {@link TicketLog}: a station's turn on the ticket. */
+export interface TicketLogEntry {
+  /** Stable across renders (the run's id). */
+  id: string;
+  /** The station's role slug: its character and its colour. */
+  station: string;
+  /** The agent's name (the CI gate is found by it). */
+  agent?: string;
+  /** The station's name, in its role's colour. */
+  name: string;
+  /** How the turn went, in the one vocabulary (`runStatus`); the character wears it. */
+  status: StatusKey;
+  /** A finer word for the badge. */
+  statusLabel?: string;
+  /** When it started (a `Timestamp`). */
+  at?: ReactNode;
+  /** One quiet line of figures: how long, how many tokens. */
+  detail?: ReactNode;
+}
+
+/** Props of {@link TicketLog}. */
+export interface TicketLogProps extends HTMLAttributes<HTMLOListElement> {
+  /** The list's accessible name ("Runs"). */
+  label: string;
+  entries: readonly TicketLogEntry[];
+}
+
+/**
+ * Who did what on a ticket, as the reference's ticket log: each turn is the station's character wearing how it went
+ * (cooking while it runs, gold when done, ash when it failed), its name in its colour, the state in words, when, and
+ * a quiet line of figures; the turns are joined by a hairline, newest first.
+ */
+export function TicketLog({ label, entries, className, ...props }: TicketLogProps) {
+  return (
+    <ol
+      aria-label={label}
+      data-ticket-log
+      className={cn("flex min-w-0 flex-col", className)}
+      {...props}
+    >
+      {entries.map((entry, index) => (
+        <li key={entry.id} className="relative flex min-w-0 gap-3 pb-4 last:pb-0">
+          {index < entries.length - 1 ? (
+            <span
+              aria-hidden
+              className="absolute top-10 bottom-1 left-4 w-px -translate-x-1/2 bg-line-divider"
+            />
+          ) : null}
+          <StationAvatar
+            station={entry.station}
+            agent={entry.agent}
+            state={entry.status}
+            size="lg"
+          />
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex min-h-8 min-w-0 items-center gap-3">
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate text-body font-semibold",
+                  roleInk(entry.station, entry.agent),
+                )}
+              >
+                {entry.name}
+              </span>
+              {entry.at === undefined ? null : (
+                <span className="shrink-0 text-label text-ink-faint">{entry.at}</span>
+              )}
+            </div>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+              <StatusBadge
+                status={entry.status}
+                label={entry.statusLabel ?? STATUSES[entry.status].label}
+                size="sm"
+              />
+              {entry.detail === undefined ? null : (
+                <span className="font-mono text-label text-ink-faint tabular-nums">
+                  {entry.detail}
+                </span>
+              )}
+            </div>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 /** How many of the burner's eight petals burn, and in which ink, per state. */
 type Flame = { lit: readonly number[]; ink: "role" | "core" };
 
@@ -258,12 +417,24 @@ function flameOf(state: StatusKey | undefined): Flame {
 /** A petal: a drop pointing out from the burner's centre. */
 const PETAL = "M0 -9 C 4.5 -3.5, 4.5 3, 0 6 C -4.5 3, -4.5 -3.5, 0 -9 Z";
 
+/** Props of {@link Burner}. */
+export interface BurnerProps {
+  /** The station's role slug: its character, its colour. */
+  station: string;
+  /** The agent's name (the CI gate is found by it). */
+  agent?: string;
+  /** The character's state: it lights the petals and wakes the character. None: the station rests, awake. */
+  state?: StatusKey;
+  className?: string;
+}
+
 /**
  * The stove seen from above, with the station's character standing on it: rings, a cap and eight flame petals lit
  * by the state (all of them in the role's colour while cooking, three low ones in Core while waiting on you, none
- * otherwise). A warm glow sits under a lit burner. Decorative: the card says the state in words.
+ * otherwise). A warm glow sits under a lit burner. 120 px; inside a container wider than 16 rem (an ultrawide's
+ * burner card) 30 % bigger. Decorative: whatever holds it says the state in words.
  */
-function Burner({ station, agent, state }: { station: string; agent?: string; state?: StatusKey }) {
+export function Burner({ station, agent, state, className }: BurnerProps) {
   const flame = flameOf(state);
   const lit = new Set(flame.lit);
   return (
@@ -277,6 +448,7 @@ function Burner({ station, agent, state }: { station: string; agent?: string; st
         // goes to what the human wants to see. `zoom` scales the drawing and its layout box together.
         "relative grid size-30 shrink-0 place-items-center @min-[16rem]:[zoom:1.3]",
         roleInk(station, agent),
+        className,
       )}
     >
       {flame.lit.length === 0 ? null : (
@@ -295,9 +467,11 @@ function Burner({ station, agent, state }: { station: string; agent?: string; st
         viewBox="-60 -60 120 120"
         className="absolute inset-0 size-full overflow-visible"
       >
+        {/* The steel rings: `line-steel` is a step darker than a control's edge in the light theme, so the stove
+            keeps its metal on a light card instead of washing out. */}
         <circle r="56" className="fill-surface-sidebar stroke-surface-border" strokeWidth="1.5" />
-        <circle r="45" className="fill-none stroke-line-control" strokeWidth="3" />
-        <circle r="29" className="fill-none stroke-line-control/60" strokeWidth="2" />
+        <circle r="45" className="fill-none stroke-line-steel" strokeWidth="3" />
+        <circle r="29" className="fill-none stroke-line-steel/60" strokeWidth="2" />
         {Array.from({ length: 8 }, (_, i) => {
           const on = lit.has(i);
           return (
@@ -320,7 +494,7 @@ function Burner({ station, agent, state }: { station: string; agent?: string; st
             </g>
           );
         })}
-        <circle r="13" className="fill-surface-raised stroke-line-control" strokeWidth="2" />
+        <circle r="13" className="fill-surface-raised stroke-line-steel" strokeWidth="2" />
       </svg>
       {/* The character stands on the cap, its feet on the burner's centre. */}
       <StationAvatar
@@ -359,6 +533,11 @@ export interface BurnerCardProps extends HTMLAttributes<HTMLLIElement> {
   selected?: boolean;
   /** The station's state: when it changes the card takes the ember fill once (as a changed row does). */
   highlightKey?: string;
+  /**
+   * The key of a ticket that just landed on this burner (see {@link useArrivals}, never on a first render): a scrap of
+   * paper with the key drops onto the stove, settles and fades, and the petals catch one after another.
+   */
+  landing?: string;
   /** Props of the card's button (`data-*`, an `aria-label`). */
   buttonProps?: ButtonHTMLAttributes<HTMLButtonElement> & Record<`data-${string}`, string>;
 }
@@ -381,6 +560,7 @@ export function BurnerCard({
   onSelect,
   selected = false,
   highlightKey,
+  landing,
   buttonProps,
   className,
   ...props
@@ -390,6 +570,7 @@ export function BurnerCard({
     <li
       data-burner-card
       data-selected={selected ? "true" : undefined}
+      data-landing={landing}
       {...changed}
       className={cn(
         "@container relative flex min-w-0 flex-col items-center gap-3 rounded-panel border px-3 pt-4 pb-4 text-center transition-colors",
@@ -405,6 +586,15 @@ export function BurnerCard({
         <StatusBadge status={status} label={statusLabel ?? STATUSES[status].label} size="sm" />
       )}
       <Burner station={station} agent={agent} state={state} />
+      {landing === undefined ? null : (
+        // The ticket's key on a scrap of paper, landing on the stove; `fogon-land` centres it and fades it out.
+        <span
+          aria-hidden
+          className="fogon-land pointer-events-none absolute top-20 left-1/2 rounded-paper bg-surface-paper px-2.5 py-1 font-mono text-label font-extrabold text-ink-on-paper shadow-paper"
+        >
+          {landing}
+        </span>
+      )}
       <div className="flex w-full min-w-0 flex-col items-center gap-1">
         <span
           className={cn("max-w-full truncate text-body font-semibold", roleInk(station, agent))}
@@ -455,8 +645,16 @@ export function PassLamp({ lit, className, ...props }: PassLampProps) {
       {...props}
     >
       {lit ? (
-        // 128 px tall from 8 px above the box: its centre is the bulb (56 px down), under the shade.
-        <div className="fogon-lamp-glow absolute -top-2 left-1/2 h-32 w-72 -translate-x-1/2 bg-(image:--fogon-glow-lamp)" />
+        <>
+          {/* 128 px tall from 8 px above the box: its centre is the bulb (56 px down), under the shade. */}
+          <div className="fogon-lamp-glow absolute -top-2 left-1/2 h-32 w-72 -translate-x-1/2 bg-(image:--fogon-glow-lamp)" />
+          {/* The beam: a cone from the bulb's mouth, soft at its sides (a conic gradient, no hard edge), widening
+              down past the box to the first order, where it fades into the pool the card wears (`OrderUp lit`). */}
+          <div
+            data-lamp-beam
+            className="fogon-lamp-glow pointer-events-none absolute top-14 left-1/2 h-28 w-80 -translate-x-1/2 bg-(image:--fogon-glow-beam) [mask-image:linear-gradient(to_bottom,black_35%,transparent)]"
+          />
+        </>
       ) : null}
       <svg aria-hidden="true" viewBox="0 0 220 80" className="relative h-20 w-55">
         <line x1="110" y1="0" x2="110" y2="26" className="stroke-line-control" strokeWidth="3" />
@@ -490,7 +688,12 @@ export interface OrderUpProps extends Omit<HTMLAttributes<HTMLElement>, "title">
   action?: ReactNode;
   /** The bell rings (the `ring` curve, 2.4 s) for the first order only; still under reduced motion. */
   ringing?: boolean;
-  /** It just came up (see {@link useArrivals}): it rises in once. */
+  /**
+   * Right under the lit lamp (the first order): the lamp's beam lands on its top edge as a warm pool of light, the
+   * same in both themes and under reduced motion (it does not move).
+   */
+  lit?: boolean;
+  /** It just came up (see {@link useArrivals}): it rises in under the lamp once, from further down than a row. */
   arriving?: boolean;
   /** Opens the issue's detail: the issue is then a button. */
   onSelect?: () => void;
@@ -510,6 +713,7 @@ export function OrderUp({
   children,
   action,
   ringing = false,
+  lit = false,
   arriving = false,
   onSelect,
   selected = false,
@@ -520,10 +724,14 @@ export function OrderUp({
   return (
     <article
       data-order-up
+      data-lit={lit ? "true" : undefined}
       className={cn(
         "flex min-w-0 flex-col gap-3 rounded-panel border bg-surface-raised p-4",
         selected ? "border-primary" : "border-line-hot",
-        arriving && "fogon-rise",
+        // The lamp's light on the card's top edge: a layer over its fill, under its content, still (it is light
+        // that has landed; the beam above it is what breathes).
+        lit && "bg-(image:--fogon-glow-pool) bg-size-[100%_9rem] bg-top bg-no-repeat",
+        arriving && "fogon-rise-up",
         className,
       )}
       {...props}
@@ -567,6 +775,8 @@ export interface TerminalLine {
   text: ReactNode;
   /** The action failed: its marker turns to the failure colour. */
   failed?: boolean;
+  /** At the line's end, quiet: when it happened (a station's whole log on its page has room for it). */
+  meta?: ReactNode;
 }
 
 /** Props of {@link TerminalTail}. */
@@ -631,6 +841,11 @@ export function TerminalTail({
               />
             ) : null}
           </span>
+          {line.meta === undefined ? null : (
+            <span className="shrink-0 text-label leading-6 text-ink-faint tabular-nums">
+              {line.meta}
+            </span>
+          )}
         </li>
       ))}
     </ol>

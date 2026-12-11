@@ -208,6 +208,23 @@ describe("Page fill and footer", () => {
 });
 
 describe("PageHeader", () => {
+  it("leaves the title to the page's hero when it has none: the breadcrumb and the status share the bar's line", () => {
+    render(
+      <PageHeader
+        breadcrumb={
+          <Breadcrumb items={[{ label: "Service", href: "/service" }, { label: "The pass" }]} />
+        }
+        status={<span>At the pass</span>}
+      />,
+    );
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    const trail = screen.getByRole("navigation", { name: "Breadcrumb" });
+    // One line, as tall as the actions: the status sits right after the trail.
+    const line = trail.parentElement as HTMLElement;
+    expect(line.className).toContain("min-h-(--fogon-control-height-lg)");
+    expect(within(line).getByText("At the pass")).toBeTruthy();
+  });
+
   it("has the title, description, breadcrumb, status, actions and tabs in their places", () => {
     render(
       <PageHeader

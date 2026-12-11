@@ -134,6 +134,10 @@ describe("the welcome screen", () => {
     // fogond reads the kitchen when it starts: the screen says so instead of promising checks.
     expect(screen.getByText(/restart fogond/)).toBeTruthy();
     expect(screen.queryByText(/checks come next/)).toBeNull();
+    // One mascot at a time: stacked under the hearth's band (below 1100 px), the moment's face steps aside.
+    expect(document.querySelector("[data-welcome-face]")?.className).toMatch(
+      /\bhidden\b.*\brail:flex\b/,
+    );
     await user.click(screen.getByRole("button", { name: "Copy the command" }));
     expect(writeText).toHaveBeenCalledWith("fogon init");
   });

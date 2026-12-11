@@ -368,6 +368,26 @@ describe("a station's detail", () => {
     expect(screen.getByText("FOGO-7 Add the waitlist")).toBeTruthy();
   });
 
+  it("watches the station at full width, as the Watching panel does", async () => {
+    const user = userEvent.setup();
+    mount("/line");
+    await user.click(await screen.findByRole("link", { name: "Developer" }));
+    const header = screen.getByRole("banner");
+    // The character at the portrait size, wearing the state; the name in its role's colour.
+    await within(header).findByText("Cooking");
+    const portrait = header.querySelector('[data-station="developer"]') as HTMLElement;
+    expect(portrait.className).toContain("size-26");
+    const heading = within(header).getByRole("heading", { level: 1, name: "Developer" });
+    expect(heading.querySelector(".text-role-developer")).not.toBeNull();
+    // The whole log numbered in the well, the cursor after the last line while it cooks.
+    const log = await screen.findByRole("list", { name: "Log of developer" });
+    const items = within(log).getAllByRole("listitem");
+    expect(items[0]?.textContent?.startsWith("01")).toBe(true);
+    expect(items.at(-1)?.querySelector("[data-cursor]")).not.toBeNull();
+    // Read-only: the one way to change something is the Chief of Staff.
+    expect(screen.getByRole("link", { name: "Ask the Chief of Staff about this" })).toBeTruthy();
+  });
+
   it("titles the page with the station and leads back to the line", async () => {
     const user = userEvent.setup();
     const { router } = mount("/line/developer");
@@ -407,9 +427,23 @@ describe("a station's detail", () => {
       }),
     });
     const log = await screen.findByRole("region", { name: /^Actions/ });
-    expect(within(log).getAllByText("Edited")).toHaveLength(2);
-    expect(within(log).getAllByText("src/main.rs")).toHaveLength(3);
-    expect(within(log).getByText("docs/a.md")).toBeTruthy();
+    // The whole log, numbered in the well as the Watching panel prints it: the verb, then its object in mono.
+    const lines = await within(log).findByRole("list", { name: "Log of developer" });
+    const items = within(lines).getAllByRole("listitem");
+    expect(items.map((li) => li.querySelector("code")?.parentElement?.textContent)).toEqual([
+      "Read src/main.rs",
+      "Edited src/main.rs",
+      "Edited src/main.rs",
+      "Wrote docs/a.md",
+    ]);
+    // The page has room for when each line happened, at its end.
+    expect(items.every((li) => li.querySelector("time") !== null)).toBe(true);
+    expect(
+      within(log)
+        .getAllByText("src/main.rs")
+        .every((node) => node.tagName === "CODE"),
+    ).toBe(true);
+    expect(within(log).getByText("docs/a.md").tagName).toBe("CODE");
     const files = screen.getByRole("list", { name: "Files touched" });
     const rows = within(files).getAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual(["src/main.rs2 edits", "docs/a.md1 edit"]);

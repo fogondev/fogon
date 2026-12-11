@@ -1,6 +1,7 @@
 import {
   AnswerOption,
   Bubble,
+  Burner,
   BurnerCard,
   Button,
   IssueLink,
@@ -11,9 +12,13 @@ import {
   RailTicket,
   stationName,
   TerminalTail,
+  TicketLog,
+  TicketPaper,
   Timestamp,
+  useArrivals,
 } from "@fogon/ui";
 import type { StatusKey } from "@fogon/ui-tokens/status";
+import { useState } from "react";
 import { NOW, ZONE } from "./DataFixtures.tsx";
 
 // The kitchen's pieces (packages/ui/src/kitchen.tsx) with the gallery's fixed clock, for `PatternFixtures.tsx`.
@@ -140,6 +145,7 @@ export function OrderUpFixture() {
       <OrderUp
         title="Order up!"
         ringing
+        lit
         issue={<IssueLink issueKey="FOGO-1" title="Waitlist API with double opt-in" wrap />}
         onSelect={() => undefined}
         action={
@@ -219,6 +225,194 @@ export function QuickReplyFixture() {
       <QuickReply>What is blocking FOGO-14?</QuickReply>
       <QuickReply>Summarize yesterday</QuickReply>
       <QuickReply disabled>Sending…</QuickReply>
+    </div>
+  );
+}
+
+/** The ticket panel's head: the paper taken off the rail, in a panel's width on the aside surface. */
+export function TicketPaperFixture() {
+  return (
+    <div className="flex w-96 flex-col gap-6 rounded-card bg-surface-aside p-5">
+      <TicketPaper
+        issueKey="FOGO-2"
+        title="Landing page hero and pricing copy"
+        meta={
+          <>
+            lit <Timestamp at={at(40)} now={Date.parse(NOW)} timeZone={ZONE} />
+          </>
+        }
+        footer="for fogondev/fogon"
+      />
+      <TicketPaper
+        issueKey="FOGO-6"
+        title="Privacy notice for the waitlist form, with a title long enough to need a third line"
+        meta="waiting 5d 13h"
+      />
+    </div>
+  );
+}
+
+/** A ticket's runs, newest first: one cooking, one done, one failed, one with no station. */
+export function TicketLogFixture() {
+  const when = (minutesAgo: number) => (
+    <Timestamp at={at(minutesAgo)} now={Date.parse(NOW)} timeZone={ZONE} />
+  );
+  return (
+    <div className="w-96 rounded-card bg-surface-aside p-5">
+      <TicketLog
+        label="Runs"
+        entries={[
+          {
+            id: "4",
+            station: "qa",
+            agent: "qa",
+            name: "QA",
+            status: "cooking",
+            at: when(3),
+            detail: "3m · 8.1k tokens",
+          },
+          {
+            id: "3",
+            station: "developer",
+            agent: "developer",
+            name: "Developer",
+            status: "done",
+            at: when(40),
+            detail: "34m · 99.4k tokens",
+          },
+          {
+            id: "2",
+            station: "devops",
+            agent: "ci-gate",
+            name: "CI gate",
+            status: "failed",
+            at: when(90),
+            detail: "2m",
+          },
+          { id: "1", station: "unmapped", name: "No station", status: "failed", at: when(300) },
+        ]}
+      />
+    </div>
+  );
+}
+
+/** The stove on its own (the ticket panel's burner), per state. */
+export function BurnerFixture() {
+  return (
+    <div className="flex flex-wrap gap-6">
+      <Burner station="developer" agent="developer" state="cooking" />
+      <Burner station="devops" agent="ci-gate" state="waiting" />
+      <Burner station="qa" agent="qa" />
+    </div>
+  );
+}
+
+/** The journey's steps: what the board holds at each one. */
+const JOURNEY = [
+  { rail: ["FOGO-4", "FOGO-5"], burner: null, pass: [] },
+  { rail: ["FOGO-4", "FOGO-5", "FOGO-9"], burner: null, pass: [] },
+  { rail: ["FOGO-5", "FOGO-9"], burner: "FOGO-4", pass: [] },
+  { rail: ["FOGO-5", "FOGO-9"], burner: null, pass: ["FOGO-4"] },
+] as const;
+
+const JOURNEY_STEPS = [
+  "Fire FOGO-9 onto the rail",
+  "The developer takes FOGO-4",
+  "FOGO-4 goes up to the pass",
+  "Start over",
+];
+
+const TITLES: Record<string, string> = {
+  "FOGO-4": "Rate-limit the waitlist endpoint",
+  "FOGO-5": "Devlog RSS feed",
+  "FOGO-9": "Move DNS",
+};
+
+/**
+ * A ticket's journey, rail → burner → pass, with the same `useArrivals` a screen uses: each step moves one ticket
+ * and only that one animates (it drops onto its clip, lands on the burner, rises under the lamp). The first render
+ * is still; "Start over" remounts it.
+ */
+export function TicketJourneyFixture() {
+  const [run, setRun] = useState(0);
+  return <Journey key={run} onRestart={() => setRun((n) => n + 1)} />;
+}
+
+function Journey({ onRestart }: { onRestart: () => void }) {
+  const [step, setStep] = useState(0);
+  const board = JOURNEY[step] ?? JOURNEY[0];
+  const fired = useArrivals([...board.rail]);
+  const landed = useArrivals(board.burner === null ? [] : [`developer:${board.burner}`]);
+  const up = useArrivals([...board.pass]);
+  const next = () => (step === JOURNEY.length - 1 ? onRestart() : setStep(step + 1));
+  return (
+    <div className="flex max-w-5xl flex-col gap-4" data-journey-step={step}>
+      <div>
+        <Button size="sm" onClick={next}>
+          {JOURNEY_STEPS[step]}
+        </Button>
+      </div>
+      <div className="grid grid-cols-[minmax(0,1fr)_20rem] gap-4">
+        <div className="flex min-w-0 flex-col gap-6">
+          <Rail label="The rail">
+            {board.rail.map((key, index) => (
+              <RailTicket
+                key={key}
+                index={index}
+                issueKey={key}
+                title={TITLES[key]}
+                footer="for fogondev/fogon"
+                arriving={fired.has(key)}
+              />
+            ))}
+          </Rail>
+          <ul className="grid w-60 grid-cols-1" data-journey-burner>
+            <BurnerCard
+              station="developer"
+              agent="developer"
+              name="Developer"
+              state={board.burner === null ? undefined : "cooking"}
+              status={board.burner === null ? "idle" : "cooking"}
+              highlightKey={board.burner === null ? "idle" : "cooking"}
+              landing={
+                board.burner !== null && landed.has(`developer:${board.burner}`)
+                  ? board.burner
+                  : undefined
+              }
+              issue={
+                board.burner === null ? (
+                  "Nothing on the burner"
+                ) : (
+                  <IssueLink issueKey={board.burner} title={TITLES[board.burner]} wrap />
+                )
+              }
+            />
+          </ul>
+        </div>
+        <div
+          className="flex flex-col gap-3 rounded-card bg-surface-aside px-4 pb-4"
+          data-journey-pass
+        >
+          <PassLamp lit={board.pass.length > 0} />
+          {board.pass.map((key, index) => (
+            <OrderUp
+              key={key}
+              title="Order up!"
+              ringing={index === 0}
+              lit={index === 0}
+              arriving={up.has(key)}
+              issue={<IssueLink issueKey={key} title={TITLES[key]} wrap />}
+              action={
+                <Button variant="primary" size="lg" className="w-full">
+                  Taste it
+                </Button>
+              }
+            >
+              1 PR ready to taste · waiting 1m
+            </OrderUp>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

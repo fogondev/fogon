@@ -1,6 +1,8 @@
 import { Ember, type EmberFace, type EmberState } from "@fogon/brand";
 import type { components } from "@fogon/fogond-client";
-import { issueStatusLabel, pullRequests } from "@fogon/ui";
+import { issueStatusLabel, PageTitle, pullRequests, StatusDot } from "@fogon/ui";
+import type { StatusKey } from "@fogon/ui-tokens/status";
+import { SafeText } from "../chat/SafeText.tsx";
 
 type Pass = components["schemas"]["Pass"];
 
@@ -9,10 +11,12 @@ const READY = "ready_for_human";
 
 /** The moment of the pass in words and on Ember's face. */
 export interface PassMoment {
-  /** The call, at the hero's display size ("Order up: ready to taste"). */
+  /** The call, the hero's status line under the issue ("Order up: ready to taste"). */
   call: string;
-  /** One line under it: the pull requests and what to do. */
+  /** After the call: the pull requests and what to do. */
   lede: string;
+  /** The call's dot, in the one status vocabulary. */
+  tone: StatusKey;
   face: EmberFace;
   state: EmberState;
 }
@@ -28,6 +32,7 @@ export function passMoment(pass: Pass): PassMoment {
     return {
       call: "Not at the pass yet",
       lede: `It is ${issueStatusLabel(status).toLowerCase()}: you taste it once the brigade sends it up.`,
+      tone: "cooking",
       face: "focused",
       state: "working",
     };
@@ -36,6 +41,7 @@ export function passMoment(pass: Pass): PassMoment {
     return {
       call: "Order up: GitHub is out of reach",
       lede: "The pull requests show up here once GitHub answers again.",
+      tone: "blocked",
       face: "curious",
       state: "waiting",
     };
@@ -45,6 +51,7 @@ export function passMoment(pass: Pass): PassMoment {
     return {
       call: "Order up: nothing to merge yet",
       lede: "No open pull request is linked to the issue.",
+      tone: "waiting",
       face: "curious",
       state: "waiting",
     };
@@ -54,6 +61,7 @@ export function passMoment(pass: Pass): PassMoment {
     return {
       call: "Order up: a check is failing",
       lede: linked,
+      tone: "failed",
       face: "worried",
       state: "blocked",
     };
@@ -62,16 +70,24 @@ export function passMoment(pass: Pass): PassMoment {
     return {
       call: "Order up: CI is still running",
       lede: linked,
+      tone: "cooking",
       face: "curious",
       state: "waiting",
     };
   }
-  return { call: "Order up: ready to taste", lede: linked, face: "happy", state: "waiting" };
+  return {
+    call: "Order up: ready to taste",
+    lede: linked,
+    tone: "done",
+    face: "happy",
+    state: "waiting",
+  };
 }
 
 /**
- * The pass's moment under the bar (Andrew's pass hero): Ember at 104 px wearing the moment, the call at the display
- * size and the lede. No kicker over it: the issue is the bar's title, the call is the hero's.
+ * The pass's hero under the bar (Andrew's pass hero, PS-1): Ember at 104 px wearing the moment, then the page's one
+ * headline at the display size, the issue itself (its key, quieter, then its title), and under it the call as the
+ * status line with its dot and the lede. No kicker over the headline; the bar keeps only the way back and the status.
  */
 export function Hero({ pass }: { pass: Pass }) {
   const moment = passMoment(pass);
@@ -80,14 +96,18 @@ export function Hero({ pass }: { pass: Pass }) {
       <span className="hidden shrink-0 @min-[32rem]:block">
         <Ember face={moment.face} state={moment.state} size={104} label="" />
       </span>
-      <div className="flex min-w-0 flex-col gap-2">
-        <p
-          role="status"
-          className="text-display font-bold tracking-display text-balance text-ink-foreground"
-        >
-          {moment.call}
+      <div className="flex min-w-0 flex-col gap-3">
+        <PageTitle className="text-display leading-tight tracking-display text-balance">
+          <span className="text-ink-faint">{pass.issue.key}</span>{" "}
+          {pass.issue.title ? <SafeText text={pass.issue.title} /> : "Untitled issue"}
+        </PageTitle>
+        <p role="status" className="flex min-w-0 items-start gap-2.5 text-body-lg leading-6">
+          <StatusDot status={moment.tone} decorative className="mt-2" />
+          <span className="min-w-0">
+            <span className="font-semibold text-ink-foreground">{moment.call}</span>{" "}
+            <span className="text-ink-muted">{moment.lede}</span>
+          </span>
         </p>
-        <p className="text-body-lg text-ink-muted">{moment.lede}</p>
       </div>
     </div>
   );
