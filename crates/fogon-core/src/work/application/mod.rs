@@ -9,7 +9,7 @@ mod ports;
 
 pub use control_plane::{
     Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply, Ports, PostMessage, Posted,
-    RunTask, SweepReport, TicketOutcome,
+    ProjectStats, RunTask, SweepReport, TicketOutcome,
 };
 pub use error::WorkError;
 pub use ports::{

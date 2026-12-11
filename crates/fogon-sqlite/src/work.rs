@@ -758,21 +758,29 @@ async fn claim_in(
         .iter()
         .map(|row| project_from(row).map(|p| (p.name, p.max_concurrent_runs)))
         .collect::<Result<_, _>>()?;
-    let Some(id) = plan(request, &queued, &ClaimContext::new(limits, &active)) else {
-        return Ok(None);
+    let context = ClaimContext::new(limits, &active);
+    let mut queued = queued;
+    // A run whose ticket cannot take the claim is skipped: it never blocks the others.
+    let (mut run, mut ticket) = loop {
+        let Some(id) = plan(request, &queued, &context) else {
+            return Ok(None);
+        };
+        let run = queued
+            .iter()
+            .find(|run| run.id == id)
+            .cloned()
+            .ok_or_else(|| not_found("run", id.as_str()))?;
+        let ticket = one_ticket(conn, &run.ticket).await?;
+        let stamp = ClaimStamp {
+            now,
+            ttl_ms: lease_ttl_ms,
+            messages_to: thread_len(conn, &ticket.id).await?,
+        };
+        if let Ok(claimed) = apply_claim(run, ticket, request, stamp) {
+            break claimed;
+        }
+        queued.retain(|r| r.id != id);
     };
-    let run = queued
-        .into_iter()
-        .find(|run| run.id == id)
-        .ok_or_else(|| not_found("run", id.as_str()))?;
-    let ticket = one_ticket(conn, &run.ticket).await?;
-    let messages_to = thread_len(conn, &ticket.id).await?;
-    let stamp = ClaimStamp {
-        now,
-        ttl_ms: lease_ttl_ms,
-        messages_to,
-    };
-    let (mut run, mut ticket) = apply_claim(run, ticket, request, stamp)?;
     update_run(conn, &run).await?;
     update_ticket(conn, &ticket).await?;
     run.rev += 1;
