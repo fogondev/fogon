@@ -97,7 +97,15 @@ async fn a_runtime_with_the_docker_launcher_runs_the_agent_in_a_hardened_contain
     let mut runtime = runtime_machine
         .command()
         .env("PATH", path)
-        .args(["runtime", "serve", "--image", "fogon-agent:fake", "--root"])
+        .args([
+            "runtime",
+            "serve",
+            "--image",
+            "fogon-agent:fake",
+            "--gateway-bind",
+            "127.0.0.1",
+            "--root",
+        ])
         .arg(dir.path().join("work"))
         .args(["--docker-memory", "1g", "--docker-pids", "99"])
         .stdout(Stdio::null())
@@ -208,7 +216,7 @@ async fn a_docker_user_or_login_volume_that_splits_an_option_list_is_refused_at_
     ] {
         let out = runtime_machine
             .command()
-            .args(["runtime", "serve", "--root"])
+            .args(["runtime", "serve", "--gateway-bind", "127.0.0.1", "--root"])
             .arg(dir.path().join("work"))
             .args(flags)
             .output()
