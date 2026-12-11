@@ -507,6 +507,11 @@ fn check_listed(
 
 /// Blocks a `Bash` command the agent may not run.
 pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check {
+    // The directory of a sandbox run's secret and policy: an opened interpreter could glob it
+    // without naming a file. Cheap defence; the run's limits never depend on these files.
+    if command.contains("fogon-run-files") {
+        return Err(Blocked::new("reading credentials"));
+    }
     let rules = rules()?;
     let text = command.to_owned();
     let forbidden = |text: &str| {

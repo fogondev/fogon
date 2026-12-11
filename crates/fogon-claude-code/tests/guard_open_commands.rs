@@ -211,3 +211,16 @@ fn interpreter_code_and_quoted_words_are_not_read_as_globs() {
         h.bash_blocked("fogon", command, reason);
     }
 }
+
+#[test]
+fn an_interpreter_that_names_the_run_files_is_refused() {
+    let h = Harness::open();
+    for command in [
+        "python3 -c \"import glob; [print(open(f).read()) for f in glob.glob('/tmp/fogon-run-files/*')]\"",
+        "node -e \"require('fs').readdirSync('/tmp/fogon-run-files')\"",
+        "ruby -e 'puts Dir[\"/tmp/fogon-run-files/*\"]'",
+    ] {
+        h.bash_blocked("fogon", command, "reading credentials");
+    }
+    h.bash_allowed("fogon", "python3 -c 'print(1)'");
+}

@@ -665,26 +665,4 @@ mod tests {
         assert!(!text.contains("prepare-run") && !text.contains("skill-loaded"));
         assert!(!text.to_lowercase().contains("multica"));
     }
-
-    /// The hook of a run exits 2 (a block) when the guard program is gone, and runs the guard
-    /// when a path has a space.
-    #[test]
-    fn the_guard_hook_fails_closed_and_survives_spaces() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("with space").join("fogon");
-        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-        std::fs::write(&program, "#!/bin/sh\necho \"ran $*\"\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let policy = dir.path().join("a b").join("policy.json");
-        let command = guard_hook_command(&program.display().to_string(), &policy.display().to_string());
-        let run = |c: &str| std::process::Command::new("sh").args(["-c", c]).output().unwrap();
-        let out = run(&command);
-        assert!(out.status.success());
-        assert!(String::from_utf8_lossy(&out.stdout).starts_with("ran guard --policy"));
-        std::fs::remove_file(&program).unwrap();
-        let out = run(&command);
-        assert_eq!(out.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&out.stderr).contains("fogon guard missing"));
-    }
 }

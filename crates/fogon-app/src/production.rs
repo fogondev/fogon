@@ -517,7 +517,7 @@ mod tests {
         let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
         assert_eq!(files.len(), 2, "the configuration and the policy");
         for file in files {
-            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o400);
         }
     }
 
