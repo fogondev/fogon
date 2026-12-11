@@ -194,4 +194,58 @@ mod tests {
             assert!(row_of(bad, "open").is_none(), "{bad}");
         }
     }
+
+    #[tokio::test]
+    async fn the_pull_requests_of_a_ticket_and_the_refusals_of_its_runs_come_from_the_orchestrator()
+    {
+        let rig = crate::testing::Rig::new(&[("demo", "DEMO")]).await;
+        let control = rig.control();
+        control
+            .create_ticket(fogon_core::work::application::CreateTicket {
+                project: "demo".to_owned(),
+                title: "t".to_owned(),
+                description: String::new(),
+                origin: fogon_core::work::domain::Origin::Api,
+                send_to_work: true,
+            })
+            .await
+            .unwrap();
+        let task = rig.claim().await;
+        let run = task.run.id.clone();
+        rig.report(
+            &run,
+            1,
+            &[
+                (EventKind::Text, "trying"),
+                (
+                    EventKind::Refusal,
+                    r#"{"command":"git push --force","output":"refused: force push"}"#,
+                ),
+                (EventKind::Refusal, "not json"),
+            ],
+        )
+        .await;
+        rig.succeed(&run, (1, 1), &["https://github.com/example/demo/pull/7"])
+            .await;
+
+        let refusals = RunRefusals::new(control.clone())
+            .guard_refusals(&RemoteId::new(run.as_str()).unwrap(), 0)
+            .await
+            .unwrap();
+        assert_eq!(refusals.refusals.len(), 1);
+        assert_eq!(refusals.refusals[0].command, "git push --force");
+        assert_eq!(refusals.refusals[0].seq, 2);
+        assert_eq!(refusals.last_seq, Some(3));
+
+        let prs = TicketPrs::new(control);
+        let key = RemoteId::new("DEMO-1").unwrap();
+        let linked = prs.linked(&key).await.unwrap();
+        assert_eq!(linked.rows.len(), 1);
+        assert_eq!(linked.rows[0].number, 7);
+        assert_eq!(linked.rows[0].state, "open");
+        assert_eq!(prs.issue_status(&key).await.unwrap(), "ready_for_human");
+        prs.mark_done(&key).await.unwrap();
+        assert_eq!(prs.issue_status(&key).await.unwrap(), "done");
+        assert_eq!(prs.linked(&key).await.unwrap().rows[0].state, "merged");
+    }
 }

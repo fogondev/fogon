@@ -249,7 +249,7 @@ struct Orchestration {
 
 /// Local mode: the control plane and a runtime in this process. Remote mode: the HTTP adapter over
 /// `url` with the user token of the keychain.
-async fn orchestration(
+fn orchestration(
     cli: &Cli,
     factory: &Factory,
     state: &SqliteStateStore,
@@ -400,7 +400,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     let mut node = None;
     let engine = match &loaded.factory {
         Some(factory) => {
-            let wired = orchestration(&cli, factory, &state, &home).await?;
+            let wired = orchestration(&cli, factory, &state, &home)?;
             node = wired.node;
             Some(Arc::new(engine(
                 factory,
