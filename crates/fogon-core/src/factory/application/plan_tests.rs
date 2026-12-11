@@ -424,6 +424,21 @@ async fn a_synced_world_has_an_empty_plan() {
     );
 }
 
+/// Multica stores no `workflow_id` for a project that uses the workspace's default workflow, even
+/// after sync sends the default's id: that is bound, not a change to plan on every run.
+#[tokio::test]
+async fn a_project_with_no_workflow_id_uses_the_default_and_plans_nothing() {
+    let world = World::synced_with(two_projects()).await;
+    world.live(|w| {
+        for project in &mut w.projects {
+            project.workflow_id = None;
+        }
+    });
+    let plan = world.plan().await;
+    assert!(plan.changes.is_empty(), "{:?}", kinds(&plan));
+    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+}
+
 #[tokio::test]
 async fn the_agent_gets_the_base_prompt_the_profile_model_and_the_project_name() {
     let world = World::new();
