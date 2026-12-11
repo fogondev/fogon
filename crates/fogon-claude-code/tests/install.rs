@@ -641,7 +641,8 @@ fn policy_has_the_commands_and_settings_pin_the_git_configuration() {
     install(&setup.options()).unwrap();
     for station in STATIONS {
         let policy = json(&setup.file(&format!("stations/{station}/policy.json")));
-        let listed = agent_policy(station, &StackCommands::new(Vec::new())).commands;
+        let stack = StackCommands::new(vec!["node".to_owned(), "npm".to_owned()]);
+        let listed = agent_policy(station, &stack).commands;
         assert_eq!(policy["commands"], serde_json::json!(listed), "{station}");
         let text =
             fs::read_to_string(setup.file(&format!("stations/{station}/policy.json"))).unwrap();

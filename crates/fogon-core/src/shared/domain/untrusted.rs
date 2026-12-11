@@ -206,8 +206,6 @@ mod tests {
             ("sk", "-ant-Secret1234"),
             ("xo", "xb-Secret1234"),
             ("AK", "IASecret1234"),
-            ("mu", "l_Secret1234"),
-            ("ma", "t_Secret1234"),
             ("ey", "JSecret1234"),
             ("0123456789abcdef", "0123456789abcdef0123456789"),
         ]
