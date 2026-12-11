@@ -126,7 +126,11 @@ pub(crate) async fn doctor(State(app): State<Arc<App>>) -> Response {
     let (Some(engine), Some(factory)) = (&app.engine, app.factory()) else {
         return setup_required();
     };
-    let report = serialized(&app.doctor_lock, engine.doctor(&factory, app.home.as_deref())).await;
+    let report = serialized(
+        &app.doctor_lock,
+        engine.doctor(&factory, app.home.as_deref()),
+    )
+    .await;
     Json(report_body(&report)).into_response()
 }
 

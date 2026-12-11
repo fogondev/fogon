@@ -1000,6 +1000,27 @@ fn board_json(board: &Board, collected_at: Option<Timestamp>) -> Value {
     })
 }
 
+/// What `sbx` says about the sandbox of each project, asked off the async threads.
+async fn sandbox_facts(
+    factory: &Factory,
+    home: Option<&std::path::Path>,
+) -> Result<Vec<fogon_core::factory::application::SandboxFact>, String> {
+    let home = home.ok_or("HOME is not set")?.to_path_buf();
+    let projects: Vec<String> = factory
+        .projects()
+        .iter()
+        .map(|project| project.name.as_str().to_owned())
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        let file = home.join(".fogon").join("sandbox.yaml");
+        let settings = fogon_launcher::config::SandboxConfig::load(&file, &home)
+            .map_err(|error| format!("sandbox.yaml: {error}"))?;
+        fogon_launcher::sandbox_facts::sandbox_facts(&settings, &projects)
+    })
+    .await
+    .map_err(|error| format!("the sandbox check did not finish: {error}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1025,25 +1046,4 @@ mod tests {
         let east = day_around(now, 19_800_000);
         assert!(east.0 <= now && now < east.1);
     }
-}
-
-/// What `sbx` says about the sandbox of each project, asked off the async threads.
-async fn sandbox_facts(
-    factory: &Factory,
-    home: Option<&std::path::Path>,
-) -> Result<Vec<fogon_core::factory::application::SandboxFact>, String> {
-    let home = home.ok_or("HOME is not set")?.to_path_buf();
-    let projects: Vec<String> = factory
-        .projects()
-        .iter()
-        .map(|project| project.name.as_str().to_owned())
-        .collect();
-    tokio::task::spawn_blocking(move || {
-        let file = home.join(".fogon").join("sandbox.yaml");
-        let settings = fogon_launcher::config::SandboxConfig::load(&file, &home)
-            .map_err(|error| format!("sandbox.yaml: {error}"))?;
-        fogon_launcher::sandbox_facts::sandbox_facts(&settings, &projects)
-    })
-    .await
-    .map_err(|error| format!("the sandbox check did not finish: {error}"))?
 }

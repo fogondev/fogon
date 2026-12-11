@@ -92,14 +92,14 @@ fn render(task: &RunTask) -> String {
         allow_unguarded: true,
         ..ClaudeCodeConfig::default()
     })
-        .invocation(&Turn {
-            task,
-            workdir: Path::new("/work/fogon/FOGO-1"),
-            resume: task.session.as_deref(),
-            session_lost: false,
-            access: None,
-        })
-        .unwrap();
+    .invocation(&Turn {
+        task,
+        workdir: Path::new("/work/fogon/FOGO-1"),
+        resume: task.session.as_deref(),
+        session_lost: false,
+        access: None,
+    })
+    .unwrap();
     let system = invocation
         .args
         .windows(2)

@@ -15,7 +15,7 @@ use fogon_app::{
     claude_code_parts,
 };
 use fogon_claude_code::ClaudeCodeConfig;
-use fogon_core::work::application::{Clock as _, PostMessage};
+use fogon_core::work::application::PostMessage;
 use fogon_core::work::domain::{
     AgentProfile, EventKind, KeyPrefix, Origin, Project, Run, RunStatus, TicketKey, TicketStatus,
 };

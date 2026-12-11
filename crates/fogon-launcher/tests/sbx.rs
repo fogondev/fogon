@@ -196,7 +196,10 @@ fn the_gateway_rule_names_both_loopback_hosts_and_the_port_only() {
 
 fn with_files(dir: &Path) -> Invocation {
     let mut invocation = invocation(dir);
-    invocation.args = vec!["--mcp-config".to_owned(), "/tmp/fogon-run-files/mcp.json".to_owned()];
+    invocation.args = vec![
+        "--mcp-config".to_owned(),
+        "/tmp/fogon-run-files/mcp.json".to_owned(),
+    ];
     invocation.files = vec![fogon_core::work::runtime::RunFile {
         path: PathBuf::from("/tmp/fogon-run-files/mcp.json"),
         content: "{\"secret\":\"S3CRET\"}".to_owned(),
@@ -211,7 +214,10 @@ fn a_run_file_is_written_inside_the_sandbox_and_its_content_is_only_in_the_env_f
         .plan(&with_files(&dir), None, &|_| None, "fallback")
         .unwrap();
     let text = plan.args.join(" ");
-    assert!(text.contains("base64 -d > '/tmp/fogon-run-files/mcp.json'"), "{text}");
+    assert!(
+        text.contains("base64 -d > '/tmp/fogon-run-files/mcp.json'"),
+        "{text}"
+    );
     assert!(text.contains("chmod 700 '/tmp/fogon-run-files'"), "{text}");
     assert!(!text.contains("S3CRET"), "no secret on the command line");
     assert!(plan.env.names().contains(&"FOGON_FILE_0"));

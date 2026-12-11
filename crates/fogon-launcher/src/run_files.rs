@@ -6,6 +6,7 @@
 //! with mode 0600 in a directory of mode 0700, unsets the variable, and only then starts the
 //! program, so the program's own environment never holds the content.
 
+use std::fmt::Write as _;
 use std::path::{Component, Path};
 
 use fogon_core::work::runtime::RunFile;
@@ -74,12 +75,12 @@ pub(crate) fn prologue(files: &[RunFile]) -> Result<Prologue, String> {
         let dir = file
             .path
             .parent()
-            .map(|dir| dir.display().to_string())
-            .unwrap_or_default();
+            .map_or_else(String::new, |dir| dir.display().to_string());
         let name = variable(index);
-        out.script.push_str(&format!(
+        let _ = write!(
+            out.script,
             "umask 077; mkdir -p '{dir}' && chmod 700 '{dir}' && printf %s \"${name}\" | base64 -d > '{path}' && unset {name} || exit 126; "
-        ));
+        );
         out.env.push((name, base64(file.content.as_bytes())));
         out.paths.push(path);
     }
@@ -113,10 +114,16 @@ mod tests {
         let p = prologue(&[file("/tmp/fogon-run-files/mcp.json", "{\"a\":1}\n")]).unwrap();
         assert!(p.script.contains("umask 077"));
         assert!(p.script.contains("chmod 700 '/tmp/fogon-run-files'"));
-        assert!(p.script.contains("base64 -d > '/tmp/fogon-run-files/mcp.json'"));
+        assert!(
+            p.script
+                .contains("base64 -d > '/tmp/fogon-run-files/mcp.json'")
+        );
         assert!(p.script.contains("unset FOGON_FILE_0"));
         assert_eq!(p.env, [("FOGON_FILE_0".to_owned(), base64(b"{\"a\":1}\n"))]);
-        assert!(!p.script.contains("a\":1"), "the content is not in the script");
+        assert!(
+            !p.script.contains("a\":1"),
+            "the content is not in the script"
+        );
     }
 
     #[test]

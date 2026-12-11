@@ -178,8 +178,10 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 fn policy_path(dir: &Path, run: &RunId) -> PathBuf {
     let name = config_path(dir, run)
         .file_name()
-        .map(|n| n.to_string_lossy().replace("fogon-run-mcp-", "fogon-run-policy-"))
-        .unwrap_or_default();
+        .map_or_else(String::new, |n| {
+            n.to_string_lossy()
+                .replace("fogon-run-mcp-", "fogon-run-policy-")
+        });
     dir.join(name)
 }
 
@@ -227,7 +229,10 @@ impl ClaudeCodeDriver {
             }
         };
         let profile = &turn.task.project.profile;
-        let mut policy = agent_policy(&turn.task.project.name, &StackCommands::new(guard.stack.clone()));
+        let mut policy = agent_policy(
+            &turn.task.project.name,
+            &StackCommands::new(guard.stack.clone()),
+        );
         policy.turn_meter = true;
         policy.limits = Some(Limits {
             tokens: profile.limits_tokens,
@@ -246,7 +251,11 @@ impl ClaudeCodeDriver {
                 DriverError(format!("cannot write the guard policy: {}", error.kind()))
             })?;
         }
-        Ok(agent_settings(&policy, &guard.program, &path.display().to_string()))
+        Ok(agent_settings(
+            &policy,
+            &guard.program,
+            &path.display().to_string(),
+        ))
     }
 }
 
@@ -314,12 +323,16 @@ impl ProviderDriver for ClaudeCodeDriver {
         PROVIDER
     }
 
+    #[allow(clippy::too_many_lines)] // one linear assembly of argv, env and files
     fn invocation(&self, turn: &Turn<'_>) -> Result<Invocation, DriverError> {
         let config = &self.config;
         let mut files: Vec<RunFile> = Vec::new();
-        let bypass = config.permission_mode.trim().eq_ignore_ascii_case("bypassPermissions");
-        let guarded = config.guard.is_some()
-            || config.settings.as_deref().is_some_and(has_guard_hook);
+        let bypass = config
+            .permission_mode
+            .trim()
+            .eq_ignore_ascii_case("bypassPermissions");
+        let guarded =
+            config.guard.is_some() || config.settings.as_deref().is_some_and(has_guard_hook);
         if bypass && !guarded && !config.allow_unguarded {
             return Err(DriverError(
                 "refusing to run claude with bypassed permissions and no guard hook".to_owned(),
@@ -362,13 +375,13 @@ impl ProviderDriver for ClaudeCodeDriver {
             args.push("--mcp-config".to_owned());
             match (&config.mcp_config_dir, turn.access) {
                 (None, Some(_)) if config.sandbox_files_dir.is_some() => {
-                    let dir = config.sandbox_files_dir.as_deref().unwrap_or(Path::new("/"));
+                    let dir = config
+                        .sandbox_files_dir
+                        .as_deref()
+                        .unwrap_or(Path::new("/"));
                     let path = config_path(dir, &turn.task.run.id);
                     args.push(path.display().to_string());
-                    files.push(RunFile {
-                        path,
-                        content: mcp,
-                    });
+                    files.push(RunFile { path, content: mcp });
                 }
                 (Some(dir), Some(_)) => {
                     let path = config_path(dir, &turn.task.run.id);

@@ -631,7 +631,12 @@ async fn a_fully_set_project_answers_only_fields_the_contract_declares() {
         }
     });
     let put = w
-        .call(Method::PUT, "/v1/projects/shop", &w.user, Some(body.clone()))
+        .call(
+            Method::PUT,
+            "/v1/projects/shop",
+            &w.user,
+            Some(body.clone()),
+        )
         .await;
     assert_eq!(put.status, 200, "{}", put.body);
     let schemas = &contract["components"]["schemas"];
@@ -651,11 +656,20 @@ async fn a_fully_set_project_answers_only_fields_the_contract_declares() {
         ("profile", &put.body["profile"], "Profile"),
         ("repo", &put.body["repos"][0], "Repo"),
     ] {
-        let missing: Vec<_> = keys(answered).difference(&declared(schema)).cloned().collect();
-        assert!(missing.is_empty(), "the contract's {what} lacks {missing:?}");
+        let missing: Vec<_> = keys(answered)
+            .difference(&declared(schema))
+            .cloned()
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the contract's {what} lacks {missing:?}"
+        );
     }
     // What was sent is what comes back.
     assert_eq!(put.body["profile"]["limits_tokens"], 200_000);
-    assert_eq!(put.body["profile"]["system_prompt"], "You are the agent of shop.");
+    assert_eq!(
+        put.body["profile"]["system_prompt"],
+        "You are the agent of shop."
+    );
     assert_eq!(put.body["repos"], body["repos"]);
 }

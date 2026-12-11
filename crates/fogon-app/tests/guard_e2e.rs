@@ -9,9 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fogon_app::{
-    Placement, ProductionSetup, RuntimeSettings, SystemClock, build_local_over, production_runtime,
-};
+use fogon_app::{Placement, ProductionSetup, SystemClock, build_local_over, production_runtime};
 use fogon_core::work::application::PostMessage;
 use fogon_core::work::domain::{
     AgentProfile, EventKind, KeyPrefix, Origin, Project, RunStatus, TicketKey,
@@ -37,7 +35,7 @@ fn fogon_bin() -> PathBuf {
     })
 }
 
-/// A `claude` that runs the PreToolUse hook of `--settings` for a tool call the policy refuses,
+/// A `claude` that runs the `PreToolUse` hook of `--settings` for a tool call the policy refuses,
 /// and tells the stream what Claude Code tells it: a tool result in error with the hook's line.
 const AGENT: &str = r#"#!/bin/sh
 settings=""
@@ -61,6 +59,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","ses
 "#;
 
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
 async fn a_refused_command_of_a_production_run_is_a_refusal_event() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -136,7 +135,11 @@ async fn a_refused_command_of_a_production_run_is_a_refusal_event() {
         .iter()
         .find(|e| e.kind == EventKind::Refusal)
         .unwrap_or_else(|| panic!("no refusal among {events:?}; run {run:?}"));
-    assert!(refusal.payload.contains("fogon policy ("), "{}", refusal.payload);
+    assert!(
+        refusal.payload.contains("fogon policy ("),
+        "{}",
+        refusal.payload
+    );
     assert_eq!(
         std::fs::read_to_string(&meter_log).unwrap().trim(),
         "1",

@@ -974,7 +974,9 @@ impl Racing {
     }
 
     fn disarm(&self) {
-        self.clock.fire_at.store(0, std::sync::atomic::Ordering::SeqCst);
+        self.clock
+            .fire_at
+            .store(0, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn start(&self) {
@@ -1023,13 +1025,16 @@ fn a_run_completed_across_a_race_finishes_once_and_moves_its_ticket_once() {
     racing.start();
     let before = racing.published().len();
     racing.arm(2, false);
-    let closed = block_on(racing.plane.complete(
-        &racing.run,
-        "rt",
-        Completion::succeeded(),
-    ));
+    let closed = block_on(
+        racing
+            .plane
+            .complete(&racing.run, "rt", Completion::succeeded()),
+    );
     racing.disarm();
-    assert_eq!(closed.expect("the retry closes the run").status, RunStatus::Succeeded);
+    assert_eq!(
+        closed.expect("the retry closes the run").status,
+        RunStatus::Succeeded
+    );
     let published = racing.published();
     let finished = published[before..]
         .iter()
@@ -1061,11 +1066,11 @@ fn a_run_the_sweep_lost_during_the_race_cannot_be_completed() {
         }));
     let before = racing.published().len();
     racing.arm(2, false);
-    let result = block_on(racing.plane.complete(
-        &racing.run,
-        "rt",
-        Completion::succeeded(),
-    ));
+    let result = block_on(
+        racing
+            .plane
+            .complete(&racing.run, "rt", Completion::succeeded()),
+    );
     racing.disarm();
     assert!(
         matches!(result, Err(WorkError::LeaseLost { .. })),
@@ -1075,7 +1080,15 @@ fn a_run_the_sweep_lost_during_the_race_cannot_be_completed() {
     assert_eq!(run.status, RunStatus::Lost);
     let finished = racing.published()[before..]
         .iter()
-        .filter(|e| matches!(e, DomainEvent::RunFinished { status: RunStatus::Succeeded, .. }))
+        .filter(|e| {
+            matches!(
+                e,
+                DomainEvent::RunFinished {
+                    status: RunStatus::Succeeded,
+                    ..
+                }
+            )
+        })
         .count();
     assert_eq!(finished, 0, "a lost run is never announced as succeeded");
 }

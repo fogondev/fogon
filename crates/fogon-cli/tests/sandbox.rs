@@ -94,8 +94,14 @@ fn up_makes_one_sandbox_per_project_named_with_the_prefix() {
         // the work folder as a whole, stay out of its sandbox.
         let work = format!("{}/.fogon/work", scene.home.display());
         let words: Vec<&str> = create.split_whitespace().collect();
-        assert!(words.contains(&format!("{work}/{project}").as_str()), "{create}");
-        assert!(!words.contains(&work.as_str()), "the whole root is mounted: {create}");
+        assert!(
+            words.contains(&format!("{work}/{project}").as_str()),
+            "{create}"
+        );
+        assert!(
+            !words.contains(&work.as_str()),
+            "the whole root is mounted: {create}"
+        );
         assert!(!create.contains(&format!("{work}/{other}")), "{create}");
         assert!(scene.home.join(".fogon/work").join(project).is_dir());
     }

@@ -748,7 +748,14 @@ esac
         .filter(|c| c["status"] == "passed")
         .map(|c| c["name"].as_str().unwrap().to_owned())
         .collect();
-    for expected in ["sandbox demo", "claude in sandbox demo", "gateway rule demo"] {
-        assert!(names.iter().any(|n| n == expected), "{expected} in {names:?}");
+    for expected in [
+        "sandbox demo",
+        "claude in sandbox demo",
+        "gateway rule demo",
+    ] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "{expected} in {names:?}"
+        );
     }
 }

@@ -293,7 +293,11 @@ impl ProjectSbxLauncher {
                 // `<root>/work/<project>/<KEY>`: the mount may be the root or its `work` folder.
                 // Only when the mount is the root: a mount that is itself `work` has no such level
                 // (a project named `work` would lose its own folder).
-                let mount_is_work = self.base.workspaces.file_name().is_some_and(|n| n == "work");
+                let mount_is_work = self
+                    .base
+                    .workspaces
+                    .file_name()
+                    .is_some_and(|n| n == "work");
                 let rest = if mount_is_work {
                     rest
                 } else {

@@ -459,7 +459,7 @@ fn parts(
         Launcher::Docker => Placement::Docker(Box::new(docker(args, home, name, &root)?)),
     };
     let mut setup = ProductionSetup::new(home.to_path_buf(), placement, 1);
-    setup.name = name.to_owned();
+    name.clone_into(&mut setup.name);
     setup.root = Some(root);
     setup.gateway_port = 0;
     setup.gateway_bind = args.gateway_bind;

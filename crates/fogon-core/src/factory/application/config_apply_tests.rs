@@ -66,7 +66,12 @@ impl ConfigTarget for Fake {
     }
 
     async fn has_tickets(&self, project: &str) -> Result<bool, WorkError> {
-        Ok(self.with_tickets.lock().unwrap().iter().any(|p| p == project))
+        Ok(self
+            .with_tickets
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == project))
     }
 }
 

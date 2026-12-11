@@ -591,7 +591,10 @@ fn a_run_file_is_written_inside_the_container_and_its_content_is_only_in_the_env
         .unwrap();
     let text = plan.args.join(" ");
     assert!(text.contains("sh -c umask 077;"), "{text}");
-    assert!(text.contains("base64 -d > '/tmp/fogon-run-files/mcp.json'"), "{text}");
+    assert!(
+        text.contains("base64 -d > '/tmp/fogon-run-files/mcp.json'"),
+        "{text}"
+    );
     assert!(!text.contains("S3CRET"), "no secret on the command line");
     assert!(plan.env.names().contains(&"FOGON_FILE_0"));
 }

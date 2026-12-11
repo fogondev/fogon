@@ -100,7 +100,9 @@ impl ProductionSetup {
     /// `~/.fogon/work/<project>/<KEY>`.
     #[must_use]
     pub fn root(&self) -> PathBuf {
-        self.root.clone().unwrap_or_else(|| self.home.join(".fogon"))
+        self.root
+            .clone()
+            .unwrap_or_else(|| self.home.join(".fogon"))
     }
 
     /// Where the per-run MCP configuration and policy files of a host process go:
@@ -437,8 +439,18 @@ mod tests {
                 invocation.args
             );
             let path = |f: &fogon_core::work::runtime::RunFile| f.path.display().to_string();
-            assert!(invocation.files.iter().any(|f| path(f).starts_with("/tmp/fogon-run-files/fogon-run-mcp-")));
-            assert!(invocation.files.iter().any(|f| path(f).starts_with("/tmp/fogon-run-files/fogon-run-policy-")));
+            assert!(
+                invocation
+                    .files
+                    .iter()
+                    .any(|f| path(f).starts_with("/tmp/fogon-run-files/fogon-run-mcp-"))
+            );
+            assert!(
+                invocation
+                    .files
+                    .iter()
+                    .any(|f| path(f).starts_with("/tmp/fogon-run-files/fogon-run-policy-"))
+            );
             let mcp = invocation
                 .files
                 .iter()

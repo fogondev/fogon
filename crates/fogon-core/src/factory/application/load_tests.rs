@@ -894,9 +894,6 @@ fn http_is_accepted_for_the_loopback_only() {
         "http://[::1]:8080",
         "https://fogon.example.com",
     ] {
-        assert!(
-            load(remote(url), &env).is_ok(),
-            "{url} should load"
-        );
+        assert!(load(remote(url), &env).is_ok(), "{url} should load");
     }
 }

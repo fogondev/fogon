@@ -246,9 +246,7 @@ fn turn<'a>(task: &'a RunTask, resume: Option<&'a str>, lost: bool) -> Turn<'a> 
 fn a_fresh_turn_has_the_exact_flags_and_no_resume() {
     let harness = Harness::new();
     let task = task(&harness, "Fix the login", None);
-    let invocation = dev_driver()
-        .invocation(&turn(&task, None, false))
-        .unwrap();
+    let invocation = dev_driver().invocation(&turn(&task, None, false)).unwrap();
     assert_eq!(invocation.program, "claude");
     assert_eq!(
         invocation.args,
@@ -283,9 +281,7 @@ fn a_turn_with_a_session_resumes_it() {
 fn the_environment_is_fogon_orchestration_variables_and_nothing_else() {
     let harness = Harness::new();
     let task = task(&harness, "Fix the login", None);
-    let invocation = dev_driver()
-        .invocation(&turn(&task, None, false))
-        .unwrap();
+    let invocation = dev_driver().invocation(&turn(&task, None, false)).unwrap();
     let names: Vec<&str> = invocation.env.keys().map(String::as_str).collect();
     assert_eq!(names, ["FOGON_PROJECT", "FOGON_RUN_ID", "FOGON_TICKET"]);
     assert_eq!(invocation.env["FOGON_TICKET"], "FOGO-1");
@@ -707,7 +703,11 @@ fn guarded(dir: Option<&std::path::Path>, sandbox: Option<&std::path::Path>) -> 
 }
 
 fn settings_of(invocation: &Invocation) -> serde_json::Value {
-    let at = invocation.args.iter().position(|a| a == "--settings").unwrap();
+    let at = invocation
+        .args
+        .iter()
+        .position(|a| a == "--settings")
+        .unwrap();
     serde_json::from_str(&invocation.args[at + 1]).unwrap()
 }
 
@@ -758,8 +758,14 @@ fn a_host_turn_carries_the_guard_and_the_turn_meter_with_a_private_policy() {
     let meter = settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
         .as_str()
         .unwrap();
-    assert!(meter.starts_with("/opt/fogon/bin/fogon turn-meter"), "{meter}");
-    assert!(invocation.files.is_empty(), "the host driver writes its own files");
+    assert!(
+        meter.starts_with("/opt/fogon/bin/fogon turn-meter"),
+        "{meter}"
+    );
+    assert!(
+        invocation.files.is_empty(),
+        "the host driver writes its own files"
+    );
     driver.release(&task.run.id);
     assert!(!std::path::Path::new(policy).exists());
 }
@@ -781,7 +787,9 @@ fn a_sandbox_turn_carries_the_guard_and_hands_the_launcher_its_files() {
         settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap()
-            .starts_with("/opt/fogon/bin/fogon guard --policy /tmp/fogon-run-files/fogon-run-policy-")
+            .starts_with(
+                "/opt/fogon/bin/fogon guard --policy /tmp/fogon-run-files/fogon-run-policy-"
+            )
     );
     assert_eq!(invocation.files.len(), 2);
     let mcp = invocation

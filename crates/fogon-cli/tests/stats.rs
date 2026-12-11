@@ -139,7 +139,11 @@ async fn the_json_is_the_document_the_fogond_contract_describes() {
     write_factory(&machine);
     let state = machine.home.path().join("state.db");
     seed(&state, "web", "WEB", &[(50, NOW_MS)]).await;
-    let run = stats(&machine, &state, &["--since", "2026-11-01", "--until", "2027-01-01", "--json"]);
+    let run = stats(
+        &machine,
+        &state,
+        &["--since", "2026-11-01", "--until", "2027-01-01", "--json"],
+    );
     assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
     let report = json(&run);
     assert_eq!(report["schema"], schema_name.as_str());
