@@ -232,8 +232,9 @@ fn serve(out: &mut dyn Write, err: &mut dyn Write, args: &ServeArgs, env: Env<'_
                 "warning: listening beyond loopback over plain HTTP: put a TLS proxy in front",
             );
         }
+        let stop = shutdown_signal();
         say(err, &format!("listening on http://{local}"));
-        match server.serve(listener, shutdown_signal()).await {
+        match server.serve(listener, stop).await {
             Ok(()) => {
                 say(err, "stopped");
                 ExitCode::SUCCESS
