@@ -855,8 +855,12 @@ dependencies = [
 name = "fogon-app"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "fogon-claude-code",
  "fogon-core",
+ "fogon-launcher",
  "fogon-sqlite",
+ "serde_json",
  "tempfile",
  "tokio",
  "uuid",

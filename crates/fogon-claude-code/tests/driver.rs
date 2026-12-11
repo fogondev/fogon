@@ -11,12 +11,12 @@ use fogon_core::work::domain::{ClaimRequest, EventKind, Origin, RunUsage};
 use fogon_core::work::runtime::{Decoded, ProviderDriver, Turn};
 use fogon_core::work::testing::{Harness, block_on};
 
-const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"/work/fogon/FOGO-1","session_id":"abd9b5ec-325b-4a13-be8f-57d8c9f76cda","tools":["Bash","Read"],"model":"claude-haiku-5-5","permissionMode":"default","claude_code_version":"2.1.345"}"#;
-const HOOK: &str = r#"{"type":"system","subtype":"hook_started","hook_id":"x","session_id":"abd9b5ec-325b-4a13-be8f-57d8c9f76cda"}"#;
-const TEXT: &str = r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_011ChvR4jFsZDqAyGQd6qcEz","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":2,"cache_creation_input_tokens":62380,"cache_read_input_tokens":0,"output_tokens":4}},"parent_tool_use_id":null,"session_id":"abd9b5ec-325b-4a13-be8f-57d8c9f76cda"}"#;
-const TOOL_USE: &str = r#"{"type":"assistant","message":{"id":"msg_02Tool","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01A","name":"Bash","input":{"command":"git status --short && echo secret-token"}}],"usage":{"input_tokens":3,"output_tokens":20}},"parent_tool_use_id":null,"session_id":"abd9b5ec"}"#;
-const TOOL_RESULT: &str = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01A","content":"M src/lib.rs","is_error":false}]},"parent_tool_use_id":null,"session_id":"abd9b5ec"}"#;
-const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":1500,"num_turns":1,"result":"ok","stop_reason":"end_turn","session_id":"abd9b5ec-325b-4a13-be8f-57d8c9f76cda","total_cost_usd":0.0125,"usage":{"input_tokens":5,"cache_creation_input_tokens":62380,"cache_read_input_tokens":10,"output_tokens":24}}"#;
+const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"/work/fogon/FOGO-1","session_id":"5e55a1d0-325b-4a13-be8f-57d8c9f76cda","tools":["Bash","Read"],"model":"claude-haiku-5-5","permissionMode":"default","claude_code_version":"2.1.345"}"#;
+const HOOK: &str = r#"{"type":"system","subtype":"hook_started","hook_id":"x","session_id":"5e55a1d0-325b-4a13-be8f-57d8c9f76cda"}"#;
+const TEXT: &str = r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_011ChvR4jFsZDqAyGQd6qcEz","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":2,"cache_creation_input_tokens":62380,"cache_read_input_tokens":0,"output_tokens":4}},"parent_tool_use_id":null,"session_id":"5e55a1d0-325b-4a13-be8f-57d8c9f76cda"}"#;
+const TOOL_USE: &str = r#"{"type":"assistant","message":{"id":"msg_02Tool","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01A","name":"Bash","input":{"command":"git status --short && echo secret-token"}}],"usage":{"input_tokens":3,"output_tokens":20}},"parent_tool_use_id":null,"session_id":"5e55a1d0"}"#;
+const TOOL_RESULT: &str = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01A","content":"M src/lib.rs","is_error":false}]},"parent_tool_use_id":null,"session_id":"5e55a1d0"}"#;
+const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":1500,"num_turns":1,"result":"ok","stop_reason":"end_turn","session_id":"5e55a1d0-325b-4a13-be8f-57d8c9f76cda","total_cost_usd":0.0125,"usage":{"input_tokens":5,"cache_creation_input_tokens":62380,"cache_read_input_tokens":10,"output_tokens":24}}"#;
 const RESUME_MISSING: &str = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"11111111-1111-4111-8111-111111111111","usage":{"input_tokens":0,"output_tokens":0},"errors":["No conversation found with session ID: 11111111-1111-4111-8111-111111111111"],"startup_failure_reason":"resume_target_not_found"}"#;
 
 fn decode(
@@ -41,12 +41,12 @@ fn the_init_event_gives_the_session_once() {
         events,
         vec![Decoded {
             kind: EventKind::Session,
-            payload: "abd9b5ec-325b-4a13-be8f-57d8c9f76cda".to_owned()
+            payload: "5e55a1d0-325b-4a13-be8f-57d8c9f76cda".to_owned()
         }]
     );
     assert_eq!(
         decoder.session().as_deref(),
-        Some("abd9b5ec-325b-4a13-be8f-57d8c9f76cda")
+        Some("5e55a1d0-325b-4a13-be8f-57d8c9f76cda")
     );
 }
 

@@ -453,13 +453,11 @@ impl ActiveRun {
         self.close(completion).await
     }
 
-    async fn close(&self, completion: Completion) -> Result<Finish, WorkError> {
-        match self
-            .ports
-            .link
-            .complete(&self.task.run.id, completion)
-            .await
-        {
+    async fn close(&mut self, completion: Completion) -> Result<Finish, WorkError> {
+        // `&mut`: the future never shares the run (a process need not be `Sync`).
+        let link = self.ports.link.clone();
+        let run = self.task.run.id.clone();
+        match link.complete(&run, completion).await {
             Ok(run) => Ok(Finish::Completed(Box::new(run))),
             Err(WorkError::LeaseLost { .. }) => Ok(Finish::LeaseLost),
             Err(error) => Err(error),

@@ -1,10 +1,20 @@
-//! Composition (D125): the wiring of the orchestrator and, later, of the runtime. A library of the
+//! Composition (D125): the wiring of the orchestrator and of the runtime. A library of the
 //! entry-points layer: it may depend on the core and on every adapter, and only `fogon-cli` and
 //! `fogon-daemon` may depend on it. It holds no rule of its own.
 //!
-//! R1 wires what exists: the control plane over `SqliteWorkStore`, the system clock and UUID v7
-//! ids. The runtime side (`build_runtime`) and the all-in-one `build_local` with an in-memory
-//! link arrive with R2; the HTTP server and client with R3.
+//! R1 wired the control plane over `SqliteWorkStore`, the system clock and UUID v7 ids. R2 adds the
+//! runtime side: `runtime` is the claim loop, the heartbeat and the per-run loop over a
+//! `RuntimeLink`, and `local` is the all-in-one `build_local` that joins the control plane and a
+//! runtime in memory. The HTTP server and client arrive with R3.
+
+mod local;
+mod runtime;
+
+pub use local::{LocalNode, NotifyWaker, SWEEP_EVERY, build_local, build_local_over};
+pub use runtime::{
+    ClaudeCodeSetup, LauncherKind, RuntimeHandle, RuntimeParts, RuntimeSettings, claude_code_parts,
+    start_runtime,
+};
 
 use std::path::Path;
 use std::sync::Arc;

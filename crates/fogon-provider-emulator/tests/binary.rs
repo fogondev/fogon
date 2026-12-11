@@ -87,6 +87,35 @@ fn args_match_exactly() {
 }
 
 #[test]
+fn args_contain_matches_in_any_position_and_the_first_rule_wins() {
+    let dir = tempfile::tempdir().expect("dir");
+    let s = script(
+        &dir,
+        r#"{"version":1,"rules":[
+        {"args_contain":["--resume","dead"],"stdout":"resume dead\n","exit":1},
+        {"args_contain":["-p"],"stdout":"any turn\n","exit":0}]}"#,
+    );
+    let o = run(BIN, Some(&s), &["-p", "--resume", "dead", "--verbose"], &[]);
+    assert_eq!(
+        (o.status.code(), text(&o.stdout).as_str()),
+        (Some(1), "resume dead\n")
+    );
+    let o = run(BIN, Some(&s), &["--verbose", "-p"], &[]);
+    assert_eq!(text(&o.stdout), "any turn\n");
+    let o = run(BIN, Some(&s), &["--resume", "alive"], &[]);
+    assert_eq!(o.status.code(), Some(97), "-p is missing");
+}
+
+#[test]
+fn a_rule_needs_args_or_args_contain() {
+    let dir = tempfile::tempdir().expect("dir");
+    let s = script(&dir, r#"{"version":1,"rules":[{"exit":0}]}"#);
+    let o = run(BIN, Some(&s), &[], &[]);
+    assert_eq!(o.status.code(), Some(98));
+    assert!(text(&o.stderr).contains("needs args or args_contain"));
+}
+
+#[test]
 fn bad_scripts_exit_98() {
     let dir = tempfile::tempdir().expect("dir");
     let unset = run(BIN, None, &[], &[]);
