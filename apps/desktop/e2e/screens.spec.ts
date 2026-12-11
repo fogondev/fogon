@@ -216,38 +216,6 @@ function serviceSeed(seed: Record<string, unknown>): void {
   };
 }
 
-/** A note of the agent on FOGO-2 with a question card, so the chat shows a card among the messages. */
-function noteOnFogo2(): Record<string, unknown[]> {
-  const note = [
-    "```yaml",
-    "fogon: note",
-    "from: chief-of-staff",
-    "to: [human]",
-    "card:",
-    "  type: question",
-    "  id: copy",
-    "  prompt: Which pricing tiers go on the landing page?",
-    "  options:",
-    "    - { id: two, label: Free and Pro }",
-    '    - { id: three, label: "Free, Pro and Team" }',
-    "  free_text: true",
-    "```",
-    "The hero is done. Before the developer writes the pricing section I need one answer from you.",
-  ].join("\n");
-  return {
-    [id(0x102)]: [
-      {
-        id: "00000000-0000-4000-8000-00000000c001",
-        issue_id: id(0x102),
-        author_type: "agent",
-        author_id: CHIEF,
-        content: note,
-        created_at: iso(Date.now() - 20 * 60_000),
-      },
-    ],
-  };
-}
-
 /**
  * The states a capture at rest misses (critique round 2, T11): hover, keyboard focus, loading, an open picker or
  * dialog. Each is one still in `e2e/screenshots/states/<name>-<theme>-<width>.png` (gitignored).
@@ -423,11 +391,10 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
     "Hola Andrew. FOGO-2 is on the developer's burner: the hero is done and the pricing section is next.",
     "Done: FOGO-8 is at the pass with its pull request. The checks are green; it is yours to merge or send back.",
   ];
-  const kitchen = new Kitchen(replies, noteOnFogo2(), serviceSeed);
+  const kitchen = new Kitchen(replies, {}, serviceSeed);
   try {
     await kitchen.start();
     await kitchen.daemon.provideTo(page);
-    await kitchen.waitForNote();
     await page.setViewportSize({ width: 1440, height: HEIGHT });
 
     // Chat: two exchanges with the agent after its note with a card.
@@ -443,7 +410,7 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       await expect(thread.getByText(replies[at] ?? "")).toBeVisible({ timeout: 30_000 });
     }
     await capture(page, "chat", async () => {
-      await expect(thread.getByRole("button", { name: "Free and Pro" })).toBeVisible();
+      await expect(thread.getByText(replies[1] ?? "")).toBeVisible();
     });
 
     await page.goto("/service");

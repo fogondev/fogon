@@ -410,6 +410,7 @@ fn the_project_agent_policy_is_the_one_of_the_spec() {
             "docker",
             "make",
             "fogon qa run",
+            "fogon check",
             "node",
             "npm"
         ])

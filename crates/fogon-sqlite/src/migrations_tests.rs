@@ -173,6 +173,11 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     .execute(&mut conn)
     .await
     .expect("insert");
+    // The dropped store may still hold pooled connections, so closing this one would not fold the WAL.
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut conn)
+        .await
+        .expect("checkpoint");
     conn.close().await.expect("close");
     let before = std::fs::read(&path).expect("read");
 
