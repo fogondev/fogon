@@ -497,6 +497,9 @@ describe("approval cards", () => {
     expect(screen.getByText(/it runs the repository's build scripts/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Allow always" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    // Deny and Allow always stay near the refusal they answer: the list holds the reading measure.
+    const list = screen.getByRole("list", { name: "Approval cards" });
+    expect(list.closest("[class*='max-w-(--fogon-page-max-reading)']")).not.toBeNull();
   });
 
   it("does not offer Allow always for a card that is not allowable", async () => {
