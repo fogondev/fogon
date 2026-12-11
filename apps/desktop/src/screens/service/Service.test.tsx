@@ -12,12 +12,40 @@ import { appRoutes } from "../../app/routes.tsx";
 
 const NOW = "2026-12-09T12:00:00Z";
 
+// jsdom has no ResizeObserver (the rail's tooltips and the scroll fades use it) and no matchMedia.
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+globalThis.ResizeObserver ??= ResizeObserverStub as unknown as typeof ResizeObserver;
+
+const savedMatchMedia = window.matchMedia;
+
+/** A window of `width` px: `matchMedia` answers `max-width` queries from it. */
+function windowOf(width: number) {
+  window.matchMedia = ((query: string) => {
+    const max = /max-width:\s*([\d.]+)px/.exec(query);
+    return {
+      matches: max === null ? false : width <= Number(max[1]),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    };
+  }) as unknown as typeof window.matchMedia;
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date(NOW) });
 });
 
 afterEach(() => {
   cleanup();
+  window.matchMedia = savedMatchMedia;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -221,7 +249,7 @@ describe("the service screen", () => {
     mount();
     const burners = await screen.findByRole("list", { name: "Burners" });
     const [dev, arch] = within(burners).getAllByRole("listitem");
-    expect(dev?.textContent).toContain("developer");
+    expect(dev?.textContent).toContain("Developer");
     expect(dev?.textContent).toContain("Cooking");
     expect(dev?.textContent).toContain("FOGO-12");
     expect(dev?.textContent).toContain("10m");
@@ -272,7 +300,7 @@ describe("the service screen", () => {
     const { calls } = mount();
     await screen.findByRole("list", { name: "The rail" });
     expect(calls).toContain("/v1/service");
-    await user.click(await screen.findByRole("button", { name: "other" }));
+    await user.click(await screen.findByRole("radio", { name: "other" }));
     await waitFor(() => expect(calls).toContain("/v1/service?project=other"));
   });
 
@@ -283,20 +311,164 @@ describe("the service screen", () => {
     await user.click(within(rail).getByRole("button", { name: /FOGO-10/ }));
     const detail = await screen.findByRole("region", { name: "FOGO-10" });
     await waitFor(() => expect(calls).toContain("/v1/activity?issue=FOGO-10&limit=50"));
-    const runs = await within(detail).findByRole("list", { name: "Runs" });
-    const [first, second] = within(runs).getAllByRole("listitem");
-    expect(first?.textContent).toContain("developer");
-    expect(first?.textContent).toContain("Completed");
+    const runs = await within(detail).findByRole("table", { name: "Runs" });
+    const [, first, second] = within(runs).getAllByRole("row");
+    expect(first?.textContent).toContain("Developer");
+    expect(first?.textContent).toContain("Done");
     expect(first?.textContent).toContain("5m");
-    expect(first?.textContent).toContain("1,234 tokens");
+    expect(first?.textContent).toContain("1.2k");
     expect(second?.textContent).toContain("Failed");
-    expect(second?.textContent).toContain("unmapped");
-    expect(within(detail).getByRole("link", { name: "Open the pass" }).getAttribute("href")).toBe(
-      "/pass/FOGO-10",
-    );
+    expect(second?.textContent).toContain("No station");
+    // Not at the pass yet: nothing to decide there.
+    expect(within(detail).queryByRole("link", { name: "Open the pass" })).toBeNull();
     expect(within(detail).getByRole("link", { name: "Ask in the chat" }).getAttribute("href")).toBe(
       "/chat/fogon",
     );
+  });
+
+  it("offers the pass in the detail only for an issue that is at the pass", async () => {
+    const user = userEvent.setup();
+    mount();
+    const atPass = await screen.findByRole("list", { name: "The pass" });
+    await user.click(within(atPass).getByRole("button", { name: /FOGO-30/ }));
+    const detail = await screen.findByRole("region", { name: "FOGO-30" });
+    expect(within(detail).getByRole("link", { name: "Open the pass" }).getAttribute("href")).toBe(
+      "/pass/FOGO-30",
+    );
+  });
+
+  it("keeps the detail beside the board on a wide window and marks the selected row", async () => {
+    const user = userEvent.setup();
+    windowOf(1440);
+    mount();
+    const rail = await screen.findByRole("list", { name: "The rail" });
+    await user.click(within(rail).getByRole("button", { name: /FOGO-10/ }));
+    const detail = await screen.findByRole("region", { name: "FOGO-10" });
+    // A panel beside the board, not a dialog over it: the board stays usable.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(detail.closest("main")).toBeNull();
+    expect(
+      within(rail)
+        .getByRole("button", { name: /FOGO-10/ })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(
+      within(rail)
+        .getByRole("button", { name: /FOGO-20/ })
+        .getAttribute("aria-current"),
+    ).toBe(null);
+    // Picking another row swaps the detail.
+    await user.click(within(rail).getByRole("button", { name: /FOGO-20/ }));
+    expect(await screen.findByRole("region", { name: "FOGO-20" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "FOGO-10" })).toBeNull();
+  });
+
+  it("closes the side panel with Esc and gives the focus back to its row", async () => {
+    const user = userEvent.setup();
+    windowOf(1440);
+    const { router } = mount();
+    const rail = await screen.findByRole("list", { name: "The rail" });
+    await user.click(within(rail).getByRole("button", { name: /FOGO-10/ }));
+    const detail = await screen.findByRole("region", { name: "FOGO-10" });
+    within(detail).getByRole("button", { name: "Close" }).focus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("region", { name: "FOGO-10" })).toBeNull());
+    expect(router.state.location.search).toBe("");
+    expect(document.activeElement).toBe(within(rail).getByRole("button", { name: /FOGO-10/ }));
+  });
+
+  it("closes the side panel with its close button", async () => {
+    const user = userEvent.setup();
+    windowOf(1440);
+    mount({ path: "/service?issue=FOGO-12" });
+    const detail = await screen.findByRole("region", { name: "FOGO-12" });
+    await user.click(within(detail).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "FOGO-12" })).toBeNull());
+  });
+
+  it("shows the detail as a sheet over the board on a narrow window, closed by Esc", async () => {
+    const user = userEvent.setup();
+    windowOf(820);
+    const { router } = mount();
+    const burners = await screen.findByRole("list", { name: "Burners" });
+    await user.click(within(burners).getByRole("button", { name: /FOGO-12/ }));
+    const sheet = await screen.findByRole("dialog");
+    expect(sheet.textContent).toContain("FOGO-12");
+    expect(within(sheet).getByRole("region", { name: "FOGO-12" })).toBeTruthy();
+    expect(within(sheet).getByRole("link", { name: "Ask in the chat" })).toBeTruthy();
+    // The sheet holds the focus while it is open.
+    await waitFor(() => expect(sheet.contains(document.activeElement)).toBe(true));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(router.state.location.search).toBe("");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(burners).getByRole("button", { name: /FOGO-12/ })),
+    );
+  });
+
+  it("sorts the idle stations last", async () => {
+    mount({
+      service: () =>
+        Response.json(
+          service({
+            burners: [
+              {
+                agent: "architect",
+                role: "architect",
+                state: "idle",
+                issue: null,
+                on_burner_seconds: null,
+              },
+              {
+                agent: "developer",
+                role: "developer",
+                state: "cooking",
+                issue: issue("FOGO-12", "Waitlist", { status: "in_dev" }),
+                on_burner_seconds: 600,
+              },
+            ],
+          }),
+        ),
+    });
+    const burners = await screen.findByRole("list", { name: "Burners" });
+    const names = within(burners)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+    expect(names[0]).toContain("Developer");
+    expect(names[1]).toContain("Architect");
+  });
+
+  it("shows no PR count at the pass when no pull request is linked", async () => {
+    mount({
+      service: () =>
+        Response.json(
+          service({
+            pass: [
+              {
+                ...issue("FOGO-30", "Ship it", { status: "ready_for_human" }),
+                pr_count: 0,
+                waiting_seconds: 7200,
+              },
+            ],
+          }),
+        ),
+    });
+    const pass = await screen.findByRole("list", { name: "The pass" });
+    expect(pass.textContent).not.toContain("PR");
+  });
+
+  it("picks the project from a select when there are many", async () => {
+    mount({
+      kitchen: Response.json({
+        orchestrator: { kind: "multica", url: "x", workspace: "w" },
+        projects: ["fogon", "one", "two", "three"].map((name) => ({ name, repos: [], team: [] })),
+        agents: [],
+        runtimes: [],
+      }),
+    });
+    const select = await screen.findByRole("combobox", { name: "Project" });
+    expect(select.textContent).toContain("All projects");
+    expect(screen.queryByRole("radio", { name: "fogon" })).toBeNull();
   });
 
   it("opens the detail of the issue in the URL", async () => {
@@ -327,6 +499,32 @@ describe("the service screen", () => {
     await push("issue.status_changed", { issue: issue("FOGO-99", "Brand new") });
     expect(await screen.findByText("Brand new")).toBeTruthy();
     expect(calls.filter((c) => c.startsWith("/v1/service")).length).toBe(before + 1);
+  });
+
+  it("marks the burner whose state just changed, and only that one", async () => {
+    let n = 0;
+    const architect = (state: string) => ({
+      agent: "architect",
+      role: "architect",
+      state,
+      issue: null,
+      on_burner_seconds: null,
+    });
+    const { push } = mount({
+      service: () => {
+        const base = service() as { burners: Obj[] };
+        const [developer] = base.burners;
+        return Response.json(
+          service({ burners: [developer, architect(n++ === 0 ? "idle" : "blocked")] }),
+        );
+      },
+    });
+    const burners = await screen.findByRole("list", { name: "Burners" });
+    const row = (name: string) => within(burners).getByText(name).closest("li") as HTMLElement;
+    expect(row("Architect").hasAttribute("data-changed")).toBe(false);
+    await push("station.changed", { agent: "architect" });
+    await waitFor(() => expect(row("Architect").getAttribute("data-changed")).toBe("1"));
+    expect(row("Developer").hasAttribute("data-changed")).toBe(false);
   });
 
   it("renders agent text as text, not markup", async () => {

@@ -17,15 +17,19 @@ export const BUTTON_VARIANTS: readonly ButtonVariant[] = [
 /** True inside a confirm dialog: the only place where the destructive style is allowed. */
 export const ConfirmScope = createContext(false);
 
+// Disabled keeps the ink readable (faint ink, at least 4.5:1 on the raised fill in both themes) instead of fading
+// the whole control: a faded primary is white on pale tan in the light theme.
 const BASE =
-  "inline-flex shrink-0 items-center justify-center gap-2 rounded-control font-medium whitespace-nowrap transition-colors duration-150 disabled:pointer-events-none disabled:opacity-50";
+  "inline-flex shrink-0 items-center justify-center gap-2 rounded-control border font-medium whitespace-nowrap transition-colors duration-150 disabled:pointer-events-none disabled:text-ink-faint";
+
+/** The disabled look of the filled variants: the neutral fill and border. */
+const FILLED_DISABLED = "disabled:border-surface-border disabled:bg-surface-raised";
 
 const STYLES: Record<ButtonVariant, string> = {
-  primary: "bg-primary text-primary-foreground hover:opacity-90",
-  secondary:
-    "border border-surface-border bg-surface-raised text-ink-foreground hover:bg-surface-border",
-  ghost: "text-ink-muted hover:bg-surface-raised hover:text-ink-foreground",
-  destructive: "bg-status-destructive text-primary-foreground hover:opacity-90",
+  primary: `border-transparent bg-primary text-primary-foreground hover:opacity-90 ${FILLED_DISABLED}`,
+  secondary: `border-surface-border bg-surface-raised text-ink-foreground hover:bg-surface-border ${FILLED_DISABLED}`,
+  ghost: "border-transparent text-ink-muted hover:bg-surface-raised hover:text-ink-foreground",
+  destructive: `border-transparent bg-status-destructive text-primary-foreground hover:opacity-90 ${FILLED_DISABLED}`,
 };
 
 /** The class list of a button, with the destructive variant resolved against the confirm scope. */

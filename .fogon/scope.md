@@ -36,6 +36,14 @@ Fogón is the product this brigade is building (dogfooding, D25). Read this file
 - Public items have doc comments (the `missing_docs` lint).
 - Code, identifiers, comments in code, commit messages and docs outside `docs/DESIGN.md` are in English.
 
+## UI work
+
+- Before any change to `apps/desktop` or `packages/ui*`, read `design/ui-design.md`: the "Build a new screen"
+  recipe and the component catalog. Build from `@fogon/ui`; a missing piece goes into `@fogon/ui` with a test and
+  a gallery fixture, never into the screen.
+- Look at the screen's captures (`apps/desktop/e2e/screens.spec.ts`) in both themes at 1440, 1100 and 820 px
+  before calling it done. The design rules in `packages/design-rules` run with `pnpm -r test`.
+
 ## Branches and pull requests
 
 - Work on `fogon/<issue-key>`. Pull requests go to `develop` (the default branch). `master` only receives

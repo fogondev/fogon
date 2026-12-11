@@ -1,4 +1,32 @@
-import { controlHeights, palettes, type Theme, typeScale } from "@fogon/ui-tokens/theme";
+import { STATUS_KEYS, STATUSES } from "@fogon/ui-tokens/status";
+import {
+  controlHeights,
+  elevations,
+  layoutSizes,
+  motionTokens,
+  palettes,
+  spaceScale,
+  type Theme,
+  type TokenEntry,
+  typeScale,
+  zLayers,
+} from "@fogon/ui-tokens/theme";
+
+/** A list of token names and values. */
+function TokenList({ entries }: { entries: TokenEntry[] }) {
+  return (
+    <dl className="mt-3 grid max-w-xl grid-cols-[minmax(0,1fr)_auto] gap-x-6 gap-y-1">
+      {entries.map((entry) => (
+        <div key={entry.name} className="contents">
+          <dt className="font-mono text-caption text-ink-muted">{entry.name}</dt>
+          <dd className="m-0 text-right font-mono text-caption text-ink-foreground tabular-nums">
+            {entry.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
 
 /** Every color swatch with its name and hex, the type scale and the control heights. */
 export function TokensPage({ theme }: { theme: Theme }) {
@@ -53,6 +81,65 @@ export function TokensPage({ theme }: { theme: Theme }) {
               <span className="font-mono text-caption text-ink-muted">
                 {height.name} · {height.px}px
               </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section aria-labelledby="gallery-space">
+        <h2 id="gallery-space">Spacing</h2>
+        <ul className="mt-3 flex flex-col gap-1.5">
+          {spaceScale.map((step) => (
+            <li key={step.name} className="flex items-center gap-4">
+              <span className="w-28 font-mono text-caption text-ink-muted">
+                {step.name} · {step.px}px
+              </span>
+              <span
+                aria-hidden
+                className="block h-2 rounded-chip bg-primary"
+                style={{ width: `${step.px}px` }}
+              />
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section aria-labelledby="gallery-layout">
+        <h2 id="gallery-layout">Layout</h2>
+        <TokenList entries={layoutSizes} />
+      </section>
+      <section aria-labelledby="gallery-elevation">
+        <h2 id="gallery-elevation">Elevation</h2>
+        <ul className="mt-3 flex flex-wrap gap-6">
+          {elevations.map((name) => (
+            <li
+              key={name}
+              className="flex h-20 w-40 items-end rounded-card border border-surface-border bg-surface-raised p-3"
+              style={{ boxShadow: `var(--fogon-elevation-${name})` }}
+            >
+              <span className="font-mono text-caption text-ink-muted">shadow-{name}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section aria-labelledby="gallery-motion">
+        <h2 id="gallery-motion">Motion and layers</h2>
+        <div className="flex flex-wrap gap-x-12">
+          <TokenList entries={motionTokens} />
+          <TokenList entries={zLayers.map((layer) => ({ ...layer, name: `z-${layer.name}` }))} />
+        </div>
+      </section>
+      <section aria-labelledby="gallery-status">
+        <h2 id="gallery-status">Status vocabulary</h2>
+        <ul className="mt-3 flex flex-col gap-2">
+          {STATUS_KEYS.map((key) => (
+            <li key={key} className="flex items-center gap-3 text-body-sm">
+              <span
+                aria-hidden
+                className="size-2 shrink-0 rounded-chip"
+                style={{ backgroundColor: `var(--fogon-color-${STATUSES[key].tone})` }}
+              />
+              <span className="w-32 font-medium">{STATUSES[key].label}</span>
+              <span className="w-24 font-mono text-caption text-ink-faint">{key}</span>
+              <span className="text-ink-muted">{STATUSES[key].description}</span>
             </li>
           ))}
         </ul>

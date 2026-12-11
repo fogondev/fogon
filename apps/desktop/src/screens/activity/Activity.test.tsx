@@ -15,6 +15,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 const enc = new TextEncoder();
@@ -41,6 +42,37 @@ function run(id: string, over: Obj = {}): Obj {
     duration_seconds: 330,
     ...over,
   };
+}
+
+function issueRef(key: string): Obj {
+  return { key, title: `Title of ${key}`, project: "fogon", status: "in_dev" };
+}
+
+/** The body rows of the runs table, once it has rows. */
+async function runRows(): Promise<HTMLElement[]> {
+  const table = await screen.findByRole("table", { name: "Runs" });
+  await waitFor(() => expect(within(table).getAllByRole("row").length).toBeGreaterThan(1));
+  return within(table).getAllByRole("row").slice(1);
+}
+
+/** Pins today's date (only `Date`: the timers stay real for the debounce and the queries). */
+function today(day: string) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(`${day}T12:00:00Z`));
+}
+
+/** Opens the date range picker named `label` and clicks two days of the month it opens on. */
+async function pickDays(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string,
+  first: string,
+  second: string,
+) {
+  await user.click(screen.getByRole("button", { name: (name) => name.startsWith(`${label}:`) }));
+  const grid = await screen.findByRole("grid");
+  await user.click(within(grid).getByRole("button", { name: (name) => name.includes(first) }));
+  await user.click(within(grid).getByRole("button", { name: (name) => name.includes(second) }));
+  await waitFor(() => expect(screen.queryByRole("grid")).toBeNull());
 }
 
 /** The seeded document of the CLI's golden test, plus a stage with missing values. */
@@ -191,30 +223,39 @@ describe("Activity: runs", () => {
               in_flight: true,
               duration_seconds: 65,
               description: "developer on FOGO-9",
+              issue: { key: "FOGO-9", title: "Hero copy", project: "fogon", status: "in_dev" },
             }),
-            run("r2", { activity_status: "waiting_on_you", description: "qa on FOGO-8" }),
+            run("r2", {
+              activity_status: "waiting_on_you",
+              agent: "qa",
+              description: "qa on FOGO-8",
+            }),
             run("r1", {
               activity_status: "failed",
+              agent: null,
               duration_seconds: null,
-              description: "devops on FOGO-5",
+              description: "unmapped on FOGO-5",
             }),
           ],
           next_cursor: null,
         }),
     });
-    const list = await screen.findByRole("list", { name: "Runs" });
-    const rows = within(list).getAllByRole("listitem");
+    const rows = await runRows();
     expect(rows).toHaveLength(3);
-    expect(within(rows[0] as HTMLElement).getByText("developer on FOGO-9")).toBeTruthy();
-    expect(within(rows[0] as HTMLElement).getByText("Running")).toBeTruthy();
+    expect(within(rows[0] as HTMLElement).getByText("FOGO-9")).toBeTruthy();
+    expect(within(rows[0] as HTMLElement).getByText("Developer")).toBeTruthy();
+    expect(within(rows[0] as HTMLElement).getByText("Cooking")).toBeTruthy();
     expect(within(rows[0] as HTMLElement).getByText("1m 5s")).toBeTruthy();
     expect(within(rows[1] as HTMLElement).getByText("Waiting on you")).toBeTruthy();
+    expect(within(rows[1] as HTMLElement).getByText("QA")).toBeTruthy();
     expect(within(rows[2] as HTMLElement).getByText("Failed")).toBeTruthy();
+    expect(within(rows[2] as HTMLElement).getByText("No station")).toBeTruthy();
+    expect(within(rows[2] as HTMLElement).getByText("—")).toBeTruthy();
   });
 
   it("shows an empty state when there are no runs", async () => {
     mount();
-    expect(await screen.findByText("No runs match")).toBeTruthy();
+    expect(await screen.findByText("No runs yet")).toBeTruthy();
   });
 
   it("renders agent and issue text inert (no link, no image, no markup)", async () => {
@@ -235,38 +276,44 @@ describe("Activity: runs", () => {
           next_cursor: null,
         }),
     });
-    const list = await screen.findByRole("list", { name: "Runs" });
-    expect(list.querySelector("a")).toBeNull();
-    expect(list.querySelector("img")).toBeNull();
-    expect(list.textContent).toContain("[open](javascript:alert(1))");
-    expect(list.textContent).toContain("<img src=x onerror=alert(1)>");
+    await runRows();
+    const table = screen.getByRole("table", { name: "Runs" });
+    // The one link of a row is its own: the issue on the service board, never one from the text.
+    const links = [...table.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    expect(links).toEqual(["/service?issue=FOGO-7"]);
+    expect(table.querySelector("img")).toBeNull();
+    expect(table.textContent).toContain("[open](javascript:alert(1))");
+    expect(table.textContent).toContain("<img src=x onerror=alert(1)>");
   });
 
   it("loads more with the cursor and stops when it is null", async () => {
     const m = mount({
       activity: (url) =>
         url.searchParams.get("cursor") === "c1"
-          ? Response.json({ runs: [run("r1", { description: "older run" })], next_cursor: null })
-          : Response.json({ runs: [run("r2", { description: "newer run" })], next_cursor: "c1" }),
+          ? Response.json({ runs: [run("r1", { issue: issueRef("FOGO-1") })], next_cursor: null })
+          : Response.json({ runs: [run("r2", { issue: issueRef("FOGO-2") })], next_cursor: "c1" }),
     });
-    await screen.findByText("newer run");
+    await screen.findByText("FOGO-2");
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
-    await screen.findByText("older run");
+    await screen.findByText("FOGO-1");
     expect(m.activityCalls().at(-1)).toContain("cursor=c1");
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
   it("maps the filters to query parameters", async () => {
+    today("2026-12-10");
     const m = mount();
-    await screen.findByText("No runs match");
+    await screen.findByText("No runs yet");
     const user = userEvent.setup();
     await user.click(
-      within(screen.getByRole("group", { name: "Status" })).getByRole("button", { name: "Failed" }),
+      within(screen.getByRole("radiogroup", { name: "Status" })).getByRole("radio", {
+        name: "Failed",
+      }),
     );
     await user.type(screen.getByLabelText("Station"), "developer");
     await user.type(screen.getByLabelText("Issue"), "FOGO-12");
-    await user.type(screen.getByLabelText("Since"), "2026-12-01");
-    await user.type(screen.getByLabelText("Until"), "2026-12-05");
+    // The picker's range includes its last day; the daemon's `until` excludes it: Dec 1 to Dec 4 is until Dec 5.
+    await pickDays(user, "Dates", "December 1, 2026", "December 4, 2026");
     await waitFor(() => {
       const last = new URL(`http://x${m.activityCalls().at(-1)}`);
       expect(Object.fromEntries(last.searchParams)).toMatchObject({
@@ -279,18 +326,84 @@ describe("Activity: runs", () => {
     });
   });
 
-  it("does not send an invalid issue key or an empty date range", async () => {
+  it("filters by each status with the vocabulary's words, and All sends none", async () => {
     const m = mount();
-    await screen.findByText("No runs match");
+    await screen.findByText("No runs yet");
+    const user = userEvent.setup();
+    const group = screen.getByRole("radiogroup", { name: "Status" });
+    const names = within(group)
+      .getAllByRole("radio")
+      .map((radio) => radio.textContent);
+    expect(names).toEqual(["All", "Cooking", "Waiting on you", "Failed", "Done"]);
+    const sent = (status: string) =>
+      waitFor(() => {
+        const last = new URL(`http://x${m.activityCalls().at(-1)}`);
+        expect(last.searchParams.get("status")).toBe(status);
+      });
+    // "All" is the first request: no status at all.
+    expect(m.activityCalls()[0]).toBe("/v1/activity");
+    for (const [name, status] of [
+      ["Cooking", "running"],
+      ["Waiting on you", "waiting_on_you"],
+      ["Failed", "failed"],
+      ["Done", "completed"],
+    ] as const) {
+      await user.click(within(group).getByRole("radio", { name }));
+      await sent(status);
+    }
+  });
+
+  it("sends a one-day range and a reversed pick in order", async () => {
+    today("2026-12-10");
+    const m = mount();
+    await screen.findByText("No runs yet");
+    const user = userEvent.setup();
+    await pickDays(user, "Dates", "December 3, 2026", "December 3, 2026");
+    await waitFor(() =>
+      expect(m.activityCalls().at(-1)).toBe(
+        "/v1/activity?since=2026-12-03T00%3A00%3A00Z&until=2026-12-04T00%3A00%3A00Z",
+      ),
+    );
+    await pickDays(user, "Dates", "December 9, 2026", "December 7, 2026");
+    await waitFor(() =>
+      expect(m.activityCalls().at(-1)).toBe(
+        "/v1/activity?since=2026-12-07T00%3A00%3A00Z&until=2026-12-10T00%3A00%3A00Z",
+      ),
+    );
+    expect(screen.getByRole("button", { name: "Dates: Dec 7 – Dec 9" })).toBeTruthy();
+  });
+
+  it("clears every filter at once", async () => {
+    const m = mount();
+    await screen.findByText("No runs yet");
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Issue"), "FOGO-12");
+    expect(await screen.findByText("No runs match")).toBeTruthy();
+    await user.click(screen.getAllByRole("button", { name: "Clear filters" })[0] as HTMLElement);
+    expect((screen.getByLabelText("Issue") as HTMLInputElement).value).toBe("");
+    await waitFor(() => expect(m.activityCalls().at(-1)).toBe("/v1/activity"));
+  });
+
+  it("names the station and issue filters in their placeholders, without one project's key", async () => {
+    mount();
+    await screen.findByText("No runs yet");
+    expect(screen.getByLabelText("Station").getAttribute("placeholder")).toBe("Station");
+    // A key prefix ("FOGO-…") belongs to one project and reads as a cut-off value.
+    expect(screen.getByLabelText("Issue").getAttribute("placeholder")).toBe("Issue");
+  });
+
+  it("does not send an invalid issue key or station", async () => {
+    const m = mount();
+    await screen.findByText("No runs yet");
     const user = userEvent.setup();
     await user.type(screen.getByLabelText("Issue"), "not a key");
     expect(await screen.findByText("An issue key looks like FOGO-12.")).toBeTruthy();
-    await user.type(screen.getByLabelText("Since"), "2026-12-05");
-    await user.type(screen.getByLabelText("Until"), "2026-12-01");
-    expect(await screen.findByText("Until must be after Since.")).toBeTruthy();
+    await user.type(screen.getByLabelText("Station"), "Not A Name");
+    expect(await screen.findByText("A station name looks like developer.")).toBeTruthy();
+    expect(screen.getByLabelText("Issue").getAttribute("aria-invalid")).toBe("true");
     for (const call of m.activityCalls()) {
       expect(call).not.toContain("issue=");
-      expect(call).not.toContain("until=");
+      expect(call).not.toContain("agent=");
     }
   });
 
@@ -299,14 +412,14 @@ describe("Activity: runs", () => {
     const m = mount({
       activity: () =>
         Response.json({
-          runs: n++ === 0 ? [] : [run("r9", { description: "developer on FOGO-99" })],
+          runs: n++ === 0 ? [] : [run("r9", { issue: issueRef("FOGO-99") })],
           next_cursor: null,
         }),
     });
-    await screen.findByText("No runs match");
+    await screen.findByText("No runs yet");
     expect(m.activityCalls()).toHaveLength(1);
     await m.push("run.started", { run: "r9" });
-    await screen.findByText("developer on FOGO-99");
+    await screen.findByText("FOGO-99");
     expect(m.activityCalls()).toHaveLength(2);
   });
 
@@ -321,7 +434,7 @@ describe("Activity: runs", () => {
     expect(await screen.findByText("Multica did not answer")).toBeTruthy();
     fail = false;
     await userEvent.click(screen.getAllByRole("button", { name: "Try again" })[0] as HTMLElement);
-    expect(await screen.findByText("No runs match")).toBeTruthy();
+    expect(await screen.findByText("No runs yet")).toBeTruthy();
   });
 
   it("points to setup when the kitchen is not set up", async () => {
@@ -336,23 +449,33 @@ describe("Activity: stats", () => {
     const stats = await screen.findByRole("region", { name: "Stats" });
     expect(m.statsCalls()).toEqual(["/v1/stats"]);
     await within(stats).findByText("686");
-    expect(within(stats).getByText("2026-12-01 to 2026-12-07")).toBeTruthy();
+    // `until` is excluded: the period ends on Dec 6.
+    expect(within(stats).getByText("Dec 1 – Dec 6")).toBeTruthy();
     const gates = within(stats).getByRole("table", { name: "Time per gate" });
-    expect(within(gates).getByText("in_dev")).toBeTruthy();
+    expect(within(gates).getByText("In development")).toBeTruthy();
     expect(within(gates).getByText("23h 0m")).toBeTruthy();
     expect(within(stats).getByRole("table", { name: "Tokens and cost per role" })).toBeTruthy();
     expect(within(stats).getByRole("table", { name: "Tokens and cost per model" })).toBeTruthy();
-    expect(within(stats).getByText("$0.0009")).toBeTruthy();
+    const card = (label: string) =>
+      within(stats)
+        .getAllByText(label)
+        .find((el) => el.tagName === "DT")
+        ?.closest("dl") as HTMLElement;
+    const cost = card("Cost");
+    expect(within(cost).getByText("<$0.01")).toBeTruthy();
+    expect(within(cost).getByText("Some runs have no price")).toBeTruthy();
+    const waited = card("Waited on you");
+    expect(within(waited).getByText("4h 0m")).toBeTruthy();
   });
 
   it("shows missing values as a dash and flags what is incomplete", async () => {
     mount();
     const stats = await screen.findByRole("region", { name: "Stats" });
     const roles = await within(stats).findByRole("table", { name: "Tokens and cost per role" });
-    const architect = within(roles).getByText("architect").closest("tr") as HTMLElement;
+    const architect = within(roles).getByText("Architect").closest("tr") as HTMLElement;
     expect(within(architect).getAllByText("—").length).toBeGreaterThan(0);
     const gates = within(stats).getByRole("table", { name: "Time per gate" });
-    const inDev = within(gates).getByText("in_dev").closest("tr") as HTMLElement;
+    const inDev = within(gates).getByText("In development").closest("tr") as HTMLElement;
     expect(within(inDev).getByText("—")).toBeTruthy();
     expect(within(stats).getByText(/No price for: mystery-model/)).toBeTruthy();
     expect(within(stats).getByText(/Timelines cut short for: FOGO-2/)).toBeTruthy();
@@ -366,25 +489,23 @@ describe("Activity: stats", () => {
     expect(await within(stats).findByText("No data for this period")).toBeTruthy();
   });
 
-  it("sends a selected range and does not send an invalid one", async () => {
+  it("sends a selected range, through the day it ends on", async () => {
+    today("2026-12-10");
     const m = mount();
     const user = userEvent.setup();
     await screen.findByRole("region", { name: "Stats" });
-    const period = screen.getByRole("group", { name: "Period" });
-    await user.click(within(period).getByRole("button", { name: "30 days" }));
+    const period = screen.getByRole("radiogroup", { name: "Period" });
+    await user.click(within(period).getByRole("radio", { name: "30 days" }));
     await waitFor(() => expect(m.statsCalls().at(-1)).toMatch(/^\/v1\/stats\?since=/));
-    await user.click(within(period).getByRole("button", { name: "Custom" }));
-    await user.type(screen.getByLabelText("Stats since"), "2026-12-05");
-    await user.type(screen.getByLabelText("Stats until"), "2026-12-01");
-    expect(await screen.findByText("Until must be after Since.")).toBeTruthy();
-    expect(m.statsCalls().some((c) => c.includes("until=2026-12-01"))).toBe(false);
-    await user.clear(screen.getByLabelText("Stats until"));
-    await user.type(screen.getByLabelText("Stats until"), "2026-12-07");
+    await user.click(within(period).getByRole("radio", { name: "Custom" }));
+    await pickDays(user, "Stats period", "December 5, 2026", "December 6, 2026");
     await waitFor(() =>
       expect(m.statsCalls().at(-1)).toBe(
         "/v1/stats?since=2026-12-05T00%3A00%3A00Z&until=2026-12-07T00%3A00%3A00Z",
       ),
     );
+    await user.click(within(period).getByRole("radio", { name: "7 days" }));
+    expect(screen.queryByRole("button", { name: /^Stats period/ })).toBeNull();
   });
 
   it("explains a stats failure without hiding the runs", async () => {
@@ -392,7 +513,7 @@ describe("Activity: stats", () => {
       activity: () => Response.json({ runs: [run("r1")], next_cursor: null }),
       stats: () => error(500, "internal"),
     });
-    await screen.findByText("developer on FOGO-7");
+    await screen.findByText("FOGO-7");
     expect(await screen.findByText("The stats failed")).toBeTruthy();
   });
 });

@@ -39,3 +39,23 @@ test("an unknown route shows not-found", async ({ page }) => {
   await page.goto("/nope");
   await expect(page.getByTestId("not-found")).toBeVisible();
 });
+
+test("the bundled brand fonts load and are the ones the page uses", async ({ page }) => {
+  await page.goto("/dev/gallery/tokens?theme=dark");
+  await expect(page.getByText("surface-background")).toBeVisible();
+  // The tokens page sets both sans text and mono values; the faces load when text first uses them.
+  const loaded = await page.evaluate(async () => {
+    await document.fonts.ready;
+    return [...document.fonts]
+      .filter((face) => face.status === "loaded")
+      .map((face) => face.family.replaceAll('"', ""));
+  });
+  expect(loaded).toContain("Inter Variable");
+  expect(loaded).toContain("JetBrains Mono Variable");
+  const families = await page.evaluate(() => ({
+    sans: getComputedStyle(document.body).fontFamily,
+    mono: getComputedStyle(document.querySelector(".font-mono") as Element).fontFamily,
+  }));
+  expect(families.sans.startsWith('"Inter Variable"')).toBe(true);
+  expect(families.mono.startsWith('"JetBrains Mono Variable"')).toBe(true);
+});

@@ -9,6 +9,7 @@ globalThis.ResizeObserver ??= class {
   disconnect() {}
 };
 Element.prototype.hasPointerCapture ??= () => false;
+Element.prototype.scrollIntoView ??= () => {};
 
 afterEach(cleanup);
 
@@ -30,6 +31,49 @@ describe("the components gallery page (AC8, AC9c)", () => {
       "empty-state",
       "feedback",
       "headings",
+      "header-tabs",
+      "page",
+      "page-header",
+      "breadcrumb",
+      "section",
+      "toolbar",
+      "segmented-control",
+      "select",
+      "search-input",
+      "date-range-picker",
+      "timestamp",
+      "labels",
+      "status-badge",
+      "status-dot",
+      "station-avatar",
+      "monogram",
+      "issue-link",
+      "kbd",
+      "list",
+      "list-skeleton",
+      "data-table",
+      "data-table-states",
+      "stat-card",
+      "key-value",
+      "code-snippet",
+      "timeline",
+      "sheet",
+      "disclosure",
+      "menu",
+      "outside-link",
+      "code-block",
+      "side-panel",
+      "list-row-body",
+      "list-columns",
+      "data-table-title",
+      "inline-warning",
+      "day-separator",
+      "hover-time",
+      "path-text",
+      "steps",
+      "station-state",
+      "page-footer",
+      "page-fill",
     ]) {
       expect(FIXTURE_NAMES).toContain(name);
     }

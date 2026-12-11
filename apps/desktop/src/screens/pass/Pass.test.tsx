@@ -200,11 +200,55 @@ describe("the pass screen", () => {
     expect(screen.getByText("CI passing")).toBeTruthy();
     expect(screen.getByText("Review approved")).toBeTruthy();
     const checks = within(screen.getByRole("list", { name: "What each station checked" }));
-    expect(checks.getByText("qa_review")).toBeTruthy();
-    expect(checks.getByText("approved")).toBeTruthy();
-    expect(checks.getByText(/pass 2/)).toBeTruthy();
+    expect(checks.getByText("QA review")).toBeTruthy();
+    expect(checks.getByText("Approved")).toBeTruthy();
+    expect(checks.getByText(/QA · round 2/)).toBeTruthy();
     expect(checks.getByText(/aaaaaaa/)).toBeTruthy();
-    expect(checks.getByText(/by qa/)).toBeTruthy();
+  });
+
+  it("titles the page with the issue, with the way back to Service and the issue", async () => {
+    mount();
+    expect(await screen.findByRole("heading", { level: 1, name: "Waitlist" })).toBeTruthy();
+    const back = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
+    expect(back.getByRole("link", { name: "Service" }).getAttribute("href")).toBe("/service");
+    expect(back.getByRole("link", { name: "FOGO-7" }).getAttribute("href")).toBe(
+      "/service?issue=FOGO-7",
+    );
+    expect(back.getByText("The pass").getAttribute("aria-current")).toBe("page");
+    expect(screen.getByText("At the pass")).toBeTruthy();
+  });
+
+  it("never shows a machine value: statuses, gates and verdicts are words", async () => {
+    mount({
+      pass: Response.json(
+        pass({
+          checks: [
+            {
+              gate: "integration",
+              verdict: "rejected",
+              pass: 1,
+              head: null,
+              station: "ci-gate",
+              at: "2026-12-10T09:00:00Z",
+            },
+          ],
+        }),
+      ),
+    });
+    await screen.findByText("Add the waitlist");
+    expect(screen.getByText("Integration")).toBeTruthy();
+    expect(screen.getByText("Rejected")).toBeTruthy();
+    expect(screen.getByText(/CI gate · round 1/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/ready_for_human|ci-gate|rejected|integration/);
+  });
+
+  it("offers one primary action, Merge, after the facts", async () => {
+    mount();
+    const merge = await screen.findByRole("button", { name: "Merge" });
+    const prs = screen.getByRole("list", { name: "Pull requests" });
+    // The decision comes after what it decides on, in reading order.
+    expect(prs.compareDocumentPosition(merge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Decision" })).toBeTruthy();
   });
 
   it("shows a failing issue and does not offer merging", async () => {
@@ -217,7 +261,7 @@ describe("the pass screen", () => {
       ),
     });
     expect(await screen.findByText("CI failing")).toBeTruthy();
-    expect(screen.getByText("Review changes_requested")).toBeTruthy();
+    expect(screen.getByText("Changes requested")).toBeTruthy();
     const merge = screen.getByRole("button", { name: "Merge" }) as HTMLButtonElement;
     expect(merge.disabled).toBe(true);
     expect(screen.getByText(/only offered for an issue that is ready/i)).toBeTruthy();
@@ -238,9 +282,14 @@ describe("the pass screen", () => {
       ),
     });
     expect(await screen.findByText("GitHub is not available")).toBeTruthy();
-    expect(screen.getByText(/gh_signed_out|signed out/i)).toBeTruthy();
+    expect(screen.getByText(/signed out of GitHub/i)).toBeTruthy();
+    // How to fix it, as a command to copy, and never the reason code or literal backticks.
+    expect(screen.getByText("gh auth login")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy the command" })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/gh_signed_out|`/);
     expect(screen.getByText(/newer verdict may be missing/i)).toBeTruthy();
-    expect(screen.getByText("qa_review")).toBeTruthy();
+    expect(screen.getByText("QA review")).toBeTruthy();
+    expect(screen.getByText(/Merging waits for GitHub/)).toBeTruthy();
   });
 
   it("renders agent text inert", async () => {
@@ -401,7 +450,7 @@ describe("sending back", () => {
     expect(confirm.disabled).toBe(true);
     await user.type(dialog.getByRole("textbox", { name: "Comment" }), "Fix the empty state");
     await user.click(confirm);
-    await screen.findByText(/Sent back to in_dev/);
+    await screen.findByText(/Sent back to In development/);
     const post = calls.find((c) => c.method === "POST" && c.path.endsWith("/send-back"));
     expect(post?.body).toEqual({
       expected_status: "ready_for_human",
@@ -428,8 +477,9 @@ describe("approval cards", () => {
         card({ id: "22222222-2222-4222-8222-222222222222", issue: "FOGO-9", subject: "make" }),
       ],
     });
-    expect(await screen.findByText(/developer station was refused cargo/)).toBeTruthy();
-    expect(screen.queryByText(/refused make/)).toBeNull();
+    expect(await screen.findByText(/Developer was refused/)).toBeTruthy();
+    expect(screen.getByText("cargo")).toBeTruthy();
+    expect(screen.queryByText("make")).toBeNull();
     expect(screen.getByText(/it runs the repository's build scripts/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Allow always" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
@@ -437,7 +487,7 @@ describe("approval cards", () => {
 
   it("does not offer Allow always for a card that is not allowable", async () => {
     mount({ approvals: [card({ allowable: false, kind: "structural", subject: null })] });
-    await screen.findByText(/developer station was refused/);
+    await screen.findByText(/Developer was refused/);
     expect(screen.queryByRole("button", { name: "Allow always" })).toBeNull();
     expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
   });

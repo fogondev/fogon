@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { type ConnectionResult, createClient } from "@fogon/fogond-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,14 +30,19 @@ function mount(
   path = "/welcome",
   start?: () => Promise<ConnectionResult>,
 ) {
-  const fetchFn = vi.fn(async (input: RequestInfo | URL) =>
-    new URL(String(input)).pathname === "/v1/projects"
+  const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/v1/events") {
+      // An open stream that stays quiet: a closed one would drop the connection and look for the daemon again.
+      return new Response(new ReadableStream<Uint8Array>({ start() {} }), { status: 200 });
+    }
+    return path === "/v1/projects"
       ? Response.json({
           projects: [{ name: "fogon", source: "factory", path: null, chat: true }],
           warnings: [],
         })
-      : Response.json(health),
-  ) as unknown as typeof fetch;
+      : Response.json(health);
+  }) as unknown as typeof fetch;
   const client = createClient({ provider, fetch: fetchFn });
   const router = createMemoryRouter(appRoutes({ gallery: false }), { initialEntries: [path] });
   render(
@@ -65,7 +70,7 @@ describe("the welcome screen", () => {
       contract_version: "1.3.0",
       setup_mode: false,
     });
-    expect(await screen.findByText("Fogón's daemon is not running.")).toBeTruthy();
+    expect(await screen.findByText("Start it in a terminal:")).toBeTruthy();
     expect(screen.getByText("fogond")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Copy" }));
     expect(writeText).toHaveBeenCalledWith("fogond");
@@ -76,7 +81,7 @@ describe("the welcome screen", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let answer: ConnectionResult = { status: "not_running", reason: "missing_file" };
     const { router } = mount(async () => answer, { contract_version: "1.3.0", setup_mode: false });
-    await screen.findByText("Fogón's daemon is not running.");
+    await screen.findByText("Start it in a terminal:");
     answer = OK;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2100);
@@ -89,7 +94,7 @@ describe("the welcome screen", () => {
       async () => ({ status: "not_running", reason: "missing_file" }) as const,
     );
     mount(provider, { contract_version: "1.3.0", setup_mode: false });
-    await screen.findByText("Fogón's daemon is not running.");
+    await screen.findByText("Start it in a terminal:");
     const before = provider.mock.calls.length;
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
@@ -114,6 +119,47 @@ describe("the welcome screen", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/welcome"));
     await router.navigate("/activity");
     await waitFor(() => expect(router.state.location.pathname).toBe("/welcome"));
+  });
+
+  it("says how to set up the kitchen in setup mode, with the command to copy", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    mount(async () => OK, { contract_version: "1.3.0", setup_mode: true });
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Fogón has no kitchen set up yet" }),
+    ).toBeTruthy();
+    expect(screen.getByText("fogon init")).toBeTruthy();
+    // fogond reads the kitchen when it starts: the screen says so instead of promising checks.
+    expect(screen.getByText(/restart fogond/)).toBeTruthy();
+    expect(screen.queryByText(/checks come next/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Copy the command" }));
+    expect(writeText).toHaveBeenCalledWith("fogon init");
+  });
+
+  it("offers the terminal as the only way where the app cannot start the daemon", async () => {
+    mount(async () => ({ status: "not_running", reason: "missing_file" }), {
+      contract_version: "1.3.0",
+      setup_mode: false,
+    });
+    expect(await screen.findByText("Start it in a terminal:")).toBeTruthy();
+    expect(screen.queryByText(/^Or /)).toBeNull();
+  });
+
+  it("says it once and lays out the way back as steps, like setup", async () => {
+    mount(async () => ({ status: "not_running", reason: "missing_file" }), {
+      contract_version: "1.3.0",
+      setup_mode: false,
+    });
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Fogón needs its daemon" }),
+    ).toBeTruthy();
+    // The title already says the daemon is not running.
+    expect(screen.queryByText("Fogón's daemon is not running.")).toBeNull();
+    const steps = within(screen.getByRole("list", { name: "Start the daemon" }));
+    const [run, wait] = steps.getAllByRole("listitem");
+    expect(run?.textContent).toContain("Start it in a terminal:");
+    expect(within(run as HTMLElement).getByText("fogond")).toBeTruthy();
+    expect(wait?.textContent).toContain("connects on its own");
   });
 
   it("explains an unsafe connection file without showing the file", async () => {
@@ -147,6 +193,8 @@ describe("the welcome screen", () => {
       mount(async () => NONE, health, "/welcome", start);
       expect(await screen.findByText(/did not get ready in time/)).toBeTruthy();
       expect(screen.getByText("~/.fogon/fogond.log")).toBeTruthy();
+      // The button comes first; the terminal is the other way.
+      expect(screen.getByText("Or start it in a terminal:")).toBeTruthy();
       expect(start).toHaveBeenCalledTimes(1);
       await user.click(screen.getByRole("button", { name: "Start fogond" }));
       await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
@@ -166,7 +214,7 @@ describe("the welcome screen", () => {
 
     it("shows no start button where the app cannot start anything", async () => {
       mount(async () => NONE, health);
-      await screen.findByText("Fogón's daemon is not running.");
+      await screen.findByText("Start it in a terminal:");
       expect(screen.queryByRole("button", { name: "Start fogond" })).toBeNull();
     });
   });

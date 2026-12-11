@@ -1,10 +1,36 @@
-import { buildPath, type components, keys } from "@fogon/fogond-client";
-import { Button, FieldError, Input, Notice, SectionHeading, Skeleton } from "@fogon/ui";
+import { buildPath, type components, isIssueKey, keys } from "@fogon/fogond-client";
+import {
+  Button,
+  billingLabel,
+  CellValue,
+  DataTable,
+  type DataTableColumn,
+  type DateRange,
+  DateRangePicker,
+  EmptyState,
+  formatCost,
+  formatCount,
+  formatDateRange,
+  formatDuration,
+  formatTokens,
+  InlineWarning,
+  IssueLink,
+  issueStatusLabel,
+  MISSING,
+  Notice,
+  Section,
+  SegmentedControl,
+  Skeleton,
+  StatCard,
+  StationAvatar,
+  stationName,
+} from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { useState } from "react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
-import { dayToInstant, formatCost, formatCount, formatDuration } from "./format.ts";
-import { Field, Segmented, useDebounced } from "./shared.tsx";
+import { routerLink } from "../../app/links.tsx";
+import { periodToRange, rangeToParams } from "./format.ts";
+import { useDebounced } from "./shared.tsx";
 
 type Doc = components["schemas"]["StatsDocument"];
 type Row = Record<string, unknown>;
@@ -17,13 +43,17 @@ const PERIODS: { value: Period; label: string }[] = [
 ];
 
 const DAY_MS = 86_400_000;
+const NO_DATES: DateRange = { since: null, until: null };
 
 const rows = (v: unknown): Row[] =>
   Array.isArray(v) ? v.filter((r): r is Row => typeof r === "object" && r !== null) : [];
 const obj = (v: unknown): Row => (typeof v === "object" && v !== null ? (v as Row) : {});
-const text = (v: unknown): string => (typeof v === "string" ? v : "—");
+const text = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 const strings = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [];
+
+/** Today as `YYYY-MM-DD` (UTC, as the period's days are read). */
+const todayIso = () => new Date().toISOString().slice(0, 10);
 
 /** The stats panel: the `fogon.stats/v1` document of the selected period (default: the last 7 days). */
 export function Stats() {
@@ -33,77 +63,54 @@ export function Stats() {
   const [period, setPeriod] = useState<Period>("7d");
   // The start of a "30 days" period, fixed when it is chosen so the query key stays stable.
   const [sinceThirty, setSinceThirty] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+  const [custom, setCustom] = useState<DateRange>(NO_DATES);
 
-  const customSince = dayToInstant(from);
-  const customUntil = dayToInstant(to);
-  const rangeError =
-    period === "custom" &&
-    customSince !== null &&
-    customUntil !== null &&
-    customUntil <= customSince
-      ? "Until must be after Since."
-      : null;
-  let wanted: Record<string, string> = {};
-  if (period === "30d") {
-    wanted = { since: sinceThirty };
-  } else if (period === "custom" && rangeError === null) {
-    wanted = {
-      ...(customSince === null ? {} : { since: customSince }),
-      ...(customUntil === null ? {} : { until: customUntil }),
-    };
-  }
-  // An invalid range is never sent: the panel keeps the last valid one.
-  const lastValid = useRef(wanted);
-  const invalid = period === "custom" && rangeError !== null;
-  if (!invalid) {
-    lastValid.current = wanted;
-  }
-  const params = useDebounced(invalid ? lastValid.current : wanted, 300);
+  // The picker always gives an ordered range, so every custom range is valid; an open one is the default period.
+  const wanted: Record<string, string> =
+    period === "30d" ? { since: sinceThirty } : period === "custom" ? rangeToParams(custom) : {};
+  const params = useDebounced(wanted, 300);
 
   const query = useQuery({
     queryKey: keys.stats(params),
     queryFn: () => client.get<Doc>(buildPath(["stats"], params)),
     enabled: ready,
   });
+  const range =
+    query.data === undefined
+      ? null
+      : periodToRange(obj(query.data.period).since, obj(query.data.period).until);
+
   return (
-    <section aria-label="Stats" className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-end gap-4">
-        <SectionHeading>Stats</SectionHeading>
-        <Segmented
-          label="Period"
-          value={period}
-          options={PERIODS}
-          onChange={(next) => {
-            if (next === "30d") {
-              setSinceThirty(new Date(Date.now() - 30 * DAY_MS).toISOString());
-            }
-            setPeriod(next);
-          }}
-        />
-        {period === "custom" ? (
-          <>
-            <Field label="Stats since">
-              {(p) => (
-                <Input {...p} type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-              )}
-            </Field>
-            <Field label="Stats until">
-              {(p) => (
-                <Input
-                  {...p}
-                  type="date"
-                  value={to}
-                  aria-invalid={rangeError !== null}
-                  onChange={(e) => setTo(e.target.value)}
-                />
-              )}
-            </Field>
-          </>
-        ) : null}
-      </div>
-      {rangeError === null ? null : <FieldError>{rangeError}</FieldError>}
+    <Section
+      title="Stats"
+      description={range === null ? undefined : formatDateRange(range, todayIso())}
+      actions={
+        <>
+          {period === "custom" ? (
+            <DateRangePicker
+              label="Stats period"
+              size="sm"
+              presets={[]}
+              placeholder="Pick the days"
+              value={custom}
+              onChange={setCustom}
+            />
+          ) : null}
+          <SegmentedControl
+            label="Period"
+            size="sm"
+            value={period}
+            options={PERIODS}
+            onValueChange={(next) => {
+              if (next === "30d") {
+                setSinceThirty(new Date(Date.now() - 30 * DAY_MS).toISOString());
+              }
+              setPeriod(next);
+            }}
+          />
+        </>
+      }
+    >
       {query.isError ? (
         <Notice
           title="The stats failed"
@@ -116,44 +123,147 @@ export function Stats() {
           Something went wrong reading the stats. The runs above are not affected.
         </Notice>
       ) : query.data === undefined ? (
-        <Skeleton className="h-24 w-full" />
+        <div aria-busy className="@container">
+          <div className="grid grid-cols-2 gap-3 @min-[48rem]:grid-cols-4">
+            {["runs", "tokens", "cost", "wait"].map((key) => (
+              <Skeleton key={key} className="h-20 rounded-card" />
+            ))}
+          </div>
+        </div>
       ) : (
         <Document doc={query.data} />
       )}
-    </section>
+    </Section>
   );
 }
 
-function Tile({ label, value, note }: { label: string; value: string; note?: string }) {
-  return (
-    <div className="flex flex-col gap-1 rounded-card border border-surface-border bg-surface-card p-3">
-      <span className="text-label text-ink-muted">{label}</span>
-      <span className="text-title font-semibold text-ink-foreground">{value}</span>
-      {note === undefined ? null : <span className="text-label text-status-warning">{note}</span>}
-    </div>
-  );
+const GATE_COLUMNS: DataTableColumn<Row>[] = [
+  {
+    key: "gate",
+    header: "Gate",
+    cell: (r) => issueStatusLabel(text(r.stage) ?? ""),
+    grow: true,
+  },
+  {
+    key: "issues",
+    header: "Issues",
+    cell: (r) => <CellValue value={formatCount(r.issues)} />,
+    align: "end",
+    priority: "medium",
+  },
+  {
+    key: "runs",
+    header: "Runs",
+    cell: (r) => <CellValue value={formatCount(r.runs)} />,
+    align: "end",
+    priority: "medium",
+  },
+  {
+    key: "time",
+    header: "Time",
+    cell: (r) => <CellValue value={formatDuration(r.seconds)} />,
+    align: "end",
+  },
+  {
+    key: "median",
+    header: "Median",
+    cell: (r) => <CellValue value={formatDuration(r.median_seconds)} />,
+    align: "end",
+  },
+  {
+    key: "rejections",
+    header: "Rejections",
+    cell: (r) => <CellValue value={formatCount(r.rejections)} />,
+    align: "end",
+    priority: "low",
+  },
+];
+
+/** Runs, tokens and cost: the closing columns of every "per …" table. */
+const SPEND_COLUMNS: DataTableColumn<Row>[] = [
+  {
+    key: "runs",
+    header: "Runs",
+    cell: (r) => <CellValue value={formatCount(r.runs)} />,
+    align: "end",
+    priority: "medium",
+  },
+  {
+    key: "tokens",
+    header: "Tokens",
+    cell: (r) => <CellValue value={formatTokens(r.total_tokens)} />,
+    align: "end",
+  },
+  {
+    key: "cost",
+    header: "Cost",
+    cell: (r) => <CellValue value={formatCost(r.cost_usd_micros)} />,
+    align: "end",
+  },
+];
+
+const ROLE_COLUMNS: DataTableColumn<Row>[] = [
+  {
+    key: "role",
+    header: "Role",
+    cell: (r) => (
+      <span className="inline-flex items-center gap-2">
+        <StationAvatar station={text(r.role) ?? "unmapped"} size="xs" />
+        {stationName(text(r.role))}
+      </span>
+    ),
+    grow: true,
+  },
+  ...SPEND_COLUMNS,
+];
+
+const MODEL_COLUMNS: DataTableColumn<Row>[] = [
+  { key: "model", header: "Model", cell: (r) => <CellValue value={text(r.model)} />, grow: true },
+  {
+    key: "provider",
+    header: "Provider",
+    cell: (r) => <CellValue value={text(r.provider)} />,
+    priority: "medium",
+  },
+  {
+    key: "billing",
+    header: "Billing",
+    cell: (r) => {
+      const billing = text(r.billing);
+      return <CellValue value={billing === null ? null : billingLabel(billing)} />;
+    },
+    priority: "low",
+  },
+  ...SPEND_COLUMNS,
+];
+
+const issueOf = (r: Row) => text(r.issue) ?? text(r.key);
+
+const ISSUE_COLUMNS: DataTableColumn<Row>[] = [
+  {
+    key: "issue",
+    header: "Issue",
+    cell: (r) => <IssueLink issueKey={issueOf(r) ?? MISSING} />,
+    grow: true,
+  },
+  ...SPEND_COLUMNS,
+];
+
+function issueHref(r: Row): string | undefined {
+  const key = issueOf(r);
+  return key !== null && isIssueKey(key)
+    ? `/service?${new URLSearchParams({ issue: key })}`
+    : undefined;
 }
 
-function Table({ label, head, children }: { label: string; head: string[]; children: ReactNode }) {
-  return (
-    <table aria-label={label} className="w-full text-left text-body-sm">
-      <thead className="text-label text-ink-muted">
-        <tr>
-          {head.map((h) => (
-            <th key={h} scope="col" className="py-1 pr-4 font-medium">
-              {h}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>{children}</tbody>
-    </table>
-  );
+/** "1 issue", "3 issues"; a dash for a count the daemon does not have. */
+function plural(count: unknown, noun: string): string {
+  const n = formatCount(count);
+  return n === null ? `— ${noun}s` : `${n} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-const Cell = ({ children }: { children: ReactNode }) => (
-  <td className="py-1 pr-4 text-ink-foreground">{children}</td>
-);
+/** A row's key: its name, or its place when the daemon sent none. */
+const keyOf = (name: string | null, r: Row, all: Row[]) => name ?? `#${all.indexOf(r)}`;
 
 function Document({ doc }: { doc: Doc }) {
   const total = obj(doc.total);
@@ -165,102 +275,109 @@ function Document({ doc }: { doc: Doc }) {
   const subscription = strings(doc.subscription_providers);
   const incomplete = strings(doc.incomplete_timelines);
   const wait = obj(doc.human_wait);
-  const period = obj(doc.period);
   const empty = total.runs === undefined || total.runs === 0;
   const hasWait = typeof wait.seconds === "number" && wait.seconds > 0;
   if (empty && byStage.length === 0 && !hasWait) {
-    return <p className="text-body-sm text-ink-muted">No data for this period</p>;
+    return (
+      <EmptyState
+        title="No data for this period"
+        description="Pick a longer period, or come back once the brigade has cooked."
+      />
+    );
   }
-  const costNote = total.cost_complete === false ? "Some runs have no price" : undefined;
+  const tokensSplit =
+    formatTokens(total.input_tokens) === null || formatTokens(total.output_tokens) === null
+      ? undefined
+      : `${formatTokens(total.input_tokens)} in · ${formatTokens(total.output_tokens)} out`;
+  const waitHint = hasWait
+    ? `Median ${formatDuration(wait.median_seconds) ?? MISSING} · ${plural(wait.issues, "issue")}`
+    : "Nothing waited on you";
   return (
-    <div className="flex flex-col gap-4">
-      <p className="text-label text-ink-muted">
-        {typeof period.since === "string" && typeof period.until === "string"
-          ? `${period.since.slice(0, 10)} to ${period.until.slice(0, 10)}`
-          : ""}
-      </p>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-        <Tile label="Runs" value={formatCount(total.runs)} />
-        <Tile label="Input tokens" value={formatCount(total.input_tokens)} />
-        <Tile label="Output tokens" value={formatCount(total.output_tokens)} />
-        <Tile label="Total tokens" value={formatCount(total.total_tokens)} />
-        <Tile label="Cost" value={formatCost(total.cost_usd_micros)} note={costNote} />
+    <div className="flex flex-col gap-6">
+      <div className="@container">
+        <div className="grid grid-cols-2 gap-3 @min-[48rem]:grid-cols-4">
+          <StatCard label="Runs" value={formatCount(total.runs) ?? MISSING} />
+          <StatCard
+            label="Tokens"
+            value={formatTokens(total.total_tokens) ?? MISSING}
+            hint={tokensSplit}
+          />
+          <StatCard
+            label="Cost"
+            value={formatCost(total.cost_usd_micros) ?? MISSING}
+            hint={
+              total.cost_complete === false ? (
+                <span className="text-status-warning">Some runs have no price</span>
+              ) : undefined
+            }
+          />
+          <StatCard
+            label="Waited on you"
+            value={hasWait ? (formatDuration(wait.seconds) ?? MISSING) : MISSING}
+            hint={waitHint}
+          />
+        </div>
       </div>
-      {hasWait ? (
-        <p className="text-body-sm text-ink-foreground">
-          {`Work waited for you ${formatDuration(wait.seconds)} in total across ${formatCount(wait.issues)} issues (median ${formatDuration(wait.median_seconds)}).`}
-        </p>
-      ) : null}
       {byStage.length === 0 ? null : (
-        <Table
+        <DataTable
+          surface="card"
+          title="Time per gate"
           label="Time per gate"
-          head={["Gate", "Issues", "Runs", "Time", "Median", "Rejections"]}
-        >
-          {byStage.map((r) => (
-            <tr key={text(r.stage)}>
-              <Cell>{text(r.stage)}</Cell>
-              <Cell>{formatCount(r.issues)}</Cell>
-              <Cell>{formatCount(r.runs)}</Cell>
-              <Cell>{formatDuration(r.seconds)}</Cell>
-              <Cell>{formatDuration(r.median_seconds)}</Cell>
-              <Cell>{formatCount(r.rejections)}</Cell>
-            </tr>
-          ))}
-        </Table>
+          columns={GATE_COLUMNS}
+          rows={byStage}
+          rowKey={(r) => keyOf(text(r.stage), r, byStage)}
+        />
       )}
-      {byRole.length === 0 ? null : (
-        <Table label="Tokens and cost per role" head={["Role", "Runs", "Tokens", "Cost"]}>
-          {byRole.map((r) => (
-            <tr key={text(r.role)}>
-              <Cell>{text(r.role)}</Cell>
-              <Cell>{formatCount(r.runs)}</Cell>
-              <Cell>{formatCount(r.total_tokens)}</Cell>
-              <Cell>{formatCost(r.cost_usd_micros)}</Cell>
-            </tr>
-          ))}
-        </Table>
+      {byRole.length + byModel.length + byIssue.length === 0 ? null : (
+        <div className="@container">
+          <div className="grid gap-x-8 gap-y-6 @min-[60rem]:grid-cols-2">
+            {byRole.length === 0 ? null : (
+              <DataTable
+                surface="card"
+                title="Per role"
+                label="Tokens and cost per role"
+                columns={ROLE_COLUMNS}
+                rows={byRole}
+                rowKey={(r) => keyOf(text(r.role), r, byRole)}
+              />
+            )}
+            {byModel.length === 0 ? null : (
+              <DataTable
+                surface="card"
+                title="Per model"
+                label="Tokens and cost per model"
+                columns={MODEL_COLUMNS}
+                rows={byModel}
+                rowKey={(r) => keyOf(`${text(r.provider)}/${text(r.model)}`, r, byModel)}
+              />
+            )}
+            {byIssue.length === 0 ? null : (
+              <DataTable
+                surface="card"
+                title="Per issue"
+                label="Tokens and cost per issue"
+                columns={ISSUE_COLUMNS}
+                rows={byIssue}
+                rowKey={(r) => keyOf(issueOf(r), r, byIssue)}
+                rowHref={issueHref}
+                renderLink={routerLink}
+              />
+            )}
+          </div>
+        </div>
       )}
-      {byModel.length === 0 ? null : (
-        <Table
-          label="Tokens and cost per model"
-          head={["Model", "Provider", "Billing", "Runs", "Tokens", "Cost"]}
-        >
-          {byModel.map((r) => (
-            <tr key={`${text(r.provider)}/${text(r.model)}`}>
-              <Cell>{text(r.model)}</Cell>
-              <Cell>{text(r.provider)}</Cell>
-              <Cell>{text(r.billing)}</Cell>
-              <Cell>{formatCount(r.runs)}</Cell>
-              <Cell>{formatCount(r.total_tokens)}</Cell>
-              <Cell>{formatCost(r.cost_usd_micros)}</Cell>
-            </tr>
-          ))}
-        </Table>
-      )}
-      {byIssue.length === 0 ? null : (
-        <Table label="Tokens and cost per issue" head={["Issue", "Runs", "Tokens", "Cost"]}>
-          {byIssue.map((r) => (
-            <tr key={text(r.issue ?? r.key)}>
-              <Cell>{text(r.issue ?? r.key)}</Cell>
-              <Cell>{formatCount(r.runs)}</Cell>
-              <Cell>{formatCount(r.total_tokens)}</Cell>
-              <Cell>{formatCost(r.cost_usd_micros)}</Cell>
-            </tr>
-          ))}
-        </Table>
-      )}
-      {unpriced.length === 0 ? null : (
-        <p className="text-label text-status-warning">{`No price for: ${unpriced.join(", ")}`}</p>
-      )}
-      {subscription.length === 0 ? null : (
-        <p className="text-label text-ink-muted">
-          {`Billed by subscription (tokens only): ${subscription.join(", ")}`}
-        </p>
-      )}
-      {incomplete.length === 0 ? null : (
-        <p className="text-label text-status-warning">
-          {`Timelines cut short for: ${incomplete.join(", ")}`}
-        </p>
+      {unpriced.length + subscription.length + incomplete.length === 0 ? null : (
+        <div className="flex flex-col gap-1">
+          {unpriced.length === 0 ? null : (
+            <InlineWarning size="sm">{`No price for: ${unpriced.join(", ")}`}</InlineWarning>
+          )}
+          {subscription.length === 0 ? null : (
+            <p className="text-label text-ink-muted">{`Billed by subscription (tokens only): ${subscription.join(", ")}`}</p>
+          )}
+          {incomplete.length === 0 ? null : (
+            <InlineWarning size="sm">{`Timelines cut short for: ${incomplete.join(", ")}`}</InlineWarning>
+          )}
+        </div>
       )}
     </div>
   );

@@ -1,8 +1,9 @@
 import { Ember, type EmberState, kitchenEmberState } from "@fogon/brand";
 import { buildPath, type components, keys } from "@fogon/fogond-client";
+import { Tooltip } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import { NavLink } from "react-router";
-import { useConnectionState, useFogond } from "./connection.tsx";
+import { useConnectionState, useFogond, useKitchenClosed } from "./connection.tsx";
 
 type KitchenState = components["schemas"]["KitchenState"];
 
@@ -22,12 +23,14 @@ function caption(state: EmberState, kitchen: KitchenState | undefined): string {
 
 /**
  * The sidebar footer: the kitchen's Ember and one line about it, live from `GET /v1/kitchen/state`
- * (`kitchen.changed` refreshes it). It links to the line, where the stations are.
+ * (`kitchen.changed` refreshes it). It links to the line, where the stations are. On the rail (`compact`) the Ember
+ * stands alone and its line is the tooltip; the line stays in the link for assistive technology.
  */
-export function KitchenEmber() {
+export function KitchenEmber({ compact = false }: { compact?: boolean }) {
   const client = useFogond();
   const connection = useConnectionState();
   const ready = connection.kind === "connected" && !connection.setupMode;
+  const closed = useKitchenClosed();
   const kitchen = useQuery({
     queryKey: keys.kitchenState(),
     queryFn: () => client.get<KitchenState>(buildPath(["kitchen", "state"])),
@@ -38,21 +41,29 @@ export function KitchenEmber() {
     ? kitchenEmberState(kitchen.data, null, Date.now(), false)
     : "idle";
   const text = open ? caption(state, kitchen.data) : "Kitchen closed";
-  return (
+  const link = (
     <NavLink
-      to="/line"
-      className={({ isActive }) =>
-        `flex items-center gap-2.5 rounded-control px-2 py-1.5 transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
-          isActive ? "bg-surface-raised" : "hover:bg-surface-raised"
-        }`
-      }
+      // Open, it leads to the stations; closed, to the screen that says how to open the kitchen.
+      to={closed === null ? "/line" : "/welcome"}
+      // One treatment on every page: "The line" in the nav already says where you are.
+      className="flex h-10 items-center gap-2.5 rounded-control px-1.5 transition-colors hover:bg-surface-raised focus-visible:outline-offset-[-2px]"
     >
       <span aria-hidden className="grid size-7 shrink-0 place-items-center">
         <Ember state={state} face={open ? undefined : "sleepy"} size={24} label="" />
       </span>
-      <span className="min-w-0 truncate text-label text-ink-muted" role="status">
+      <span
+        className={compact ? "sr-only" : "min-w-0 truncate text-label text-ink-muted"}
+        role="status"
+      >
         {text}
       </span>
     </NavLink>
+  );
+  return compact ? (
+    <Tooltip content={text} side="right">
+      {link}
+    </Tooltip>
+  ) : (
+    link
   );
 }

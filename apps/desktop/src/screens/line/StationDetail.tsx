@@ -1,11 +1,29 @@
-import { Ember } from "@fogon/brand";
 import { buildPath, type components, keys, MAX_ACTION_LINES } from "@fogon/fogond-client";
-import { EmptyState, SectionHeading, Skeleton } from "@fogon/ui";
+import {
+  Breadcrumb,
+  Card,
+  EmptyState,
+  formatCount,
+  IssueLink,
+  List,
+  ListRow,
+  ListSkeleton,
+  Page,
+  PageHeader,
+  PathText,
+  Section,
+  StationAvatar,
+  stationName,
+  Timeline,
+  type TimelineItem,
+} from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router";
+import { FileCode } from "lucide-react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
-import { SafeText } from "../chat/SafeText.tsx";
-import { ErrorNotice, timeOf } from "./shared.tsx";
+import { FogondErrorNotice } from "../../app/errors.tsx";
+import { routerLink } from "../../app/links.tsx";
+import { ActionIcon, actionParts, editCounts } from "./actions.tsx";
+import { issueHref, LINE_ERRORS, type LineCard, StationBadge } from "./shared.tsx";
 
 type StationActions = {
   agent: string;
@@ -25,25 +43,89 @@ export function StationDetail({ agent }: { agent: string }) {
     queryFn: () => client.get<StationActions>(buildPath(["line", agent, "actions"])),
     enabled: ready,
   });
+  // The station's state and its issue's title come from what the app already holds (the line board, the sidebar's
+  // kitchen state): read from the cache, never asked again here, so this page fetches only its actions.
+  const board = useQuery({
+    queryKey: keys.line(),
+    queryFn: () => client.get<{ stations: LineCard[] }>(buildPath(["line"])),
+    enabled: false,
+  });
+  const kitchen = useQuery({
+    queryKey: keys.kitchenState(),
+    queryFn: () =>
+      client.get<components["schemas"]["KitchenState"]>(buildPath(["kitchen", "state"])),
+    enabled: false,
+  });
+  const name = stationName(agent);
+  const issue = query.data?.run === null ? null : (query.data?.issue ?? null);
+  const card = board.data?.stations.find((station) => station.agent === agent);
+  const state =
+    card?.state ?? kitchen.data?.stations.find((station) => station.agent === agent)?.state;
+  const title = card?.issue?.key === issue ? (card?.issue?.title ?? undefined) : undefined;
 
   return (
-    <section aria-label={`Station ${agent}`} className="flex flex-col gap-4">
-      <div className="flex items-center gap-3">
-        <Ember station={agent} size={40} label={agent} />
-        <SectionHeading>{agent}</SectionHeading>
-        <Link to="/line" className="ml-auto text-body-sm text-status-running underline">
-          Back to the line
-        </Link>
-      </div>
-      {query.isError ? (
-        <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />
-      ) : query.data === undefined ? (
-        <Skeleton className="h-24 w-full" />
-      ) : (
-        <Log data={query.data} />
-      )}
-    </section>
+    <Page
+      header={
+        <PageHeader
+          breadcrumb={
+            <Breadcrumb
+              items={[{ label: "The line", href: "/line" }, { label: name }]}
+              renderLink={routerLink}
+            />
+          }
+          leading={<StationAvatar station={agent} size="xl" />}
+          title={name}
+          description={
+            state === undefined && issue === null ? undefined : (
+              <span className="flex min-w-0 items-center gap-2">
+                {state === undefined ? null : <StationBadge state={state} size="sm" />}
+                {issue === null ? null : (
+                  <IssueLink
+                    issueKey={issue}
+                    title={title}
+                    href={issueHref(issue)}
+                    renderLink={routerLink}
+                  />
+                )}
+              </span>
+            )
+          }
+        />
+      }
+    >
+      <section aria-label={`Station ${agent}`} className="flex min-w-0 flex-col gap-8">
+        {query.isError ? (
+          <FogondErrorNotice
+            error={query.error}
+            onRetry={() => void query.refetch()}
+            words={LINE_ERRORS}
+          />
+        ) : query.data === undefined ? (
+          <ListSkeleton label="Actions" rows={6} leading />
+        ) : (
+          <Log data={query.data} />
+        )}
+      </section>
+    </Page>
   );
+}
+
+/** An action line as a timeline event: the kind's icon, the verb, and its object in mono. */
+function timelineItem(line: StationActions["actions"][number]): TimelineItem {
+  const parts = actionParts(line.text);
+  return {
+    id: String(line.seq),
+    at: line.at ?? "",
+    icon: <ActionIcon kind={parts.kind} />,
+    text: (
+      <span className={line.failed ? "text-status-failed" : "text-ink-foreground"}>
+        {parts.verb}
+      </span>
+    ),
+    ...(parts.object === null
+      ? {}
+      : { object: parts.object, objectKind: parts.objectKind ?? undefined }),
+  };
 }
 
 function Log({ data }: { data: StationActions }) {
@@ -55,40 +137,63 @@ function Log({ data }: { data: StationActions }) {
       />
     );
   }
+  const edits = editCounts(data.actions.map((a) => a.text));
+  const capped = data.actions.length >= MAX_ACTION_LINES;
   return (
-    <>
-      {data.issue === null ? null : (
-        <p className="text-body-sm text-ink-foreground">
-          <SafeText text={data.issue} />
-        </p>
-      )}
-      {data.actions.length >= MAX_ACTION_LINES ? (
-        <p role="status" className="text-label text-ink-muted">
-          Showing the newest 2,000 actions
-        </p>
-      ) : null}
-      <ol aria-label="Actions" className="flex flex-col gap-1 text-body-sm">
-        {data.actions.map((a) => (
-          <li key={a.seq} className="flex gap-3">
-            <time className="shrink-0 text-label text-ink-muted">{timeOf(a.at)}</time>
-            <span className={a.failed ? "text-status-failed" : "text-ink-foreground"}>
-              <SafeText text={a.text} />
-            </span>
-          </li>
-        ))}
-      </ol>
-      {data.files_touched.length === 0 ? null : (
-        <div>
-          <SectionHeading>Files touched</SectionHeading>
-          <ul className="mt-2 flex flex-col gap-1">
-            {data.files_touched.map((f) => (
-              <li key={f}>
-                <code className="font-mono text-body-sm">{f}</code>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </>
+    // One column; from 56rem of page width, the files touched stand beside the log and take what it leaves.
+    <div className="@container">
+      <div className="grid min-w-0 grid-cols-1 items-start gap-8 @4xl:grid-cols-[minmax(0,3fr)_minmax(17.5rem,2fr)]">
+        <Section
+          title="Actions"
+          count={data.actions.length}
+          description={
+            capped ? (
+              <span role="status">Showing the newest {formatCount(MAX_ACTION_LINES)} actions</span>
+            ) : undefined
+          }
+          className="max-w-(--fogon-page-max-reading)"
+        >
+          {data.actions.length === 0 ? (
+            <EmptyState title="No actions yet" description="Its steps show up here as it works." />
+          ) : (
+            <Timeline items={data.actions.map(timelineItem)} />
+          )}
+        </Section>
+        {data.files_touched.length === 0 ? null : (
+          <Section
+            title="Files touched"
+            count={data.files_touched.length}
+            className="@4xl:sticky @4xl:top-6"
+          >
+            <Card padding="list">
+              <List label="Files touched">
+                {data.files_touched.map((file) => {
+                  const count = edits.get(file) ?? 0;
+                  return (
+                    <ListRow
+                      key={file}
+                      leading={
+                        <FileCode
+                          aria-hidden
+                          size={16}
+                          strokeWidth={1.75}
+                          className="text-ink-faint"
+                        />
+                      }
+                      title={<PathText path={file} />}
+                      trailing={
+                        count === 0
+                          ? undefined
+                          : `${formatCount(count)} ${count === 1 ? "edit" : "edits"}`
+                      }
+                    />
+                  );
+                })}
+              </List>
+            </Card>
+          </Section>
+        )}
+      </div>
+    </div>
   );
 }

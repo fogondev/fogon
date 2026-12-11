@@ -1,5 +1,6 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { safeHttpsUrl } from "@fogon/ui";
 import { Fragment, type ReactNode } from "react";
+import { openOutside } from "../../app/links.tsx";
 
 /** A markdown link `[label](target)` or a bare `https://` address; nothing else in agent text is markup. */
 const TOKEN = /(!?)\[([^\]\n]{0,200})\]\(([^)\s]{1,2000})\)|https:\/\/[^\s<>"'`]{1,2000}/g;
@@ -7,39 +8,12 @@ const TOKEN = /(!?)\[([^\]\n]{0,200})\]\(([^)\s]{1,2000})\)|https:\/\/[^\s<>"'`]
 /** Punctuation that ends a sentence, not an address. */
 const TRAILING = /[.,;:!?)\]]+$/;
 
-/** The address when `target` is a plain `https:` URL with a host and no credentials; otherwise null. */
-export function safeHttpsUrl(target: string): URL | null {
-  try {
-    const url = new URL(target);
-    if (
-      url.protocol !== "https:" ||
-      url.hostname === "" ||
-      url.username !== "" ||
-      url.password !== ""
-    ) {
-      return null;
-    }
-    return url;
-  } catch {
-    return null;
-  }
-}
-
-/** Opens an address outside the app: the system browser in the shell, a new tab in a plain browser. */
-async function openOutside(url: string): Promise<void> {
-  try {
-    await openUrl(url);
-  } catch {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
-}
-
 function Link({ url, label }: { url: URL; label: string | null }) {
   return (
     <a
       href={url.href}
       rel="noopener noreferrer"
-      className="text-status-running underline underline-offset-2"
+      className="rounded-control text-ink-foreground underline decoration-ink-faint underline-offset-2 transition-colors hover:decoration-ink-foreground"
       onClick={(event) => {
         event.preventDefault();
         void openOutside(url.href);
@@ -81,5 +55,6 @@ export function SafeText({ text }: { text: string }) {
     }
   }
   parts.push(text.slice(last));
-  return <span className="whitespace-pre-wrap break-words">{parts}</span>;
+  // `anywhere` breaks a long address or path that has no space, so it never pushes the thread wider.
+  return <span className="whitespace-pre-wrap wrap-anywhere">{parts}</span>;
 }

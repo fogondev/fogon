@@ -202,6 +202,46 @@ describe("the chat screen", () => {
     expect(screen.queryByRole("button", { name: "Load older messages" })).toBeNull();
   });
 
+  it("renders the messages in the order the API gives them, never by their clock", async () => {
+    const user = userEvent.setup();
+    // Each page is oldest to newest and the newest page comes first; the stamps disagree on purpose (an agent's
+    // clock can run behind), and the thread still follows the API.
+    mount({
+      newest: [msg("chat:3", T(7)), msg("chat:4", T(2))],
+      older: [msg("chat:1", T(9)), msg("chat:2", T(1))],
+    });
+    await screen.findByText("text of chat:4");
+    const order = () =>
+      within(screen.getByRole("list", { name: "Conversation" }))
+        .getAllByText(/^text of chat:/)
+        .map((el) => el.textContent?.replace("text of ", ""));
+    expect(order()).toEqual(["chat:3", "chat:4"]);
+    await user.click(screen.getByRole("button", { name: "Load older messages" }));
+    await screen.findByText("text of chat:1");
+    expect(order()).toEqual(["chat:1", "chat:2", "chat:3", "chat:4"]);
+  });
+
+  it("names the author once per run of messages and separates the days", async () => {
+    const day = (d: number, m: number) => `2025-03-0${d}T12:0${m}:00Z`;
+    mount({
+      newest: [
+        msg("chat:1", day(1, 0)),
+        msg("chat:2", day(1, 1)),
+        msg("chat:3", day(1, 2), { author: "human", text: "first" }),
+        msg("chat:4", day(1, 3), { author: "human", text: "second" }),
+        msg("chat:5", day(1, 4)),
+        msg("chat:6", day(2, 0)),
+      ],
+    });
+    const thread = await screen.findByRole("list", { name: "Conversation" });
+    await within(thread).findByText("text of chat:6");
+    // Two runs of the Chief of Staff on the first day, and a new run on the next day.
+    expect(within(thread).getAllByText("Chief of Staff")).toHaveLength(3);
+    expect(within(thread).getAllByText("You")).toHaveLength(1);
+    const days = within(thread).getAllByRole("separator");
+    expect(days.map((separator) => separator.textContent)).toEqual(["Mar 1, 2025", "Mar 2, 2025"]);
+  });
+
   it("sends the text with an Idempotency-Key and shows the thinking line while it waits", async () => {
     const user = userEvent.setup();
     let release: (r: Response) => void = () => {};
@@ -334,6 +374,27 @@ describe("the chat screen", () => {
     expect(router.state.location.pathname).toBe("/chat/fogon");
     await user.click(screen.getByRole("link", { name: /github\.com\/o\/r\/pull\/2/ }));
     expect(openUrl).toHaveBeenLastCalledWith("https://github.com/o/r/pull/2");
+  });
+
+  it("draws fenced code as a block and backtick spans as inline code, still as inert text", async () => {
+    const text = [
+      "The deploy failed:",
+      "```rust",
+      "let pool = PgPool::connect(&url).await?;",
+      "<b>not bold</b>",
+      "```",
+      "Retry `cargo test` once https://github.com/o/r/pull/2 is merged.",
+    ].join("\n");
+    mount({ newest: [msg("chat:1", T(1), { text })] });
+    const block = await screen.findByText(/PgPool::connect/);
+    expect(block.closest("pre")?.textContent).toBe(
+      "let pool = PgPool::connect(&url).await?;\n<b>not bold</b>",
+    );
+    const main = document.querySelector("main") as HTMLElement;
+    expect(main.querySelector("b")).toBeNull();
+    expect(main.textContent).not.toContain("```");
+    expect(screen.getByText("cargo test").tagName).toBe("CODE");
+    expect(screen.getByRole("link", { name: /github\.com\/o\/r\/pull\/2/ })).toBeTruthy();
   });
 
   it("shows quick-action chips only on the newest Chief of Staff message and sends the label", async () => {

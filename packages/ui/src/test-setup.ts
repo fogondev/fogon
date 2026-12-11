@@ -14,4 +14,7 @@ Element.prototype.hasPointerCapture ??= () => false;
 Element.prototype.setPointerCapture ??= () => {};
 Element.prototype.releasePointerCapture ??= () => {};
 
+// ...nor scrollIntoView, which Radix's select calls on the picked option.
+Element.prototype.scrollIntoView ??= () => {};
+
 afterEach(cleanup);

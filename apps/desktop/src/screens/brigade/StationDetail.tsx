@@ -1,14 +1,38 @@
-import { Ember } from "@fogon/brand";
 import { buildPath, type components, keys } from "@fogon/fogond-client";
-import { Chip, SectionHeading, Skeleton } from "@fogon/ui";
+import {
+  Breadcrumb,
+  Card,
+  Chip,
+  CodeBlock,
+  DataTable,
+  type DataTableColumn,
+  Disclosure,
+  EmptyState,
+  InlineCode,
+  KeyValue,
+  levelLabel,
+  Notice,
+  Page,
+  PageHeader,
+  permissionSourceLabel,
+  Section,
+  Skeleton,
+  StationAvatar,
+  stationName,
+  Timestamp,
+  tierLabel,
+} from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Link } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice } from "../../app/errors.tsx";
+import { routerLink } from "../../app/links.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
-import { BrigadeError } from "./errors.tsx";
+import { BRIGADE_ERRORS } from "./errors.tsx";
+import { displayName } from "./shared.tsx";
 
 type Detail = components["schemas"]["StationDetail"];
+type Permission = Detail["permissions"][number];
 
 /** The most characters of a recipe or a provider config shown: 64 KiB (N4). */
 const MAX_BYTES = 65_536;
@@ -23,12 +47,10 @@ function cut(text: string): { text: string; truncated: boolean } {
   return { text: head, truncated: true };
 }
 
-const date = (at: string | null): string => {
-  const d = at === null ? null : new Date(at);
-  return d === null || Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString();
-};
+/** One label column for every key-value list of the page, so their values line up from section to section. */
+const LABELS = "grid-cols-[minmax(0,13rem)_minmax(0,1fr)]";
 
-/** One station: personality, memory, and everything technical under one collapsed Advanced section. */
+/** One station: its setup, personality and memory, and everything technical behind one closed Advanced. */
 export function StationDetail({ agent }: { agent: string }) {
   const client = useFogond();
   const connection = useConnectionState();
@@ -38,43 +60,71 @@ export function StationDetail({ agent }: { agent: string }) {
     queryFn: () => client.get<Detail>(buildPath(["brigade", agent])),
     enabled: ready,
   });
+  const station = query.data;
+  const title = station === undefined ? stationName(agent) : displayName(station);
   return (
-    <section aria-label={`Station ${agent}`} className="flex flex-col gap-6">
-      <Link to="/brigade" className="text-body-sm text-status-running underline">
-        Back to the brigade
-      </Link>
+    <Page
+      width="reading"
+      header={
+        <PageHeader
+          breadcrumb={
+            <Breadcrumb
+              items={[{ label: "Brigade", href: "/brigade" }, { label: title }]}
+              renderLink={routerLink}
+            />
+          }
+          leading={<StationAvatar station={station?.role ?? agent} size="xl" />}
+          title={title}
+          description={
+            station?.tagline === null || station?.tagline === undefined ? undefined : (
+              <SafeText text={station.tagline} />
+            )
+          }
+        />
+      }
+    >
       {query.isError ? (
-        <BrigadeError error={query.error} onRetry={() => void query.refetch()} />
-      ) : query.data === undefined ? (
-        <Skeleton className="h-32 w-full" />
+        <FogondErrorNotice
+          error={query.error}
+          onRetry={() => void query.refetch()}
+          words={BRIGADE_ERRORS}
+        />
+      ) : station === undefined ? (
+        <Loading />
       ) : (
-        <Body station={query.data} />
+        <Body station={station} />
       )}
-    </section>
+    </Page>
+  );
+}
+
+function Loading() {
+  return (
+    <div aria-busy="true" className="flex flex-col gap-3">
+      <Skeleton className="h-4 w-1/4" />
+      <Skeleton className="h-3 w-2/3" />
+      <Skeleton className="h-3 w-1/2" />
+      <Skeleton className="h-3 w-3/5" />
+    </div>
   );
 }
 
 function Body({ station }: { station: Detail }) {
   return (
     <>
-      <div className="flex items-center gap-3">
-        <Ember station={station.name} size={40} />
-        <div className="flex flex-col gap-1">
-          <SectionHeading>
-            <SafeText text={station.display_name ?? station.name} />
-          </SectionHeading>
-          {station.tagline === null ? null : (
-            <p className="text-body-sm text-ink-muted">
-              <SafeText text={station.tagline} />
-            </p>
-          )}
-        </div>
-        <div className="ml-auto flex gap-2">
-          <Chip>{station.role}</Chip>
-          <Chip>{station.provider}</Chip>
-          <Chip>{station.runtime}</Chip>
-        </div>
-      </div>
+      <Section title="Setup" description={<InlineCode text="Change it in `factory.yaml`." />}>
+        <KeyValue
+          className={LABELS}
+          items={[
+            // A single-role station is named after its role: the title says it already.
+            ...(stationName(station.role) === displayName(station)
+              ? []
+              : [{ label: "Role", value: stationName(station.role) }]),
+            { label: "Provider", value: station.provider },
+            { label: "Runtime", value: station.runtime },
+          ]}
+        />
+      </Section>
       <Personality personality={station.personality} />
       <Memory station={station} />
       <Advanced station={station} />
@@ -83,52 +133,83 @@ function Body({ station }: { station: Detail }) {
 }
 
 function Personality({ personality }: { personality: Detail["personality"] }) {
-  const knobs: [string, string | null][] = [
-    ["Autonomy", personality.autonomy],
-    ["Verbosity", personality.verbosity],
-    ["Strictness", personality.strictness],
-  ];
   return (
-    <section aria-label="Personality" className="flex flex-col gap-2">
-      <SectionHeading>Personality</SectionHeading>
-      <dl className="flex gap-8 text-body-sm">
-        {knobs.map(([label, value]) => (
-          <div key={label} className="flex flex-col">
-            <dt className="text-label text-ink-muted">{label}</dt>
-            <dd className="text-ink-foreground">{value ?? "not set"}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
+    <Section title="Personality">
+      <KeyValue
+        className={LABELS}
+        items={[
+          {
+            label: "Autonomy",
+            hint: "How much it decides alone before asking the Chief of Staff",
+            value: levelLabel(personality.autonomy),
+          },
+          {
+            label: "Verbosity",
+            hint: "How much it explains in its messages",
+            value: levelLabel(personality.verbosity),
+          },
+          {
+            label: "Strictness",
+            hint: "How demanding its verdicts are",
+            value: levelLabel(personality.strictness),
+          },
+        ]}
+      />
+    </Section>
   );
 }
 
 function Memory({ station }: { station: Detail }) {
   let body: ReactNode;
   if (station.memory_status === "missing") {
-    body = <p className="text-body-sm text-ink-muted">No memory database yet</p>;
+    body = (
+      <Card padding="none">
+        <EmptyState
+          title="No memory database yet"
+          description="The brigade writes one when it records its first decision."
+        />
+      </Card>
+    );
   } else if (station.memory_status === "unreadable") {
-    body = <p className="text-body-sm text-status-warning">The memory database cannot be read</p>;
+    body = (
+      <Notice tone="warning" title="The memory database cannot be read">
+        fogond opens it read-only, and this file either cannot be opened that way or was written by
+        a version this build does not know.
+      </Notice>
+    );
   } else if (station.memory.length === 0) {
-    body = <p className="text-body-sm text-ink-muted">No memory entries yet</p>;
+    body = (
+      <Card padding="none">
+        <EmptyState
+          title="No memory entries yet"
+          description="What this station learns and decides shows up here."
+        />
+      </Card>
+    );
   } else {
     body = (
       <ul className="flex flex-col divide-y divide-surface-border">
         {station.memory.map((entry) => (
-          <li key={entry.ref} className="flex flex-col gap-1 py-2 text-body-sm">
-            <div className="flex flex-wrap items-center gap-2">
-              <Chip>{entry.tier}</Chip>
-              <span className="font-medium text-ink-foreground">
+          <li key={entry.ref} className="flex min-w-0 flex-col gap-1 py-3 first:pt-0 last:pb-0">
+            <div className="flex min-w-0 items-baseline gap-2">
+              <span className="min-w-0 flex-1 text-body-sm font-medium text-ink-foreground">
                 <SafeText text={entry.title} />
               </span>
-              <span className="text-label text-ink-faint">{date(entry.date)}</span>
+              <Chip size="sm">{tierLabel(entry.tier)}</Chip>
+              {entry.date !== null && (
+                <Timestamp
+                  at={entry.date}
+                  format="date"
+                  className="shrink-0 text-label text-ink-faint tabular-nums"
+                />
+              )}
             </div>
-            <p className="text-ink-muted">
+            <p className="text-body-sm break-words text-ink-muted">
               <SafeText text={entry.body} />
             </p>
             {entry.agent === null && entry.task === null ? null : (
               <p className="text-label text-ink-faint">
-                {entry.agent === null ? null : <SafeText text={entry.agent} />}
+                {entry.agent === null ? null : stationName(entry.agent)}
                 {entry.agent !== null && entry.task !== null ? " · " : null}
                 {entry.task === null ? null : <SafeText text={entry.task} />}
               </p>
@@ -138,82 +219,105 @@ function Memory({ station }: { station: Detail }) {
       </ul>
     );
   }
-  return (
-    <section aria-label="Memory" className="flex flex-col gap-2">
-      <SectionHeading>Memory</SectionHeading>
-      {body}
-    </section>
-  );
+  return <Section title="Memory">{body}</Section>;
 }
 
 function Truncated({ show }: { show: boolean }) {
-  return show ? <p className="text-label text-status-warning">Truncated at 64 KiB</p> : null;
+  return show ? (
+    <Chip size="sm" tone="warning">
+      Truncated at 64 KiB
+    </Chip>
+  ) : undefined;
 }
 
-function None({ items }: { items: string[] }) {
-  return items.length === 0 ? <p className="text-body-sm text-ink-muted">None</p> : null;
+function None() {
+  return <span className="text-ink-muted">None</span>;
 }
+
+function Names({ items }: { items: string[] }) {
+  if (items.length === 0) {
+    return <None />;
+  }
+  return (
+    <span className="flex flex-wrap gap-1.5">
+      {items.map((item) => (
+        <Chip key={item} size="sm">
+          <SafeText text={item} />
+        </Chip>
+      ))}
+    </span>
+  );
+}
+
+const PERMISSION_COLUMNS: readonly DataTableColumn<Permission>[] = [
+  {
+    key: "rule",
+    header: "Rule",
+    grow: true,
+    cell: (p) => <code className="font-mono text-label">{p.rule}</code>,
+  },
+  {
+    key: "source",
+    header: "Source",
+    width: "w-32",
+    cell: (p) => <span className="text-ink-muted">{permissionSourceLabel(p.source)}</span>,
+  },
+];
 
 function Advanced({ station }: { station: Detail }) {
   const recipe = cut(station.recipe);
   const config = cut(JSON.stringify(station.provider_config, null, 2) ?? "");
   return (
-    <details className="flex flex-col gap-4">
-      <summary className="cursor-pointer text-body-lg font-semibold text-ink-foreground">
-        Advanced
-      </summary>
-      <div className="mt-4 flex flex-col gap-6">
-        <section className="flex flex-col gap-2">
-          <SectionHeading>Recipe</SectionHeading>
-          <Truncated show={recipe.truncated} />
-          <section
-            aria-label="Recipe"
-            className="max-h-96 overflow-auto text-body-sm text-ink-foreground"
-          >
+    <Disclosure
+      title="Advanced"
+      description="Recipe, permissions, provider config, skills and subagents"
+    >
+      <div className="flex flex-col gap-8 pt-2">
+        <Section
+          title="Recipe"
+          description="The role's ROLE.md."
+          actions={<Truncated show={recipe.truncated} />}
+        >
+          <CodeBlock code={recipe.text} wrap height="bounded">
             <SafeText text={recipe.text} />
-          </section>
-        </section>
-        <section className="flex flex-col gap-2">
-          <SectionHeading>Permissions</SectionHeading>
+          </CodeBlock>
+        </Section>
+        <Section
+          title="Permissions"
+          count={station.permissions.length}
+          description={<InlineCode text="What `fogon permissions install` writes for this role." />}
+        >
           {station.permissions.length === 0 ? (
-            <p className="text-body-sm text-ink-muted">None</p>
+            <p className="text-body-sm">
+              <None />
+            </p>
           ) : (
-            <ul className="flex flex-col gap-1">
-              {station.permissions.map((p) => (
-                <li key={`${p.source}/${p.rule}`} className="flex items-center gap-3 text-body-sm">
-                  <code className="font-mono text-ink-foreground">{p.rule}</code>
-                  <span className="text-label text-ink-muted">{p.source}</span>
-                </li>
-              ))}
-            </ul>
+            <DataTable
+              surface="card"
+              label="Permissions"
+              columns={PERMISSION_COLUMNS}
+              rows={station.permissions}
+              rowKey={(p) => `${p.source}/${p.rule}`}
+            />
           )}
-        </section>
-        <section className="flex flex-col gap-2">
-          <SectionHeading>Provider config</SectionHeading>
-          <Truncated show={config.truncated} />
-          <pre className="max-h-96 overflow-auto font-mono text-body-sm text-ink-foreground">
-            {config.text}
-          </pre>
-        </section>
-        <section className="flex flex-col gap-2">
-          <SectionHeading>Skills</SectionHeading>
-          <None items={station.skills} />
-          {station.skills.map((s) => (
-            <p key={s} className="text-body-sm">
-              <SafeText text={s} />
-            </p>
-          ))}
-        </section>
-        <section className="flex flex-col gap-2">
-          <SectionHeading>Subagents</SectionHeading>
-          <None items={station.subagents} />
-          {station.subagents.map((s) => (
-            <p key={s} className="text-body-sm">
-              <SafeText text={s} />
-            </p>
-          ))}
-        </section>
+        </Section>
+        <Section
+          title="Provider config"
+          description="The role's generated settings.json, without its environment."
+          actions={<Truncated show={config.truncated} />}
+        >
+          <CodeBlock code={config.text} height="bounded" />
+        </Section>
+        <Section title="Skills and subagents">
+          <KeyValue
+            className={LABELS}
+            items={[
+              { label: "Skills", value: <Names items={station.skills} /> },
+              { label: "Subagents", value: <Names items={station.subagents} /> },
+            ]}
+          />
+        </Section>
       </div>
-    </details>
+    </Disclosure>
   );
 }

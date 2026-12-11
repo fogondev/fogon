@@ -25,7 +25,7 @@ pub fn run() {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Fogón")
                 .inner_size(1280.0, 800.0)
-                .min_inner_size(960.0, 640.0)
+                .min_inner_size(760.0, 560.0)
                 .on_navigation(|url| navigation::is_allowed_navigation(url, cfg!(debug_assertions)))
                 .on_new_window(|_url, _features| NewWindowResponse::Deny)
                 .build()?;
