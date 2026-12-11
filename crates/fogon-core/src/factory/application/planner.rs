@@ -679,7 +679,9 @@ impl<'a> Planner<'a> {
             .filter(|url| !present.contains(&normalize_repo_url(url)))
             .cloned()
             .collect();
-        let bound = live.workflow_id.as_ref() == Some(&default.id);
+        // Multica stores no workflow for a project that uses the default one (even after sync
+        // sends the default's id), so none is bound too.
+        let bound = live.workflow_id.as_ref().is_none_or(|id| id == &default.id);
         let rebind = (!bound).then_some(default.name.as_str());
         let fields = self.project_fields(project, live, rebind, &to_add);
         if !fields.is_empty() {
