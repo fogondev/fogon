@@ -1,4 +1,4 @@
-//! The per-run env file of `fogon sandbox exec` (FOGO-192): the run's environment travels to
+//! The per-run env file of the `sbx` launcher and of `fogon sandbox exec` (FOGO-192): the run's environment travels to
 //! `sbx exec` in a private file, never on its command line. Errors name paths, never content.
 
 use std::fs::{self, OpenOptions};
@@ -8,16 +8,20 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// Files older than this are leftovers of a shim that was killed without cleaning up.
-pub(crate) const STALE_AFTER: Duration = Duration::from_secs(3600);
+pub const STALE_AFTER: Duration = Duration::from_secs(3600);
 
 /// Where the run's env files go: `<home>/.fogon/run/exec-env`.
-pub(crate) fn dir_of(home: &Path) -> PathBuf {
+#[must_use]
+pub fn dir_of(home: &Path) -> PathBuf {
     home.join(".fogon").join("run").join("exec-env")
 }
 
 /// Creates `dir` (mode 0700) when missing and checks it is a real directory of the same owner
 /// as `home`, closed to group and others; a wider mode is narrowed once.
-pub(crate) fn prepare_dir(dir: &Path, home: &Path) -> Result<(), String> {
+///
+/// # Errors
+/// A message naming the path when it cannot be made private.
+pub fn prepare_dir(dir: &Path, home: &Path) -> Result<(), String> {
     if fs::symlink_metadata(dir).is_err() {
         fs::DirBuilder::new()
             .recursive(true)
@@ -50,7 +54,7 @@ pub(crate) fn prepare_dir(dir: &Path, home: &Path) -> Result<(), String> {
 
 /// A written env file; dropping it removes the file.
 #[derive(Debug)]
-pub(crate) struct EnvFile {
+pub struct EnvFile {
     path: PathBuf,
 }
 
@@ -63,7 +67,10 @@ impl Drop for EnvFile {
 /// Writes `body` to `path` with mode 0600, created exclusively so a planted symlink is never
 /// followed. An existing path is stale (the name has the shim's own pid): it is removed and
 /// created once more.
-pub(crate) fn write(path: &Path, body: &str) -> Result<EnvFile, String> {
+///
+/// # Errors
+/// A message naming the path when the file cannot be written.
+pub fn write(path: &Path, body: &str) -> Result<EnvFile, String> {
     let create = || {
         OpenOptions::new()
             .write(true)
@@ -89,7 +96,7 @@ pub(crate) fn write(path: &Path, body: &str) -> Result<EnvFile, String> {
 
 /// Removes `.env` files (and symlinks) of `dir` last modified more than `max_age` ago. Never
 /// follows a symlink; errors are ignored.
-pub(crate) fn sweep(dir: &Path, max_age: Duration) {
+pub fn sweep(dir: &Path, max_age: Duration) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
