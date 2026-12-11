@@ -372,8 +372,9 @@ fn serve(
             Ok(handle) => handle,
             Err(error) => return usage(err, &error.to_string()),
         };
+        let stop = shutdown_signal();
         say(err, &format!("runtime {name} serving {url}"));
-        shutdown_signal().await;
+        stop.await;
         handle.stop().await;
         say(err, "stopped");
         ExitCode::SUCCESS
