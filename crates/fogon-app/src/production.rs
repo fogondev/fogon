@@ -42,6 +42,9 @@ pub struct ProductionSetup {
     pub claude: ClaudeCodeConfig,
     /// Variables for git alone (`GIT_CONFIG_GLOBAL` in tests).
     pub git_env: Vec<(String, String)>,
+    /// The program that serves the agent its tools (`fogon-mcp`): the one next to this
+    /// executable when there is one, else `fogon-mcp` on the `PATH`.
+    pub mcp_server: String,
 }
 
 impl ProductionSetup {
@@ -56,6 +59,7 @@ impl ProductionSetup {
             gateway_port: DEFAULT_GATEWAY_PORT,
             claude: ClaudeCodeConfig::default(),
             git_env: Vec::new(),
+            mcp_server: default_mcp_server(),
         }
     }
 
@@ -66,11 +70,36 @@ impl ProductionSetup {
         self.home.join(".fogon")
     }
 
+    /// Where the per-run MCP configuration files go: `~/.fogon/run/mcp`.
+    #[must_use]
+    pub fn mcp_dir(&self) -> PathBuf {
+        self.root().join("run").join("mcp")
+    }
+
     /// Whether the agents run in a sandbox, which reaches the gateway as `host.docker.internal`.
     #[must_use]
     pub fn from_sandbox(&self) -> bool {
         matches!(self.placement, Placement::Sbx(_))
     }
+}
+
+/// `fogon-mcp` next to the running executable, else by name.
+fn default_mcp_server() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("fogon-mcp")))
+        .filter(|path| path.exists())
+        .map_or_else(|| "fogon-mcp".to_owned(), |path| path.display().to_string())
+}
+
+/// Creates `dir` (and its parents) with mode 0700 and narrows it when it already exists wider.
+fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
 /// The adapters and settings of the production runtime: the Claude Code driver with the profile's
@@ -93,11 +122,25 @@ pub fn production_runtime(setup: &ProductionSetup) -> (RuntimeParts, RuntimeSett
             prefix: config.prefix.clone(),
         }),
     };
+    let mut claude = setup.claude.clone();
+    // The agent's tools (D122): the work tools through the runtime's gateway, with the run's
+    // secret added per turn by the driver.
+    if claude.mcp_config.is_none() {
+        claude.mcp_config = Some(fogon_claude_code::agent_mcp_config(&setup.mcp_server));
+    }
+    // The run's secret is written to a private file for a host process (a sandbox reads the
+    // configuration inside its own VM): outside every workspace, mode 0700.
+    if matches!(setup.placement, Placement::Host(_)) && claude.mcp_config_dir.is_none() {
+        let dir = setup.mcp_dir();
+        if private_dir(&dir).is_ok() {
+            claude.mcp_config_dir = Some(dir);
+        }
+    }
     let parts = claude_code_parts(ClaudeCodeSetup {
         root: setup.root(),
         repos: BTreeMap::new(),
         launcher,
-        claude: setup.claude.clone(),
+        claude,
         git_env: setup.git_env.clone(),
     })
     .with_gateway(setup.gateway_port, setup.from_sandbox());
@@ -130,6 +173,82 @@ mod tests {
         assert_eq!(gateway.advertise(), "host.docker.internal");
         assert_eq!(setup.root(), Path::new("/Users/dev/.fogon"));
         assert!(parts.repos.is_some(), "claims tell the workspace the repos");
+    }
+
+    #[tokio::test]
+    async fn a_host_runtime_keeps_the_mcp_secret_in_a_private_dir_outside_the_workspaces() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use fogon_core::work::application::PostMessage;
+        use fogon_core::work::domain::{ClaimRequest, Origin};
+        use fogon_core::work::runtime::{ToolAccess, Turn};
+        use fogon_core::work::testing::Harness;
+
+        let home = tempfile::tempdir().unwrap();
+        let mut setup = ProductionSetup::new(
+            home.path().to_path_buf(),
+            Placement::Host(HostLauncher::default()),
+            1,
+        );
+        setup.mcp_server = "/opt/fogon/bin/fogon-mcp".to_owned();
+        let (parts, _) = production_runtime(&setup);
+        let dir = setup.mcp_dir();
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert!(!dir.starts_with(home.path().join(".fogon/work")));
+
+        let harness = Harness::new();
+        harness
+            .plane
+            .post_message(PostMessage {
+                project: "fogon".to_owned(),
+                ticket: None,
+                text: "Fix it".to_owned(),
+                submission_id: None,
+                origin: Origin::Chat,
+            })
+            .await
+            .unwrap();
+        let task = harness
+            .plane
+            .claim_once(&ClaimRequest {
+                runtime: "local".to_owned(),
+                free_slots: 1,
+                providers: vec!["claude-code".to_owned()],
+                labels: Vec::new(),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let access = ToolAccess {
+            url: "http://127.0.0.1:1".to_owned(),
+            secret: "run-secret-123".to_owned(),
+        };
+        let invocation = parts
+            .driver
+            .invocation(&Turn {
+                task: &task,
+                workdir: Path::new("/work/fogon/FOGO-1"),
+                resume: None,
+                session_lost: false,
+                access: Some(&access),
+            })
+            .unwrap();
+        assert!(
+            !invocation
+                .args
+                .iter()
+                .any(|arg| arg.contains("run-secret-123")),
+            "the secret is not on the command line"
+        );
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]

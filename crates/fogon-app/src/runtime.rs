@@ -197,6 +197,10 @@ impl ProviderDriver for ProfileDriver {
         self.driver_for(turn.task).invocation(turn)
     }
 
+    fn release(&self, run: &RunId) {
+        ClaudeCodeDriver::new(self.base.clone()).release(run);
+    }
+
     fn decoder(&self) -> Box<dyn fogon_core::work::runtime::StreamDecoder> {
         ClaudeCodeDriver::new(self.base.clone()).decoder()
     }
