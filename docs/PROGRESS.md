@@ -4,7 +4,7 @@
 
 - [x] Register fogon.dev
 - [x] Create GitHub organization fogondev
-- [x] Map the `Orchestrator` port against Multica's CLI/API (results in docs/phase0/multica-validation.md)
+- [x] Map the `Orchestrator` port against Multica's CLI/API (the Phase 0 results are in git history)
 - [~] Check that the Multica daemon respects per-agent Claude Code permissions (`settings.json`, D17): deny rules work, an allowlist needs a generated `PreToolUse` hook; agents inherit the host user's global Claude Code config (needs isolation)
 - [x] Check that reassigning an issue to the next role's agent triggers it reliably (5/5)
 - [x] Check that agents can read and write the `fogon_stage` metadata with `multica issue metadata`
@@ -24,7 +24,7 @@
 - [x] Write the per-role Claude Code `settings.json`: generated from each ROLE.md by `tools/roles/build.rb`, guard hook `tools/roles/guard.py`, installed with `tools/roles/install.sh` (end-to-end probe passed) (retired in FOGO-29; replaced by `fogon permissions install` and `fogon guard`)
 - [x] Agent runtime for `fogon`: own Docker (Colima) and GitHub access (D37)
 - [x] Create the role memory repo (one `MEMORY.md` per role + reflection/proposal instructions): `fogondev/project-memory`
-- [x] Define the fogon.dev scope (pages, endpoints, data model, definition of done): docs/phase1/fogon-dev-scope.md
+- [x] Define the fogon.dev scope (pages, endpoints, data model, definition of done) (the scope document is in git history)
 - [x] Create CI templates for the fogon.dev repo: security workflow (gitleaks, semgrep `p/default`, trivy); lint, tests and E2E added by DevOps in FOGO-14
 - [x] Load agents into Multica: 5 agents on the `fogon` runtime (Opus for Architect and CISO, Sonnet for the rest), workflow "Fogón brigade" (`templates/workflow/brigade.json`, `tools/workflow/render.py`), project `fogon.dev` with its repo
 - [x] Run the first feature end to end: FOGO-14 "Waitlist signup", stack option B (Astro + Fastify, D39), one integration rejection, PR fogondev/fogon.dev#1 with CI green
@@ -54,9 +54,9 @@ Fogón moves from a role brigade with gates to a lean harness: the project is th
 >
 > **Refocus (2026-12-10, D91, D92):** until v1, Fogón is built by Claude Code in a loop against `odd/tasks/desktop-v1.md`, not by the brigade. The v1 brigade is Chief of Staff, Developer and QA; the Architect comes back in v2. Evals and experiments are frozen.
 
-> **Brasa first (D62–D65, `docs/adr/ADR-001-context-layer.md`), pause lifted on 2026-12-07:** steps 0–3 work and the brigade gets its context pack every turn, so Fogón work resumes: #65 (FOGO-89) and #66 (FOGO-85) first, then the `fogond` server (FOGO-88) and the desktop app. Brasa steps 4–6 continue alongside.
+> **Brasa first (D62–D65, ADR-001, the context layer), pause lifted on 2026-12-07:** steps 0–3 work and the brigade gets its context pack every turn, so Fogón work resumes: #65 (FOGO-89) and #66 (FOGO-85) first, then the `fogond` server (FOGO-88) and the desktop app. Brasa steps 4–6 continue alongside.
 >
-> **Host rollout (2026-12-07):** until `fogond` does it, `scripts/host/rollout.sh` builds and installs `fogon`/`fogon-mcp` and refreshes the agents' settings in one step (root-owned helper `/usr/local/sbin/fogon-rollout`, one-time sudoers setup). Requirement for `fogond`: after an upgrade it installs its binaries and refreshes every role's hooks and MCP config itself, with no manual step.
+> **Host rollout (2026-12-07):** the host rollout script and the separate-user runtime were deleted in the MVP cleanup (D115). Requirement for `fogond`: after an upgrade it installs its binaries and refreshes every role's hooks and MCP config itself, with no manual step.
 >
 > - [x] Step 0: run-start channel verified: `CLAUDE.md` in the role's `CLAUDE_CONFIG_DIR` reaches the model whole; MCP `initialize` instructions are cut between 4 and 6 KB; the task pack goes through a tool (FOGO-114)
 > - [x] Step 1: `brasa-core` and `brasa-sqlite` (FOGO-115, PRs #68 and #69, CISO approved in round 3)

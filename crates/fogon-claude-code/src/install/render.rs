@@ -144,7 +144,7 @@ const ALLOWED_DOMAINS: [&str; 9] = [
     "crates.io",
     "registry.npmjs.org",
 ];
-/// The shared compilation cache; its server runs in its own sandbox (`fogon-runtime.sh`).
+/// The shared compilation cache; its server runs in its own sandbox.
 const SCCACHE_SOCKET: &str = "~/.fogon/run/sccache.sock";
 /// The agent user's Docker engine (colima, sharing only the workspaces).
 const DOCKER_SOCKET: &str = "~/.colima/default/docker.sock";
@@ -318,7 +318,7 @@ pub(super) fn hook_command(guard: &str, dir: &str, station: &str) -> String {
     format!("{guard} guard --policy {dir}/stations/{station}/policy.json")
 }
 
-/// Claude Code deny rules for an agent's `deny_write` globs (FOGO-176, `.fogon/specs/FOGO-176.md`).
+/// Claude Code deny rules for an agent's `deny_write` globs (FOGO-176).
 ///
 /// A `deny_write` glob is relative to the repository root. Claude Code reads a rule without a `/`
 /// gitignore-style, at any depth, so `Edit(package.json)` would also refuse
