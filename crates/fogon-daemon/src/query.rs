@@ -57,6 +57,7 @@ pub(crate) fn activity(pairs: &Pairs) -> Result<ActivityFilter, &'static str> {
                 .map_err(|_| "the agent filter is not valid")
         })
         .transpose()?;
+    let project = project(pairs)?;
     let issue = first(pairs, "issue")
         .map(|text| issue_key(text).ok_or("the issue filter is not valid"))
         .transpose()?;
@@ -85,6 +86,7 @@ pub(crate) fn activity(pairs: &Pairs) -> Result<ActivityFilter, &'static str> {
         .transpose()?;
     Ok(ActivityFilter {
         agent,
+        project,
         issue,
         status,
         since,
@@ -92,6 +94,19 @@ pub(crate) fn activity(pairs: &Pairs) -> Result<ActivityFilter, &'static str> {
         after,
         limit,
     })
+}
+
+/// The `project` filter of `GET /v1/activity` and `GET /v1/stats`: a project name, or none.
+///
+/// # Errors
+/// The fixed message when the value is not a name.
+pub(crate) fn project(pairs: &Pairs) -> Result<Option<Name>, &'static str> {
+    first(pairs, "project")
+        .map(|text| {
+            text.parse::<Name>()
+                .map_err(|_| "the project filter is not valid")
+        })
+        .transpose()
 }
 
 /// The period of `GET /v1/stats`: `since` defaults to a week before `now`, `until` to `now`.

@@ -134,6 +134,7 @@ async fn world() -> (FakeState, StateScope) {
 fn filter(agent: Option<&str>, limit: usize) -> ActivityFilter {
     ActivityFilter {
         agent: agent.map(|name| Name::from_str(name).expect("name")),
+        project: None,
         issue: None,
         status: None,
         since: None,
@@ -222,4 +223,35 @@ async fn an_agent_outside_this_factory_gives_an_empty_page_without_reading() {
         .expect("page");
     assert!(page.runs.is_empty() && page.next_cursor.is_none());
     assert!(store.asked.lock().expect("lock").is_empty());
+}
+
+#[tokio::test]
+async fn a_project_filter_reads_only_that_project_and_an_unknown_one_gives_an_empty_page() {
+    let (state, scope) = world().await;
+    let store = Canned {
+        records: vec![record(1, "completed", "in_dev", None)],
+        asked: Mutex::new(vec![]),
+    };
+    let ctx = ActivityContext {
+        state: &state,
+        store: &store,
+        scope: &scope,
+        now: Timestamp(0),
+    };
+    let mut wanted = filter(None, 5);
+    wanted.project = Some(Name::from_str("fogon").expect("name"));
+    let page = activity_page(&ctx, &wanted).await.expect("page");
+    assert_eq!(page.runs.len(), 1);
+    assert_eq!(
+        store.asked.lock().expect("lock")[0].projects,
+        vec![remote("project")]
+    );
+    wanted.project = Some(Name::from_str("elsewhere").expect("name"));
+    let page = activity_page(&ctx, &wanted).await.expect("page");
+    assert!(page.runs.is_empty() && page.next_cursor.is_none());
+    assert_eq!(
+        store.asked.lock().expect("lock").len(),
+        1,
+        "nothing was read"
+    );
 }

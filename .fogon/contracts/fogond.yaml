@@ -41,6 +41,7 @@
 # session id. `ChatSession` becomes `Chat` (+ `ChatList`) and gains `perspectives`, the skills the agent loaded in
 # the chat (D99); every chat event but a notice names its `chat`; `chat.perspective` is new; `409 session_missing`
 # means the chat's session is gone in Multica and `404 not_found` that the project has no such chat.
+# E7 also adds the optional `project` filter to `listActivity` and `getStats` (Activity is per project).
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
@@ -691,6 +692,12 @@ paths:
           in: query
           description: A `factory.yaml` agent name. A valid name that is not an agent of the factory gives an empty page.
           schema: { type: string, maxLength: 64 }
+        - name: project
+          in: query
+          description: >-
+            A project name (E7: Activity is per project). A valid name that is not a project of the factory gives an
+            empty page.
+          schema: { type: string, maxLength: 64 }
         - name: issue
           in: query
           description: An issue key. An unknown key gives an empty page.
@@ -740,6 +747,13 @@ paths:
         `created_at`, as the CLI does (activity filters on `created_at`).
       parameters:
         - { name: since, in: query, description: RFC 3339. Default now minus 7 days., schema: { type: string, format: date-time } }
+        - name: project
+          in: query
+          description: >-
+            A project name (E7): the document counts only the runs of that project (`by_project` has one row, or none).
+            A valid name that is not a project of the factory gives an empty document; a name that is not valid is
+            `400 invalid_query`.
+          schema: { type: string, maxLength: 64 }
         - { name: until, in: query, description: "RFC 3339, excluded. Default now.", schema: { type: string, format: date-time } }
       responses:
         "200":

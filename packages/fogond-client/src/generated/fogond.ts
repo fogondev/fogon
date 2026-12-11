@@ -1904,6 +1904,8 @@ export interface operations {
             query?: {
                 /** @description A `factory.yaml` agent name. A valid name that is not an agent of the factory gives an empty page. */
                 agent?: string;
+                /** @description A project name (E7: Activity is per project). A valid name that is not a project of the factory gives an empty page. */
+                project?: string;
                 /** @description An issue key. An unknown key gives an empty page. */
                 issue?: string;
                 /** @description Filters on `activity_status`. */
@@ -1942,6 +1944,8 @@ export interface operations {
             query?: {
                 /** @description RFC 3339. Default now minus 7 days. */
                 since?: string;
+                /** @description A project name (E7): the document counts only the runs of that project (`by_project` has one row, or none). A valid name that is not a project of the factory gives an empty document; a name that is not valid is `400 invalid_query`. */
+                project?: string;
                 /** @description RFC 3339, excluded. Default now. */
                 until?: string;
             };

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use super::collect::MetricsError;
 use super::ports::MetricsStore;
 use crate::factory::application::StateStore;
-use crate::factory::domain::{RemoteId, StateScope, Timestamp};
+use crate::factory::domain::{ProjectState, RemoteId, StateScope, Timestamp};
 use crate::metrics::domain::{
     ActivityCursor, ActivityQuery, ActivityStatus, IssueKey, IssueRef, RunView, activity_status,
     duration_seconds, run_view,
@@ -27,6 +27,8 @@ pub struct ActivityContext<'a> {
 pub struct ActivityFilter {
     /// Only runs of the factory agent with this name.
     pub agent: Option<Name>,
+    /// Only runs of this project's issues.
+    pub project: Option<Name>,
     /// Only runs of this issue.
     pub issue: Option<IssueKey>,
     /// Only runs with this status.
@@ -65,6 +67,14 @@ pub struct ActivityPage {
     pub next_cursor: Option<ActivityCursor>,
 }
 
+/// The projects of the factory the request is about: the one named, or all of them.
+fn wanted_projects<'a>(projects: &'a [ProjectState], name: Option<&Name>) -> Vec<&'a ProjectState> {
+    projects
+        .iter()
+        .filter(|p| name.is_none_or(|name| p.name == *name))
+        .collect()
+}
+
 /// One page of the activity: the stored runs of the factory's projects that match `filter`.
 /// An agent name that is not one of the factory's gives an empty page.
 ///
@@ -80,6 +90,11 @@ pub async fn activity_page(
     };
     let projects = ctx.state.projects(ctx.scope).await?;
     let agents = ctx.state.agents(ctx.scope).await?;
+    // A project that is not one of the factory's has no runs.
+    let projects = wanted_projects(&projects, filter.project.as_ref());
+    if filter.project.is_some() && projects.is_empty() {
+        return Ok(empty);
+    }
     let wanted: Option<Vec<RemoteId>> = match &filter.agent {
         None => None,
         Some(name) => {
@@ -114,7 +129,7 @@ pub async fn activity_page(
                 .map(|r| ActivityCursor::new(r.run.created_at.0, r.row_id.clone()))
         })
         .flatten();
-    let names: HashMap<&RemoteId, &str> = projects
+    let by_id: HashMap<&RemoteId, &str> = projects
         .iter()
         .map(|project| (&project.remote_id, project.name.as_str()))
         .collect();
@@ -125,7 +140,7 @@ pub async fn activity_page(
     let runs = records
         .iter()
         .filter_map(|record| {
-            let project = names.get(&record.issue.project)?;
+            let project = by_id.get(&record.issue.project)?;
             let key = record.issue.key.to_string();
             Some(ActivityRun {
                 description: format!("{project} on {key}"),

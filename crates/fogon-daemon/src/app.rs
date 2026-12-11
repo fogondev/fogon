@@ -335,18 +335,25 @@ async fn activity(State(app): State<Arc<App>>, params: Params) -> Response {
     }
 }
 
-/// `GET /v1/stats`: the `fogon.stats/v1` document of a period.
+/// `GET /v1/stats`: the `fogon.stats/v2` document of a period, of one project when `project` is given.
 async fn stats(State(app): State<Arc<App>>, params: Params) -> Response {
     let Some(engine) = &app.engine else {
         return setup_required();
     };
-    let period = match params {
-        Ok(Query(pairs)) => query::period(&pairs, Engine::now()),
-        Err(_) => Err("the period is not valid"),
+    let Ok(Query(pairs)) = params else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_period",
+            "the period is not valid",
+        );
     };
-    match period {
+    let project = match query::project(&pairs) {
+        Ok(project) => project,
+        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid_query", message),
+    };
+    match query::period(&pairs, Engine::now()) {
         Err(message) => failure(StatusCode::BAD_REQUEST, "invalid_period", message),
-        Ok((since, until)) => match engine.stats(since, until).await {
+        Ok((since, until)) => match engine.stats(since, until, project.as_ref()).await {
             Ok(document) => Json(document).into_response(),
             Err(_) => unreadable(),
         },

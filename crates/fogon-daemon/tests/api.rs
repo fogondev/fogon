@@ -2894,8 +2894,14 @@ fn ac27_activity_lists_the_runs_newest_first_with_filters_and_paging() {
         ids(&format!("/v1/activity?since={since}&until={until}")),
         [uid(0x204), uid(0x205)]
     );
-    // A valid agent name or issue key the factory does not have: an empty page, not an error.
-    for path in ["/v1/activity?agent=nobody", "/v1/activity?issue=FOGO-999"] {
+    // A project narrows the runs to its own; one the factory does not have has none.
+    assert_eq!(ids("/v1/activity?project=demo"), expected);
+    // A valid agent name, project name or issue key the factory does not have: an empty page, not an error.
+    for path in [
+        "/v1/activity?agent=nobody",
+        "/v1/activity?issue=FOGO-999",
+        "/v1/activity?project=nobody",
+    ] {
         let reply = daemon.get(path, &[]);
         assert_eq!(reply.status, 200);
         assert_eq!(reply.json(), json!({"runs": [], "next_cursor": null}));
@@ -3037,6 +3043,36 @@ fn ac28_stats_equals_the_cli_document_but_for_the_collection() {
         assert_eq!(reply.status, 400, "{query}");
         assert_eq!(reply.code(), "invalid_period", "{query}");
     }
+}
+
+#[test]
+fn e7_the_stats_of_a_project_count_only_its_runs() {
+    let now = now_millis();
+    let (_emulator, _home, daemon) = activity_daemon(now);
+    let (since, until) = (at(now - 10 * HOUR), at(now - 30 * MINUTE));
+    let all = daemon
+        .get(&format!("/v1/stats?since={since}&until={until}"), &[])
+        .json();
+    let demo = daemon.get(
+        &format!("/v1/stats?since={since}&until={until}&project=demo"),
+        &[],
+    );
+    assert_eq!(demo.status, 200, "{}", demo.body);
+    let demo = demo.json();
+    // Every run of the fixture is the demo project's.
+    assert_eq!(demo["total"], all["total"]);
+    assert_eq!(demo["by_project"].as_array().unwrap().len(), 1);
+    assert_eq!(demo["by_project"][0]["project"], "demo");
+    let none = daemon
+        .get(
+            &format!("/v1/stats?since={since}&until={until}&project=nobody"),
+            &[],
+        )
+        .json();
+    assert_eq!(none["total"]["runs"], 0);
+    assert_eq!(none["by_project"], json!([]));
+    let bad = daemon.get("/v1/stats?project=Not%20a%20name", &[]);
+    assert_eq!((bad.status, bad.code().as_str()), (400, "invalid_query"));
 }
 
 #[test]
