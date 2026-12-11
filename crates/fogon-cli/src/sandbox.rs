@@ -12,14 +12,14 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use fogon_sandbox::bridge::{self, Bridge, Header};
-use fogon_sandbox::config::SandboxConfig;
-use fogon_sandbox::shim::{self, ExecPlan, GUEST_FOGON, Run};
+use fogon_launcher::bridge::{self, Bridge, Header};
+use fogon_launcher::config::SandboxConfig;
+use fogon_launcher::env_file;
+use fogon_launcher::shim::{self, ExecPlan, GUEST_FOGON, Run};
 
 use crate::say;
 
 mod commit;
-mod env_file;
 
 /// `fogon sandbox` and its options.
 #[derive(Debug, clap::Args)]
@@ -299,7 +299,7 @@ fn chosen_stations(factory_file: &Path, stations: Vec<String>) -> Result<Vec<Str
         return factory_stations(factory_file).map(|(_, stations)| stations);
     }
     for station in &stations {
-        if !fogon_sandbox::config::is_station_name(station) {
+        if !fogon_launcher::config::is_station_name(station) {
             return Err(format!("{station:?} is not a project name"));
         }
     }

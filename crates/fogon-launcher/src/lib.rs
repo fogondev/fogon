@@ -1,0 +1,24 @@
+//! The launchers (D120, D125) and the pieces of the Docker Sandboxes runtime (D82) they absorbed.
+//!
+//! A launcher runs an already built invocation in isolation and yields its output lines, its
+//! exit and a way to stop it; it knows nothing of Claude or tickets. `host` runs a plain process
+//! (development, tests with `fogon-provider-emulator`); `sbx` runs it inside the project's
+//! Docker Sandboxes microVM. `workspace` prepares the ticket's directory with the logic of the old
+//! `prepare-run` hook.
+//!
+//! `config` reads `~/.fogon/sandbox.yaml`; `shim` and `bridge` are the glue of the Multica daemon
+//! (the `claude` it starts becomes an `sbx exec`; Brasa stays on the host behind a token per
+//! station) and stay until the Multica glue goes (R8).
+
+pub mod bridge;
+pub mod config;
+pub mod env_file;
+pub mod host;
+mod process;
+pub mod sbx;
+pub mod shim;
+pub mod workspace;
+
+pub use host::HostLauncher;
+pub use sbx::SbxLauncher;
+pub use workspace::GitWorkspace;

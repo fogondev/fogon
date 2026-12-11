@@ -1,0 +1,363 @@
+//! The runtime's loop (D117): the timers and the tasks that the core leaves to the host. It
+//! claims runs through a [`RuntimeLink`], runs each one with the [`RunExecutor`], sends the
+//! heartbeat every 15 s and lets a person's cancel, a lost lease and the shutdown reach the agent.
+//! Local mode links it in memory; a remote runtime links it over HTTP: the loop is the same.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use fogon_claude_code::{ClaudeCodeConfig, ClaudeCodeDriver, PROVIDER};
+use fogon_core::work::application::{Clock, HeartbeatReply};
+use fogon_core::work::domain::{ClaimRequest, HEARTBEAT_MS, RunId};
+use fogon_core::work::runtime::{
+    ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, Launcher, ProviderDriver, RunExecutor,
+    RuntimeLink, Signal, Workspace,
+};
+use fogon_launcher::{GitWorkspace, HostLauncher, SbxLauncher};
+use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{MissedTickBehavior, interval, sleep};
+
+/// How often a run checks its batch and its limit.
+const TICK: Duration = Duration::from_millis(250);
+/// The pause after a claim that failed or came back at once, so a broken link never spins.
+const CLAIM_BACKOFF: Duration = Duration::from_secs(1);
+/// Tries to close a run when the control plane does not answer (one per second).
+const FINISH_TRIES: u32 = 60;
+
+/// What a runtime is, and how it paces itself.
+#[derive(Clone)]
+pub struct RuntimeSettings {
+    /// The runtime's name (`local`).
+    pub name: String,
+    /// The providers it runs.
+    pub providers: Vec<String>,
+    /// Its labels.
+    pub labels: Vec<String>,
+    /// Runs it takes at once.
+    pub slots: u32,
+    /// The heartbeat period (15 s).
+    pub heartbeat_every: Duration,
+    /// The executor's numbers.
+    pub executor: ExecutorConfig,
+    /// Where it reports what it could not do (the loop never fails on it).
+    pub report: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+impl RuntimeSettings {
+    /// The settings of a runtime with this name that runs Claude Code.
+    #[must_use]
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            providers: vec![PROVIDER.to_owned()],
+            labels: Vec::new(),
+            slots: 1,
+            heartbeat_every: Duration::from_millis(HEARTBEAT_MS.unsigned_abs()),
+            executor: ExecutorConfig::default(),
+            report: Arc::new(|_| {}),
+        }
+    }
+}
+
+/// The adapters a runtime runs a provider with.
+#[derive(Clone)]
+pub struct RuntimeParts {
+    /// Where the agent runs.
+    pub launcher: Arc<dyn Launcher>,
+    /// How the provider is asked and read.
+    pub driver: Arc<dyn ProviderDriver>,
+    /// The ticket's working directory.
+    pub workspace: Arc<dyn Workspace>,
+}
+
+/// Where the agent runs.
+#[derive(Debug, Clone)]
+pub enum LauncherKind {
+    /// A plain process (development, tests).
+    Host(HostLauncher),
+    /// The project's Docker Sandboxes microVM.
+    Sbx(SbxLauncher),
+}
+
+/// What it takes to run Claude Code for a project set.
+#[derive(Debug, Clone)]
+pub struct ClaudeCodeSetup {
+    /// The runtime's root: workspaces live in `<root>/work/<project>/<KEY>/`.
+    pub root: PathBuf,
+    /// The repositories each project clones into its workspace.
+    pub repos: BTreeMap<String, Vec<String>>,
+    /// Where the agent runs.
+    pub launcher: LauncherKind,
+    /// How `claude` is run.
+    pub claude: ClaudeCodeConfig,
+    /// Variables for git alone (`GIT_CONFIG_GLOBAL` in tests).
+    pub git_env: Vec<(String, String)>,
+}
+
+/// The adapters of a Claude Code runtime.
+#[must_use]
+pub fn claude_code_parts(setup: ClaudeCodeSetup) -> RuntimeParts {
+    let launcher: Arc<dyn Launcher> = match setup.launcher {
+        LauncherKind::Host(host) => Arc::new(host),
+        LauncherKind::Sbx(sbx) => Arc::new(sbx),
+    };
+    RuntimeParts {
+        launcher,
+        driver: Arc::new(ClaudeCodeDriver::new(setup.claude)),
+        workspace: Arc::new(GitWorkspace::new(setup.root, setup.repos).with_git_env(setup.git_env)),
+    }
+}
+
+type Channels = Arc<Mutex<HashMap<RunId, mpsc::UnboundedSender<HeartbeatReply>>>>;
+
+/// A running runtime: stops it and waits for its tasks.
+pub struct RuntimeHandle {
+    stop: watch::Sender<bool>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl RuntimeHandle {
+    /// Stops claiming, kills the agents that are running (their leases lapse and the control plane
+    /// takes the runs back) and waits for the tasks.
+    pub async fn stop(self) {
+        let _ = self.stop.send(true);
+        for task in self.tasks {
+            let _ = task.await;
+        }
+    }
+
+    /// Adds a task that ends with the runtime (a sweeper, a server).
+    pub fn adopt(&mut self, task: JoinHandle<()>) {
+        self.tasks.push(task);
+    }
+
+    /// A receiver that turns `true` when the runtime is stopping.
+    #[must_use]
+    pub fn stopping(&self) -> watch::Receiver<bool> {
+        self.stop.subscribe()
+    }
+}
+
+/// Starts a runtime: the claim loop and the heartbeat.
+#[must_use]
+pub fn start_runtime(
+    link: Arc<dyn RuntimeLink>,
+    parts: RuntimeParts,
+    clock: Arc<dyn Clock>,
+    settings: RuntimeSettings,
+) -> RuntimeHandle {
+    let (stop, stopping) = watch::channel(false);
+    let channels: Channels = Arc::default();
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: parts.launcher,
+            driver: parts.driver,
+            workspace: parts.workspace,
+            clock,
+        },
+        settings.executor.clone(),
+    );
+    let heartbeat = tokio::spawn(heartbeat_loop(
+        link.clone(),
+        channels.clone(),
+        settings.clone(),
+        stopping.clone(),
+    ));
+    let claims = tokio::spawn(claim_loop(link, executor, channels, settings, stopping));
+    RuntimeHandle {
+        stop,
+        tasks: vec![heartbeat, claims],
+    }
+}
+
+async fn heartbeat_loop(
+    link: Arc<dyn RuntimeLink>,
+    channels: Channels,
+    settings: RuntimeSettings,
+    mut stopping: watch::Receiver<bool>,
+) {
+    let mut ticks = interval(settings.heartbeat_every);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = stopping.changed() => return,
+            _ = ticks.tick() => {}
+        }
+        match link.heartbeat().await {
+            Ok(reply) => {
+                if let Ok(channels) = channels.lock() {
+                    for sender in channels.values() {
+                        let _ = sender.send(reply.clone());
+                    }
+                }
+            }
+            Err(error) => (settings.report)(&format!("heartbeat failed: {error}")),
+        }
+    }
+}
+
+async fn claim_loop(
+    link: Arc<dyn RuntimeLink>,
+    executor: RunExecutor,
+    channels: Channels,
+    settings: RuntimeSettings,
+    mut stopping: watch::Receiver<bool>,
+) {
+    let slots = Arc::new(Semaphore::new(settings.slots as usize));
+    let mut runs: Vec<JoinHandle<()>> = Vec::new();
+    loop {
+        runs.retain(|run| !run.is_finished());
+        let permit = tokio::select! {
+            _ = stopping.changed() => break,
+            permit = slots.clone().acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => break,
+            },
+        };
+        let request = ClaimRequest {
+            runtime: settings.name.clone(),
+            free_slots: 1,
+            providers: settings.providers.clone(),
+            labels: settings.labels.clone(),
+        };
+        let began = tokio::time::Instant::now();
+        let claimed = tokio::select! {
+            _ = stopping.changed() => break,
+            claimed = link.claim(&request) => claimed,
+        };
+        match claimed {
+            Ok(Some(task)) => {
+                let (tx, rx) = mpsc::unbounded_channel();
+                if let Ok(mut channels) = channels.lock() {
+                    channels.insert(task.run.id.clone(), tx);
+                }
+                let (executor, channels, report) =
+                    (executor.clone(), channels.clone(), settings.report.clone());
+                let stopping = stopping.clone();
+                runs.push(tokio::spawn(async move {
+                    let run = task.run.id.clone();
+                    match executor.begin(task).await {
+                        Ok(Begun::Running(active)) => drive(*active, rx, stopping, &report).await,
+                        Ok(Begun::Ended(_)) => {}
+                        Err(error) => report(&format!("run {run} did not start: {error}")),
+                    }
+                    if let Ok(mut channels) = channels.lock() {
+                        channels.remove(&run);
+                    }
+                    drop(permit);
+                }));
+            }
+            Ok(None) => {
+                drop(permit);
+                // A link that answers "nothing" at once (a double, a waker that never waits) must
+                // not turn the loop into a spin.
+                if began.elapsed() < CLAIM_BACKOFF / 4 {
+                    tokio::select! {
+                        _ = stopping.changed() => break,
+                        () = sleep(CLAIM_BACKOFF / 4) => {}
+                    }
+                }
+            }
+            Err(error) => {
+                drop(permit);
+                (settings.report)(&format!("claim failed: {error}"));
+                tokio::select! {
+                    _ = stopping.changed() => break,
+                    () = sleep(CLAIM_BACKOFF) => {}
+                }
+            }
+        }
+    }
+    for run in runs {
+        let _ = run.await;
+    }
+}
+
+/// Applies a step's signal: the first stop of a run is run in the background, so lines keep being
+/// read (and the pipe never fills) while SIGTERM waits its grace.
+fn react(run: &mut ActiveRun, signal: Signal, stopping: &mut bool) {
+    if *stopping {
+        return;
+    }
+    if let Some(abort) = run.abort(signal) {
+        *stopping = true;
+        tokio::spawn(abort.run());
+    }
+}
+
+/// One run, from its first line to its close.
+async fn drive(
+    mut run: ActiveRun,
+    mut heartbeats: mpsc::UnboundedReceiver<HeartbeatReply>,
+    mut shutdown: watch::Receiver<bool>,
+    report: &Arc<dyn Fn(&str) + Send + Sync>,
+) {
+    let mut ticks = interval(TICK);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut stopping = false;
+    loop {
+        tokio::select! {
+            line = run.next_line() => {
+                if let Some(line) = line {
+                    let signal = run.accept(&line);
+                    react(&mut run, signal, &mut stopping);
+                    if run.flush_due() {
+                        flush(&mut run, &mut stopping, report).await;
+                    }
+                } else {
+                    match close(&mut run, report).await {
+                        Finish::Relaunched => stopping = false,
+                        Finish::Completed(_) | Finish::LeaseLost => return,
+                    }
+                }
+            }
+            _ = ticks.tick() => {
+                if run.flush_due() {
+                    flush(&mut run, &mut stopping, report).await;
+                }
+                let signal = run.check_limit();
+                react(&mut run, signal, &mut stopping);
+            }
+            Some(reply) = heartbeats.recv() => {
+                let signal = run.apply_heartbeat(&reply);
+                react(&mut run, signal, &mut stopping);
+            }
+            _ = shutdown.changed() => {
+                // The runtime goes down: the agent dies and the lease lapses, which sends the run
+                // back to the queue. Nothing is reported for a run that is still unfinished.
+                if let Some(abort) = run.abort(Signal::LeaseLost) {
+                    abort.run().await;
+                }
+                return;
+            }
+        }
+    }
+}
+
+async fn flush(run: &mut ActiveRun, stopping: &mut bool, report: &Arc<dyn Fn(&str) + Send + Sync>) {
+    match run.flush().await {
+        Ok(signal) => react(run, signal, stopping),
+        Err(error) => report(&format!(
+            "events of {} kept for later: {error}",
+            run.run_id()
+        )),
+    }
+}
+
+/// Closes the run, trying again once a second while the control plane does not answer.
+async fn close(run: &mut ActiveRun, report: &Arc<dyn Fn(&str) + Send + Sync>) -> Finish {
+    for _ in 0..FINISH_TRIES {
+        match run.finish().await {
+            Ok(finish) => return finish,
+            Err(error) => {
+                report(&format!("closing {} failed: {error}", run.run_id()));
+                sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+    Finish::LeaseLost
+}

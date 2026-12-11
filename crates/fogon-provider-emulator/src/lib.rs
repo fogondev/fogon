@@ -36,7 +36,11 @@ struct Script {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rule {
-    args: Vec<String>,
+    /// The exact arguments; without it the rule matches whatever `args_contain` asks.
+    args: Option<Vec<String>>,
+    /// Arguments that must appear, in any position (`["--resume", "abc"]` needs both).
+    #[serde(default)]
+    args_contain: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, Condition>,
     sleep_ms: Option<u64>,
@@ -80,6 +84,9 @@ fn parse(text: &str) -> Result<Script, String> {
     for (i, rule) in script.rules.iter().enumerate() {
         if rule.sleep_ms.is_some_and(|ms| ms > MAX_SLEEP_MS) {
             return Err(format!("rule {i}: sleep_ms is above {MAX_SLEEP_MS}"));
+        }
+        if rule.args.is_none() && rule.args_contain.is_empty() {
+            return Err(format!("rule {i}: needs args or args_contain"));
         }
         if rule.exit > 255 {
             return Err(format!("rule {i}: exit must be 0-255"));
@@ -142,7 +149,8 @@ pub fn run(
         Err(reason) => return bad(err, &reason),
     };
     let found = script.rules.iter().position(|rule| {
-        rule.args == args
+        rule.args.as_ref().is_none_or(|exact| exact == args)
+            && rule.args_contain.iter().all(|wanted| args.contains(wanted))
             && rule
                 .env
                 .iter()

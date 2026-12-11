@@ -18,7 +18,7 @@ use tokio::net::TcpListener;
 use crate::{SystemClock, UuidIds};
 
 /// How often the expired leases are looked for.
-pub const SWEEP_EVERY: Duration = Duration::from_secs(10);
+pub const SERVER_SWEEP_EVERY: Duration = Duration::from_secs(10);
 
 /// A built orchestrator server, not yet listening.
 #[derive(Clone)]
@@ -80,7 +80,7 @@ impl OrchestratorServer {
         Ok(self.auth.issue(TokenKind::Admin, label, None).await?.secret)
     }
 
-    /// Serves until `shutdown` resolves: the HTTP API plus the lease sweep every [`SWEEP_EVERY`].
+    /// Serves until `shutdown` resolves: the HTTP API plus the lease sweep every [`SERVER_SWEEP_EVERY`].
     /// On shutdown the event streams are told to end so the graceful stop does not wait for them.
     ///
     /// # Errors
@@ -93,7 +93,7 @@ impl OrchestratorServer {
         let sweeper = {
             let plane = self.control_plane.clone();
             tokio::spawn(async move {
-                let mut tick = tokio::time::interval(SWEEP_EVERY);
+                let mut tick = tokio::time::interval(SERVER_SWEEP_EVERY);
                 loop {
                     tick.tick().await;
                     // A failed pass (a run changed under it) is retried by the next one.

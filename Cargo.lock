@@ -855,11 +855,15 @@ dependencies = [
 name = "fogon-app"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
+ "fogon-claude-code",
  "fogon-core",
+ "fogon-launcher",
  "fogon-orchestrator-client",
  "fogon-orchestrator-http",
  "fogon-sqlite",
+ "serde_json",
  "tempfile",
  "tokio",
  "uuid",
@@ -902,9 +906,9 @@ dependencies = [
  "fogon-github",
  "fogon-host-runtime",
  "fogon-keyring",
+ "fogon-launcher",
  "fogon-multica",
  "fogon-multica-emulator",
- "fogon-sandbox",
  "fogon-sqlite",
  "fogon-yaml",
  "rpassword",
@@ -981,6 +985,19 @@ dependencies = [
  "keyring-core",
  "security-framework",
  "zbus-secret-service-keyring-store",
+]
+
+[[package]]
+name = "fogon-launcher"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "fogon-core",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1071,16 +1088,6 @@ name = "fogon-provider-emulator"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "fogon-sandbox"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde-saphyr",
  "serde_json",
  "tempfile",
 ]
