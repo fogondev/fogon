@@ -129,16 +129,27 @@ interface Setup {
   activity?: (issue: string | null) => Response;
   kitchen?: Response;
   kitchenState?: Obj;
+  problems?: Obj[];
   path?: string;
 }
 
 function mount(setup: Setup = {}) {
   const calls: string[] = [];
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
-  const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
-    calls.push(url.pathname + url.search);
+    calls.push(`${init?.method === "POST" ? "POST " : ""}${url.pathname}${url.search}`);
+    const resolving = /^\/v1\/problems\/([^/]+)\/resolve$/.exec(url.pathname);
+    if (resolving !== null) {
+      const found = setup.problems?.find((p) => p.id === resolving[1]);
+      setup.problems = setup.problems?.filter((p) => p.id !== resolving[1]);
+      return Response.json({ ...found, status: "resolved" });
+    }
     switch (url.pathname) {
+      case "/v1/problems": {
+        const open = setup.problems ?? [];
+        return Response.json({ open: open.length, problems: open });
+      }
       case "/v1/health":
         return Response.json({
           contract_version: "2.0.0",
@@ -240,6 +251,68 @@ function mount(setup: Setup = {}) {
   };
   return { calls, push, router };
 }
+
+const problem = (id: string, over: Obj = {}): Obj => ({
+  type: "problem",
+  id,
+  project: "fogon",
+  kind: "credential",
+  summary: "GitHub token rejected by gh",
+  details: null,
+  run: null,
+  count: 3,
+  first_seen_at: "2026-12-09T09:00:00Z",
+  last_seen_at: "2026-12-09T11:55:00Z",
+  status: "open",
+  resolved_at: null,
+  ...over,
+});
+
+describe("the problems the agents reported", () => {
+  it("lists them on Service with kind, summary, count and last seen, and badges the sidebar", async () => {
+    mount({
+      problems: [
+        problem("p1"),
+        problem("p2", { kind: "missing_file", summary: "no .env", count: 1 }),
+      ],
+    });
+    const list = await screen.findByRole("list", { name: "Problems" });
+    const items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain("Credential");
+    expect(items[0]?.textContent).toContain("GitHub token rejected by gh");
+    expect(items[0]?.textContent).toContain("reported 3 times");
+    expect(items[0]?.textContent).toContain("5m ago");
+    expect(items[1]?.textContent).toContain("Missing file");
+    expect(items[1]?.textContent).toContain("reported once");
+    const nav = screen.getByRole("navigation", { name: "Kitchen" });
+    expect(within(nav).getByText(/2 open problems reported by the agents/)).toBeTruthy();
+  });
+
+  it("shows nothing when there are none", async () => {
+    mount();
+    await screen.findByRole("list", { name: "The rail" });
+    expect(screen.queryByRole("list", { name: "Problems" })).toBeNull();
+    expect(screen.queryByText(/open problem/)).toBeNull();
+  });
+
+  it("resolves one and takes it off the list", async () => {
+    const { calls } = mount({ problems: [problem("p1")] });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /Resolve: GitHub token/ }));
+    await waitFor(() => expect(calls).toContain("POST /v1/problems/p1/resolve"));
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Problems" })).toBeNull());
+  });
+
+  it("refreshes when a new problem is announced", async () => {
+    const setup: Setup = { problems: [] };
+    const { push } = mount(setup);
+    await screen.findByRole("list", { name: "The rail" });
+    setup.problems = [problem("p9", { summary: "disk full" })];
+    await push("problem.created", { id: "p9", project: "fogon", kind: "environment" });
+    expect(await screen.findByText("disk full")).toBeTruthy();
+  });
+});
 
 describe("the service screen", () => {
   it("shows the rail oldest first with key, title and age", async () => {

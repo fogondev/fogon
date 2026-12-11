@@ -24,6 +24,7 @@ import { NavLink, useLocation } from "react-router";
 import { useKitchenClosed } from "./connection.tsx";
 import { KitchenEmber, useKitchenState } from "./KitchenEmber.tsx";
 import { OpenFolderButton } from "./OpenFolder.tsx";
+import { useOpenProblems } from "./problems.tsx";
 import { type ProjectEntry, useProjects } from "./projects.tsx";
 import { RemoveProjectDialog } from "./RemoveProject.tsx";
 import { ScrollFade } from "./ScrollFade.tsx";
@@ -354,10 +355,34 @@ function PassSignal({ rail }: { rail: boolean }) {
   );
 }
 
+/**
+ * Open problems the agents reported, on Service's row: a count in the warning color at the row's end, a dot on the
+ * icon's corner on the rail.
+ */
+function ProblemsSignal({ rail, count }: { rail: boolean; count: number }) {
+  return (
+    <>
+      <span
+        aria-hidden
+        className={
+          rail
+            ? "absolute bottom-2 right-2 size-2 rounded-full bg-status-warning ring-2 ring-surface-sidebar"
+            : "ml-auto shrink-0 font-semibold text-status-warning tabular-nums"
+        }
+      >
+        {rail ? null : count}
+      </span>
+      <span className="sr-only">{`, ${count} open ${count === 1 ? "problem" : "problems"} reported by the agents`}</span>
+    </>
+  );
+}
+
 /** The kitchen's four destinations; while the kitchen is closed they are off, with the reason in a tooltip. */
 function KitchenNav({ rail, closed }: { rail: boolean; closed: string | null }) {
   const kitchen = useKitchenState();
   const orderUp = closed === null && kitchen.data?.waiting_at_pass === true;
+  const problems = useOpenProblems();
+  const open = closed === null ? (problems.data?.open ?? 0) : 0;
   return (
     <nav aria-label="Kitchen" className="flex shrink-0 flex-col px-2.5 pt-2">
       <ul className="flex flex-col gap-0.5">
@@ -366,6 +391,9 @@ function KitchenNav({ rail, closed }: { rail: boolean; closed: string | null }) 
             <>
               <span className={ROW_ICON}>{section.icon}</span>
               <span className={rail ? "sr-only" : "min-w-0 truncate"}>{section.label}</span>
+              {open > 0 && section.to === "/service" ? (
+                <ProblemsSignal rail={rail} count={open} />
+              ) : null}
               {orderUp && section.to === "/service" ? <PassSignal rail={rail} /> : null}
             </>
           );

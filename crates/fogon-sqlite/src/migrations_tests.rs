@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 17);
+    assert_eq!(applied.len(), 18);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -168,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (18, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (19, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -185,8 +185,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 18,
-            supported: 17
+            found: 19,
+            supported: 18
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -339,7 +339,8 @@ async fn migration_17_drops_the_role_model_and_keeps_a_v16_database_working() {
     }
     let store = SqliteStateStore::open(&path).await.expect("open v17");
     let applied = versions(&path).await;
-    assert_eq!(applied.last(), Some(&(17, "drop_role_model".into())));
+    assert_eq!(applied.last(), Some(&(18, "add_problems".into())));
+    assert_eq!(applied[16], (17, "drop_role_model".into()));
 
     // The role columns and the brigade tables are gone.
     let mut conn = raw(&path).await;

@@ -275,16 +275,26 @@ fn turn_hooks(guard: &str, repos: &[String], pack: Option<String>) -> Vec<Matche
 /// adds one line of context. A few files and no network: seconds at most, and it never fails.
 const TURN_METER_TIMEOUT_SECONDS: u32 = 30;
 
-/// The `PostToolUse` hooks of an agent: the turn meter when its toggle is on, else none.
+/// The `PostToolUse` hooks of an agent: the turn meter when its toggle is on, else none. The
+/// limits of the agent's profile travel in the command, so the hook needs no file to read them.
 fn post_tool_use_hooks(policy: &AgentPolicy, guard: &str) -> Vec<Matcher> {
     if !policy.turn_meter {
         return Vec::new();
+    }
+    let mut command = format!("{guard} turn-meter");
+    if let Some(limits) = policy.limits {
+        if let Some(tokens) = limits.tokens {
+            command = format!("{command} --tokens {tokens}");
+        }
+        if let Some(minutes) = limits.minutes {
+            command = format!("{command} --minutes {minutes}");
+        }
     }
     vec![Matcher {
         matcher: Some("*"),
         hooks: vec![Hook {
             kind: "command",
-            command: format!("{guard} turn-meter"),
+            command,
             timeout: Some(TURN_METER_TIMEOUT_SECONDS),
         }],
     }]
@@ -394,6 +404,10 @@ fn memory_args(station: &str, project: &str, mcp: &McpSettings, network: bool) -
 pub(super) fn mcp_json(station: &str, project: &str, mcp: &McpSettings, network: bool) -> String {
     let mut args = vec!["serve".to_owned()];
     args.extend(memory_args(station, project, mcp, network));
+    // Only the server writes problem reports (D103); the pack and reflection hooks do not take it.
+    if !mcp.state.as_os_str().is_empty() {
+        args.extend(["--state-db".to_owned(), mcp.state.display().to_string()]);
+    }
     pretty(&serde_json::json!({
         "mcpServers": { "fogon-memory": {
             "command": mcp.server.display().to_string(),
@@ -427,6 +441,9 @@ impl MemoryHooks {
 pub(super) struct McpRecord {
     pub(super) server: String,
     pub(super) memory: String,
+    /// The state database of the problem reports (D103). Absent in manifests written before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) state: Option<String>,
     /// The project of each station (D105).
     pub(super) projects: BTreeMap<String, String>,
 }
@@ -439,6 +456,19 @@ pub(super) struct ProjectAgentRecord {
     pub(super) station: String,
     #[serde(default)]
     pub(super) repos: Vec<String>,
+    /// The limits of a run the turn meter shows against (D103).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) limits: Option<LimitsRecord>,
+}
+
+/// The `limits` of a project's agent in the manifest.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LimitsRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) minutes: Option<u64>,
 }
 
 /// `permissions.json`: the inputs of an install, so `check` can regenerate the same files.
@@ -517,6 +547,7 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fogon_core::factory::domain::Limits;
 
     fn policy(git_scope: Option<GitScope>, gh: Option<Vec<String>>) -> AgentPolicy {
         AgentPolicy {
@@ -529,6 +560,7 @@ mod tests {
             git_scope,
             gh,
             turn_meter: false,
+            limits: None,
         }
     }
 
@@ -611,6 +643,35 @@ mod tests {
         assert_eq!(on, serde_json::from_str::<serde_json::Value>(&off).unwrap());
     }
 
+    /// D103: the limits of the profile travel in the hook's command.
+    #[test]
+    fn the_hook_command_carries_the_limits_of_the_profile() {
+        let mut policy = policy(None, None);
+        policy.turn_meter = true;
+        let command = |policy: &AgentPolicy| {
+            post_tool_use_hooks(policy, "/opt/fogon/bin/fogon")[0].hooks[0]
+                .command
+                .clone()
+        };
+        assert_eq!(command(&policy), "/opt/fogon/bin/fogon turn-meter");
+        policy.limits = Some(Limits {
+            tokens: Some(400_000),
+            minutes: Some(60),
+        });
+        assert_eq!(
+            command(&policy),
+            "/opt/fogon/bin/fogon turn-meter --tokens 400000 --minutes 60"
+        );
+        policy.limits = Some(Limits {
+            tokens: None,
+            minutes: Some(45),
+        });
+        assert_eq!(
+            command(&policy),
+            "/opt/fogon/bin/fogon turn-meter --minutes 45"
+        );
+    }
+
     /// D83: `open_commands` is written only when on.
     #[test]
     fn policy_json_writes_open_commands_only_when_on() {
@@ -623,6 +684,7 @@ mod tests {
         let mcp = McpSettings {
             server: "/bin/fogon-mcp".into(),
             memory: "/h/memory.db".into(),
+            state: "/h/state.db".into(),
             projects: std::collections::BTreeMap::from([("shop".to_owned(), "shop".to_owned())]),
         };
         let with = mcp_json("shop", "shop", &mcp, true);

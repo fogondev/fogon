@@ -1,6 +1,6 @@
 //! The policy of a project's agent (D105): one policy for the one agent of a project.
 
-use crate::factory::domain::{GitScope, StackCommands};
+use crate::factory::domain::{GitScope, Limits, StackCommands};
 
 /// What the guard enforces for one project's agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub struct AgentPolicy {
     pub gh: Option<Vec<String>>,
     /// Whether the install adds the turn meter hook (E-002).
     pub turn_meter: bool,
+    /// The real limits the turn meter shows against (D103); none when the profile sets none.
+    pub limits: Option<Limits>,
 }
 
 /// What the agent of a project may write: the repository, except the files that gate the work
@@ -97,6 +99,7 @@ pub fn agent_policy(station: &str, stack: &StackCommands) -> AgentPolicy {
         git_scope: None,
         gh: None,
         turn_meter: false,
+        limits: None,
     }
 }
 

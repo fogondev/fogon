@@ -5,8 +5,10 @@
 //! never opens a network listener.
 
 mod pack;
+mod problems;
 mod reflected;
 mod serve;
+mod server;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -47,6 +49,10 @@ pub(crate) struct ServeArgs {
     /// Brasa's database; created (mode 0600) when missing. Its directory must exist.
     #[arg(long)]
     pub(crate) db: PathBuf,
+    /// The state database where `report_problem` keeps its reports (D103); `fogon permissions
+    /// install` sets it. Without it the tool answers that nothing was kept.
+    #[arg(long)]
+    pub(crate) state_db: Option<PathBuf>,
     /// The agent's policy lets it read text from outside the workspace (`network: true`, D67):
     /// its runs count as tainted. `fogon permissions install` sets it from the agent's policy.
     #[arg(long)]

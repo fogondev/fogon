@@ -6678,3 +6678,108 @@ fn the_chat_of_each_project_goes_to_that_projects_own_agent() {
         "{for_other}"
     );
 }
+
+// ---- problems the agents report (D103) ---------------------------------------------------------
+
+/// What `fogon-mcp`'s `report_problem` does, from another process: one report in the state file.
+fn report_problem(home: &Home, project: &str, kind: &str, summary: &str) {
+    use fogon_core::problem::application::ProblemStore;
+    use fogon_core::problem::domain::NewProblem;
+    let path = home.dir.path().join(".fogon/state.db");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let store = SqliteStateStore::open(&path).await.unwrap();
+        let report =
+            NewProblem::clean(project, kind, summary, None, Some("run-1"), now_millis()).unwrap();
+        store.record_problem(&report).await.unwrap();
+    });
+}
+
+impl Daemon {
+    fn problems(&self, query: &str) -> Value {
+        let reply = self.get(&format!("/v1/problems{query}"), &[]);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        reply.json()
+    }
+}
+
+#[test]
+fn pr1_problems_are_listed_open_first_counted_resolved_and_announced() {
+    let (_emulator, home) = approval_world();
+    let daemon = home.start(&AGENTS_FLAGS);
+    first_collection(&daemon);
+    assert_eq!(daemon.problems("")["problems"], json!([]));
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+
+    report_problem(&home, "demo", "credential", "GitHub token expired");
+    wait_for("the problem", || daemon.problems("")["open"] == 1);
+    let mut seen = Vec::new();
+    wait_for("problem.created", || {
+        seen.extend(sse.event(Duration::from_secs(1)));
+        seen.iter()
+            .any(|b| b.event.as_deref() == Some("problem.created"))
+    });
+
+    // The same report again: one problem, counted, and an event for the repeat.
+    report_problem(&home, "demo", "credential", "github token expired.");
+    report_problem(&home, "other", "missing_file", "no .env");
+    wait_for("the count", || {
+        daemon.problems("?project=demo")["problems"][0]["count"] == 2
+    });
+    wait_for("problem.repeated", || {
+        seen.extend(sse.event(Duration::from_secs(1)));
+        seen.iter()
+            .any(|b| b.event.as_deref() == Some("problem.repeated"))
+    });
+    let all = daemon.problems("");
+    assert_eq!(all["open"], 2);
+    assert_eq!(all["problems"].as_array().unwrap().len(), 2);
+    let mine = daemon.problems("?project=demo");
+    let problem = &mine["problems"][0];
+    assert_eq!(problem["type"], "problem");
+    assert_eq!(problem["kind"], "credential");
+    assert_eq!(problem["summary"], "GitHub token expired");
+    assert_eq!(problem["status"], "open");
+    assert_eq!(problem["run"], "run-1");
+    assert_eq!(mine["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(daemon.get("/v1/problems?status=nope", &[]).status, 400);
+
+    // Resolving needs the empty body, moves it behind the open ones and tells the stream.
+    let id = problem["id"].as_str().unwrap().to_owned();
+    let path = format!("/v1/problems/{id}/resolve");
+    assert_eq!(daemon.approval_post(&path, None, r#"{"a":1}"#).status, 400);
+    let resolved = daemon.approval_post(&path, None, "{}");
+    assert_eq!(resolved.status, 200, "{}", resolved.body);
+    assert_eq!(resolved.json()["status"], "resolved");
+    assert_eq!(
+        daemon.approval_post(&path, None, "{}").status,
+        200,
+        "idempotent"
+    );
+    assert_eq!(daemon.problems("")["open"], 1);
+    assert_eq!(
+        daemon.problems("?status=resolved")["problems"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    wait_for("problem.resolved", || {
+        seen.extend(sse.event(Duration::from_secs(1)));
+        seen.iter()
+            .any(|b| b.event.as_deref() == Some("problem.resolved"))
+    });
+    let missing = "/v1/problems/0197c3a2-7b1e-7c00-8000-0123456789ab/resolve";
+    assert_eq!(daemon.approval_post(missing, None, "{}").status, 404);
+    // Without the token nothing is listed or resolved.
+    assert_eq!(
+        daemon
+            .send("GET", "/v1/problems", &[("Host", &daemon.host())], b"")
+            .status,
+        401
+    );
+}

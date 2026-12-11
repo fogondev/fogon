@@ -5,6 +5,7 @@
 //! `fogon-sqlite`, ...) implement them. The binaries wire both together.
 //!
 //! Contexts:
+//! - [`problem`]: what an agent in an unattended run reports when its task or environment is broken (D103).
 //! - [`approval`]: the cards after a guard refusal, and what "Always allow" may add (D59).
 //! - [`chat`]: the chat with the project's agent (D57): cards, authors, answers and the thread.
 //! - [`evals`]: evals, cases graded by the effects of an agent's turn (D48).
@@ -25,5 +26,6 @@ pub mod issue_thread;
 pub mod line;
 pub mod metrics;
 pub mod pass;
+pub mod problem;
 pub mod qa;
 pub mod shared;

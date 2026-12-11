@@ -1,8 +1,8 @@
 //! The shape of `factory.yaml`, as private serde types that map 1:1 into the core's draft.
 
 use fogon_core::factory::domain::{
-    AgentProfileDraft, AllowDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft,
-    ProjectAllowDraft, ProjectDraft, RepoDraft, RuntimeDraft,
+    AgentProfileDraft, AllowDraft, FactoryDraft, HumanDraft, LimitsDraft, OrchestratorDraft,
+    PriceDraft, ProjectAllowDraft, ProjectDraft, RepoDraft, RuntimeDraft,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -90,6 +90,16 @@ struct AgentProfileDto {
     model: Option<String>,
     effort: Option<String>,
     harness: Option<String>,
+    limits: Option<LimitsDto>,
+    pace: Option<String>,
+}
+
+/// The `limits` of an agent profile (D103).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsDto {
+    tokens: Option<i64>,
+    minutes: Option<i64>,
 }
 
 /// One entry of a project's `allow`: `{command: <program>}` or `{multica: <words>}`. The core says
@@ -271,6 +281,11 @@ impl FileDto {
                     model: profile.model,
                     effort: profile.effort,
                     harness: profile.harness,
+                    limits: profile.limits.map(|limits| LimitsDraft {
+                        tokens: limits.tokens,
+                        minutes: limits.minutes,
+                    }),
+                    pace: profile.pace,
                 })
                 .collect(),
             projects: self

@@ -4,9 +4,10 @@ use super::ports::{Environment, FactorySource, FactorySourceError};
 use super::substitution::{self, Piece, TemplateError};
 use crate::factory::domain::{
     AgentProfile, AgentProfileDraft, AllowDraft, AllowRule, Billing, Factory, FactoryDraft,
-    HarnessProfile, Human, LanguageTag, Level, Orchestrator, OrchestratorDraft, OrchestratorKind,
-    Price, PriceDraft, Project, ProjectAllowDraft, ProjectDraft, Provider, Repo, Runtime,
-    RuntimeKind, StackCommands, StackCommandsError, TokenSource, parse_micro_usd,
+    HarnessProfile, Human, LanguageTag, Level, Limits, LimitsDraft, MAX_LIMIT_MINUTES,
+    MAX_LIMIT_TOKENS, MIN_LIMIT_MINUTES, MIN_LIMIT_TOKENS, Orchestrator, OrchestratorDraft,
+    OrchestratorKind, Pace, Price, PriceDraft, Project, ProjectAllowDraft, ProjectDraft, Provider,
+    Repo, Runtime, RuntimeKind, StackCommands, StackCommandsError, TokenSource, parse_micro_usd,
 };
 use crate::shared::domain::{
     InvalidName, Name, Secret, check_repo_url, is_multica_words, is_program_name, quote,
@@ -593,8 +594,20 @@ impl Validator<'_> {
             let model_ok = self.model_ok(&at("model"), profile.model.as_deref());
             let effort = self.effort(&at("effort"), profile.effort.as_deref());
             let harness = self.harness(&at("harness"), profile.harness.as_deref());
-            let (Some(name), Some(provider), Some(runtime), true, Ok(effort), Some(harness)) =
-                (name, provider, runtime, model_ok, effort, harness)
+            let limits = self.limits(&at("limits"), profile.limits.as_ref());
+            let pace = self.pace(&at("pace"), profile.pace.as_deref());
+            let (
+                Some(name),
+                Some(provider),
+                Some(runtime),
+                true,
+                Ok(effort),
+                Some(harness),
+                Ok(limits),
+                Some(pace),
+            ) = (
+                name, provider, runtime, model_ok, effort, harness, limits, pace,
+            )
             else {
                 continue;
             };
@@ -615,9 +628,87 @@ impl Validator<'_> {
                     .map(|model| model.trim().to_owned()),
                 effort,
                 harness,
+                limits,
+                pace,
             });
         }
         out
+    }
+
+    /// `Ok(None)` when absent, `Ok(Some(limits))` when valid, `Err` (with an issue) otherwise.
+    fn limits(&mut self, path: &str, raw: Option<&LimitsDraft>) -> Result<Option<Limits>, ()> {
+        let Some(raw) = raw else { return Ok(None) };
+        if raw.tokens.is_none() && raw.minutes.is_none() {
+            self.issue(
+                path,
+                "limits needs `tokens` (a budget per task run) or `minutes` (a deadline per run); remove it to set no limits",
+            );
+            return Err(());
+        }
+        let tokens = self.limit(
+            &format!("{path}.tokens"),
+            raw.tokens,
+            (MIN_LIMIT_TOKENS, MAX_LIMIT_TOKENS),
+            "a budget this small is used up in a handful of calls (the meter counts every message, cache reads included) and makes the agent stop early and write hand-off notes nobody reads; leave it out to set no limit",
+        );
+        let minutes = self.limit(
+            &format!("{path}.minutes"),
+            raw.minutes,
+            (MIN_LIMIT_MINUTES, MAX_LIMIT_MINUTES),
+            "a deadline this short makes the agent stop early and write hand-off notes nobody reads; leave it out to set no limit",
+        );
+        match (tokens, minutes) {
+            (Ok(tokens), Ok(minutes)) => Ok(Some(Limits { tokens, minutes })),
+            _ => Err(()),
+        }
+    }
+
+    fn limit(
+        &mut self,
+        path: &str,
+        raw: Option<i64>,
+        (min, max): (u64, u64),
+        why_not_smaller: &str,
+    ) -> Result<Option<u64>, ()> {
+        let Some(raw) = raw else { return Ok(None) };
+        match u64::try_from(raw) {
+            Ok(value) if value < min => {
+                self.issue(
+                    path,
+                    format!("{value} is too small: {why_not_smaller}. Use at least {min}"),
+                );
+                Err(())
+            }
+            Ok(value) if value > max => {
+                self.issue(
+                    path,
+                    format!("{value} is too large: the most it accepts is {max}"),
+                );
+                Err(())
+            }
+            Ok(value) => Ok(Some(value)),
+            Err(_) => {
+                self.issue(path, format!("{raw} is not a positive number"));
+                Err(())
+            }
+        }
+    }
+
+    fn pace(&mut self, path: &str, raw: Option<&str>) -> Option<Pace> {
+        let Some(text) = raw else {
+            return Some(Pace::default());
+        };
+        if !self.plain(path, text) {
+            return None;
+        }
+        let pace = Pace::parse(text);
+        if pace.is_none() {
+            self.issue(
+                path,
+                format!("{} is not one of: use_budget, finish_fast", quote(text)),
+            );
+        }
+        pace
     }
 
     fn model_ok(&mut self, path: &str, raw: Option<&str>) -> bool {

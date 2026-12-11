@@ -28,6 +28,7 @@ import {
   Monogram,
   mergeabilityLabel,
   mergeLabel,
+  problemKindLabel,
   prStateLabel,
   pullRequests,
   refusalReasonLabel,
@@ -727,6 +728,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         shown={<StatusBadge size="sm" {...mergeLabel("already_merged")} />}
       />
       <Pair raw="command_not_allowed" shown={refusalReasonLabel("command_not_allowed")} />
+      <Pair raw="missing_file" shown={problemKindLabel("missing_file")} />
       <Pair raw="billing: api" shown={billingLabel("api")} />
       <Pair raw="null (a cell)" shown={<CellValue value={null} />} />
       <Pair raw="pullRequests(1)" shown={pullRequests(1)} />

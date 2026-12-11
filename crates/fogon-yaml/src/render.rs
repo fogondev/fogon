@@ -90,6 +90,17 @@ pub fn render_factory(draft: &FactoryDraft) -> String {
                     let _ = writeln!(out, "{lead}{key}: {}", quoted(value));
                 }
             }
+            if let Some(limits) = &profile.limits {
+                let _ = writeln!(out, "    limits:");
+                for (key, value) in [("tokens", limits.tokens), ("minutes", limits.minutes)] {
+                    if let Some(value) = value {
+                        let _ = writeln!(out, "      {key}: {value}");
+                    }
+                }
+            }
+            if let Some(pace) = profile.pace.as_deref() {
+                let _ = writeln!(out, "    pace: {}", quoted(pace));
+            }
         }
     }
     allow(&mut out, draft);

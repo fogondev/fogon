@@ -25,6 +25,9 @@ const KNOWN_TYPES = [
   "chat.quick_actions",
   "approval.created",
   "approval.decided",
+  "problem.created",
+  "problem.repeated",
+  "problem.resolved",
   "collector.failed",
   "collector.recovered",
 ] as const satisfies readonly KnownEventType[];

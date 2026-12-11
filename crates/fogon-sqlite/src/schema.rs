@@ -122,6 +122,23 @@ pub(crate) enum ApprovalCards {
 }
 
 #[derive(Iden, Clone, Copy)]
+pub(crate) enum Problems {
+    Table,
+    Id,
+    Project,
+    Kind,
+    Summary,
+    Key,
+    Details,
+    Run,
+    Count,
+    FirstSeenAt,
+    LastSeenAt,
+    Status,
+    ResolvedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum ChatSessions {
     Table,
     Scope,

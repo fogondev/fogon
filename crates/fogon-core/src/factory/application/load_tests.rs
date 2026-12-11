@@ -9,7 +9,7 @@ use crate::shared::domain::Secret;
 
 use super::*;
 use crate::factory::domain::{
-    AgentProfileDraft, Billing, Factory, FactoryDraft, HumanDraft, OrchestratorDraft,
+    AgentProfileDraft, Billing, Factory, FactoryDraft, HumanDraft, LimitsDraft, OrchestratorDraft,
     OrchestratorKind, PriceDraft, ProjectDraft, Provider, RepoDraft, RuntimeDraft, RuntimeKind,
     TokenSource,
 };
@@ -778,4 +778,85 @@ fn install_inputs_make_one_station_per_project() {
     )
     .unwrap();
     assert_eq!(options.project_agents, []);
+}
+
+fn with_limits(tokens: Option<i64>, minutes: Option<i64>, pace: Option<&str>) -> FactoryDraft {
+    let mut draft = valid();
+    draft.agent_profiles[0].limits = Some(LimitsDraft { tokens, minutes });
+    draft.agent_profiles[0].pace = pace.map(str::to_owned);
+    draft
+}
+
+#[test]
+fn a_profile_without_limits_has_none_and_the_pace_that_uses_the_budget() {
+    let factory = load(valid(), &FakeEnv::standard()).unwrap();
+    let profile = &factory.agent_profiles()[0];
+    assert_eq!(profile.limits, None);
+    assert_eq!(profile.pace, crate::factory::domain::Pace::UseBudget);
+}
+
+#[test]
+fn limits_and_pace_are_read_from_the_profile() {
+    let draft = with_limits(Some(400_000), Some(60), Some("finish_fast"));
+    let factory = load(draft, &FakeEnv::standard()).unwrap();
+    let profile = &factory.agent_profiles()[0];
+    let limits = profile.limits.unwrap();
+    assert_eq!((limits.tokens, limits.minutes), (Some(400_000), Some(60)));
+    assert_eq!(profile.pace, crate::factory::domain::Pace::FinishFast);
+    let only_time = load(with_limits(None, Some(30), None), &FakeEnv::standard()).unwrap();
+    let limits = only_time.agent_profiles()[0].limits.unwrap();
+    assert_eq!((limits.tokens, limits.minutes), (None, Some(30)));
+}
+
+#[test]
+fn an_undersized_budget_is_refused_and_the_error_says_why() {
+    let env = FakeEnv::standard();
+    let tokens = only_issue(with_limits(Some(5_000), None, None), &env);
+    assert!(
+        tokens.starts_with("agent_profiles[0].limits.tokens: "),
+        "{tokens}"
+    );
+    assert!(tokens.contains("at least 100000"), "{tokens}");
+    assert!(tokens.contains("stop early"), "{tokens}");
+    let minutes = only_issue(with_limits(None, Some(2), None), &env);
+    assert!(
+        minutes.starts_with("agent_profiles[0].limits.minutes: "),
+        "{minutes}"
+    );
+    assert!(minutes.contains("at least 5"), "{minutes}");
+}
+
+#[test]
+fn absurd_or_empty_limits_and_an_unknown_pace_are_refused() {
+    let env = FakeEnv::standard();
+    for (draft, path) in [
+        (with_limits(Some(-1), None, None), "limits.tokens"),
+        (
+            with_limits(Some(2_000_000_000), None, None),
+            "limits.tokens",
+        ),
+        (with_limits(None, Some(100_000), None), "limits.minutes"),
+        (with_limits(None, None, None), "limits"),
+        (with_limits(Some(400_000), None, Some("fast")), "pace"),
+    ] {
+        let found = only_issue(draft, &env);
+        assert!(
+            found.starts_with(&format!("agent_profiles[0].{path}: ")),
+            "{found}"
+        );
+    }
+}
+
+#[test]
+fn the_installed_agent_carries_its_profile_limits() {
+    let env = FakeEnv::standard();
+    let mut draft = valid();
+    draft.agent_profiles[1].limits = Some(LimitsDraft {
+        tokens: Some(400_000),
+        minutes: Some(60),
+    });
+    let factory = load(draft, &env).unwrap();
+    let options = install_inputs(&factory, MachinePaths::placeholders(), None).unwrap();
+    let limits = options.project_agents[0].limits.unwrap();
+    assert_eq!((limits.tokens, limits.minutes), (Some(400_000), Some(60)));
 }

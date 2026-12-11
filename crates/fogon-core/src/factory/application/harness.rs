@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use crate::factory::domain::{AgentProfile, HarnessProfile, LanguageTag, Project};
+use crate::factory::domain::{AgentProfile, HarnessProfile, LanguageTag, Pace, Project};
 
 /// The prompt of the agent of `project`.
 ///
@@ -51,6 +51,25 @@ pub fn base_prompt(project: &Project, profile: &AgentProfile, language: &Languag
     out.push_str(
         "Delegate to sub-agents when the work can run in parallel or needs a context of its own, and split it by context, not by role. Otherwise work directly.\n",
     );
+    if let Some(limits) = profile.limits {
+        out.push_str("\n## Limits\n\n");
+        let mut what = Vec::new();
+        if let Some(tokens) = limits.tokens {
+            what.push(format!("{} tokens per task run", thousands(tokens)));
+        }
+        if let Some(minutes) = limits.minutes {
+            what.push(format!("{minutes} minutes per run"));
+        }
+        let _ = writeln!(
+            out,
+            "A run has real limits: {}. They are not estimates: the turn meter that follows your tool calls shows what you have used against them, and the run is stopped shortly after it goes over.",
+            what.join(" and ")
+        );
+        out.push_str(match profile.pace {
+            Pace::UseBudget => "Use what the task needs, and spend it on checking your work rather than on stopping early. If the limit comes up before you are done, say what is done and what is left.\n",
+            Pace::FinishFast => "Finish quickly: stop as soon as the done criteria hold and do not spend the budget for its own sake. If the limit comes up before you are done, say what is done and what is left.\n",
+        });
+    }
     out.push_str("\n## The human\n\n");
     out.push_str(
         "Ask the human only for decisions that are theirs (product, scope, a technology that is hard to undo) or for actions that cannot be undone. Otherwise go on, and say what you assumed.\n",
@@ -71,10 +90,23 @@ pub fn base_prompt(project: &Project, profile: &AgentProfile, language: &Languag
     out
 }
 
+/// `400000` as `400,000`.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::factory::domain::{Provider, Repo};
+    use crate::factory::domain::{Limits, Provider, Repo};
 
     fn project(criteria: &[&str]) -> Project {
         Project {
@@ -103,7 +135,17 @@ mod tests {
             model: None,
             effort: None,
             harness,
+            limits: None,
+            pace: Pace::default(),
         }
+    }
+
+    fn render_with(limits: Option<Limits>, pace: Pace) -> String {
+        let language = LanguageTag::parse("en").expect("a tag");
+        let mut profile = profile(HarnessProfile::Lean);
+        profile.limits = limits;
+        profile.pace = pace;
+        base_prompt(&project(&[]), &profile, &language)
     }
 
     fn render(criteria: &[&str], harness: HarnessProfile, tag: &str) -> String {
@@ -156,6 +198,41 @@ mod tests {
         }
         assert!(!text.to_lowercase().contains("double-check"));
         assert!(!text.contains("Step 1") && !text.contains("1. "));
+    }
+
+    #[test]
+    fn without_limits_the_prompt_says_nothing_about_limits_or_pace() {
+        let text = render_with(None, Pace::FinishFast);
+        assert!(!text.contains("Limits") && !text.contains("turn meter"));
+        assert_eq!(text, render(&[], HarnessProfile::Lean, "en"));
+    }
+
+    #[test]
+    fn the_limits_are_said_once_as_real_with_the_pace_to_use_the_budget() {
+        let limits = Limits {
+            tokens: Some(400_000),
+            minutes: Some(60),
+        };
+        let text = render_with(Some(limits), Pace::UseBudget);
+        assert_eq!(text.matches("## Limits").count(), 1);
+        assert!(text.contains("real limits: 400,000 tokens per task run and 60 minutes per run"));
+        assert!(text.contains("not estimates"));
+        assert!(text.contains("Use what the task needs"));
+        assert!(!text.contains("Finish quickly"));
+        // Compaction handles the context: the prompt never talks about a context countdown.
+        assert!(!text.to_lowercase().contains("context window"));
+    }
+
+    #[test]
+    fn the_pace_finish_fast_says_to_finish_quickly_and_one_limit_alone_is_enough() {
+        let limits = Limits {
+            tokens: None,
+            minutes: Some(30),
+        };
+        let text = render_with(Some(limits), Pace::FinishFast);
+        assert!(text.contains("real limits: 30 minutes per run."));
+        assert!(text.contains("Finish quickly"));
+        assert!(!text.contains("tokens per task run"));
     }
 
     #[test]

@@ -33,6 +33,9 @@ describe("the event → cache rules (AC23)", () => {
     ["pass.changed", { issue }, ["pass/FOGO-1", "service"]],
     ["approval.created", {}, ["approvals", "chat-messages"]],
     ["approval.decided", {}, ["approvals", "chat-messages"]],
+    ["problem.created", {}, ["problems"]],
+    ["problem.repeated", {}, ["problems"]],
+    ["problem.resolved", {}, ["problems"]],
     ["collector.failed", { message: "boom" }, ["collector:boom"]],
     ["collector.recovered", {}, ["collector:null"]],
   ] as const)("%s", (type, data, expected) => {

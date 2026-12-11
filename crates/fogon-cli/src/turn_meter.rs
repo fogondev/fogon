@@ -7,19 +7,25 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fogon_claude_code::{MAX_TRANSCRIPT_BYTES, hook_output, transcript_path};
+use fogon_core::factory::domain::Limits;
 
 /// A hook event is a few kilobytes; nothing near this.
 const MAX_EVENT_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Runs the hook; `now` is the clock, in seconds since the Unix epoch.
-pub(crate) fn run(out: &mut dyn Write, stdin: &mut dyn Read, now: u64) -> ExitCode {
-    if let Some(output) = measure(stdin, now) {
+/// Runs the hook; `now` is the clock, in seconds since the Unix epoch, `limits` those of the run.
+pub(crate) fn run(
+    out: &mut dyn Write,
+    stdin: &mut dyn Read,
+    now: u64,
+    limits: Option<Limits>,
+) -> ExitCode {
+    if let Some(output) = measure(stdin, now, limits) {
         let _ = writeln!(out, "{output}");
     }
     ExitCode::SUCCESS
 }
 
-fn measure(stdin: &mut dyn Read, now: u64) -> Option<String> {
+fn measure(stdin: &mut dyn Read, now: u64, limits: Option<Limits>) -> Option<String> {
     let mut event = String::new();
     stdin
         .take(MAX_EVENT_BYTES)
@@ -36,7 +42,7 @@ fn measure(stdin: &mut dyn Read, now: u64) -> Option<String> {
     if u64::try_from(bytes.len()).ok()? > MAX_TRANSCRIPT_BYTES {
         return None;
     }
-    hook_output(&String::from_utf8_lossy(&bytes), now)
+    hook_output(&String::from_utf8_lossy(&bytes), now, limits)
 }
 
 /// The clock of the real hook.

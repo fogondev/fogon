@@ -181,6 +181,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/problems": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the agents reported with `report_problem` in unattended runs (a broken credential, a missing file, a tool that fails in silence). Open first, then the newest report; repeats of the same report are one problem with a count. */
+        get: operations["listProblems"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/problems/{id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ProblemId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A person marks a problem as dealt with. A later report of the same thing opens a new problem. */
+        post: operations["resolveProblem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/approvals": {
         parameters: {
             query?: never;
@@ -1067,13 +1103,36 @@ export interface components {
             /** @enum {string|null} */
             install: "pending_install" | "installed" | null;
         };
+        /** @description One thing an agent reported as broken. The text came from an agent (secrets are redacted before it is stored, which is defense in depth and not a guarantee): show it as plain text. Reports with the same project, kind and normalized summary count as one while it is open. */
+        Problem: {
+            /** @constant */
+            type: "problem";
+            /** Format: uuid */
+            id: string;
+            /** @description The project of the agent; decided by the host, never by the agent. */
+            project: string;
+            /** @enum {string} */
+            kind: "credential" | "missing_file" | "tool_failure" | "environment" | "task_unclear" | "other";
+            /** @description One line, of the first report. */
+            summary: string;
+            details: string | null;
+            /** @description The run of the last report, when the host knew it. */
+            run: string | null;
+            /** @description How many reports it holds. */
+            count: number;
+            first_seen_at: components["schemas"]["Timestamp"];
+            last_seen_at: components["schemas"]["Timestamp"];
+            /** @enum {string} */
+            status: "open" | "resolved";
+            resolved_at: components["schemas"]["NullableTimestamp"];
+        };
         /** @description `<epoch>-<seq>`: epoch random per daemon start, seq increasing from 1. */
         EventId: string;
         /** @description On the wire, `type` is the SSE `event:` field, `id` the `id:` field, `data` the `data:` line. */
         Event: {
             id: components["schemas"]["EventId"];
             /** @enum {string} */
-            type: "hello" | "resync" | "issue.added" | "issue.status_changed" | "run.started" | "run.finished" | "station.changed" | "kitchen.changed" | "pr.shipped" | "pass.changed" | "ticket.fired" | "chat.message" | "chat.agent_state" | "chat.quick_actions" | "approval.created" | "approval.decided" | "collector.failed" | "collector.recovered";
+            type: "hello" | "resync" | "issue.added" | "issue.status_changed" | "run.started" | "run.finished" | "station.changed" | "kitchen.changed" | "pr.shipped" | "pass.changed" | "ticket.fired" | "chat.message" | "chat.agent_state" | "chat.quick_actions" | "approval.created" | "approval.decided" | "problem.created" | "problem.repeated" | "problem.resolved" | "collector.failed" | "collector.recovered";
             data: {
                 epoch: string;
                 last_event_id: string | null;
@@ -1115,6 +1174,8 @@ export interface components {
             } | {
                 card: components["schemas"]["ApprovalCard"];
             } | {
+                problem: components["schemas"]["Problem"];
+            } | {
                 message: string;
             };
         };
@@ -1140,6 +1201,7 @@ export interface components {
     };
     parameters: {
         ApprovalCardId: string;
+        ProblemId: string;
         /** @description A project name, as `listProjects` returns it. */
         Project: string;
         /** @description An agent name of `factory.yaml`. */
@@ -1429,6 +1491,62 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listProblems: {
+        parameters: {
+            query?: {
+                project?: string;
+                /** @description Without it, open and resolved ones (at most 200). */
+                status?: "open" | "resolved";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description How many open problems match `project`. */
+                        open: number;
+                        problems: components["schemas"]["Problem"][];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    resolveProblem: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ProblemId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Resolved (or already was). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
             };
             default: components["responses"]["Error"];
         };

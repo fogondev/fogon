@@ -19,6 +19,7 @@ export const keys = {
   chat: (project: string) => ["fogond", "chat", project] as const,
   chatMessages: (project: string) => ["fogond", "chat-messages", project] as const,
   approvals: (status?: string) => ["fogond", "approvals", status] as const,
+  problems: (project?: string) => ["fogond", "problems", project] as const,
   setup: (...parts: string[]) => ["fogond", "setup", ...parts] as const,
   doctor: () => ["fogond", "doctor"] as const,
   projects: () => ["fogond", "projects"] as const,

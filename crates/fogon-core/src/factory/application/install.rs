@@ -22,6 +22,8 @@ pub struct MachinePaths {
     pub mcp_server: PathBuf,
     /// Brasa's database file.
     pub memory: PathBuf,
+    /// The state database file the problem reports go to (D103).
+    pub state: PathBuf,
     /// Accept a guard writable by its group.
     pub allow_group_writable_guard: bool,
 }
@@ -36,6 +38,7 @@ impl MachinePaths {
             guard: PathBuf::from("<fogon>"),
             mcp_server: PathBuf::from("<fogon-mcp>"),
             memory: PathBuf::from("<agents-home>/.fogon/brasa/memory.db"),
+            state: PathBuf::from("<agents-home>/.fogon/state.db"),
             allow_group_writable_guard: false,
         }
     }
@@ -59,6 +62,9 @@ pub fn install_inputs(
         .map(|project| ProjectAgent {
             station: project.name.as_str().to_owned(),
             repos: home_repos(project),
+            limits: factory
+                .profile_of(project)
+                .and_then(|profile| profile.limits),
         })
         .collect();
     let projects: BTreeMap<String, String> = project_agents
@@ -84,6 +90,7 @@ pub fn install_inputs(
             projects,
             server: machine.mcp_server,
             memory: machine.memory,
+            state: machine.state,
         }),
         orchestrator_host: host_of(factory.orchestrator().url()),
         allow,

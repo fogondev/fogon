@@ -15,11 +15,11 @@ use fogon_core::factory::application::{
     AgentPolicy, Drift, InstallOptions, InstallReport, McpSettings, PermissionsError,
     PermissionsInstaller, ProjectAgent, RenderedFile,
 };
-use fogon_core::factory::domain::{AllowRule, StackCommands};
+use fogon_core::factory::domain::{AllowRule, Limits, StackCommands};
 
 use self::render::{
-    AllowRecord, MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks, ProjectAgentRecord,
-    hook_command, mcp_json, policy_json, settings_json,
+    AllowRecord, LimitsRecord, MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks,
+    ProjectAgentRecord, hook_command, mcp_json, policy_json, settings_json,
 };
 
 /// Largest manifest or generated file read back, in bytes.
@@ -486,6 +486,10 @@ impl PermissionsInstaller for FsPermissionsInstaller {
                 .map(|agent| ProjectAgent {
                     station: agent.station,
                     repos: agent.repos,
+                    limits: agent.limits.map(|limits| Limits {
+                        tokens: limits.tokens,
+                        minutes: limits.minutes,
+                    }),
                 })
                 .collect(),
             os_sandbox: manifest.os_sandbox,
@@ -498,6 +502,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             mcp: manifest.mcp.map(|mcp| McpSettings {
                 server: PathBuf::from(mcp.server),
                 memory: PathBuf::from(mcp.memory),
+                state: mcp.state.map_or_else(PathBuf::new, PathBuf::from),
                 projects: mcp.projects,
             }),
             orchestrator_host: manifest.orchestrator_host,
@@ -620,6 +625,7 @@ fn manifest_of(
         mcp: options.mcp.as_ref().map(|mcp| McpRecord {
             server: mcp.server.display().to_string(),
             memory: mcp.memory.display().to_string(),
+            state: (!mcp.state.as_os_str().is_empty()).then(|| mcp.state.display().to_string()),
             projects: mcp.projects.clone(),
         }),
         orchestrator_host: options.orchestrator_host.clone(),
@@ -630,6 +636,10 @@ fn manifest_of(
             .map(|agent| ProjectAgentRecord {
                 station: agent.station.clone(),
                 repos: agent.repos.clone(),
+                limits: agent.limits.map(|limits| LimitsRecord {
+                    tokens: limits.tokens,
+                    minutes: limits.minutes,
+                }),
             })
             .collect(),
         os_sandbox: options.os_sandbox,

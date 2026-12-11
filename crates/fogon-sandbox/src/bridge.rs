@@ -40,6 +40,9 @@ pub struct Bridge {
     pub mcp: PathBuf,
     /// Brasa's database on the host.
     pub db: PathBuf,
+    /// The state database on the host, where `report_problem` keeps its reports (D103): always
+    /// the host's, whatever the sandbox sends. `None` runs the command without one.
+    pub state_db: Option<PathBuf>,
     /// Token → station.
     pub tokens: BTreeMap<String, String>,
     /// Station → the project its memory is. A station with no project here runs nothing: the
@@ -54,7 +57,8 @@ pub struct Bridge {
 
 /// The arguments the host runs for `station`: `--agent` must be the token's station, `--project`
 /// is the project bound to it (an argument naming another one is refused), `--db` is always the
-/// host's database, `--network` is the host's decision (`network`), and only `fogon-mcp`'s own
+/// host's database, `--state-db` is the host's state database (the one the problem reports go
+/// to; the project they belong to is the bound one), `--network` is the host's decision (`network`), and only `fogon-mcp`'s own
 /// flags pass.
 ///
 /// # Errors
@@ -64,7 +68,7 @@ pub fn host_args(
     station: &str,
     project: &str,
     network: bool,
-    db: &Path,
+    (db, state_db): (&Path, Option<&Path>),
 ) -> Result<Vec<String>, String> {
     let (command, rest) = args.split_first().ok_or("no command")?;
     if !COMMANDS.contains(&command.as_str()) {
@@ -82,6 +86,9 @@ pub fn host_args(
         "--project".to_owned(),
         project.to_owned(),
     ];
+    if let Some(state_db) = state_db {
+        out.extend(["--state-db".to_owned(), state_db.display().to_string()]);
+    }
     if network {
         out.push("--network".to_owned());
     }
@@ -98,7 +105,7 @@ pub fn host_args(
                     "this sandbox serves the agent {station}, not {value}"
                 ));
             }
-            "--db" => {}
+            "--db" | "--state-db" => {}
             "--project" if value == project => {}
             "--project" => {
                 return Err(format!(
@@ -153,7 +160,7 @@ fn handle(stream: TcpStream, bridge: &Bridge) -> Result<(), String> {
         station,
         project,
         bridge.network.contains(station),
-        &bridge.db,
+        (&bridge.db, bridge.state_db.as_deref()),
     ) {
         Ok(args) => args,
         Err(error) => {

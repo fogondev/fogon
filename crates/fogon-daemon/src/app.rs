@@ -34,6 +34,7 @@ use crate::chat::{Chat, ChatFailure, SendInvalid, SendRequest, idempotency_key};
 use crate::engine::{Engine, ServiceError};
 use crate::events::EventLog;
 use crate::pass::{ActionFailure, MergeRequest, PassFailure};
+use crate::problems::Failure as ProblemFailure;
 use crate::projects::{self, Loaded};
 use crate::query::{self, Pairs};
 use crate::setup;
@@ -126,6 +127,8 @@ pub(crate) fn router(app: Arc<App>) -> Router {
             "/v1/chat/{project}/messages",
             get(chat_messages).post(chat_send),
         )
+        .route("/v1/problems", get(problems_list))
+        .route("/v1/problems/{id}/resolve", post(problems_resolve))
         .route("/v1/approvals", get(approvals_list))
         .route("/v1/approvals/{card}/allow", post(approvals_allow))
         .route("/v1/approvals/{card}/dismiss", post(approvals_dismiss))
@@ -759,6 +762,91 @@ fn object_body(body: &Bytes) -> Result<serde_json::Map<String, Value>, Response>
             "invalid_body",
             "the body must be a JSON object",
         )),
+    }
+}
+
+fn problems_of(app: &App) -> Result<&crate::problems::Problems, Response> {
+    app.engine
+        .as_ref()
+        .map(|engine| engine.problems())
+        .ok_or_else(|| {
+            failure(
+                StatusCode::CONFLICT,
+                "setup_required",
+                "there is no factory.yaml yet: finish the setup first",
+            )
+        })
+}
+
+fn problem_failure(error: &ProblemFailure) -> Response {
+    match error {
+        ProblemFailure::NotFound => failure(StatusCode::NOT_FOUND, "not_found", "no such problem"),
+        ProblemFailure::NotOpen => {
+            failure(StatusCode::CONFLICT, "not_open", "the problem is not open")
+        }
+        ProblemFailure::State => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the state could not be read",
+        ),
+    }
+}
+
+/// `GET /v1/problems?project=&status=open|resolved`: what the agents reported, open first.
+async fn problems_list(
+    State(app): State<Arc<App>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let problems = match problems_of(&app) {
+        Ok(problems) => problems,
+        Err(response) => return response,
+    };
+    let status = match query.get("status").map(String::as_str) {
+        None => None,
+        Some(text) => match fogon_core::problem::domain::Status::parse(text) {
+            Some(status) => Some(status),
+            None => {
+                return failure(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_query",
+                    "the status must be open or resolved",
+                );
+            }
+        },
+    };
+    match problems
+        .list(query.get("project").map(String::as_str), status)
+        .await
+    {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => problem_failure(&error),
+    }
+}
+
+/// `POST /v1/problems/{id}/resolve`: the body must be exactly `{}`.
+async fn problems_resolve(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let problems = match problems_of(&app) {
+        Ok(problems) => problems,
+        Err(response) => return response,
+    };
+    match object_body(&body) {
+        Ok(map) if map.is_empty() => {}
+        Ok(_) => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid_body",
+                "the body must be an empty JSON object",
+            );
+        }
+        Err(response) => return response,
+    }
+    match problems.resolve(&id, now_millis()).await {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => problem_failure(&error),
     }
 }
 
