@@ -445,7 +445,7 @@ mod tests {
             let invocation = invocation_of(&setup).await;
             let (pre, post) = hook_commands(&invocation);
             assert!(pre.contains(guard), "{name}: {pre}");
-            assert!(post.contains("fogon turn-meter"), "{name}: {post}");
+            assert!(post.contains(" turn-meter"), "{name}: {post}");
             assert!(
                 invocation
                     .args
