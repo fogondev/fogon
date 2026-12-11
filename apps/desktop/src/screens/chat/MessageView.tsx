@@ -18,13 +18,13 @@ export type ChatMessage = components["schemas"]["ChatMessage"];
 
 const AUTHORS: Record<ChatMessage["author"], string> = {
   human: "You",
-  chief_of_staff: "Chief of Staff",
+  chief_of_staff: "Agent",
   fogond: "Fogón",
   other: "Someone else",
 };
 
 /**
- * The avatar of an author: the Chief of Staff in its role color, Fogón as the kitchen (the neutral gear), anyone
+ * The avatar of an author: the agent in its character's color, Fogón as the kitchen (the neutral gear), anyone
  * else by initials. The human has none: their messages are the filled ones on the right.
  */
 const AVATARS: Record<Exclude<ChatMessage["author"], "human">, string> = {
@@ -72,8 +72,8 @@ function Body({
 /**
  * One message of the thread. The first message of a run names its author once (avatar, name, the issue of a note,
  * the time); the rest of the run sits under it and shows its time on hover. The human's messages are bubbles on the
- * right (Andrew's 16 16 4 16 shape); everyone else's are plain text beside the avatar, the Chief of Staff named in
- * its role's colour.
+ * right (Andrew's 16 16 4 16 shape); everyone else's are plain text beside the avatar, the agent named in
+ * its character's colour.
  */
 export function MessageView({
   message,

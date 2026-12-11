@@ -80,7 +80,7 @@ function renderAt(
     fetch: (async (input: RequestInfo | URL) =>
       new URL(String(input)).pathname === "/v1/events"
         ? new Response(new ReadableStream<Uint8Array>({ start() {} }), { status: 200 })
-        : Response.json({ contract_version: "1.4.0", setup_mode: true })) as typeof fetch,
+        : Response.json({ contract_version: "2.0.0", setup_mode: true })) as typeof fetch,
   });
   render(
     <FogondProvider client={client}>
@@ -147,7 +147,7 @@ describe("the sidebar adapts to the window", () => {
     renderAt("/service");
     expect(mode()).toBe("rail");
     const kitchen = screen.getByRole("navigation", { name: "Kitchen" });
-    for (const label of ["Service", "The line", "Activity", "Brigade"]) {
+    for (const label of ["Service", "Activity"]) {
       expect(within(kitchen).getByRole("link", { name: label })).toBeTruthy();
     }
     const projects = screen.getByRole("navigation", { name: "Projects" });
@@ -380,7 +380,7 @@ describe("the sidebar's order", () => {
 });
 
 describe("the sidebar while the kitchen is closed", () => {
-  const SECTIONS = ["Service", "The line", "Activity", "Brigade"];
+  const SECTIONS = ["Service", "Activity"];
 
   for (const [name, provider, reason] of [
     ["offline", OFFLINE, "Start fogond first"],

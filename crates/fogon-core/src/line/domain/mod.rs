@@ -1,12 +1,5 @@
-//! The summarizer: one run message in, at most one action line out.
+//! The run message as the adapter keeps it.
 
-mod path;
-mod summarizer;
+mod message;
 
-#[cfg(test)]
-mod path_tests;
-#[cfg(test)]
-mod summarizer_tests;
-
-pub use path::{ShownPath, shown_path};
-pub use summarizer::{Field, Line, MAX_FIELD_BYTES, RunMessage, summarize};
+pub use message::{Field, MAX_FIELD_BYTES, RunMessage};

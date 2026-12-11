@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  type CacheEffect,
-  cacheEffects,
-  type FogondEvent,
-  MAX_ACTION_LINES,
-  SHAPE_MISMATCH,
-} from "./rules.ts";
+import { type CacheEffect, cacheEffects, type FogondEvent, SHAPE_MISMATCH } from "./rules.ts";
 
 const ev = (type: FogondEvent["type"], data: unknown): FogondEvent => ({
   id: "a1b2c3d4-1",
@@ -29,9 +23,9 @@ describe("the event → cache rules (AC23)", () => {
   it.each([
     ["hello", {}, [""]],
     ["resync", {}, [""]],
-    ["station.changed", {}, ["service", "line", "activity", "brigade", "brigade-agent"]],
-    ["run.started", {}, ["service", "line", "line-actions", "activity", "stats"]],
-    ["run.finished", {}, ["service", "line", "line-actions", "activity", "stats"]],
+    ["station.changed", {}, ["service", "activity"]],
+    ["run.started", {}, ["service", "activity", "stats"]],
+    ["run.finished", {}, ["service", "activity", "stats"]],
     ["issue.added", { issue }, ["service", "activity", "pass/FOGO-1"]],
     ["issue.status_changed", { issue }, ["service", "activity", "pass/FOGO-1"]],
     ["issue.sent_back", { issue }, ["service", "activity", "pass/FOGO-1"]],
@@ -73,56 +67,12 @@ describe("the event → cache rules (AC23)", () => {
   });
 
   it("refetches everything for a known event with missing fields", () => {
-    for (const type of [
-      "station.action",
-      "chat.message",
-      "chat.cos_state",
-      "collector.failed",
-    ] as const) {
+    for (const type of ["chat.message", "chat.cos_state", "collector.failed"] as const) {
       expect(cacheEffects(ev(type, {}))).toEqual([{ kind: "invalidate", key: ["fogond"] }]);
     }
     expect(cacheEffects(ev("pass.changed", null))).toEqual([
       { kind: "invalidate", key: ["fogond"] },
     ]);
-  });
-});
-
-describe("station.action", () => {
-  const line = (seq: number) => ({ seq, text: `l${seq}` });
-  const data = (seq: number, run = "r1") => ({ agent: "dev", run, line: line(seq) });
-
-  it("appends to the card, keeps 3, ignores a duplicate seq", () => {
-    const fn = update(cacheEffects(ev("station.action", data(4))), 0);
-    const old = {
-      stations: [{ agent: "dev", last_actions: [line(1), line(2), line(3)] }, { agent: "x" }],
-    };
-    type Cards = { stations: { last_actions: { seq: number }[] }[] };
-    const next = fn(old) as unknown as Cards;
-    expect(next.stations[0]?.last_actions.map((l) => l.seq)).toEqual([2, 3, 4]);
-    expect(old.stations[0]?.last_actions).toHaveLength(3);
-    const dup = update(cacheEffects(ev("station.action", data(3))), 0);
-    expect((dup(old) as unknown as Cards).stations[0]?.last_actions.map((l) => l.seq)).toEqual([
-      1, 2, 3,
-    ]);
-    expect(fn(undefined)).toBeUndefined();
-    expect(fn("bad")).toBe(SHAPE_MISMATCH);
-  });
-
-  it("appends to the open log of the same run only, capped", () => {
-    const fn = update(cacheEffects(ev("station.action", data(5))), 1);
-    const old = { run: "r1", actions: [line(3), line(4)] };
-    expect((fn(old) as typeof old).actions.map((l) => l.seq)).toEqual([3, 4, 5]);
-    expect(fn({ run: "r2", actions: [line(1)] })).toEqual({ run: "r2", actions: [line(1)] });
-    const full = {
-      run: "r1",
-      actions: Array.from({ length: MAX_ACTION_LINES }, (_, i) => line(i + 1)),
-    };
-    const next = update(cacheEffects(ev("station.action", data(MAX_ACTION_LINES + 1))), 1);
-    const capped = next(full) as typeof full;
-    expect(capped.actions).toHaveLength(MAX_ACTION_LINES);
-    expect(capped.actions[0]?.seq).toBe(2);
-    expect(fn({ run: "r1", actions: [line(9)] })).toEqual({ run: "r1", actions: [line(9)] });
-    expect(fn(7)).toBe(SHAPE_MISMATCH);
   });
 });
 

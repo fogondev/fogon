@@ -10,8 +10,6 @@ use fogon_core::factory::application::{
     SyncError, SyncPlan, WorkflowTemplate, apply_sync, plan_sync, run_doctor, workflow_policy,
 };
 use fogon_core::factory::domain::{Factory, RemoteId, Role, StateScope, Timestamp};
-use fogon_core::line::application::{LineError, RunMessageSource};
-use fogon_core::line::domain::{Line, summarize};
 use fogon_core::metrics::application::{
     ActivityContext, ActivityFilter, ActivityRun, BoardContext, CollectContext, CollectSummary,
     MetricsError, ReportRules, StatsDocument, activity_page, collect_usage, service_board,
@@ -29,64 +27,21 @@ use fogon_core::workflow::domain::transitions::WorkflowPolicy;
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::time::{MissedTickBehavior, interval};
 
 use fogon_sandbox::recipe_files::RecipeFiles;
 
 use crate::approvals::{AgentsSetup, Approvals};
 use crate::chat::Chat;
 use crate::events::EventLog;
-use crate::line::{Live, Tracker, fetch};
 use crate::pass::{
     ActionFailure, MergeRequest, PassFailure, PassHub, PassSetup, Round, SendBackRequest, Tuning,
 };
 use crate::projects::{pass_setup, roster};
+use crate::runs::{Live, Tracker, fetch};
 use crate::swap::Swap;
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
-/// Actions-endpoint reads that run at once, and how long a request waits for one.
-const ON_DEMAND_READS: usize = 2;
-const SLOT_WAIT: Duration = Duration::from_secs(10);
-/// The lines a card shows.
-const CARD_LINES: usize = 3;
-
-/// Why a line endpoint could not answer.
-pub(crate) enum LineFailure {
-    /// The agent is not in the factory, or the run is not one of its runs (or Multica's 404).
-    NotFound,
-    /// `run` is not a UUID.
-    InvalidQuery,
-    /// The orchestrator failed, the answer was over the cap, or no read slot came free in time.
-    Upstream(&'static str),
-    /// The state could not be read.
-    State,
-}
-
-/// How long an actions request waits for a read slot. A debug build with the test feature takes it
-/// from `FOGON_TEST_LINE_SLOT_WAIT_MS`, so a test need not wait 10 seconds; a release build has no
-/// code path to it.
-fn slot_wait() -> Duration {
-    #[cfg(all(feature = "test-credential-store", debug_assertions))]
-    if let Some(millis) = std::env::var("FOGON_TEST_LINE_SLOT_WAIT_MS")
-        .ok()
-        .and_then(|text| text.parse().ok())
-    {
-        return Duration::from_millis(millis);
-    }
-    SLOT_WAIT
-}
-
-fn is_uuid(text: &str) -> bool {
-    text.len() == 36
-        && text.bytes().enumerate().all(|(at, byte)| {
-            if matches!(at, 8 | 13 | 18 | 23) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
-}
 
 /// The system clock.
 struct SystemClock;
@@ -132,11 +87,8 @@ pub(crate) struct Engine {
     costing: CostRules,
     events: Arc<EventLog>,
     status: Mutex<Status>,
-    /// The runs the collector reads for the line, and each station's last lines.
+    /// The work directory of each run in flight, for the approval cards.
     tracker: Mutex<Tracker>,
-    /// Read slots of the actions endpoint.
-    slots: Arc<Semaphore>,
-    slot_wait: Duration,
     chat: Arc<Chat>,
     /// The pass: linked pull requests, GitHub facts and what the gates checked.
     pass: PassHub,
@@ -219,8 +171,6 @@ impl Engine {
             events,
             status: Mutex::new(Status::default()),
             tracker: Mutex::new(Tracker::default()),
-            slots: Arc::new(Semaphore::new(ON_DEMAND_READS)),
-            slot_wait: slot_wait(),
             chat,
             pass,
             routing,
@@ -592,9 +542,9 @@ impl Engine {
         self.pass.merge(&snapshot, key, request, idempotency).await
     }
 
-    /// The line's part of a successful cycle: reads the new messages of the runs in flight and
-    /// announces the new lines, after the cycle's own events. A failed read changes nothing else:
-    /// not the collector's status, not a `collector.failed` event.
+    /// The runs' part of a successful cycle: reads the work directory of the runs in flight and
+    /// scans their guard refusals. A failed read changes nothing else: not the collector's status,
+    /// not a `collector.failed` event.
     async fn track(&self, snapshot: &Snapshot, baseline: bool) {
         let live: Vec<Live> = snapshot
             .runs()
@@ -619,17 +569,10 @@ impl Engine {
             let read = fetch(&*self.orchestrator, &job).await;
             reads.push((job, read));
         }
-        let emitted = self
-            .tracker
+        self.tracker
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .apply(reads, baseline);
-        for item in emitted {
-            self.events.append(
-                "station.action",
-                &json!({"agent": item.agent, "run": item.run, "line": line_json(&item.line)}),
-            );
-        }
+            .apply(reads);
         if let Some(approvals) = &self.approvals {
             let work_dirs = self
                 .tracker
@@ -642,129 +585,6 @@ impl Engine {
                 .scan(&live, &work_dirs, (baseline, now.0, day_start.0))
                 .await;
         }
-    }
-
-    /// The body of `GET /v1/line`: no upstream call.
-    pub(crate) async fn line(&self) -> Result<Value, LineFailure> {
-        let board = service_board(&self.context().await, None)
-            .await
-            .map_err(|_| LineFailure::State)?;
-        let snapshot = self
-            .status
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .snapshot
-            .clone();
-        let tracker = self.tracker.lock().unwrap_or_else(PoisonError::into_inner);
-        let stations: Vec<Value> = board
-            .burners
-            .iter()
-            .map(|burner| {
-                let current = snapshot
-                    .as_ref()
-                    .and_then(|snapshot| {
-                        snapshot
-                            .runs()
-                            .filter(|(run, ..)| {
-                                run.in_flight && run.agent.as_deref() == Some(&burner.agent)
-                            })
-                            .max_by_key(|(run, ..)| (run.created_at, run.id.clone()))
-                            .map(|(run, ..)| run.id.clone())
-                    })
-                    .or_else(|| tracker.latest_run(&burner.agent).map(str::to_owned));
-                let lines = current.map_or_else(Vec::new, |run| {
-                    tracker.last_lines(&burner.agent, &run, CARD_LINES)
-                });
-                json!({
-                    "agent": burner.agent,
-                    "role": burner.role.id(),
-                    "state": burner.state.id(),
-                    "issue": burner.issue.as_ref().map(issue_json),
-                    "branch": burner.issue.as_ref().map(|issue| format!("fogon/{}", issue.key)),
-                    "last_actions": lines.iter().map(line_json).collect::<Vec<_>>(),
-                })
-            })
-            .collect();
-        Ok(json!({"stations": stations}))
-    }
-
-    /// The body of `GET /v1/line/{agent}/actions`: built from the run's messages now, not stored.
-    pub(crate) async fn actions(
-        &self,
-        agent: &str,
-        run: Option<&str>,
-    ) -> Result<Value, LineFailure> {
-        let board = service_board(&self.context().await, None)
-            .await
-            .map_err(|_| LineFailure::State)?;
-        if !board.burners.iter().any(|burner| burner.agent == agent) {
-            return Err(LineFailure::NotFound);
-        }
-        if run.is_some_and(|run| !is_uuid(run)) {
-            return Err(LineFailure::InvalidQuery);
-        }
-        let snapshot = self
-            .status
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .snapshot
-            .clone();
-        let mut runs: Vec<_> = snapshot
-            .iter()
-            .flat_map(Snapshot::runs)
-            .filter(|(view, ..)| view.agent.as_deref() == Some(agent))
-            .collect();
-        runs.sort_by_key(|(view, ..)| (view.in_flight, view.created_at, view.id.clone()));
-        let chosen = match run {
-            Some(id) => Some(
-                runs.iter()
-                    .find(|(view, ..)| view.id.eq_ignore_ascii_case(id))
-                    .ok_or(LineFailure::NotFound)?,
-            ),
-            None => runs.last(),
-        };
-        let Some((view, issue_id, issue)) = chosen else {
-            return Ok(json!({
-                "agent": agent, "run": null, "issue": null, "actions": [], "files_touched": [],
-            }));
-        };
-        let run_id = RemoteId::new(view.id.as_str()).map_err(|_| LineFailure::State)?;
-        // Held until the answer is built, so at most two reads of messages run at once.
-        let _slot = timeout(self.slot_wait, self.slots.clone().acquire_owned())
-            .await
-            .map_err(|_| LineFailure::Upstream("the orchestrator is busy; try again"))?
-            .map_err(|_| LineFailure::State)?;
-        let upstream = |error: LineError| match error {
-            LineError::NotFound => LineFailure::NotFound,
-            LineError::Failed => LineFailure::Upstream("the orchestrator could not be read"),
-        };
-        let work_dir = self
-            .orchestrator
-            .run_work_dir(issue_id, &run_id)
-            .await
-            .map_err(upstream)?;
-        let messages = self
-            .orchestrator
-            .run_messages(&run_id, 0)
-            .await
-            .map_err(upstream)?;
-        let lines: Vec<Line> = messages
-            .iter()
-            .filter_map(|message| summarize(message, work_dir.as_deref()))
-            .collect();
-        let mut touched: Vec<&str> = Vec::new();
-        for path in lines.iter().filter_map(|line| line.touched.as_deref()) {
-            if !touched.contains(&path) {
-                touched.push(path);
-            }
-        }
-        Ok(json!({
-            "agent": agent,
-            "run": view.id,
-            "issue": issue.key,
-            "actions": lines.iter().map(line_json).collect::<Vec<_>>(),
-            "files_touched": touched,
-        }))
     }
 
     /// The body of `GET /v1/kitchen/state`.
@@ -898,17 +718,6 @@ fn parse_offset(text: &str) -> Option<i64> {
 fn day_around(now: Timestamp, offset: i64) -> (Timestamp, Timestamp) {
     let start = (now.0 + offset).div_euclid(DAY_MILLIS) * DAY_MILLIS - offset;
     (Timestamp(start), Timestamp(start + DAY_MILLIS))
-}
-
-/// The `ActionLine` schema of the contract. `failed` is always `false`: Multica does not mark a
-/// failed tool call and the daemon never reads tool output to guess (FOGO-92, Decision 3).
-fn line_json(line: &Line) -> Value {
-    json!({
-        "seq": line.seq,
-        "at": line.at.and_then(rfc3339),
-        "text": line.text,
-        "failed": false,
-    })
 }
 
 fn issue_json(issue: &IssueRef) -> Value {

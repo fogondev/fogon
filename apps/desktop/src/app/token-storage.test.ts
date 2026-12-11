@@ -16,7 +16,7 @@ describe("the token stays in memory (AC17)", () => {
     const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
       urls.push(String(input));
       return String(input).endsWith("/v1/health")
-        ? Response.json({ contract_version: "1.3.0", setup_mode: false })
+        ? Response.json({ contract_version: "2.0.0", setup_mode: false })
         : Response.json({ ok: true });
     }) as unknown as typeof fetch;
     const client = createClient({

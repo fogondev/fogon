@@ -281,7 +281,7 @@ function Document({ doc }: { doc: Doc }) {
     return (
       <EmptyState
         title="No data for this period"
-        description="Pick a longer period, or come back once the brigade has cooked."
+        description="Pick a longer period, or come back once the agent has cooked."
       />
     );
   }

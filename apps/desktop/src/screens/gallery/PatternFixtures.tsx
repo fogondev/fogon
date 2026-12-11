@@ -184,7 +184,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           footer={
             <Textarea aria-label="Message" placeholder="Message the Chief of Staff" rows={2} />
           }
-          header={<PageHeader title="Chief of Staff" />}
+          header={<PageHeader title="Agent" />}
         >
           <div className="flex flex-col gap-3">
             {[0, 1, 2, 3].map((line) => (
@@ -223,7 +223,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           <PageHeader
             title="Service"
             status={<StatusPill status="cooking">Kitchen is hot · 2 burners on</StatusPill>}
-            actions={<Button size="lg">Talk to the Chief of Staff</Button>}
+            actions={<Button size="lg">Talk to the agent</Button>}
           />
         }
         aside={

@@ -285,7 +285,7 @@ export function Service() {
           {/* The head chef takes the orders: the project's chat (every project's home without a filter). */}
           <Button asChild variant="secondary" size="lg">
             <Link to={project === null ? "/chat" : `/chat/${encodeURIComponent(project)}`}>
-              Talk to the Chief of Staff
+              Talk to the agent
             </Link>
           </Button>
         </>
@@ -312,7 +312,7 @@ export function Service() {
     <Section
       title="The rail"
       count={data?.rail.length}
-      description="Waiting for a burner. The Chief of Staff fires them oldest first."
+      description="Waiting for a burner. They fire oldest first."
     >
       {loading ? (
         <div aria-busy="true" className="flex gap-3 overflow-hidden px-2 pt-4">
@@ -372,14 +372,14 @@ export function Service() {
         <Card variant="panel">
           <EmptyState
             title="No stations yet"
-            description="The brigade shows up here once the kitchen is set up."
+            description="The agents show up here once the kitchen is set up."
           />
         </Card>
       ) : (
         <ul
           aria-label="Burners"
           // As many columns as fit, and the row filled: on an ultrawide four stations take the whole board, their
-          // stoves and characters growing with their cards. A burner never grows past 480 px, so a brigade of one
+          // stoves and characters growing with their cards. A burner never grows past 480 px, so a project of one
           // or two is not stretched into banners.
           className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,184px),1fr))] gap-3"
           style={{

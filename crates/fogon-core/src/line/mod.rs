@@ -1,6 +1,6 @@
-//! The line (screen 4 of the desktop app): what each station is doing right now, as short action
-//! lines built from a run's messages. Nothing of a tool's input or output is ever forwarded: a
-//! line is a fixed template filled with allow-listed fields (FOGO-85 "The line", FOGO-92).
+//! What the engine reads of a run: the port to the orchestrator for its messages and work
+//! directory. The desktop "line" screen is gone (harness v2, D98); the guard-refusal cards still
+//! read runs through this port.
 
 pub mod application;
 pub mod domain;

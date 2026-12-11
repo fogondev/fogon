@@ -59,7 +59,7 @@ function mount(
 
 describe("the welcome screen", () => {
   it("shows looking while the connection is being checked", async () => {
-    mount(() => new Promise(() => {}), { contract_version: "1.3.0", setup_mode: false });
+    mount(() => new Promise(() => {}), { contract_version: "2.0.0", setup_mode: false });
     expect(await screen.findByText("Lighting the stove…")).toBeTruthy();
   });
 
@@ -67,7 +67,7 @@ describe("the welcome screen", () => {
     const user = userEvent.setup();
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
     mount(async () => ({ status: "not_running", reason: "missing_file" }), {
-      contract_version: "1.3.0",
+      contract_version: "2.0.0",
       setup_mode: false,
     });
     expect(await screen.findByText("Start it in a terminal:")).toBeTruthy();
@@ -82,7 +82,7 @@ describe("the welcome screen", () => {
   it("asks again every 2 seconds and connects without a reload when the daemon appears", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let answer: ConnectionResult = { status: "not_running", reason: "missing_file" };
-    const { router } = mount(async () => answer, { contract_version: "1.3.0", setup_mode: false });
+    const { router } = mount(async () => answer, { contract_version: "2.0.0", setup_mode: false });
     await screen.findByText("Start it in a terminal:");
     answer = OK;
     await act(async () => {
@@ -95,7 +95,7 @@ describe("the welcome screen", () => {
     const provider = vi.fn(
       async () => ({ status: "not_running", reason: "missing_file" }) as const,
     );
-    mount(provider, { contract_version: "1.3.0", setup_mode: false });
+    mount(provider, { contract_version: "2.0.0", setup_mode: false });
     await screen.findByText("Start it in a terminal:");
     const before = provider.mock.calls.length;
     await act(async () => {
@@ -105,9 +105,9 @@ describe("the welcome screen", () => {
   });
 
   it("shows the incompatible state and nothing else is requested", async () => {
-    const { fetchFn } = mount(async () => OK, { contract_version: "2.0.0", setup_mode: false });
+    const { fetchFn } = mount(async () => OK, { contract_version: "1.9.0", setup_mode: false });
     expect(
-      await screen.findByText("This fogond speaks API 2.0.0; this app needs 1.x"),
+      await screen.findByText("This fogond speaks API 1.9.0; this app needs 2.x"),
     ).toBeTruthy();
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
@@ -115,7 +115,7 @@ describe("the welcome screen", () => {
   it("keeps every route on the welcome screen in setup mode", async () => {
     const { router } = mount(
       async () => OK,
-      { contract_version: "1.3.0", setup_mode: true },
+      { contract_version: "2.0.0", setup_mode: true },
       "/service",
     );
     await waitFor(() => expect(router.state.location.pathname).toBe("/welcome"));
@@ -126,7 +126,7 @@ describe("the welcome screen", () => {
   it("says how to set up the kitchen in setup mode, with the command to copy", async () => {
     const user = userEvent.setup();
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-    mount(async () => OK, { contract_version: "1.3.0", setup_mode: true });
+    mount(async () => OK, { contract_version: "2.0.0", setup_mode: true });
     expect(
       await screen.findByRole("heading", { level: 1, name: "Fogón has no kitchen set up yet" }),
     ).toBeTruthy();
@@ -144,7 +144,7 @@ describe("the welcome screen", () => {
 
   it("offers the terminal as the only way where the app cannot start the daemon", async () => {
     mount(async () => ({ status: "not_running", reason: "missing_file" }), {
-      contract_version: "1.3.0",
+      contract_version: "2.0.0",
       setup_mode: false,
     });
     expect(await screen.findByText("Start it in a terminal:")).toBeTruthy();
@@ -153,7 +153,7 @@ describe("the welcome screen", () => {
 
   it("says it once and lays out the way back as steps, like setup", async () => {
     mount(async () => ({ status: "not_running", reason: "missing_file" }), {
-      contract_version: "1.3.0",
+      contract_version: "2.0.0",
       setup_mode: false,
     });
     expect(
@@ -170,14 +170,14 @@ describe("the welcome screen", () => {
 
   it("explains an unsafe connection file without showing the file", async () => {
     mount(async () => ({ status: "not_running", reason: "unsafe_file" }), {
-      contract_version: "1.3.0",
+      contract_version: "2.0.0",
       setup_mode: false,
     });
     expect(await screen.findByText(/connection file looks wrong/)).toBeTruthy();
   });
 
   describe("starting the daemon", () => {
-    const health = { contract_version: "1.3.0", setup_mode: false };
+    const health = { contract_version: "2.0.0", setup_mode: false };
     const NONE: ConnectionResult = { status: "not_running", reason: "missing_file" };
 
     it("starts it once on its own and connects when it is up", async () => {
@@ -234,7 +234,7 @@ describe("checking your stove", () => {
 
   it("says the daemon is missing and the kitchen waits for it", async () => {
     mount(async () => ({ status: "not_running", reason: "missing_file" }), {
-      contract_version: "1.3.0",
+      contract_version: "2.0.0",
       setup_mode: false,
     });
     await screen.findByRole("heading", { level: 1, name: "Fogón needs its daemon" });
@@ -247,7 +247,7 @@ describe("checking your stove", () => {
   });
 
   it("says the daemon runs and the kitchen is missing in setup mode", async () => {
-    mount(async () => OK, { contract_version: "1.3.0", setup_mode: true });
+    mount(async () => OK, { contract_version: "2.0.0", setup_mode: true });
     await screen.findByRole("heading", { level: 1, name: "Fogón has no kitchen set up yet" });
     expect(rows()).toEqual([
       ["ok", "fogondLocal daemon running"],
@@ -257,11 +257,11 @@ describe("checking your stove", () => {
 
   it("stands the hearth beside it: the mark, the wordmark and the line, no kicker over the title", async () => {
     mount(async () => ({ status: "not_running", reason: "missing_file" }), {
-      contract_version: "1.3.0",
+      contract_version: "2.0.0",
       setup_mode: false,
     });
     const title = await screen.findByRole("heading", { level: 1, name: "Fogón needs its daemon" });
-    expect(screen.getByText("Your AI dev brigade. Cooking on your machine.")).toBeTruthy();
+    expect(screen.getByText("One agent per project. Cooking on your machine.")).toBeTruthy();
     expect(document.querySelectorAll("[data-spark]").length).toBeGreaterThan(0);
     // Ember stands over the title; no text sits right above it.
     expect(title.parentElement?.previousElementSibling?.textContent).toBe("");

@@ -16,7 +16,6 @@ const KNOWN_TYPES = [
   "run.started",
   "run.finished",
   "station.changed",
-  "station.action",
   "kitchen.changed",
   "pr.shipped",
   "pass.changed",

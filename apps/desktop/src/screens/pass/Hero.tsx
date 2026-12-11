@@ -31,7 +31,7 @@ export function passMoment(pass: Pass): PassMoment {
   if (status !== READY) {
     return {
       call: "Not at the pass yet",
-      lede: `It is ${issueStatusLabel(status).toLowerCase()}: you taste it once the brigade sends it up.`,
+      lede: `It is ${issueStatusLabel(status).toLowerCase()}: you taste it once the agent sends it up.`,
       tone: "cooking",
       face: "focused",
       state: "working",

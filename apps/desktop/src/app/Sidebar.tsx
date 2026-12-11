@@ -2,8 +2,6 @@ import { FogonMark, Wordmark } from "@fogon/brand";
 import { IconButton, Tooltip } from "@fogon/ui";
 import {
   Activity,
-  ChefHat,
-  Flame,
   FolderPlus,
   PanelLeftClose,
   PanelLeftOpen,
@@ -41,9 +39,7 @@ const ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 
 const SECTIONS: { to: string; label: string; icon: ReactNode }[] = [
   { to: "/service", label: "Service", icon: <Soup {...ICON} /> },
-  { to: "/line", label: "The line", icon: <Flame {...ICON} /> },
   { to: "/activity", label: "Activity", icon: <Activity {...ICON} /> },
-  { to: "/brigade", label: "Brigade", icon: <ChefHat {...ICON} /> },
 ];
 
 // The icons sit 28 px from the window's edge in every mode (10 px of panel, 8 px of row, half of the 20 px box), the

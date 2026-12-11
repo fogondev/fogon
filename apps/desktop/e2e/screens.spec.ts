@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureWidths } from "./captures.ts";
-import { Daemon, type GithubWorld, guardRefusal, Kitchen } from "./harness.ts";
+import { Daemon, type GithubWorld, Kitchen } from "./harness.ts";
 
 // The screens harness of the design loop (odd/tasks/desktop-design-system.md, T1): every route of the app with
 // realistic content from the real `fogond` and the Multica emulator, captured in both themes at three window widths
@@ -216,7 +216,7 @@ function serviceSeed(seed: Record<string, unknown>): void {
   };
 }
 
-/** A note of the Chief of Staff on FOGO-2 with a question card, so the chat shows a card among the messages. */
+/** A note of the agent on FOGO-2 with a question card, so the chat shows a card among the messages. */
 function noteOnFogo2(): Record<string, unknown[]> {
   const note = [
     "```yaml",
@@ -265,7 +265,7 @@ async function tabTo(page: Page, target: Locator): Promise<void> {
 }
 
 /** fogond's answers for the lists held back, so every screen shows its loading shape. */
-const SLOW_READS = /\/v1\/(service|activity|stats|brigade|line)(\?|$)/;
+const SLOW_READS = /\/v1\/(service|activity|stats)(\?|$)/;
 
 async function captureStates(page: Page): Promise<void> {
   for (const theme of THEMES) {
@@ -281,13 +281,6 @@ async function captureStates(page: Page): Promise<void> {
     await page.mouse.move(1439, HEIGHT - 1);
     await tabTo(page, rail.getByRole("button").first());
     await still(page, "service-focus", theme, 1440);
-
-    await page.goto("/brigade");
-    const stations = page.getByRole("list", { name: "Stations" });
-    await expect(stations.getByRole("listitem")).toHaveCount(4);
-    await stations.getByText("Developer", { exact: true }).hover();
-    await still(page, "brigade-hover", theme, 1440);
-    await page.mouse.move(1439, HEIGHT - 1);
 
     await page.goto("/activity");
     await expect(page.getByRole("table", { name: "Runs" })).toBeVisible({ timeout: 30_000 });
@@ -322,9 +315,7 @@ async function captureStates(page: Page): Promise<void> {
     });
     for (const [screen, path] of [
       ["service", "/service"],
-      ["line", "/line"],
       ["activity", "/activity"],
-      ["brigade", "/brigade"],
     ] as const) {
       for (const width of captureWidths([1440, 820] as const)) {
         await page.setViewportSize({ width, height: HEIGHT });
@@ -336,41 +327,21 @@ async function captureStates(page: Page): Promise<void> {
     }
     await page.unrouteAll({ behavior: "ignoreErrors" });
 
-    // On the line, watching another station from its card: the board stays, the aside follows (T6 round 1).
-    await page.setViewportSize({ width: 1440, height: HEIGHT });
-    await page.goto("/line");
-    const qa = page.getByRole("listitem", { name: "qa station" });
-    await qa.getByRole("link", { name: "QA", exact: true }).click();
-    await expect(
-      page
-        .getByRole("complementary", { name: "Watching" })
-        .getByRole("link", { name: "QA", exact: true }),
-    ).toBeVisible({
-      timeout: 30_000,
-    });
-    await page.mouse.move(1439, HEIGHT - 1);
-    await still(page, "line-watch-qa", theme, 1440);
-
-    // fogond answers, but the orchestrator behind it does not: each screen's error, worded, with its retry.
-    await page.route(/\/v1\/(service|line)(\?|$)/, (route) =>
+    // fogond answers, but the orchestrator behind it does not: the service board's error, worded, with its retry.
+    await page.route(/\/v1\/service(\?|$)/, (route) =>
       route.fulfill({
         status: 502,
         json: { error: { code: "orchestrator_unavailable", message: "Multica did not answer" } },
       }),
     );
-    for (const [screen, path] of [
-      ["service", "/service"],
-      ["line", "/line"],
-    ] as const) {
-      for (const width of captureWidths([1440, 820] as const)) {
-        await page.setViewportSize({ width, height: HEIGHT });
-        await page.goto(path);
-        await expect(page.getByText("Multica did not answer").first()).toBeVisible({
-          timeout: 30_000,
-        });
-        await page.mouse.move(width - 1, HEIGHT - 1);
-        await still(page, `${screen}-error`, theme, width);
-      }
+    for (const width of captureWidths([1440, 820] as const)) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.goto("/service");
+      await expect(page.getByText("Multica did not answer").first()).toBeVisible({
+        timeout: 30_000,
+      });
+      await page.mouse.move(width - 1, HEIGHT - 1);
+      await still(page, "service-error", theme, width);
     }
     await page.unrouteAll({ behavior: "ignoreErrors" });
 
@@ -459,7 +430,7 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
     await kitchen.waitForNote();
     await page.setViewportSize({ width: 1440, height: HEIGHT });
 
-    // Chat: two exchanges with the Chief of Staff after its note with a card.
+    // Chat: two exchanges with the agent after its note with a card.
     await page.goto("/chat/fogon");
     await page.getByRole("button", { name: "Start the conversation" }).click();
     const thread = page.getByRole("list", { name: "Conversation" });
@@ -487,28 +458,6 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       await expect(page.getByRole("region", { name: "FOGO-2" })).toBeVisible({ timeout: 30_000 });
     });
 
-    await page.goto("/line");
-    await capture(page, "line", async () => {
-      await expect(
-        page
-          .getByRole("listitem", { name: "developer station" })
-          .getByText("FOGO-2", { exact: true }),
-      ).toBeVisible({ timeout: 30_000 });
-    });
-
-    // From the board, as a human gets there (the Watching title opens the whole log): the header shows the state
-    // and the issue's title the board holds. The full capture matrix ends at 820, where there is no Watching panel.
-    await page.setViewportSize({ width: 1440, height: HEIGHT });
-    await page
-      .getByRole("complementary", { name: "Watching" })
-      .getByRole("link", { name: "Developer", exact: true })
-      .click();
-    await capture(page, "line-developer", async () => {
-      await expect(page.getByRole("region", { name: "Station developer" })).toBeVisible({
-        timeout: 30_000,
-      });
-    });
-
     // This kitchen's `gh` is signed out: the pass says GitHub is not available (the pass with pull requests has its
     // own kitchen below).
     await page.goto("/pass/FOGO-1");
@@ -521,22 +470,6 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       await expect(page.getByRole("heading", { name: "Activity" })).toBeVisible();
       await expect(page.getByRole("region", { name: "Stats" })).toBeVisible();
     });
-
-    await page.goto("/brigade");
-    await capture(page, "brigade", async () => {
-      await expect(page.getByRole("list", { name: "Stations" }).getByRole("listitem")).toHaveCount(
-        4,
-      );
-    });
-
-    // The profile of a station, one capture per tab (the tab is in the address). From a 1500 px pane (2560) the
-    // recipe stays open beside the other tabs, so `?tab=recipe` shows the permissions there.
-    for (const tab of ["recipe", "permissions", "personality", "skills", "memory"] as const) {
-      await page.goto(`/brigade/developer?tab=${tab}`);
-      await capture(page, `brigade-developer-${tab}`, async () => {
-        await expect(page.getByRole("tabpanel")).toBeVisible({ timeout: 30_000 });
-      });
-    }
 
     await captureStates(page);
   } finally {
@@ -614,51 +547,7 @@ function verdict(
   };
 }
 
-/**
- * The kitchen in service, plus what the pass of FOGO-1 shows: the verdicts of CI and QA (QA's second pass), and the
- * developer back on the issue after the checks, refused `pnpm add zod` by its guard (an approval card).
- */
-function passSeed(seed: Record<string, unknown>): void {
-  serviceSeed(seed);
-  const now = Date.now();
-  const run = id(0x214);
-  const runs = seed.task_runs as Record<string, Array<Record<string, unknown>>>;
-  runs[id(0x101)] = [
-    ...(runs[id(0x101)] ?? []),
-    {
-      id: run,
-      issue_id: id(0x101),
-      agent_id: DEVELOPER,
-      status: "running",
-      created_at: iso(now - 15 * 60_000),
-      started_at: iso(now - 15 * 60_000),
-      completed_at: null,
-      work_dir: "/work/fogon/FOGO-1",
-    },
-  ];
-  const messages = seed.task_messages as Record<string, unknown[]>;
-  messages[run] = [
-    {
-      task_id: run,
-      seq: 1,
-      type: "tool_use",
-      call_id: "c1",
-      tool: "Bash",
-      input: { command: "pnpm add zod" },
-      content: "",
-    },
-    {
-      task_id: run,
-      seq: 2,
-      type: "tool_result",
-      call_id: "c1",
-      tool: "Bash",
-      output: guardRefusal("developer", "command not allowed for this role: pnpm"),
-    },
-  ];
-}
-
-test("captures the pass with pull requests, checks and an approval card", async ({ page }) => {
+test("captures the pass with pull requests and checks", async ({ page }) => {
   test.setTimeout(180_000);
   const comments = {
     [id(0x101)]: [
@@ -667,9 +556,8 @@ test("captures the pass with pull requests, checks and an approval card", async 
       verdict(3, QA, "qa_review", "approved", CHECKED, 120),
     ],
   };
-  const kitchen = new Kitchen([], comments, passSeed, {
+  const kitchen = new Kitchen([], comments, serviceSeed, {
     github: FOGO1_GITHUB,
-    approvals: true,
   });
   try {
     await kitchen.start();
@@ -681,10 +569,9 @@ test("captures the pass with pull requests, checks and an approval card", async 
       timeout: 30_000,
     });
     await expect(prs.getByText("Confirmation email template and copy")).toBeVisible();
-    await expect(page.getByRole("region", { name: "Approvals" })).toBeVisible({ timeout: 30_000 });
     expect(kitchen.ghCalls()).toContain("auth status --hostname github.com");
     await capture(page, "pass", async () => {
-      await expect(page.getByRole("region", { name: "Approvals" })).toBeVisible();
+      await expect(prs.getByText("Waitlist API: double opt-in endpoint")).toBeVisible();
     });
 
     // The two decisions' dialogs, open: only opened and closed, nothing is sent.

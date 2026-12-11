@@ -55,7 +55,6 @@ interface Setup {
   send?: (body: Record<string, unknown>, headers: Headers) => Response | Promise<Response>;
   startSession?: () => Response;
   health?: Record<string, unknown>;
-  line?: unknown;
 }
 
 /** A fake daemon routed by URL, with an event stream the test pushes into. */
@@ -71,7 +70,7 @@ function mount(setup: Setup = {}) {
     calls.push({ method, path, body, headers });
     if (url.pathname === "/v1/health") {
       return Response.json({
-        contract_version: "1.4.0",
+        contract_version: "2.0.0",
         setup_mode: false,
         chat: { refused: null },
         ...setup.health,
@@ -120,9 +119,6 @@ function mount(setup: Setup = {}) {
         messages: setup.newest ?? [],
         next_cursor: setup.older ? "a1b2c3d4-c1" : null,
       });
-    }
-    if (url.pathname === "/v1/line" && setup.line !== undefined) {
-      return Response.json(setup.line);
     }
     if (url.pathname === "/v1/chat/fogon/messages" && method === "POST") {
       return (
@@ -240,7 +236,7 @@ describe("the chat screen", () => {
     const thread = await screen.findByRole("list", { name: "Conversation" });
     await within(thread).findByText("text of chat:6");
     // Two runs of the Chief of Staff on the first day, and a new run on the next day.
-    expect(within(thread).getAllByText("Chief of Staff")).toHaveLength(3);
+    expect(within(thread).getAllByText("Agent")).toHaveLength(3);
     expect(within(thread).getAllByText("You")).toHaveLength(1);
     const days = within(thread).getAllByRole("separator");
     expect(days.map((separator) => separator.textContent)).toEqual(["Mar 1, 2025", "Mar 2, 2025"]);
@@ -254,7 +250,7 @@ describe("the chat screen", () => {
     });
     await user.type(await screen.findByRole("textbox", { name: "Message" }), "Build the waitlist");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    expect(await screen.findByText("Chief of Staff is thinking…")).toBeTruthy();
+    expect(await screen.findByText("The agent is thinking…")).toBeTruthy();
     const post = calls.find((c) => c.method === "POST" && c.path.endsWith("/messages"));
     expect(post?.body).toEqual({ text: "Build the waitlist" });
     expect(post?.headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
@@ -264,15 +260,15 @@ describe("the chat screen", () => {
       }),
     );
     expect(await screen.findByText("Build the waitlist")).toBeTruthy();
-    await waitFor(() => expect(screen.queryByText("Chief of Staff is thinking…")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("The agent is thinking…")).toBeNull());
     expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe(
       "",
     );
   });
 
-  it("shows the thinking line while the Chief of Staff is in a turn", async () => {
+  it("shows the thinking line while the agent is in a turn", async () => {
     mount({ cosState: "thinking" });
-    expect(await screen.findByText("Chief of Staff is thinking…")).toBeTruthy();
+    expect(await screen.findByText("The agent is thinking…")).toBeTruthy();
   });
 
   it("shows a message that arrives as an event, without asking for the history again", async () => {
@@ -600,13 +596,11 @@ describe("the chat screen", () => {
 });
 
 describe("the chat in Andrew's shape", () => {
-  it("says what the Chief of Staff is under its name, with the project beside the name", async () => {
+  it("says what the agent is under its name, with the project beside the name", async () => {
     mount({ newest: [msg("chat:1", T(1), { text: "Morning." })] });
     const bar = await screen.findByRole("banner");
     expect(
-      within(bar).getByText(
-        "Your single point of contact. The rest of the brigade talks to you through me.",
-      ),
+      within(bar).getByText("This project's agent: ask it for a change, a status, or a decision."),
     ).toBeTruthy();
     expect(within(bar).getByText("fogon")).toBeTruthy();
   });
@@ -621,7 +615,7 @@ describe("the chat in Andrew's shape", () => {
     const mine = (await screen.findByText("Add Google sign-in")).closest("[data-bubble]");
     expect(mine?.className).toContain("bg-surface-bubble");
     expect(screen.getByText("Morning.").closest("[data-bubble]")).toBeNull();
-    expect(screen.getByText("Chief of Staff", { selector: "span" }).className).toContain(
+    expect(screen.getByText("Agent", { selector: "span" }).className).toContain(
       "text-role-chief-of-staff",
     );
   });
@@ -656,74 +650,5 @@ describe("the chat in Andrew's shape", () => {
     await screen.findByRole("textbox", { name: "Message" });
     const send = screen.getByRole("button", { name: "Send" });
     expect(send.textContent).toBe("Send");
-  });
-});
-
-describe("live from the line, beside the chat on a very wide window", () => {
-  const saved = window.matchMedia;
-  afterEach(() => {
-    window.matchMedia = saved;
-  });
-
-  function windowOf(width: number) {
-    window.matchMedia = ((query: string) => {
-      const min = /min-width:\s*([\d.]+)px/.exec(query);
-      const max = /max-width:\s*([\d.]+)px/.exec(query);
-      return {
-        matches:
-          (min === null || width >= Number(min[1])) && (max === null || width <= Number(max[1])),
-        media: query,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      };
-    }) as unknown as typeof window.matchMedia;
-  }
-
-  const LINE = {
-    stations: [
-      {
-        agent: "architect",
-        role: "architect",
-        state: "idle",
-        issue: null,
-        branch: null,
-        last_actions: [{ seq: 1, at: T(1), text: "Wrote the contract", failed: false }],
-      },
-      {
-        agent: "developer",
-        role: "developer",
-        state: "cooking",
-        issue: { key: "FOGO-7", title: "Waitlist", project: "fogon", status: "in_dev" },
-        branch: "fogo-7",
-        last_actions: [
-          { seq: 1, at: T(1), text: "Read the issue", failed: false },
-          { seq: 2, at: T(2), text: "Running pnpm test", failed: false },
-        ],
-      },
-    ],
-  };
-
-  it("lists each station's last action, the cooking ones first, and the way to the line", async () => {
-    windowOf(1920);
-    mount({ line: LINE });
-    const aside = await screen.findByRole("complementary", { name: "Live from the line" });
-    const rows = await within(aside).findAllByRole("listitem");
-    // The avatars fall back to initials here (no character provider): the text after them is the row.
-    expect(rows.map((row) => row.textContent?.slice(1))).toEqual([
-      "DeveloperRunning pnpm test",
-      "ArchitectWrote the contract",
-    ]);
-    expect(rows[0]?.getAttribute("data-cooking")).toBe("true");
-    expect(within(aside).getByRole("link", { name: "Watch the line" }).getAttribute("href")).toBe(
-      "/line",
-    );
-  });
-
-  it("is not there below 1600 px, and the line is not read", async () => {
-    windowOf(1440);
-    const { calls } = mount({ line: LINE });
-    await screen.findByRole("textbox", { name: "Message" });
-    expect(screen.queryByRole("complementary", { name: "Live from the line" })).toBeNull();
-    expect(calls.some((c) => c.path === "/v1/line")).toBe(false);
   });
 });

@@ -23,12 +23,13 @@
 # `bringProject` (W6) changes in place, as no daemon served it yet: the body's `name` is optional, the folder's
 # `.fogon/project.yaml` is the project's truth (D94) and the answer gains `path` and `sync_needed`. The `Project` path
 # parameter now names any project `listProjects` returns, not only one of `factory.yaml`.
+# 2.0.0 (harness v2, D98 and D108): the role-centric screens are gone. `/v1/line`, `/v1/line/{agent}/actions`,
+# `/v1/brigade` and `/v1/brigade/{agent}` are removed with their schemas (`ActionLine`, `LineCard`, `StationDetail`) and
+# the `station.action` event; `fogond --memory` is gone with the memory the brigade view read. Only the desktop app
+# consumed them.
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
-# C6 (FOGO-93, spec .fogon/specs/FOGO-93.md) changes `StationDetail` in place, as no daemon serves the brigade routes
-# yet: memory entries gain `tier`, the station gains `memory_status`, and the descriptions say how permissions and
-# `provider_config` are computed (placeholders for the agents' machine paths). No version change by itself.
 #
 # `x-fogon-untrusted: true` marks text that comes from Multica, GitHub or files agents write. Clients render it as
 # text, or as markdown with raw HTML disabled; the daemon already shows hidden and format characters as `<U+XXXX>`.
@@ -36,7 +37,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 1.5.0
+  version: 2.0.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -59,9 +60,7 @@ tags:
   - name: sync
   - name: kitchen
   - name: service
-  - name: line
   - name: activity
-  - name: brigade
   - name: pass
   - name: memory
   - name: writes
@@ -610,67 +609,6 @@ paths:
               schema: { $ref: "#/components/schemas/Service" }
         default: { $ref: "#/components/responses/Error" }
 
-  /v1/line:
-    get:
-      tags: [line]
-      operationId: getLine
-      x-fogon-part: C5
-      summary: One card per station with its last 3 action lines (screen 4).
-      description: |
-        One card per factory agent, in the service board's burner order. `last_actions` are the last 3 lines of the
-        station's current run (in flight, else the latest run read since the daemon started), newest last; `[]`
-        when there are none (lines are not kept across restarts). No upstream call. `409 setup_required` in setup
-        mode. Details: `.fogon/specs/FOGO-92.md`.
-      responses:
-        "200":
-          description: OK.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [stations]
-                properties:
-                  stations: { type: array, items: { $ref: "#/components/schemas/LineCard" } }
-        default: { $ref: "#/components/responses/Error" }
-
-  /v1/line/{agent}/actions:
-    get:
-      tags: [line]
-      operationId: getStationActions
-      x-fogon-part: C5
-      summary: The full action log of a run of the station, and the files it touched. Summarized, never raw.
-      description: |
-        Built on demand from the run's messages in Multica (not stored). Without `run`: the agent's in-flight run
-        (the newest started), else its latest run; with none, `run`, `issue` null and empty lists. `actions` in
-        sequence order. `files_touched`: distinct paths of edit-type lines, relative to the run's work directory, in
-        first-touch order. Errors: `404 not_found` (agent not in the factory, `run` not a run of this agent, or the
-        orchestrator does not show the run), `400 invalid_query` (`run` not a UUID), `502 orchestrator_unavailable`
-        (upstream failure, a body over the cap, or no read slot within 10 seconds), `409 setup_required`. Details:
-        `.fogon/specs/FOGO-92.md`.
-      parameters:
-        - $ref: "#/components/parameters/Agent"
-        - name: run
-          in: query
-          description: A run id of this agent; default its current or latest run.
-          schema: { type: string, format: uuid }
-      responses:
-        "200":
-          description: OK.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [agent, run, issue, actions, files_touched]
-                properties:
-                  agent: { type: string }
-                  run: { type: [string, "null"] }
-                  issue: { type: [string, "null"], x-fogon-untrusted: true }
-                  actions: { type: array, items: { $ref: "#/components/schemas/ActionLine" } }
-                  files_touched:
-                    type: array
-                    items: { type: string, x-fogon-untrusted: true }
-        default: { $ref: "#/components/responses/Error" }
-
   /v1/activity:
     get:
       tags: [activity]
@@ -746,39 +684,6 @@ paths:
               schema: { $ref: "#/components/schemas/StatsDocument" }
         default: { $ref: "#/components/responses/Error" }
 
-  /v1/brigade:
-    get:
-      tags: [brigade]
-      operationId: listStations
-      x-fogon-part: C6
-      summary: The stations (screen 6), read-only.
-      responses:
-        "200":
-          description: OK.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [stations]
-                properties:
-                  stations: { type: array, items: { $ref: "#/components/schemas/Station" } }
-        default: { $ref: "#/components/responses/Error" }
-
-  /v1/brigade/{agent}:
-    get:
-      tags: [brigade]
-      operationId: getStation
-      x-fogon-part: C6
-      parameters:
-        - $ref: "#/components/parameters/Agent"
-      responses:
-        "200":
-          description: OK.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/StationDetail" }
-        default: { $ref: "#/components/responses/Error" }
-
   /v1/issues/{key}/pass:
     get:
       tags: [pass]
@@ -790,7 +695,7 @@ paths:
         per PR of the project's repositories, GitHub's pull, reviews and check runs through the human's `gh`.
         At most 2 pass reads run at once. Errors: `404 not_found` (a key the state does not hold, or an issue of a
         project outside the factory), `409 setup_required`, `502 orchestrator_unavailable` (Multica failed, or no read
-        slot within 10 seconds, as the line's actions endpoint). A GitHub failure is not an error:
+        slot within 10 seconds, as the other bounded reads). A GitHub failure is not an error:
         `github: unavailable` with its reason, `prs: []`, and `checks` still served. Since 1.3.0 (C7): no `memory`
         member (D63: memory is Brasa and has no pending proposals for the human); `github_reason`, `prs_ignored`, and
         `checks` from verdict comments.
@@ -1591,35 +1496,6 @@ components:
             sent_back: { type: integer, minimum: 0 }
             burned: { type: integer, minimum: 0 }
 
-    ActionLine:
-      type: object
-      required: [seq, at, text, failed]
-      properties:
-        seq: { type: integer, minimum: 0, description: The run message's sequence number. }
-        at: { $ref: "#/components/schemas/NullableTimestamp" }
-        text:
-          type: string
-          maxLength: 120
-          description: Built from a fixed template and allow-listed fields (spec, "The action summarizer"); scrubbed.
-          x-fogon-untrusted: true
-        failed:
-          type: boolean
-          description: |
-            Always `false` for now: Multica does not mark a failed tool call, and the daemon never reads tool output
-            to guess (FOGO-92, Decision 3). Kept for when Multica gains a mark.
-
-    LineCard:
-      type: object
-      required: [agent, role, state, issue, branch, last_actions]
-      properties:
-        agent: { type: string }
-        role: { $ref: "#/components/schemas/Role" }
-        state: { $ref: "#/components/schemas/StationState" }
-        issue:
-          oneOf: [{ $ref: "#/components/schemas/IssueRef" }, { type: "null" }]
-        branch: { type: [string, "null"], description: "`fogon/<issue key>`." }
-        last_actions: { type: array, maxItems: 3, items: { $ref: "#/components/schemas/ActionLine" } }
-
     ActivityRun:
       allOf:
         - $ref: "#/components/schemas/Run"
@@ -1680,79 +1556,6 @@ components:
         provider: { type: string }
         runtime: { type: string }
         tagline: { type: [string, "null"], description: The `description` of the role's `ROLE.md`. }
-
-    StationDetail:
-      description: >-
-        Read-only (D59). Permissions and `provider_config` are computed by the same code as `fogon permissions install`
-        from the embedded pack and `factory.yaml` (including its optional `stack_commands`), never read from the
-        agents' home. The agents' machine paths are shown as fixed placeholders: `<agents-home>/.fogon` (install
-        dir), `<fogon>` (guard), `<fogon-mcp>` (memory server) and `<agents-home>/.fogon/brasa/memory.db`. A role
-        with two or more agents makes every agent's detail `409 refused` (install refuses the whole factory); an
-        agent not in `factory.yaml` is `404 not_found`.
-      allOf:
-        - $ref: "#/components/schemas/Station"
-        - type: object
-          required: [personality, memory, memory_status, recipe, permissions, skills, subagents, provider_config]
-          properties:
-            personality:
-              type: object
-              additionalProperties: false
-              required: [autonomy, verbosity, strictness]
-              properties:
-                autonomy: { type: string, enum: [low, medium, high] }
-                verbosity: { type: string, enum: [low, medium, high] }
-                strictness:
-                  type: "null"
-                  description: Not shown in v1 (FOGO-93 Decision 3); showing it is a later minor change.
-            memory:
-              type: array
-              maxItems: 200
-              description: >-
-                The role's Brasa entries, semantic first, then episodic, each newest first; never working notes.
-                Empty unless `memory_status` is `available`.
-              items:
-                type: object
-                required: [ref, tier, title, body, agent, task, date]
-                properties:
-                  ref: { type: string, description: The Brasa entry id. }
-                  tier: { type: string, enum: [semantic, episodic] }
-                  title:
-                    type: string
-                    maxLength: 80
-                    description: The first line of the text, escaped.
-                    x-fogon-untrusted: true
-                  body: { type: string, maxLength: 2000, x-fogon-untrusted: true }
-                  agent: { type: [string, "null"], x-fogon-untrusted: true }
-                  task: { type: [string, "null"], x-fogon-untrusted: true }
-                  date: { type: [string, "null"], description: RFC 3339 UTC, when the entry was written. }
-            memory_status:
-              type: string
-              enum: [available, missing, unreadable]
-              description: >-
-                Brasa's database (`fogond --memory`), opened read-only per request and never created or migrated:
-                `missing` when there is no file, `unreadable` when it cannot be opened read-only or its migrations are
-                not the ones this build knows.
-            recipe: { type: string, description: The role's `ROLE.md` from the embedded pack. }
-            permissions:
-              type: array
-              description: >-
-                One rule per entry of the role's generated `policy.json`, in its field and list order:
-                `write: <glob>`, `deny_write: <glob>`, `command: <program>`, `multica: <words>`,
-                `network: true|false`, then `git_scope: workdir` and `gh: <words>` when the role has them. A command
-                appended from the stack list has source `stack_commands`. `factory` comes with AP2 (`agents[].allow`).
-              items:
-                type: object
-                required: [rule, source]
-                properties:
-                  rule: { type: string }
-                  source: { type: string, enum: [role, stack_commands, factory] }
-            skills: { type: array, maxItems: 0, items: { type: string } }
-            subagents: { type: array, maxItems: 0, items: { type: string } }
-            provider_config:
-              type: object
-              description: >-
-                The role's generated Claude Code `settings.json`, as rendered for install with the placeholders above,
-                without its top-level `env` object (no environment values).
 
     PullRequest:
       type: object
@@ -2139,7 +1942,7 @@ components:
         type:
           type: string
           enum: [hello, resync, issue.added, issue.status_changed, run.started, run.finished, station.changed,
-                 station.action, kitchen.changed, pr.shipped, pass.changed, memory.decided, ticket.fired,
+                 kitchen.changed, pr.shipped, pass.changed, memory.decided, ticket.fired,
                  issue.sent_back, chat.message, chat.cos_state, chat.quick_actions, approval.created, approval.decided,
                  collector.failed, collector.recovered]
         data:
@@ -2184,16 +1987,6 @@ components:
                 agent: { type: string }
                 from: { $ref: "#/components/schemas/StationState" }
                 to: { $ref: "#/components/schemas/StationState" }
-            - title: station.action
-              type: object
-              description: |
-                One new action line of a run, as the collector sees it (not in the baseline cycle), once per
-                `(run, line.seq)`.
-              required: [agent, run, line]
-              properties:
-                agent: { type: string }
-                run: { type: string }
-                line: { $ref: "#/components/schemas/ActionLine" }
             - title: kitchen.changed
               allOf: [{ $ref: "#/components/schemas/KitchenState" }]
             - title: pr.shipped

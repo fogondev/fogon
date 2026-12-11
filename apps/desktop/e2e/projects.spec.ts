@@ -36,7 +36,7 @@ test("opening a folder without .fogon/ creates the project, syncs it and opens i
       "aria-current",
       "page",
     );
-    await expect(page.getByRole("heading", { name: "Chief of Staff" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Agent" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Start the conversation" })).toBeVisible();
 
     // The declutter pass screenshots: two projects, the open one lit, the pointer on it (its remove action shows).

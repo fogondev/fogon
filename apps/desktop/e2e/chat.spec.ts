@@ -35,19 +35,19 @@ test("a message sent in the chat gets the scripted Chief of Staff reply without 
     await page.goto("/chat/fogon");
     await page.getByRole("button", { name: "Start the conversation" }).click();
     const thread = page.getByRole("list", { name: "Conversation" });
-    await expect(page.getByText("Say hello to your Chief of Staff")).toBeVisible();
+    await expect(page.getByText("Say hello to your agent")).toBeVisible();
     // The daemon's poller takes its baseline of the new session before the human writes (as in a real session).
     await kitchen.waitForFirstPoll();
 
     await page.getByLabel("Message").fill("hola Chief");
     await page.getByRole("button", { name: "Send" }).click();
     await expect(thread.getByText("hola Chief")).toBeVisible();
-    await expect(page.getByRole("status").getByText("Chief of Staff is thinking…")).toBeVisible();
+    await expect(page.getByRole("status").getByText("The agent is thinking…")).toBeVisible();
 
     await kitchen.finishTurn();
     // No `page.reload()` or `page.goto()` after the send: the reply arrives over the stream.
     await expect(thread.getByText(reply)).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText("Chief of Staff is thinking…")).toBeHidden();
+    await expect(page.getByText("The agent is thinking…")).toBeHidden();
   } finally {
     kitchen.stop();
   }

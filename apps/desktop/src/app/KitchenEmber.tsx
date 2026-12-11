@@ -43,7 +43,7 @@ export function useKitchenState() {
 
 /**
  * The sidebar footer: the kitchen's Ember card, as in Andrew's sidebar. A 56 px Ember and two lines ("Cooking", "3
- * agents at work"), live from `GET /v1/kitchen/state`. It links to the line, where the stations are; while the
+ * agents at work"), live from `GET /v1/kitchen/state`. It links to the service board; while the
  * kitchen is closed, to the screen that says how to open it. On the rail (`compact`) the Ember stands alone at 32 px
  * and its lines are the tooltip; they stay in the link for assistive technology.
  */
@@ -75,9 +75,9 @@ export function KitchenEmber({ compact = false }: { compact?: boolean }) {
   const link = (
     <NavLink
       data-ember-card
-      // Open, it leads to the stations; closed, to the screen that says how to open the kitchen.
-      to={closed === null ? "/line" : "/welcome"}
-      // One treatment on every page: "The line" in the nav already says where you are.
+      // Open, it leads to the service board; closed, to the screen that says how to open the kitchen.
+      to={closed === null ? "/service" : "/welcome"}
+      // One treatment on every page.
       className={
         compact
           ? "grid size-10 place-items-center rounded-item transition-colors hover:bg-surface-raised focus-visible:outline-offset-[-2px]"

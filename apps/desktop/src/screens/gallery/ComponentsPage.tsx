@@ -465,7 +465,7 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
         status={<StatusPill status="cooking">Kitchen is hot · 4 burners on</StatusPill>}
         actions={
           <>
-            <Button size="lg">Talk to the Chief of Staff</Button>
+            <Button size="lg">Talk to the agent</Button>
             <Button size="lg" variant="primary">
               <Plus aria-hidden size={16} strokeWidth={1.75} />
               Taste it
