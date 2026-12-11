@@ -18,6 +18,7 @@ pub mod gateway;
 pub mod host;
 mod process;
 mod run_files;
+pub mod sandbox_facts;
 pub mod sbx;
 pub mod shim;
 pub mod workspace;
