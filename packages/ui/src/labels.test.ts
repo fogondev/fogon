@@ -20,6 +20,7 @@ import {
   refusalReasonLabel,
   reviewLabel,
   runStatus,
+  stationCharacterState,
   stationName,
   stationStatus,
   tierLabel,
@@ -98,6 +99,17 @@ describe("station and run states", () => {
     expect(runStatus("waiting_on_you")).toBe("waiting");
     expect(runStatus("failed")).toBe("failed");
     expect(runStatus("completed")).toBe("done");
+  });
+});
+
+describe("stationCharacterState", () => {
+  it("is the vocabulary's state, except that a listening or handed-off station rests awake", () => {
+    expect(stationCharacterState("cooking")).toBe("cooking");
+    expect(stationCharacterState("waiting_on_you")).toBe("waiting");
+    expect(stationCharacterState("idle")).toBe("idle");
+    expect(stationCharacterState("listening")).toBeUndefined();
+    expect(stationCharacterState("handed_off")).toBeUndefined();
+    expect(stationCharacterState("something_new")).toBe("idle");
   });
 });
 
