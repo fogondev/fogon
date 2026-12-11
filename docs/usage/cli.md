@@ -106,3 +106,5 @@ fogon stats --since 2026-12-01 --until 2027-01-01 --json
 Runs and tokens by project and by ticket, read from the orchestrator (the local store, or the remote one). A run
 counts in the period where it started (else where it was queued). The orchestrator records tokens but not the model
 or the price, so there is no cost column.
+`--json` prints the `fogon.stats/v2` document (the one `GET /v1/stats` serves) on one line. A ticket whose key is not a valid
+issue key is left out of `by_issue` (the totals still count it) and a warning with the count goes to stderr.
