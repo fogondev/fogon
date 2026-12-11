@@ -3,10 +3,16 @@
 //! loop, no timer and no thread. `claim_once` takes one run, `sweep_leases` is one pass; whoever
 //! hosts the orchestrator calls them on its own schedule (a long-poll, every 10 s).
 
+mod auth;
 mod control_plane;
 mod error;
 mod ports;
 
+pub use auth::{
+    Access, AuthError, AuthService, AuthStore, IssuedToken, LONG_POLL_MAX_MS, ONLINE_WINDOW_MS,
+    Principal, RegisterRuntime, Registered, RuntimeRecord, RuntimeView, TokenCrypto, TokenKind,
+    TokenRecord, authorize,
+};
 pub use control_plane::{
     Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply, Ports, PostMessage, Posted,
     ProjectStats, RunTask, SweepReport, TicketOutcome,

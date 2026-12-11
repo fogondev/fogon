@@ -16,11 +16,12 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
-    Agents, ApprovalCards, ChatSessions, ChatTasks, Chats, MetricComments, MetricGuardRefusals,
-    MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges, MetricUsage, Problems,
-    ProjectMembers, Projects, RegistryRepos, Routing, RoutingEscalation, RoutingMove, RoutingQueue,
-    RoutingWatermark, Runtimes, SchemaMigrations, SkillLoads, SyncChanges, SyncRuns, WorkMessages,
-    WorkProjects, WorkRunEvents, WorkRuns, WorkTickets, Workflows,
+    Agents, ApprovalCards, AuthTokens, ChatSessions, ChatTasks, Chats, MetricComments,
+    MetricGuardRefusals, MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges,
+    MetricUsage, OrchRuntimes, Problems, ProjectMembers, Projects, RegistryRepos, Routing,
+    RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations,
+    SkillLoads, SyncChanges, SyncRuns, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns,
+    WorkTickets, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -177,6 +178,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_problems(),
         add_project_chats(),
         add_work_tables(),
+        add_auth_tables(),
     ]
 }
 
@@ -200,6 +202,61 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 21: who may call the orchestrator (D129): the tokens, kept as hashes (the secret is
+/// shown once and never stored), and the registry of runtimes. Additive: new tables, no
+/// pre-migration backup, and the previous build keeps working on the file (it never reads them).
+fn add_auth_tables() -> Migration {
+    Migration {
+        version: 21,
+        name: "add_auth_tables",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(AuthTokens::Table)
+                    .col(text_col(AuthTokens::Id).primary_key())
+                    .col(text_col(AuthTokens::Kind))
+                    .col(text_col(AuthTokens::Label))
+                    .col(text_col(AuthTokens::Hash))
+                    .col(null_text_col(AuthTokens::Runtime))
+                    .col(big_col(AuthTokens::CreatedAt))
+                    .col(null_big_col(AuthTokens::ExpiresAt))
+                    .col(null_big_col(AuthTokens::UsedAt))
+                    .col(null_big_col(AuthTokens::RevokedAt))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_auth_tokens_hash")
+                    .table(AuthTokens::Table)
+                    .col(AuthTokens::Hash)
+                    .unique()
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(OrchRuntimes::Table)
+                    .col(text_col(OrchRuntimes::Id).primary_key())
+                    .col(text_col(OrchRuntimes::Name))
+                    .col(text_col(OrchRuntimes::Labels))
+                    .col(text_col(OrchRuntimes::Providers))
+                    .col(text_col(OrchRuntimes::Launchers))
+                    .col(big_col(OrchRuntimes::Capacity))
+                    .col(big_col(OrchRuntimes::RegisteredAt))
+                    .col(big_col(OrchRuntimes::LastSeenAt))
+                    .col(null_big_col(OrchRuntimes::DeregisteredAt))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_orch_runtimes_name")
+                    .table(OrchRuntimes::Table)
+                    .col(OrchRuntimes::Name)
+                    .take(),
+            ),
+        ],
     }
 }
 

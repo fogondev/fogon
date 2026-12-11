@@ -429,3 +429,31 @@ pub(crate) enum WorkRunEvents {
     Payload,
     Truncated,
 }
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum AuthTokens {
+    Table,
+    Id,
+    Kind,
+    Label,
+    Hash,
+    Runtime,
+    CreatedAt,
+    ExpiresAt,
+    UsedAt,
+    RevokedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum OrchRuntimes {
+    Table,
+    Id,
+    Name,
+    Labels,
+    Providers,
+    Launchers,
+    Capacity,
+    RegisteredAt,
+    LastSeenAt,
+    DeregisteredAt,
+}

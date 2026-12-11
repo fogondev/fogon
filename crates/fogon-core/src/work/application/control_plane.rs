@@ -299,6 +299,7 @@ impl ControlPlane {
     /// # Errors
     /// [`WorkError::NotFound`] for an unknown project or ticket; [`WorkError::Domain`] for an
     /// empty or long text, or a cancelled ticket.
+    #[allow(clippy::too_many_lines)] // one story: replay, create or reopen, queue, commit, announce
     pub async fn post_message(&self, post: PostMessage) -> Result<Posted, WorkError> {
         let project = self.project(&post.project).await?;
         if let Some(replay) = self.replay(&project.name, &post).await? {
@@ -912,7 +913,7 @@ impl ControlPlane {
             };
             let mut step = Step::default();
             if let Some(verdict) = verdict {
-                self.settle(&mut run, verdict, now, &mut step, &mut report)
+                self.settle(&mut run, verdict, &mut step, &mut report)
                     .await?;
             }
             if run.status.is_final() {
@@ -938,10 +939,10 @@ impl ControlPlane {
         &self,
         run: &mut Run,
         verdict: Expiry,
-        now: i64,
         step: &mut Step,
         report: &mut SweepReport,
     ) -> Result<(), WorkError> {
+        let now = self.clock.now_ms();
         let mut ticket = self.required_ticket_by_id(&run.ticket).await?;
         match verdict {
             Expiry::Requeue => {
@@ -986,7 +987,6 @@ impl ControlPlane {
     /// # Errors
     /// [`WorkError::Conflict`] when a run changed under it.
     pub async fn release_runtime(&self, runtime: &str) -> Result<SweepReport, WorkError> {
-        let now = self.clock.now_ms();
         let mut report = SweepReport::default();
         for mut run in self.store.runs_leased_by(runtime).await? {
             let verdict = match run.status {
@@ -997,7 +997,7 @@ impl ControlPlane {
                 },
             };
             let mut step = Step::default();
-            self.settle(&mut run, verdict, now, &mut step, &mut report)
+            self.settle(&mut run, verdict, &mut step, &mut report)
                 .await?;
             if run.status.is_final() {
                 step.announce.push(DomainEvent::RunFinished {
