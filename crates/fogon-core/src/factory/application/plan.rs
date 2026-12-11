@@ -5,6 +5,7 @@ use std::hash::Hasher;
 
 use super::planner::Planner;
 use super::ports::OrchestratorError;
+use super::skills::SkillPack;
 use super::state_store::{StateError, StateStore};
 use super::sync_port::{AgentSpec, LiveRuntime, OrchestratorSync};
 use crate::factory::domain::{
@@ -245,6 +246,8 @@ pub struct SyncContext<'a> {
     pub destination: &'a str,
     /// The scope of the state.
     pub scope: &'a StateScope,
+    /// The skill pack of the build: the `guided` harness profile lists its skills in the prompt.
+    pub skills: &'a dyn SkillPack,
 }
 
 /// Computes the plan.

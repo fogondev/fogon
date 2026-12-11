@@ -216,6 +216,7 @@ impl Engine {
             orchestrator: self.orchestrator.as_ref(),
             destination,
             scope: &self.scope,
+            skills: &fogon_yaml::EmbeddedSkillPack,
         }
     }
 

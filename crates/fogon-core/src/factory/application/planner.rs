@@ -9,6 +9,7 @@ use super::plan::{
     SyncError, SyncPlan, date_of, describe_runtime, fingerprint, safe,
 };
 use super::runtime_resolution::{RuntimeResolution, candidate_list, resolve_runtime};
+use super::skills::Skill;
 use super::sync_port::{
     AgentSpec, LiveAgent, LiveProject, LiveResource, LiveRuntime, LiveWorkflow, LiveWorkspace,
 };
@@ -41,6 +42,7 @@ struct ProjectFound<'a> {
 
 pub(super) struct Planner<'a> {
     ctx: &'a SyncContext<'a>,
+    skills: Vec<Skill>,
     live: LiveWorkspace,
     known: Known,
     blockers: Vec<String>,
@@ -72,6 +74,10 @@ fn plus_list(urls: &[String]) -> String {
 impl<'a> Planner<'a> {
     /// Reads the pack, the state and the snapshot.
     pub(super) async fn load(ctx: &'a SyncContext<'a>) -> Result<Self, SyncError> {
+        let skills = ctx
+            .skills
+            .skills()
+            .map_err(|error| SyncError::Config(error.to_string()))?;
         let live = ctx.orchestrator.snapshot().await?;
         let agents = ctx.state.agents(ctx.scope).await?;
         let projects = ctx.state.projects(ctx.scope).await?;
@@ -110,6 +116,7 @@ impl<'a> Planner<'a> {
         };
         Ok(Self {
             ctx,
+            skills,
             live,
             known,
             blockers: Vec::new(),
@@ -247,7 +254,7 @@ impl<'a> Planner<'a> {
                 ));
                 continue;
             };
-            let desired = desired_project_agent(ctx.factory, project, profile);
+            let desired = desired_project_agent(ctx.factory, project, profile, &self.skills);
             if !display_names.insert(desired.display_name.clone()) {
                 self.blocker(format!(
                     "two agents of factory.yaml are named {} in Multica",

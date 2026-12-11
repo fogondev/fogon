@@ -1,5 +1,6 @@
 //! What a project's agent is in the orchestrator: pure functions, no I/O.
 
+use super::skills::Skill;
 use crate::factory::domain::{AgentProfile, Factory, Project, Provider};
 use crate::shared::domain::Name;
 
@@ -30,6 +31,7 @@ pub fn desired_project_agent(
     factory: &Factory,
     project: &Project,
     profile: &AgentProfile,
+    skills: &[Skill],
 ) -> DesiredProjectAgent {
     DesiredProjectAgent {
         name: project.name.clone(),
@@ -41,7 +43,12 @@ pub fn desired_project_agent(
             "Agent of project {}. Managed by fogon sync: edit factory.yaml, not this agent.",
             project.name
         ),
-        instructions: super::harness::base_prompt(project, profile, &factory.human().language),
+        instructions: super::harness::base_prompt(
+            project,
+            profile,
+            &factory.human().language,
+            skills,
+        ),
         model: profile.model.clone(),
     }
 }

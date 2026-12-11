@@ -860,3 +860,23 @@ fn the_installed_agent_carries_its_profile_limits() {
     let limits = options.project_agents[0].limits.unwrap();
     assert_eq!((limits.tokens, limits.minutes), (Some(400_000), Some(60)));
 }
+
+#[test]
+fn an_omitted_harness_follows_the_default_rule_and_an_explicit_one_always_wins() {
+    let mut draft = valid();
+    draft.agent_profiles[0].model = Some("qwen3-coder:30b".into());
+    draft.agent_profiles[1].model = Some("opus".into());
+    draft.agent_profiles[2].model = Some("qwen3-coder:30b".into());
+    draft.agent_profiles[2].harness = Some("lean".into());
+    let mut explicit = profile("tuned");
+    explicit.model = Some("opus".into());
+    explicit.harness = Some("guided".into());
+    draft.agent_profiles.push(explicit);
+    let factory = load(draft, &FakeEnv::standard()).unwrap();
+    let harness: Vec<_> = factory
+        .agent_profiles()
+        .iter()
+        .map(|p| p.harness.id())
+        .collect();
+    assert_eq!(harness, ["guided", "lean", "lean", "guided"]);
+}

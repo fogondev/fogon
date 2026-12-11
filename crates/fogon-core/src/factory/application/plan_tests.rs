@@ -22,6 +22,23 @@ pub(super) const DEC_1: Timestamp = Timestamp(1_796_083_200_000);
 
 pub(super) struct Env;
 
+/// Two skills, so a `guided` prompt has something to list.
+pub(super) struct TestPack;
+
+impl SkillPack for TestPack {
+    fn skills(&self) -> Result<Vec<Skill>, SkillError> {
+        Ok(["security", "qa"]
+            .map(|name| Skill {
+                name: name.to_owned(),
+                description: format!("Load for {name} work."),
+                content: format!(
+                    "---\nname: {name}\ndescription: Load for {name} work.\n---\nbody"
+                ),
+            })
+            .to_vec())
+    }
+}
+
 impl Environment for Env {
     fn var(&self, name: &str) -> Option<String> {
         match name {
@@ -202,6 +219,7 @@ impl World {
             orchestrator: &self.orchestrator,
             destination: "multica.example.com",
             scope: &self.scope,
+            skills: &TestPack,
         })
         .await
         .unwrap()
@@ -426,7 +444,12 @@ async fn the_agent_gets_the_base_prompt_the_profile_model_and_the_project_name()
     let profile = world.factory.profile_of(project).unwrap();
     assert_eq!(
         agent.spec.instructions,
-        base_prompt(project, profile, &world.factory.human().language)
+        base_prompt(
+            project,
+            profile,
+            &world.factory.human().language,
+            &TestPack.skills().unwrap()
+        )
     );
     assert!(agent.spec.instructions.contains("Spanish"));
     assert!(agent.spec.instructions.contains("CI is green"));
@@ -445,6 +468,7 @@ async fn a_changed_profile_model_or_done_criteria_updates_the_agent() {
         orchestrator: &world.orchestrator,
         destination: "multica.example.com",
         scope: &world.scope,
+        skills: &TestPack,
     })
     .await
     .unwrap();
@@ -955,4 +979,36 @@ fn safe_quotes_every_hidden_character() {
         assert!(shown.starts_with('"'), "{shown}");
         assert!(!shown.contains(hidden), "{shown}");
     }
+}
+
+#[tokio::test]
+async fn a_guided_profile_syncs_the_guided_prompt_with_the_skills_of_the_pack() {
+    let mut d = draft();
+    d.agent_profiles[0].harness = Some("guided".into());
+    let factory = load_factory(&Source(d), &Env).unwrap();
+    let world = World::new();
+    let plan = plan_sync(&SyncContext {
+        factory: &factory,
+        state: &world.state,
+        orchestrator: &world.orchestrator,
+        destination: "multica.example.com",
+        scope: &world.scope,
+        skills: &TestPack,
+    })
+    .await
+    .unwrap();
+    let ChangeData::Agent(agent) = &plan
+        .changes
+        .iter()
+        .find(|c| c.kind == EntityKind::Agent)
+        .unwrap()
+        .data
+    else {
+        panic!("an agent change");
+    };
+    let text = &agent.spec.instructions;
+    assert!(text.contains("## How to work") && text.contains("Do not start sub-agents"));
+    assert!(text.contains("- security: Load for security work.\n"));
+    // The model did not change the choice: the explicit value won over the default rule.
+    assert!(text.contains("## Final report"));
 }

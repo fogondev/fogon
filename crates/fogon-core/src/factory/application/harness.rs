@@ -4,14 +4,28 @@
 
 use std::fmt::Write as _;
 
+use super::skills::Skill;
 use crate::factory::domain::{AgentProfile, HarnessProfile, LanguageTag, Pace, Project};
 
-/// The prompt of the agent of `project`.
+/// The most bytes of skill bodies the `guided` prompt inlines for a provider that cannot load
+/// skills on demand; what does not fit is left out and the prompt says so.
+const MAX_INLINED_SKILL_BYTES: usize = 6_000;
+
+/// The prompt of the agent of `project`, run by `profile`.
 ///
-/// The `lean` and the `guided` harness profile render the same text for now: the `guided`
-/// variant (D104) is the one place where small models get more structure.
+/// The `lean` harness profile (D104) is the goal, the done criteria and the reasons, with the
+/// skills and the delegation left to the agent. The `guided` one is the same plus the structure a
+/// small model needs: an ordered working loop, the skills listed (and, for a provider that cannot
+/// load them on demand, inlined within [`MAX_INLINED_SKILL_BYTES`]), a fixed final report and no
+/// sub-agents. `skills` is the pack the agent has installed; `lean` does not read it.
 #[must_use]
-pub fn base_prompt(project: &Project, profile: &AgentProfile, language: &LanguageTag) -> String {
+pub fn base_prompt(
+    project: &Project,
+    profile: &AgentProfile,
+    language: &LanguageTag,
+    skills: &[Skill],
+) -> String {
+    let guided = profile.harness == HarnessProfile::Guided;
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -39,37 +53,27 @@ pub fn base_prompt(project: &Project, profile: &AgentProfile, language: &Languag
             let _ = writeln!(out, "- DC{}: {criterion}", index + 1);
         }
     }
+    if guided {
+        out.push_str(WORKING_LOOP);
+    }
     out.push_str("\n## Verification\n\n");
     out.push_str(
         "Verification happens once, at the end, not after every step. Before you report a task done, list its criteria (`AC1`, `AC2`, ... from the task, and each `DC<n>` above) under a ```criteria fence in the pull request description, each with its evidence: `test: <binary id> <test name>`, `check: <CI check name>` or `not_run: <reason>`. Then run `fogon check` and fix what it reports. If you cannot fix something, report exactly what is left and why.\n",
     );
-    out.push_str("\n## Skills\n\n");
-    out.push_str(
-        "You have skills for security, architecture, infrastructure, frontend, backend and QA. Load one when the task touches its area; leave it alone otherwise.\n",
-    );
-    out.push_str("\n## Delegation\n\n");
-    out.push_str(
-        "Delegate to sub-agents when the work can run in parallel or needs a context of its own, and split it by context, not by role. Otherwise work directly.\n",
-    );
-    if let Some(limits) = profile.limits {
-        out.push_str("\n## Limits\n\n");
-        let mut what = Vec::new();
-        if let Some(tokens) = limits.tokens {
-            what.push(format!("{} tokens per task run", thousands(tokens)));
-        }
-        if let Some(minutes) = limits.minutes {
-            what.push(format!("{minutes} minutes per run"));
-        }
-        let _ = writeln!(
-            out,
-            "A run has real limits: {}. They are not estimates: the turn meter that follows your tool calls shows what you have used against them, and the run is stopped shortly after it goes over.",
-            what.join(" and ")
+    if guided {
+        guided_skills(&mut out, profile, skills);
+        out.push_str(NO_DELEGATION);
+    } else {
+        out.push_str("\n## Skills\n\n");
+        out.push_str(
+            "You have skills for security, architecture, infrastructure, frontend, backend and QA. Load one when the task touches its area; leave it alone otherwise.\n",
         );
-        out.push_str(match profile.pace {
-            Pace::UseBudget => "Use what the task needs, and spend it on checking your work rather than on stopping early. If the limit comes up before you are done, say what is done and what is left.\n",
-            Pace::FinishFast => "Finish quickly: stop as soon as the done criteria hold and do not spend the budget for its own sake. If the limit comes up before you are done, say what is done and what is left.\n",
-        });
+        out.push_str("\n## Delegation\n\n");
+        out.push_str(
+            "Delegate to sub-agents when the work can run in parallel or needs a context of its own, and split it by context, not by role. Otherwise work directly.\n",
+        );
     }
+    limits_section(&mut out, profile);
     out.push_str("\n## The human\n\n");
     out.push_str(
         "Ask the human only for decisions that are theirs (product, scope, a technology that is hard to undo) or for actions that cannot be undone. Otherwise go on, and say what you assumed.\n",
@@ -83,11 +87,86 @@ pub fn base_prompt(project: &Project, profile: &AgentProfile, language: &Languag
     out.push_str(
         "Match the style and idiom of the code around your change. Open pull requests and leave the merge to the human: it is never yours.\n",
     );
-    // The guided harness profile (D104) adds its structure here.
-    if profile.harness == HarnessProfile::Guided {
-        // Same text as `lean` for now.
+    if guided {
+        out.push_str(FINAL_REPORT);
     }
     out
+}
+
+/// What the agent is told about the real limits of its run (D103), when it has any.
+fn limits_section(out: &mut String, profile: &AgentProfile) {
+    let Some(limits) = profile.limits else {
+        return;
+    };
+    out.push_str("\n## Limits\n\n");
+    let mut what = Vec::new();
+    if let Some(tokens) = limits.tokens {
+        what.push(format!("{} tokens per task run", thousands(tokens)));
+    }
+    if let Some(minutes) = limits.minutes {
+        what.push(format!("{minutes} minutes per run"));
+    }
+    let _ = writeln!(
+        out,
+        "A run has real limits: {}. They are not estimates: the turn meter that follows your tool calls shows what you have used against them, and the run is stopped shortly after it goes over.",
+        what.join(" and ")
+    );
+    out.push_str(match profile.pace {
+        Pace::UseBudget => "Use what the task needs, and spend it on checking your work rather than on stopping early. If the limit comes up before you are done, say what is done and what is left.\n",
+        Pace::FinishFast => "Finish quickly: stop as soon as the done criteria hold and do not spend the budget for its own sake. If the limit comes up before you are done, say what is done and what is left.\n",
+    });
+}
+
+/// The ordered loop of the `guided` profile (D104): what a small model does not work out alone.
+const WORKING_LOOP: &str = "\n## How to work\n\nWork in this order:\n1. Understand the task and its criteria. Say in a few lines what \"done\" looks like.\n2. Plan the change in a few lines.\n3. Change the code in small steps, and run the project's tests after each step.\n4. Run `fogon check` and fix what it reports.\n5. Write the final report.\n";
+
+/// Small models rarely gain from sub-agents, so the `guided` profile says to work alone.
+const NO_DELEGATION: &str = "\n## Delegation\n\nDo the work yourself, in this session. Do not start sub-agents: for a model your size, splitting the work costs more than it saves.\n";
+
+/// The fixed shape of what a `guided` agent says when it ends a task.
+const FINAL_REPORT: &str = "\n## Final report\n\nEnd the task with a report in this shape:\n\nDone: what is done, by criterion (`AC1`, `DC1`, ...).\nNot done: what is not, or `nothing`.\nWhy: the reason for each thing not done.\n";
+
+/// The skills of the `guided` prompt: each one with when to load it, so the agent does not have to
+/// discover them, and their bodies when the provider cannot load them on demand.
+fn guided_skills(out: &mut String, profile: &AgentProfile, skills: &[Skill]) {
+    if skills.is_empty() {
+        return;
+    }
+    out.push_str("\n## Skills\n\nThe project has these skills. Use one when the task touches its area; leave it alone otherwise.\n");
+    for skill in skills {
+        let _ = writeln!(out, "- {}: {}", skill.name, skill.description);
+    }
+    if profile.provider.loads_skills_on_demand() {
+        out.push_str("Load a skill with the skill tool before you work in its area.\n");
+        return;
+    }
+    let mut left = MAX_INLINED_SKILL_BYTES;
+    let mut cut = Vec::new();
+    for skill in skills {
+        let body = skill_body(&skill.content);
+        if body.len() > left {
+            cut.push(skill.name.as_str());
+            continue;
+        }
+        left -= body.len();
+        let _ = write!(out, "\n### Skill: {}\n\n{body}\n", skill.name);
+    }
+    if !cut.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nThese skills did not fit here, so read their files if the task needs them: {}.",
+            cut.join(", ")
+        );
+    }
+}
+
+/// A `SKILL.md` without its front matter.
+fn skill_body(content: &str) -> &str {
+    content
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .map_or(content, |(_, body)| body)
+        .trim()
 }
 
 /// `400000` as `400,000`.
@@ -145,12 +224,12 @@ mod tests {
         let mut profile = profile(HarnessProfile::Lean);
         profile.limits = limits;
         profile.pace = pace;
-        base_prompt(&project(&[]), &profile, &language)
+        base_prompt(&project(&[]), &profile, &language, &[])
     }
 
     fn render(criteria: &[&str], harness: HarnessProfile, tag: &str) -> String {
         let language = LanguageTag::parse(tag).expect("a tag");
-        base_prompt(&project(criteria), &profile(harness), &language)
+        base_prompt(&project(criteria), &profile(harness), &language, &[])
     }
 
     #[test]
@@ -235,11 +314,127 @@ mod tests {
         assert!(!text.contains("tokens per task run"));
     }
 
+    fn skills() -> Vec<Skill> {
+        let skill = |name: &str, when: &str, body: &str| Skill {
+            name: name.to_owned(),
+            description: when.to_owned(),
+            content: format!("---\nname: {name}\ndescription: {when}\n---\n\n{body}\n"),
+        };
+        vec![
+            skill(
+                "security",
+                "Load when a task touches secrets.",
+                "Never log a token.",
+            ),
+            skill(
+                "qa",
+                "Load when a task needs proof.",
+                "Test each criterion.",
+            ),
+        ]
+    }
+
+    fn guided_with(provider: Provider, skills: &[Skill]) -> String {
+        let mut profile = profile(HarnessProfile::Guided);
+        profile.provider = provider;
+        let language = LanguageTag::parse("en").expect("a tag");
+        base_prompt(&project(&["CI is green"]), &profile, &language, skills)
+    }
+
     #[test]
-    fn the_guided_profile_renders_the_lean_text_until_e8_extends_it() {
-        assert_eq!(
-            render(&["x"], HarnessProfile::Lean, "en"),
-            render(&["x"], HarnessProfile::Guided, "en")
+    fn lean_is_the_same_with_or_without_the_skill_pack() {
+        let language = LanguageTag::parse("en").expect("a tag");
+        let lean = profile(HarnessProfile::Lean);
+        let with = base_prompt(&project(&["x"]), &lean, &language, &skills());
+        assert_eq!(with, render(&["x"], HarnessProfile::Lean, "en"));
+        assert!(with.contains("parallel or needs a context of its own"));
+        assert!(!with.contains("How to work") && !with.contains("Final report"));
+    }
+
+    #[test]
+    fn guided_has_the_same_goal_and_criteria_plus_the_working_loop() {
+        let text = guided_with(Provider::ClaudeCode, &skills());
+        for needle in [
+            "say what \"done\" looks like",
+            "DC1: CI is green",
+            "run `fogon check` and fix what it reports",
+            "## How to work",
+            "1. Understand the task and its criteria",
+            "2. Plan the change in a few lines",
+            "3. Change the code in small steps, and run the project's tests after each step",
+            "4. Run `fogon check`",
+            "5. Write the final report",
+            "leave the merge to the human",
+        ] {
+            assert!(text.contains(needle), "missing: {needle}");
+        }
+        let at = |needle: &str| text.find(needle).expect(needle);
+        assert!(at("1. Understand") < at("2. Plan") && at("4. Run") < at("5. Write"));
+    }
+
+    #[test]
+    fn guided_lists_the_skill_descriptions_and_has_no_delegation() {
+        let text = guided_with(Provider::ClaudeCode, &skills());
+        assert!(text.contains("- security: Load when a task touches secrets.\n"));
+        assert!(text.contains("- qa: Load when a task needs proof.\n"));
+        assert!(text.contains("Load a skill with the skill tool"));
+        // A provider that loads skills on demand does not get their bodies.
+        assert!(!text.contains("Never log a token"));
+        assert!(text.contains("Do not start sub-agents"));
+        assert!(!text.contains("parallel or needs a context of its own"));
+    }
+
+    #[test]
+    fn guided_inlines_the_skill_bodies_when_the_provider_cannot_load_them() {
+        let text = guided_with(Provider::Codex, &skills());
+        assert!(text.contains("### Skill: security\n\nNever log a token.\n"));
+        assert!(text.contains("### Skill: qa\n\nTest each criterion.\n"));
+        assert!(!text.contains("name: security"), "no front matter");
+        assert!(!text.contains("Load a skill with the skill tool"));
+    }
+
+    #[test]
+    fn inlined_skill_bodies_stay_within_the_cap_and_the_prompt_names_what_was_left_out() {
+        let mut all = skills();
+        all[0].content = format!(
+            "---\nname: security\ndescription: d\n---\n{}",
+            "x".repeat(MAX_INLINED_SKILL_BYTES + 1)
+        );
+        let text = guided_with(Provider::Codex, &all);
+        assert!(!text.contains(&"x".repeat(100)));
+        assert!(
+            text.contains(
+                "did not fit here, so read their files if the task needs them: security."
+            )
+        );
+        assert!(text.contains("Test each criterion."));
+    }
+
+    #[test]
+    fn guided_ends_with_a_fixed_report_shape() {
+        let text = guided_with(Provider::ClaudeCode, &skills());
+        assert!(text.contains("## Final report"));
+        let report = &text[text.find("## Final report").expect("a report")..];
+        for line in ["Done: ", "Not done: ", "Why: "] {
+            assert!(report.contains(line), "missing: {line}");
+        }
+        assert!(report.trim_end().ends_with("each thing not done."));
+    }
+
+    #[test]
+    fn guided_has_no_boosters_no_double_check_and_stays_short() {
+        let text = guided_with(Provider::ClaudeCode, &skills());
+        for word in text.split(|c: char| !c.is_alphabetic()) {
+            let shouting = word.len() > 2 && word.chars().all(char::is_uppercase);
+            assert!(!shouting, "a word in capitals: {word}");
+        }
+        assert!(!text.to_lowercase().contains("double-check"));
+        let lean = render(&["CI is green"], HarnessProfile::Lean, "en");
+        assert!(
+            text.len() < lean.len() * 2,
+            "{} vs {}",
+            text.len(),
+            lean.len()
         );
     }
 }
