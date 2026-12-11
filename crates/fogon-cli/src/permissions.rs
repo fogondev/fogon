@@ -168,6 +168,7 @@ fn install_options(
             mcp: Some(McpSettings {
                 server: machine.mcp_server,
                 memory: machine.memory,
+                project: String::new(),
                 agents: BTreeMap::new(),
             }),
             orchestrator_host: None,

@@ -71,6 +71,7 @@ pub fn install_inputs(
         mcp: Some(McpSettings {
             server: machine.mcp_server,
             memory: machine.memory,
+            project: memory_project(factory)?,
             agents: role_agents(factory.agents())?,
         }),
         orchestrator_host: host_of(factory.orchestrator().url()),
@@ -84,6 +85,32 @@ pub fn install_inputs(
         workflow: None,
         allow: allow_by_role(factory.agents()),
     })
+}
+
+/// The memory space of a factory that names no project.
+pub const DEFAULT_MEMORY_PROJECT: &str = "default";
+
+/// The one Brasa profile every agent of a project shares (harness v2, S2): memory is the
+/// project's, so the space names it and no role or agent splits it.
+pub const MEMORY_PROFILE: &str = "project";
+
+/// The project the install's memory belongs to. Roles still have one config directory each, so
+/// the project cannot vary per agent yet: the factory names one, or none and then the shared
+/// [`DEFAULT_MEMORY_PROJECT`]; several are refused.
+fn memory_project(factory: &Factory) -> Result<String, PermissionsError> {
+    match factory.projects() {
+        [] => Ok(DEFAULT_MEMORY_PROJECT.to_owned()),
+        [one] => Ok(one.name.as_str().to_owned()),
+        projects => Err(PermissionsError::Refused(format!(
+            "memory is per project and the install needs exactly one project, found {} ({})",
+            projects.len(),
+            projects
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
 }
 
 /// What each role's agent was allowed, by role id (one agent per role is checked by `role_agents`).

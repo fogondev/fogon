@@ -547,6 +547,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             mcp: manifest.mcp.map(|mcp| McpSettings {
                 server: PathBuf::from(mcp.server),
                 memory: PathBuf::from(mcp.memory),
+                project: mcp.project,
                 agents: mcp.agents,
             }),
             orchestrator_host: manifest.orchestrator_host,
@@ -677,6 +678,7 @@ fn manifest_of(
         mcp: options.mcp.as_ref().map(|mcp| McpRecord {
             server: mcp.server.display().to_string(),
             memory: mcp.memory.display().to_string(),
+            project: mcp.project.clone(),
             agents: mcp.agents.clone(),
         }),
         orchestrator_host: options.orchestrator_host.clone(),

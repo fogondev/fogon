@@ -476,10 +476,13 @@ pub(super) fn pack_budget(role: &str) -> u32 {
     }
 }
 
-/// The flags of `fogon-mcp` for a role: the role, agent, memory path and budget the agent
-/// cannot choose (ADR 0010), and the roles whose agents read outside text (D67).
+/// The flags of `fogon-mcp` for a role: the project (the memory's space), the role, agent, memory
+/// path and budget the agent cannot choose (ADR 0010), and the roles whose agents read outside
+/// text (D67). The role is not a memory key: it only drives the D67 taint check.
 fn memory_args(role: &str, agent: &str, mcp: &McpSettings, outside: &[&str]) -> Vec<String> {
     let mut args = vec![
+        "--project".to_owned(),
+        mcp.project.clone(),
         "--role".to_owned(),
         role.to_owned(),
         "--agent".to_owned(),
@@ -535,6 +538,10 @@ impl MemoryHooks {
 pub(super) struct McpRecord {
     pub(super) server: String,
     pub(super) memory: String,
+    /// Absent in the manifests written before memory was per project: the check then reports
+    /// drift and a new install records it.
+    #[serde(default)]
+    pub(super) project: String,
     pub(super) agents: BTreeMap<String, String>,
 }
 

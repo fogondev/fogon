@@ -79,6 +79,9 @@ pub struct McpSettings {
     pub server: PathBuf,
     /// Brasa's database file (an absolute path under `<home>/.fogon/`).
     pub memory: PathBuf,
+    /// The project whose memory every agent of this install reads and writes: Brasa's space.
+    /// Memory is the project's, never the role's.
+    pub project: String,
     /// The one agent of each role, by role id. A role with no agent gets no `mcp.json`.
     pub agents: BTreeMap<String, String>,
 }

@@ -16,8 +16,8 @@ mod reflection;
 mod run;
 
 pub use evidence::GateEvidence;
-pub use host::FogonHost;
 pub use host::is_tainted;
+pub use host::{FogonHost, PROJECT_PROFILE, project_identity};
 pub use pack::turn_pack;
 pub use reflection::{
     REFLECT_AT, Reflection, Scheduled, reflection_instruction, reflection_state,

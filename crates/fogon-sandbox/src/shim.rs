@@ -256,7 +256,7 @@ pub fn kill_args(plan: &ExecPlan, grace_secs: u32) -> Vec<String> {
     ]
 }
 
-/// The command line for `claude` inside the sandbox: the role's own memory server replaces the
+/// The command line for `claude` inside the sandbox: the role's memory server (for its project) replaces the
 /// daemon's `--mcp-config` (a host file), and a host `--settings` file goes inline. A role the
 /// daemon gives no `--mcp-config` (the CI gate) has no `mcp.json` in its sandbox and gets none.
 fn claude_args(

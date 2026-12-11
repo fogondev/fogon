@@ -133,7 +133,7 @@ pub fn access(
 
 /// Why a memory tool that needs the run's issue cannot run in this turn.
 pub(crate) const NO_ISSUE: &str =
-    "this run works on no issue (a chat turn): only the role's own memory is available";
+    "this run works on no issue (a chat turn): only the project's memory is available";
 
 /// A run, its issue and its orchestrator access.
 pub(crate) type CurrentRun = (RunAccess, IssueRef, Arc<dyn RunPorts>);

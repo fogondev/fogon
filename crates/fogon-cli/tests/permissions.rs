@@ -307,6 +307,8 @@ fn install_writes_each_roles_mcp_json_and_check_reports_drift() {
         server["args"],
         serde_json::json!([
             "serve",
+            "--project",
+            "default",
             "--role",
             "architect",
             "--agent",
@@ -353,7 +355,7 @@ fn the_memory_path_comes_from_the_flag_then_the_environment_then_the_default() {
     let read = |home: &Path| -> String {
         let text = fs::read_to_string(home.join(".fogon/roles/developer/mcp.json")).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        value["mcpServers"]["fogon-memory"]["args"][6]
+        value["mcpServers"]["fogon-memory"]["args"][8]
             .as_str()
             .unwrap()
             .to_owned()

@@ -1,6 +1,6 @@
 //! Fogón memory MCP server for the agents.
 //!
-//! Composes Brasa (ADR-001) for Fogón: Brasa's tools over stdio for one role and one agent, its
+//! Composes Brasa (ADR-001) for Fogón: Brasa's tools over stdio for one project and one agent, its
 //! SQLite database, and the run's Multica issue as the source of taint and evidence (D66). It
 //! never opens a network listener.
 
@@ -24,7 +24,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Serve the memory tools over stdio (MCP), for one role and one agent.
+    /// Serve the memory tools over stdio (MCP), for one project and one agent.
     Serve(ServeArgs),
     /// Print the context pack of the current run, for the hook Claude Code runs before every
     /// turn (D64). Never fails the turn: a problem is one stderr line and exit 0.
@@ -37,7 +37,12 @@ enum Command {
 /// Identity and locations of one server; they come from the command line, never from tool input.
 #[derive(Debug, clap::Args)]
 pub(crate) struct ServeArgs {
-    /// Role whose memory this server serves (for example `architect`): Brasa's profile.
+    /// Project whose memory this server serves: Brasa's space, shared by every session of the
+    /// project (harness v2, S2).
+    #[arg(long)]
+    pub(crate) project: String,
+    /// Role of the agent (for example `architect`). Not a memory key: it only tells whether the
+    /// agent reads text from outside the workspace (D67, `--outside-role`).
     #[arg(long)]
     pub(crate) role: String,
     /// Name of the agent that started this server.
@@ -46,9 +51,6 @@ pub(crate) struct ServeArgs {
     /// Brasa's database; created (mode 0600) when missing. Its directory must exist.
     #[arg(long)]
     pub(crate) db: PathBuf,
-    /// The memory world the brigade shares.
-    #[arg(long, default_value = "default")]
-    pub(crate) space: String,
     /// A role whose agents can read text from outside the workspace (D67); repeat for each.
     /// `fogon permissions install` derives them from the installed role packs.
     #[arg(long = "outside-role")]
@@ -61,7 +63,7 @@ pub(crate) struct ServeArgs {
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        // Exit 2 from a `UserPromptSubmit` hook blocks the role's turn: the pack never does.
+        // Exit 2 from a `UserPromptSubmit` hook blocks the agent's turn: the pack never does.
         Err(error)
             if matches!(
                 std::env::args().nth(1).as_deref(),

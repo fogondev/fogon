@@ -12,10 +12,9 @@ use brasa_core::Brasa;
 use brasa_core::application::ports::{NoEvidence, SystemClock};
 use brasa_core::application::{CloseTask, InMemoryStore};
 use brasa_core::domain::{AgentId, Policy, ProfileId, SpaceId, TaskId};
-use brasa_mcp::Identity;
 use fogon_brasa::{
-    Connect, FogonHost, Reflection, RunAccess, RunSource, Runs, Scheduled, reflection_state,
-    schedule_reflection,
+    Connect, FogonHost, PROJECT_PROFILE, Reflection, RunAccess, RunSource, Runs, Scheduled,
+    project_identity, reflection_state, schedule_reflection,
 };
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::RemoteId;
@@ -135,7 +134,7 @@ fn host(issue: &Issue) -> FogonHost {
     let issue = issue.clone();
     let connect: Connect = Arc::new(move |_| Ok(Arc::new(issue.clone()) as _));
     FogonHost::new(
-        Identity::new("default", "developer", "developer").unwrap(),
+        project_identity("fogon", "developer").unwrap(),
         Runs::new(Arc::new(Run), connect),
     )
 }
@@ -152,8 +151,8 @@ fn memory() -> Memory {
 async fn close(memory: &Memory, agent: &str) {
     memory
         .close_task(CloseTask {
-            space: SpaceId::new("default").unwrap(),
-            profile: ProfileId::new("developer").unwrap(),
+            space: SpaceId::new("fogon").unwrap(),
+            profile: ProfileId::new(PROJECT_PROFILE).unwrap(),
             agent: AgentId::new(agent).unwrap(),
             task: TaskId::new("FOGO-123").unwrap(),
             lessons: Vec::new(),
