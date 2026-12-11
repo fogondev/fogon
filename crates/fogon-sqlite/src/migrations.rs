@@ -180,6 +180,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_work_tables(),
         add_auth_tables(),
         add_work_project_config(),
+        drop_collected_work(),
     ]
 }
 
@@ -203,6 +204,27 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 23: drops what the previous orchestrator's collector kept: the issues, runs, usage and
+/// status changes it copied into the state, and the chat sessions it mapped (`chats`, and the
+/// older `chat_sessions` that migration 19 only copied from). Nothing reads them since the
+/// orchestrator keeps its own work (D116 to D131), and nothing is migrated: the data was a copy
+/// (S2). A file with rows in them is copied to `<file>.before-v23.bak` first (the runner does it
+/// for every migration that drops). The children go before their parents.
+fn drop_collected_work() -> Migration {
+    Migration {
+        version: 23,
+        name: "drop_collected_work",
+        statements: vec![
+            drop_table(MetricUsage::Table),
+            drop_table(MetricRuns::Table),
+            drop_table(MetricStatusChanges::Table),
+            drop_table(MetricIssues::Table),
+            drop_table(Chats::Table),
+            drop_table(ChatSessions::Table),
+        ],
     }
 }
 
@@ -725,7 +747,7 @@ fn add_agent_project() -> Migration {
 
 /// Migration 15: the approval cards (D59, part AP1), so a card survives a restart of `fogond`: one
 /// per (station, kind, subject) and day, with how many refusals it counted and where it stands.
-/// Only the validated subject (a program name or `multica` words) is kept: nothing of the command,
+/// Only the validated subject (a program name) is kept: nothing of the command,
 /// its output or the hook's text.
 fn add_approval_cards() -> Migration {
     Migration {
