@@ -6,12 +6,7 @@
 
 # Documentation no check reads.
 README.md
-KICKOFF_PROMPT.md
 docs/PROGRESS.md
-docs/adr/**
-docs/phase0/**
-docs/phase1/**
-docs/research/**
 docs/usage/**
 
 
