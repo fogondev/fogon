@@ -7,7 +7,7 @@ set -eu
 # writable, so a `docker run -v ~/.fogon/brasa:/x` from a build would step around the Claude Code sandbox.
 # CISO L1 on FOGO-116: read-only, so a container cannot plant `.claude/` settings, skills or hooks in any
 # run's workdir (they run outside the sandbox there). Builds read the context; outputs leave a container
-# with `docker cp`, which writes inside the role's own sandbox.
+# with `docker cp`, which writes inside the agent's own sandbox.
 # colima keeps the mounts of a VM that already exists: after changing them, run `colima stop` once as the
 # agent user and restart the runtime.
 WORKSPACES="$HOME/multica_workspaces_fogon"
@@ -24,7 +24,7 @@ export MULTICA_GC_INTERVAL=30m
 # recompiles all dependencies. sccache caches compiled crates by content hash, shared by all runs, without
 # sharing target/. Only enabled when the admin-installed binary exists; otherwise the runtime starts as before.
 # The absolute path is deliberate: the binary is admin-owned, so a run cannot replace it.
-# The Claude Code sandbox of the roles (D68) lets builds reach the server's socket in ~/.fogon/run; only the
+# The agents' Claude Code sandbox (D68) lets builds reach the server's socket in ~/.fogon/run; only the
 # server, in its own sandbox (below), writes the cache.
 SCCACHE_BIN=/opt/homebrew/bin/sccache
 if [ -x "$SCCACHE_BIN" ]; then
@@ -41,10 +41,10 @@ if [ -x "$SCCACHE_BIN" ]; then
   mkdir -p -m 700 "$SCCACHE_DIR" "$HOME/.fogon/run"
   chmod 700 "$SCCACHE_DIR" "$HOME/.fogon/run"
   # D68 (CISO H1, H1b and H6 on FOGO-116): the server runs rustc, and with it every proc macro and
-  # linker of the code the roles build, outside their Claude Code sandbox. So it gets its own,
+  # linker of the code the agents build, outside their Claude Code sandbox. So it gets its own,
   # deny-by-default for writes and network. It writes only its cache and socket, the workspaces
   # (never `.claude/` or `.mcp.json`: CISO J1), its own temp dir and a run's `tmp/` (J2). It
-  # reads nothing the roles cannot (no ~/.fogon but its cache and socket, ~/.multica, ~/.ssh,
+  # reads nothing the agents cannot (no ~/.fogon but its cache and socket, ~/.multica, ~/.ssh,
   # ~/.config/gh, ~/.claude, keychains, a run's task-env.json), and talks only on its own socket.
   # Seatbelt matches real paths, hence `pwd -P`; the last matching rule wins.
   REAL_HOME=$(cd "$HOME" && pwd -P)
@@ -95,7 +95,7 @@ PROFILE
   rm -f "$SCCACHE_SERVER_UDS"
   # The server runs in the foreground of its own background job: `--start-server` daemonizes through a
   # step the profile refuses. A failure must not stop the runtime: without the server, each build's
-  # client starts one inside its own role's sandbox.
+  # client starts one inside its own agent's sandbox.
   TMPDIR="$SCCACHE_TMP" SCCACHE_START_SERVER=1 SCCACHE_NO_DAEMON=1 /usr/bin/sandbox-exec -f "$SCCACHE_PROFILE" "$SCCACHE_BIN" \
     >/dev/null 2>&1 &
   for _ in 1 2 3 4 5 6 7 8 9 10; do
