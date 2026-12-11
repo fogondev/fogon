@@ -221,3 +221,89 @@ async fn a_run_the_runtime_does_not_hold_is_a_tool_error_not_a_crash() {
     assert_eq!(body["is_error"], true);
     assert!(body["content"].as_str().unwrap().contains("did not answer"));
 }
+
+/// A client that sends a head with no end must cost the gateway a bounded read, not memory
+/// without limit: the connection is answered or closed long before the 64 MB are sent.
+#[tokio::test]
+async fn an_endless_header_line_is_cut_off_after_a_bounded_read() {
+    let world = world().await;
+    let stream = TcpStream::connect(world.gateway.local_addr())
+        .await
+        .unwrap();
+    let (mut read, mut write) = stream.into_split();
+    let attack = tokio::spawn(async move {
+        let chunk = vec![b'a'; 64 * 1024];
+        let mut sent = 0_usize;
+        if write
+            .write_all(b"POST /tools/x HTTP/1.1\r\nX-Junk: ")
+            .await
+            .is_err()
+        {
+            return sent;
+        }
+        for _ in 0..1024 {
+            if write.write_all(&chunk).await.is_err() {
+                break;
+            }
+            sent += chunk.len();
+        }
+        sent
+    });
+    let mut answer = Vec::new();
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        read.read_to_end(&mut answer),
+    )
+    .await;
+    assert!(outcome.is_ok(), "the gateway kept reading an endless line");
+    let text = String::from_utf8_lossy(&answer);
+    assert!(
+        answer.is_empty() || text.starts_with("HTTP/1.1 431"),
+        "{text}"
+    );
+    let sent = tokio::time::timeout(std::time::Duration::from_secs(10), attack)
+        .await
+        .expect("the writer stopped")
+        .unwrap();
+    assert!(
+        sent < 32 * 1024 * 1024,
+        "the gateway let {sent} bytes of one line through"
+    );
+}
+
+/// The gateway serves a small number of connections at once; one more is refused at once and a
+/// freed slot is usable again.
+#[tokio::test]
+async fn connections_are_capped_and_a_closed_one_frees_its_slot() {
+    let world = world().await;
+    let mut idle = Vec::new();
+    for _ in 0..fogon_launcher::gateway::MAX_CONNECTIONS {
+        idle.push(
+            TcpStream::connect(world.gateway.local_addr())
+                .await
+                .unwrap(),
+        );
+    }
+    // Let the gateway accept every idle one before the next arrives.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let mut extra = TcpStream::connect(world.gateway.local_addr())
+        .await
+        .unwrap();
+    let mut answer = Vec::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        extra.read_to_end(&mut answer),
+    )
+    .await
+    .expect("refused at once")
+    .ok();
+    assert!(
+        String::from_utf8_lossy(&answer).starts_with("HTTP/1.1 503"),
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    drop(idle);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let (status, _) = post(&world, "/tools/echo", "nope", "nope", "{}").await;
+    assert_eq!(status, 401, "a freed slot serves again");
+}

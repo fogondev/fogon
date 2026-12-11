@@ -207,6 +207,16 @@ impl RunExecutor {
         let canceller = process.canceller();
         if let Err(error) = self.ports.link.start(&run).await {
             canceller.terminate(Duration::ZERO).await;
+            // A run the control plane still holds for us must not stay claimed until its lease
+            // expires: close it failed. A lost lease has nothing to close, and a control plane
+            // that cannot be reached leaves the lease to expire.
+            if !matches!(error, WorkError::LeaseLost { .. }) {
+                let failed =
+                    Completion::failed("start_failed", &cut(&error.to_string(), MAX_FAILURE_TEXT));
+                if let Ok(closed) = self.ports.link.complete(&run, failed).await {
+                    return Ok(Begun::Ended(Box::new(closed)));
+                }
+            }
             return Err(error);
         }
         Ok(Begun::Running(Box::new(ActiveRun {
@@ -306,6 +316,17 @@ impl ActiveRun {
         self.process.next_line().await
     }
 
+    /// `text` without the run's secret: the agent's environment holds it, so whatever it prints
+    /// can too, and nothing of it may leave the runtime.
+    fn scrub(&self, text: &str) -> String {
+        match &self.access {
+            Some(access) if !access.grant.secret.is_empty() => {
+                text.replace(&access.grant.secret, "[redacted]")
+            }
+            _ => text.to_owned(),
+        }
+    }
+
     /// Decodes one line into events and buffers them with the next seqs.
     pub fn accept(&mut self, line: &str) -> Signal {
         let at = self.ports.clock.now_ms();
@@ -315,7 +336,7 @@ impl ActiveRun {
                 self.next_seq,
                 at,
                 decoded.kind,
-                &decoded.payload,
+                &self.scrub(&decoded.payload),
             ));
             self.next_seq += 1;
         }
@@ -508,12 +529,15 @@ impl ActiveRun {
             None if exit.success() && end.error.is_none() => {
                 let mut done = Completion::succeeded();
                 done.result = end.text.as_deref().map(|text| TicketResult {
-                    summary: cut(text, MAX_SUMMARY_BYTES),
+                    summary: cut(&self.scrub(text), MAX_SUMMARY_BYTES),
                     pull_requests: Vec::new(),
                 });
                 done
             }
-            None => Completion::failed("agent_failed", &failure_text(&exit, end.error.as_deref())),
+            None => Completion::failed(
+                "agent_failed",
+                &self.scrub(&failure_text(&exit, end.error.as_deref())),
+            ),
         };
         completion.outcome.usage = self.decoder.usage();
         completion.outcome.session = self.decoder.session();
