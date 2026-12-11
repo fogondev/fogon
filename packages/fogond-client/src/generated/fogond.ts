@@ -573,7 +573,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** The project's agent and its chats, the newest first. A chat is one Multica chat session with the agent (D105); every chat of the project shares the project's memory. A chat whose session Multica no longer has (archived or deleted) is not listed. No upstream call: answered from the stored sessions and the chat poller's last view (`agent_state` is `idle` before the first poll). `404 not_found` for an unknown project, `409 setup_required` in setup mode. `409 not_allowed` while the N3 guard refuses the chat: some agent of the workspace runs on a runtime owned by the human's own Multica user, so its runs could write as the human (D32), or the guard has not been checked yet; the message says which, and `GET /v1/health` reports it as `chat.refused`. The same answer applies to every other chat route. */
+        /** The project's agent and its chats, the newest first. A chat is the thread of one ticket of the project (D119): its id is the ticket key. Every chat of the project shares the project's memory. A cancelled chat is not listed. `agent_state` is `thinking` while a run of the ticket waits or works. `404 not_found` for an unknown project, `409 setup_required` in setup mode, `502 orchestrator_unavailable` when the orchestrator cannot be read. */
         get: operations["listChats"];
         put?: never;
         post?: never;
@@ -595,7 +595,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Opens a new chat: a Multica chat session owned by the human, with the project's agent (`POST /api/chat/sessions`). Every call opens one; the new chat has no messages. `409 not_allowed` when the project has no agent, or it or the project is not synced to Multica yet, when Multica refuses the create, or while the N3 guard refuses the chat; `502 orchestrator_unavailable` when Multica fails (nothing is stored in either case). */
+        /** Opens a new chat: a ticket in the project's backlog with no run yet. Every call opens one; the new chat has no messages, and the first message sends the ticket to work. `404 not_found` for an unknown project, `409 not_allowed` when the project is not on the orchestrator yet, `502 orchestrator_unavailable` when the orchestrator fails (nothing is stored). */
         post: operations["createChat"];
         delete?: never;
         options?: never;
@@ -610,12 +610,12 @@ export interface paths {
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
-                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                /** @description A chat id, as `listChats` returns it (the key of the chat's ticket). */
                 chat: components["parameters"]["Chat"];
             };
             cookie?: never;
         };
-        /** One chat of the project. `404 not_found` when the project has no such chat, `409 session_missing` when its session is gone in Multica (open a new chat). */
+        /** One chat of the project. `404 not_found` when the project has no such chat. */
         get: operations["getChat"];
         put?: never;
         post?: never;
@@ -632,18 +632,18 @@ export interface paths {
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
-                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                /** @description A chat id, as `listChats` returns it (the key of the chat's ticket). */
                 chat: components["parameters"]["Chat"];
             };
             cookie?: never;
         };
         /**
-         * The merged thread: the session's messages (`source: chat`) and fogond's notices of the project (`source: fogond`, shown in every chat of the project). Thread order is `at`, then source (`chat`, `fogond`), then `id`. Pages go from the newest backwards: the first page (no `cursor`) holds the newest messages, `next_cursor` leads to older ones, and the messages inside each page are oldest first. `limit` is the number of session messages asked of Multica; a page also holds every other item of its time window, so it can be longer.
-         * @description A cursor is valid only for the chat and the daemon run that issued it, and only while fogond keeps it (the last 1,024); otherwise `400 invalid_query`, and the client starts again from the newest page. New messages arrive as `chat.message` events, not by paging forward. `409 not_allowed` while the N3 guard refuses the chat (see `listChats`). `404 not_found` when the project has no such chat, `409 session_missing` when its session is gone in Multica.
+         * The merged thread: the ticket's thread (`source: chat`: what the human said, and the agent's last words of each run that ended) and fogond's notices of the project (`source: fogond`, shown in every chat of the project). Thread order is `at`, then source (`chat`, `fogond`), then `id`. Pages go from the newest backwards: the first page (no `cursor`) holds the newest messages, `next_cursor` leads to older ones, and the messages inside each page are oldest first. `limit` is the number of thread messages in the page; a page also holds every other item of its time window, so it can be longer.
+         * @description A cursor is valid only for the chat and the daemon run that issued it, and only while fogond keeps it (the last 1,024); otherwise `400 invalid_query`, and the client starts again from the newest page. New messages arrive as `chat.message` events, not by paging forward. `404 not_found` when the project has no such chat.
          */
         get: operations["listChatMessages"];
         put?: never;
-        /** Sends one human message to the chat's session (`submission_id` = the `Idempotency-Key`). The content is a header fogond writes (`fogon: note`, `from: human`, and `reply_to`/`choice` when answering a card), then the text. `404 not_found` when the project has no such chat, `409 session_missing` when its session is gone. `404 not_found` also when `in_reply_to` names a message the thread does not hold; `400 invalid_body` for a `choice` without `in_reply_to`, or one the answered card does not offer, or an `in_reply_to` of a `chat` message with no card. */
+        /** Sends one human message to the chat's ticket (`submission_id` = the `Idempotency-Key`) and queues a run for it. The content is the text as it is; when answering a card it carries a header fogond writes (`fogon: note`, `from: human`, `reply_to` and `choice`), then the text. `404 not_found` when the project has no such chat, `409 conflict` when the ticket is closed. `404 not_found` also when `in_reply_to` names a message the thread does not hold; `400 invalid_body` for a `choice` without `in_reply_to`, or one the answered card does not offer, or an `in_reply_to` of a `chat` message with no card. */
         post: operations["sendChatMessage"];
         delete?: never;
         options?: never;
@@ -707,14 +707,10 @@ export interface components {
             pid: number;
             /** @description No `factory.yaml`; only health, setup and events answer. */
             setup_mode: boolean;
+            /** @description The last read of the orchestrator (the daemon follows its event stream; it does not poll). */
             collector: {
-                poll_interval_seconds: number;
                 last_success_at: components["schemas"]["NullableTimestamp"];
                 last_error: string | null;
-            };
-            /** @description Added in 1.2.0 (CH1, FOGO-96); absent in setup mode. `refused` is the fixed message of the N3 guard while the chat is refused (an agent of the workspace runs on a runtime owned by the human's own Multica user, or the guard could not be checked yet; D32), else null. */
-            chat?: {
-                refused: string | null;
             };
         };
         /** @enum {string} */
@@ -1020,11 +1016,11 @@ export interface components {
             }[];
         };
         Chat: {
-            /** @description The Multica chat session id. */
+            /** @description The key of the chat's ticket (`FOGO-12`). */
             id: string;
             created_at: components["schemas"]["Timestamp"];
             /**
-             * @description `thinking` while the session has a pending or running task.
+             * @description `thinking` while a run of the ticket is queued, claimed or running.
              * @enum {string}
              */
             agent_state: "thinking" | "idle";
@@ -1039,16 +1035,16 @@ export interface components {
             chats: components["schemas"]["Chat"][];
         };
         ChatMessage: {
-            /** @description `chat:<Multica message id>` or `fogond:<n>`; unique in the thread. */
+            /** @description `chat:<message id>` (or `chat:run-<run id>` for a run's answer) or `fogond:<n>`; unique in the thread. */
             id: string;
             at: components["schemas"]["Timestamp"];
             /**
-             * @description `chat`: a message of the project's session. `fogond`: a notice fogond generates (`order_up`, `approval`).
+             * @description `chat`: a message of the chat's ticket thread. `fogond`: a notice fogond generates (`order_up`, `approval`).
              * @enum {string}
              */
             source: "chat" | "fogond";
             /**
-             * @description `agent` only for assistant messages of a session whose agent is the project's own agent.
+             * @description `agent` only for assistant messages of a thread whose agent is the project's own agent.
              * @enum {string}
              */
             author: "human" | "agent" | "fogond" | "other";
@@ -1220,8 +1216,8 @@ export interface components {
          * @description Any error. Status and `code`: 400 `invalid_query`, `invalid_period`, `invalid_role`, `invalid_reason`,
          *     `invalid_comment`, `invalid_title`, `invalid_path`, `invalid_name`, `invalid_token`, `invalid_body`,
          *     `invalid_choice`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`,
-         *     `origin_not_allowed`; 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`,
-         *     `session_missing`; 413 `payload_too_large`;
+         *     `origin_not_allowed`; 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`;
+         *     413 `payload_too_large`;
          *     415 `unsupported_media_type`; 502 `orchestrator_unavailable`, `github_unavailable`; 503 `too_many_streams`;
          *     500 `internal`.
          */
@@ -1237,7 +1233,7 @@ export interface components {
     parameters: {
         ApprovalCardId: string;
         ProblemId: string;
-        /** @description A chat id, as `listChats` returns it (the Multica session id). */
+        /** @description A chat id, as `listChats` returns it (the key of the chat's ticket). */
         Chat: string;
         /** @description A project name, as `listProjects` returns it. */
         Project: string;
@@ -2159,7 +2155,7 @@ export interface operations {
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
-                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                /** @description A chat id, as `listChats` returns it (the key of the chat's ticket). */
                 chat: components["parameters"]["Chat"];
             };
             cookie?: never;
@@ -2189,7 +2185,7 @@ export interface operations {
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
-                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                /** @description A chat id, as `listChats` returns it (the key of the chat's ticket). */
                 chat: components["parameters"]["Chat"];
             };
             cookie?: never;
@@ -2221,7 +2217,7 @@ export interface operations {
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
-                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                /** @description A chat id, as `listChats` returns it (the key of the chat's ticket). */
                 chat: components["parameters"]["Chat"];
             };
             cookie?: never;

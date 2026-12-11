@@ -318,7 +318,7 @@ fn reply_of(run: &Run, events: &[RunEvent]) -> Option<RemoteMessage> {
         return None;
     }
     Some(RemoteMessage {
-        id: format!("run:{}", run.id),
+        id: format!("run-{}", run.id),
         role: RemoteRole::Assistant,
         content: said.unwrap_or_default(),
         quick_actions: Vec::new(),
