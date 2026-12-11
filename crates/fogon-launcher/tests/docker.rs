@@ -24,6 +24,7 @@ fn invocation() -> Invocation {
         env: BTreeMap::from([
             ("FOGON_RUN_ID".to_owned(), "run-7".to_owned()),
             ("FOGON_TICKET".to_owned(), "FOGO-3".to_owned()),
+            ("FOGON_PROJECT".to_owned(), "fogon".to_owned()),
             (
                 "FOGON_GATEWAY_URL".to_owned(),
                 "http://host.docker.internal:4000".to_owned(),
@@ -105,7 +106,7 @@ fn the_only_mounts_are_the_ticket_workspace_and_the_provider_login_volume() {
     assert_eq!(
         mounts,
         [
-            "type=volume,src=fogon-agent-login,dst=/home/agent/.claude",
+            "type=volume,src=fogon-agent-login-fogon,dst=/home/agent/.claude",
             "type=bind,src=/work/fogon/FOGO-3,dst=/work/fogon/FOGO-3",
         ]
     );
@@ -134,6 +135,7 @@ fn the_environment_is_the_allowlist_and_travels_in_a_file_never_on_the_command_l
         [
             "CLAUDE_CODE_OAUTH_TOKEN",
             "FOGON_GATEWAY_URL",
+            "FOGON_PROJECT",
             "FOGON_RUN_ID",
             "FOGON_RUN_SECRET",
             "FOGON_TICKET",
@@ -169,6 +171,132 @@ fn the_container_is_named_after_the_run_and_labelled() {
     assert_eq!(plan.container, "fogon-run-run-7");
     assert_eq!(after(&plan.args, "--name"), ["fogon-run-run-7"]);
     assert_eq!(after(&plan.args, "--label"), ["dev.fogon.run=run-7"]);
+}
+
+#[test]
+fn the_login_volume_is_the_projects_own_and_never_shared() {
+    let dir = PathBuf::from("/h");
+    let mount = |project: &str| {
+        let mut run = invocation();
+        run.env
+            .insert("FOGON_PROJECT".to_owned(), project.to_owned());
+        after(&plan(&launcher(&dir), &run).args, "--mount")[0].to_owned()
+    };
+    assert_ne!(mount("alpha"), mount("beta"));
+    assert_eq!(
+        mount("alpha"),
+        "type=volume,src=fogon-agent-login-alpha,dst=/home/agent/.claude"
+    );
+    // What is not a safe name is dropped, so the option list cannot be split.
+    assert_eq!(
+        mount("a,b=c"),
+        "type=volume,src=fogon-agent-login-abc,dst=/home/agent/.claude"
+    );
+    // A run that names no project has no volume to take: refused, never a shared one.
+    let mut anon = invocation();
+    anon.env.remove("FOGON_PROJECT");
+    assert!(launcher(&dir).plan(&anon, &|_| None, "f").is_err());
+    // With no login volume (the API key travels with `--pass-env`) the project is not needed.
+    let mut keyed = launcher(&dir);
+    keyed.login_volume = None;
+    let plan = keyed.plan(&anon, &|_| None, "f").unwrap();
+    assert_eq!(after(&plan.args, "--mount").len(), 1);
+}
+
+#[test]
+fn the_containers_carry_the_label_of_their_runtime() {
+    let mut named = launcher(&PathBuf::from("/h"));
+    named.runtime_name = Some("box-1".to_owned());
+    let plan = plan(&named, &invocation());
+    assert_eq!(
+        after(&plan.args, "--label"),
+        ["dev.fogon.run=run-7", "dev.fogon.runtime=box-1"]
+    );
+}
+
+#[test]
+fn operator_strings_that_split_an_option_list_are_refused() {
+    let dir = PathBuf::from("/h");
+    let bad = |edit: &dyn Fn(&mut DockerLauncher)| {
+        let mut custom = launcher(&dir);
+        edit(&mut custom);
+        assert!(custom.validate().is_err());
+        assert!(custom.plan(&invocation(), &|_| None, "f").is_err());
+    };
+    bad(&|l| l.login_volume = Some("vol,dst=/etc".to_owned()));
+    bad(&|l| l.login_volume = Some("vol=x".to_owned()));
+    bad(&|l| l.login_volume = Some(String::new()));
+    bad(&|l| l.runtime_name = Some("a,b".to_owned()));
+    for user in [
+        "root",
+        "1000:",
+        ":1000",
+        "1000,uid=0",
+        "1000:1000:1",
+        "-1",
+        "0x10",
+        "",
+    ] {
+        bad(&|l| l.user = Some(user.to_owned()));
+    }
+    for user in ["1000", "1001:1001"] {
+        let mut ok = launcher(&dir);
+        ok.user = Some(user.to_owned());
+        assert!(ok.plan(&invocation(), &|_| None, "f").is_ok(), "{user}");
+    }
+    // A bare UID owns the home too.
+    let mut bare = launcher(&dir);
+    bare.user = Some("1001".to_owned());
+    assert!(
+        after(&plan(&bare, &invocation()).args, "--tmpfs")
+            .iter()
+            .any(|t| t.starts_with("/home/agent:") && t.contains("uid=1001"))
+    );
+}
+
+#[test]
+fn a_run_directory_with_dotdot_or_outside_the_root_is_refused() {
+    let mut rooted = launcher(&PathBuf::from("/h"));
+    rooted.workspace_root = Some(PathBuf::from("/work"));
+    for cwd in [
+        "/work/../etc",
+        "/work/fogon/../../etc",
+        "/etc",
+        "/workshop/x",
+        "/",
+    ] {
+        let mut bad = invocation();
+        bad.cwd = PathBuf::from(cwd);
+        assert!(rooted.plan(&bad, &|_| None, "f").is_err(), "{cwd} accepted");
+    }
+    assert!(rooted.plan(&invocation(), &|_| None, "f").is_ok());
+    // `..` is refused even with no root.
+    let mut bad = invocation();
+    bad.cwd = PathBuf::from("/work/../etc");
+    assert!(
+        launcher(&PathBuf::from("/h"))
+            .plan(&bad, &|_| None, "f")
+            .is_err()
+    );
+}
+
+#[test]
+fn the_smoke_script_never_names_a_real_resource() {
+    let script = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../deploy/smoke-local.sh"
+    ))
+    .unwrap();
+    for real in [
+        "fogon-agent-login",
+        ":local",
+        "fogon-agent:latest",
+        "fogon-orchestrator:local",
+    ] {
+        assert!(!script.contains(real), "the smoke script names {real}");
+    }
+    assert!(script.contains("fogon-smoke-"));
+    assert!(script.contains("dev.fogon.runtime="));
 }
 
 #[test]
@@ -371,6 +499,46 @@ async fn a_leftover_container_of_the_same_run_is_removed_before_the_launch() {
     let calls = log(dir.path());
     assert_eq!(calls[0], "rm -f fogon-run-run-7", "{calls:?}");
     assert!(calls[1].starts_with("run "), "{calls:?}");
+}
+
+#[tokio::test]
+async fn the_start_removes_only_the_orphans_of_this_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launcher = fake_launcher(dir.path(), "exit 0");
+    launcher.runtime_name = Some("box-1".to_owned());
+    // `ps` answers two ids; the fake must be asked for this runtime's label only.
+    let program = dir.path().join("docker");
+    let log = dir.path().join("docker.log");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> {log}\n[ \"$1\" = ps ] && printf 'c1\\nc2\\n'\nexit 0\n",
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    launcher.reap().await;
+    let calls = self::log(dir.path());
+    assert_eq!(
+        calls,
+        [
+            "ps -aq --filter label=dev.fogon.run --filter label=dev.fogon.runtime=box-1",
+            "rm -f c1 c2"
+        ]
+    );
+    // Nothing listed, nothing removed; no runtime name, no call at all.
+    std::fs::write(
+        &program,
+        "#!/bin/sh\necho \"$@\" >> ".to_owned() + &log.display().to_string() + "\n",
+    )
+    .unwrap();
+    std::fs::remove_file(&log).unwrap();
+    launcher.reap().await;
+    assert_eq!(self::log(dir.path()).len(), 1);
+    std::fs::remove_file(&log).unwrap();
+    launcher.runtime_name = None;
+    launcher.reap().await;
+    assert_eq!(self::log(dir.path()).len(), 0);
 }
 
 #[tokio::test]
