@@ -1,7 +1,7 @@
 use super::collect::MetricsError;
 use super::ports::MetricsStore;
 use crate::factory::application::StateStore;
-use crate::factory::domain::{StateScope, Timestamp};
+use crate::factory::domain::{AgentState, ProjectState, StateScope, Timestamp};
 use crate::metrics::domain::{BOARD_WINDOW_MILLIS, Board, BoardInput, Snapshot, build_board};
 use crate::shared::domain::Name;
 
@@ -35,6 +35,21 @@ pub async fn service_board(
     project: Option<&Name>,
 ) -> Result<Board, MetricsError> {
     let projects = ctx.state.projects(ctx.scope).await?;
+    let agents = ctx.state.agents(ctx.scope).await?;
+    board_over(&projects, &agents, ctx, project).await
+}
+
+/// [`service_board`] over projects and agents the caller already has (the orchestrator's work is
+/// read by an adapter that does not keep them in the state).
+///
+/// # Errors
+/// As [`service_board`].
+pub async fn board_over(
+    projects: &[ProjectState],
+    agents: &[AgentState],
+    ctx: &BoardContext<'_>,
+    project: Option<&Name>,
+) -> Result<Board, MetricsError> {
     let wanted = match project {
         None => None,
         Some(name) => Some(
@@ -45,13 +60,12 @@ pub async fn service_board(
                 .ok_or(MetricsError::UnknownProject)?,
         ),
     };
-    let agents = ctx.state.agents(ctx.scope).await?;
     let window = window_start(ctx.now);
     let issues = ctx.store.board(ctx.scope, window).await?;
     let timelines = ctx.store.board_timelines(ctx.scope, window).await?;
     Ok(build_board(&BoardInput {
-        projects: &projects,
-        agents: &agents,
+        projects,
+        agents,
         issues: &issues,
         timelines: &timelines,
         now: ctx.now,
@@ -68,12 +82,24 @@ pub async fn service_board(
 pub async fn service_snapshot(ctx: &BoardContext<'_>) -> Result<Snapshot, MetricsError> {
     let projects = ctx.state.projects(ctx.scope).await?;
     let agents = ctx.state.agents(ctx.scope).await?;
+    snapshot_over(&projects, &agents, ctx).await
+}
+
+/// [`service_snapshot`] over projects and agents the caller already has.
+///
+/// # Errors
+/// A state error when the store cannot be read.
+pub async fn snapshot_over(
+    projects: &[ProjectState],
+    agents: &[AgentState],
+    ctx: &BoardContext<'_>,
+) -> Result<Snapshot, MetricsError> {
     let window = window_start(ctx.now);
     let issues = ctx.store.board(ctx.scope, window).await?;
     let timelines = ctx.store.board_timelines(ctx.scope, window).await?;
     let input = BoardInput {
-        projects: &projects,
-        agents: &agents,
+        projects,
+        agents,
         issues: &issues,
         timelines: &timelines,
         now: ctx.now,

@@ -60,11 +60,11 @@ describe("FogondErrorNotice", () => {
     expect(router.state.location.pathname).toBe("/welcome");
   });
 
-  it("says Multica did not answer and offers to try again", async () => {
+  it("says The orchestrator did not answer and offers to try again", async () => {
     const user = userEvent.setup();
     const onRetry = vi.fn();
     show(failure("orchestrator_unavailable", 502), onRetry);
-    expect(screen.getByText("Multica did not answer")).toBeTruthy();
+    expect(screen.getByText("The orchestrator did not answer")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(onRetry).toHaveBeenCalledOnce();
   });

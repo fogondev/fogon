@@ -30,7 +30,7 @@ export interface FogondErrorWords {
 }
 
 /**
- * A failed read in words, the same on every screen: setup goes to `/welcome`, Multica's silence and any other
+ * A failed read in words, the same on every screen: setup goes to `/welcome`, the orchestrator's silence and any other
  * failure offer "Try again" (when the screen has something to retry), and a screen adds the codes of its own routes.
  */
 export function FogondErrorNotice({
@@ -73,8 +73,8 @@ export function FogondErrorNotice({
       );
     case "orchestrator_unavailable":
       return (
-        <Notice title="Multica did not answer" action={retry}>
-          Fogón could not reach Multica. Nothing was lost; try again in a moment.
+        <Notice title="The orchestrator did not answer" action={retry}>
+          Fogón could not reach the orchestrator. Nothing was lost; try again in a moment.
         </Notice>
       );
     default:

@@ -94,7 +94,6 @@ function mount(setup: Setup = {}, path = "/chat") {
       return Response.json({
         contract_version: "2.0.0",
         setup_mode: false,
-        chat: { refused: null },
       });
     }
     if (url.pathname === "/v1/events") {

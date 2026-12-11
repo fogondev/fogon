@@ -429,7 +429,7 @@ describe("Activity: runs", () => {
           ? error(502, "orchestrator_unavailable")
           : Response.json({ runs: [], next_cursor: null }),
     });
-    expect(await screen.findByText("Multica did not answer")).toBeTruthy();
+    expect(await screen.findByText("The orchestrator did not answer")).toBeTruthy();
     fail = false;
     await userEvent.click(screen.getAllByRole("button", { name: "Try again" })[0] as HTMLElement);
     expect(await screen.findByText("No runs yet")).toBeTruthy();

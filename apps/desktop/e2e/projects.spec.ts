@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { Kitchen } from "./harness.ts";
 
-test("opening a folder without .fogon/ creates the project, syncs it and opens its own chat (S1, S2, S7)", async ({
+test("opening a folder without .fogon/ creates the project on the orchestrator and opens its own chat (S1, S2, S7)", async ({
   page,
 }) => {
   const kitchen = new Kitchen([]);
@@ -26,10 +26,7 @@ test("opening a folder without .fogon/ creates the project, syncs it and opens i
     // No terminal step and no daemon restart: the project is in the sidebar (behind the modal dialog) as soon as
     // the daemon registered it.
     await expect(projects.getByRole("link", { name: /alpha/, includeHidden: true })).toBeAttached();
-    await expect(dialog.getByRole("list", { name: "Sync plan" })).toBeVisible();
-    await dialog.getByRole("button", { name: "Apply" }).click();
-    await expect(dialog.getByText(/^Synced:/)).toBeVisible();
-
+    // The project is on the orchestrator already: there is nothing to sync before its chat opens.
     await dialog.getByRole("button", { name: "Open chat" }).click();
     await expect(page).toHaveURL(/\/chat\/alpha(\/|$)/);
     await expect(projects.getByRole("link", { name: /alpha/ })).toHaveAttribute(
