@@ -18,6 +18,7 @@ fn sh(script: &str, env: &[(&str, &str)], stdin: Option<&str>) -> Invocation {
             .collect::<BTreeMap<_, _>>(),
         cwd: std::env::temp_dir(),
         stdin: stdin.map(str::to_owned),
+        files: Vec::new(),
     }
 }
 

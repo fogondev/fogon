@@ -176,6 +176,7 @@ impl ProviderDriver for StubDriver {
             env: [("FOGON_RUN_ID".to_owned(), turn.task.run.id.to_string())].into(),
             cwd: turn.workdir.to_owned(),
             stdin: Some(text.join("\n")),
+            files: Vec::new(),
         })
     }
 

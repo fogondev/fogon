@@ -10,6 +10,7 @@ use tokio::process::Command;
 
 use crate::env_file::{self, EnvFile};
 use crate::process::{self, Stop};
+use crate::run_files;
 use crate::shim::{RunEnv, merge_env_lines};
 
 /// The variable that names the run, inside the sandbox too: the pid file is keyed by it.
@@ -96,6 +97,8 @@ impl SbxLauncher {
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
         pairs.push((RUN_ID_VAR.to_owned(), run_id.clone()));
+        let prologue = run_files::prologue(&invocation.files)?;
+        pairs.extend(prologue.env.iter().cloned());
         let lines = merge_env_lines(sandbox_env, &pairs).map_err(|e| e.to_string())?;
         let env_file = self.env_dir.join(format!("{run_id}.env"));
         let mut args = vec!["exec".to_owned()];
@@ -117,11 +120,17 @@ impl SbxLauncher {
                 "-w",
                 "sh",
                 "-c",
-                "echo $$ > \"/tmp/fogon-run-$FOGON_RUN_ID.pid\"; exec \"$@\"",
+                "echo $$ > \"/tmp/fogon-run-$FOGON_RUN_ID.pid\"; ",
                 "fogon-run",
             ]
             .map(str::to_owned),
         );
+        // The run's files are written inside the sandbox first (see `run_files`), then the
+        // program replaces the shell.
+        if let Some(script) = args.iter_mut().rev().nth(1) {
+            script.push_str(&prologue.script);
+            script.push_str("exec \"$@\"");
+        }
         args.push(invocation.program.clone());
         args.extend(invocation.args.iter().cloned());
         Ok(SbxPlan {
@@ -130,6 +139,37 @@ impl SbxLauncher {
             env_file,
             env: RunEnv::from_lines(lines),
         })
+    }
+}
+
+/// Removes the run's files from the sandbox when the run ends (the sandbox outlives it).
+struct FilesCleanup {
+    program: String,
+    sandbox: String,
+    paths: Vec<String>,
+    _env: EnvFile,
+}
+
+impl Drop for FilesCleanup {
+    fn drop(&mut self) {
+        if self.paths.is_empty() {
+            return;
+        }
+        let (program, sandbox, paths) = (
+            self.program.clone(),
+            self.sandbox.clone(),
+            std::mem::take(&mut self.paths),
+        );
+        // Fire and forget: a drop must not block the runtime.
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new(program)
+                .args(["exec", &sandbox, "rm", "-f", "--"])
+                .args(&paths)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        });
     }
 }
 
@@ -198,6 +238,16 @@ impl Launcher for SbxLauncher {
             env_file::write(&plan.env_file, &plan.env.render()).map_err(LaunchError)?;
         let mut command = Command::new(&self.program);
         command.args(&plan.args);
+        let cleanup = FilesCleanup {
+            program: self.program.clone(),
+            sandbox: self.sandbox.clone(),
+            paths: invocation
+                .files
+                .iter()
+                .map(|file| file.path.display().to_string())
+                .collect(),
+            _env: file,
+        };
         let (program, sandbox, run_id) = (
             self.program.clone(),
             self.sandbox.clone(),
@@ -215,7 +265,7 @@ impl Launcher for SbxLauncher {
                     local_pid,
                 })
             },
-            Some(Box::new(file)),
+            Some(Box::new(cleanup)),
         )
     }
 }
@@ -241,7 +291,14 @@ impl ProjectSbxLauncher {
             .ok()
             .and_then(|rest| {
                 // `<root>/work/<project>/<KEY>`: the mount may be the root or its `work` folder.
-                let rest = rest.strip_prefix("work").unwrap_or(rest);
+                // Only when the mount is the root: a mount that is itself `work` has no such level
+                // (a project named `work` would lose its own folder).
+                let mount_is_work = self.base.workspaces.file_name().is_some_and(|n| n == "work");
+                let rest = if mount_is_work {
+                    rest
+                } else {
+                    rest.strip_prefix("work").unwrap_or(rest)
+                };
                 rest.components().next()
             })
             .and_then(|part| part.as_os_str().to_str())

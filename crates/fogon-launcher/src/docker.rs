@@ -18,6 +18,7 @@ use tokio::process::Command;
 
 use crate::env_file::{self, EnvFile};
 use crate::process::{self, Stop};
+use crate::run_files;
 use crate::shim::{RunEnv, merge_env_lines};
 
 /// The variable that names the run, inside the container too.
@@ -277,6 +278,8 @@ impl DockerLauncher {
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
         pairs.push((RUN_ID_VAR.to_owned(), run_id.clone()));
+        let prologue = run_files::prologue(&invocation.files)?;
+        pairs.extend(prologue.env.iter().cloned());
         let lines = merge_env_lines(None, &pairs).map_err(|e| e.to_string())?;
         let env_file = self.env_dir.join(format!("{run_id}.env"));
 
@@ -306,6 +309,16 @@ impl DockerLauncher {
             args.push("-i".to_owned());
         }
         args.push(self.image.clone());
+        if !prologue.script.is_empty() {
+            // The run's files are written inside the container first (see `run_files`); the
+            // container is `--rm` with a tmpfs home, so they vanish with it.
+            args.extend([
+                "sh".to_owned(),
+                "-c".to_owned(),
+                format!("{}exec \"$@\"", prologue.script),
+                "fogon-run".to_owned(),
+            ]);
+        }
         args.push(invocation.program.clone());
         args.extend(invocation.args.iter().cloned());
         Ok(DockerPlan {
