@@ -6,18 +6,31 @@
       "card": "#FFFFFF",
       "raised": "#F6F1EC",
       "border": "#E2D9D1",
-      "char": "#EDE6DF"
+      "char": "#EDE6DF",
+      "aside": "#F6F2EE",
+      "well": "#F3EEE9",
+      "bubble": "#EFE6DE",
+      "paper": "#FFFDF8"
     },
     "ink": {
       "foreground": "#1E1712",
       "muted": "#54483F",
       "faint": "#6B5E54",
-      "quiet": "#A39588"
+      "quiet": "#A39588",
+      "on-paper": "#1A1512"
+    },
+    "line": {
+      "divider": "#EAE2DB",
+      "control": "#CFC3B8",
+      "hot": "#E8C9A3",
+      "paper": "#CDBFAE"
     },
     "fire": {
       "ember": "#D9480F",
       "flame": "#C2570C",
-      "core": "#B07A00"
+      "core": "#B07A00",
+      "tint": "#C2570C1A",
+      "highlight": "#8A5300"
     },
     "role": {
       "chief-of-staff": "#0B6E78",
@@ -47,6 +60,11 @@
       "hover": "#1E171208",
       "skeleton": "#1E17120F"
     },
-    "shadow": "#2A1D1426"
+    "shadow": "#2A1D1426",
+    "focus": "#B07A00",
+    "glow": {
+      "lamp": "#FFA64D40",
+      "hearth": "#FF6B2C36"
+    }
   }
 }

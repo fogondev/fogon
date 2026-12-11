@@ -103,6 +103,9 @@ describe("layout, depth and motion tokens", () => {
       "sidebar-width-min",
       "sidebar-width-max",
       "sidebar-rail",
+      "aside-width",
+      "aside-width-wide",
+      "page-max-wide",
       "header-height",
       "row-height",
       "row-height-two-line",
@@ -131,7 +134,7 @@ describe("layout, depth and motion tokens", () => {
   });
 
   it("has elevations as Tailwind shadows that follow the theme's shadow color", () => {
-    expect(Object.keys(source.elevation)).toEqual(["raised", "overlay", "dialog"]);
+    expect(Object.keys(source.elevation)).toEqual(["raised", "overlay", "dialog", "paper"]);
     expect(css).toContain("--shadow-*: initial;");
     for (const [key, value] of Object.entries(source.elevation)) {
       expect(value).toContain("var(--fogon-color-shadow)");
@@ -207,6 +210,84 @@ function over(ink: string, surface: string): string {
   return `#${channel(1)}${channel(3)}${channel(5)}`;
 }
 
+describe("Andrew's reference (design/critique/reference-study.md, 5.1)", () => {
+  it("has the reference's sizes: titles 22/26/34, controls 24/32/36/40/48, rows 40, the 64 px bar, asides 360/400", () => {
+    expect(source["font-size"]).toMatchObject({ body: 14, title: 22, heading: 26, display: 34 });
+    expect(source["control-height"]).toEqual({ xs: 24, sm: 32, default: 36, lg: 40, xl: 48 });
+    expect(source.layout).toMatchObject({
+      "row-height": 40,
+      "header-height": 64,
+      "aside-width": 360,
+      "aside-width-wide": 400,
+      "page-max": 1120,
+    });
+    expect(source.radius).toMatchObject({ control: 12, card: 16, panel: 18, item: 10, tag: 8 });
+    expect(source.breakpoint.ultra).toBe(1600);
+  });
+
+  it("has the kicker's and the titles' tracking as Tailwind tracking utilities", () => {
+    expect(source.tracking).toEqual({ kicker: "0.12em", title: "-0.01em", display: "-0.02em" });
+    for (const [key, value] of Object.entries(source.tracking)) {
+      expect(css).toContain(`--fogon-tracking-${key}: ${value};`);
+      expect(css).toContain(`--tracking-${key}: var(--fogon-tracking-${key});`);
+    }
+  });
+
+  it("has the brand glows as gradients over a themed color, at half strength in the light theme", () => {
+    expect(Object.keys(source.glow)).toEqual(["lamp", "hearth"]);
+    for (const [key, value] of Object.entries(source.glow)) {
+      expect(value).toContain(`var(--fogon-color-glow-${key})`);
+      expect(css).toContain(`--fogon-glow-${key}: ${value};`);
+    }
+    const alpha = (colors: Tokens["color"], name: string) =>
+      Number.parseInt(
+        (flattenColors(colors).find((entry) => entry.name === name)?.value ?? "").slice(7, 9),
+        16,
+      );
+    for (const name of ["glow-lamp", "glow-hearth"]) {
+      expect(Math.abs(alpha(palette.color, name) * 2 - alpha(source.color, name))).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("has the new surfaces, lines, the fire tint and the focus color in both themes", () => {
+    for (const colors of [source.color, palette.color]) {
+      const names = flattenColors(colors).map((entry) => entry.name);
+      for (const name of [
+        "surface-aside",
+        "surface-well",
+        "surface-bubble",
+        "surface-paper",
+        "ink-on-paper",
+        "line-divider",
+        "line-control",
+        "line-hot",
+        "line-paper",
+        "fire-tint",
+        "fire-highlight",
+        "focus",
+      ]) {
+        expect(names).toContain(name);
+      }
+    }
+  });
+
+  for (const [theme, colors] of [
+    ["dark", source.color],
+    ["light", palette.color],
+  ] as const) {
+    it(`keeps the focus ring at 3:1 and the highlight at 4.5:1 on its tint (${theme})`, () => {
+      const byName = new Map(flattenColors(colors).map((entry) => [entry.name, entry.value]));
+      const color = (name: string) => byName.get(name) ?? "";
+      for (const surface of ["surface-background", "surface-card", "surface-sidebar"]) {
+        expect(contrast(color("focus"), color(surface))).toBeGreaterThanOrEqual(3);
+        const tint = over(color("fire-tint"), color(surface));
+        expect(contrast(color("fire-highlight"), tint)).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrast(color("ink-on-paper"), color("surface-paper"))).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+});
+
 describe("hover and loading fills", () => {
   // Round 2 of the critique: the row hover was a 1-2 % step on a dark card and the skeleton bars barely showed.
   for (const [theme, colors] of [
@@ -227,11 +308,20 @@ describe("hover and loading fills", () => {
 });
 
 describe("contrast (WCAG 4.5:1)", () => {
-  const surfaces = ["surface-background", "surface-sidebar", "surface-card", "surface-raised"];
+  const surfaces = [
+    "surface-background",
+    "surface-sidebar",
+    "surface-card",
+    "surface-raised",
+    "surface-aside",
+    "surface-well",
+    "surface-bubble",
+  ];
   const textTokens = [
     "ink-foreground",
     "ink-muted",
     "ink-faint",
+    "fire-highlight",
     "role-chief-of-staff",
     "role-architect",
     "role-developer",
