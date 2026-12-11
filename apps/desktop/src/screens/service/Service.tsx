@@ -1,12 +1,5 @@
 import { Ember, stationEmberState } from "@fogon/brand";
-import {
-  buildPath,
-  type components,
-  FogondError,
-  isIssueKey,
-  isName,
-  keys,
-} from "@fogon/fogond-client";
+import { buildPath, type components, isIssueKey, isName, keys } from "@fogon/fogond-client";
 import {
   Button,
   Card,
@@ -15,7 +8,6 @@ import {
   List,
   ListRow,
   ListSkeleton,
-  Notice,
   Page,
   PageHeader,
   Section,
@@ -34,6 +26,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice, type FogondErrorWords } from "../../app/errors.tsx";
 import { useNarrowWindow } from "../../app/sidebar-layout.ts";
 import { IssueDetail } from "./IssueDetail.tsx";
 
@@ -47,50 +40,17 @@ const ALL = "*";
 /** Up to this many projects the filter is a segmented control (with "All projects"); past it, a select. */
 const SEGMENTED_MAX = 3;
 
-function codeOf(error: unknown): string {
-  return error instanceof FogondError ? error.code : "unknown";
-}
-
-function ErrorNotice({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  const retry = (
-    <Button size="sm" onClick={onRetry}>
-      Try again
-    </Button>
-  );
-  switch (codeOf(error)) {
-    case "setup_required":
-      return (
-        <Notice
-          title="Fogón is not set up yet"
-          action={
-            <Button asChild size="sm">
-              <Link to="/welcome">Go to setup</Link>
-            </Button>
-          }
-        >
-          The service board fills in once the kitchen is set up.
-        </Notice>
-      );
-    case "not_allowed":
-      return (
-        <Notice title="The service board is not available">
-          This connection is not allowed to read the board.
-        </Notice>
-      );
-    case "orchestrator_unavailable":
-      return (
-        <Notice title="Multica did not answer" action={retry}>
-          Fogón could not reach Multica. Nothing was lost; try again in a moment.
-        </Notice>
-      );
-    default:
-      return (
-        <Notice title="The service board failed" action={retry}>
-          Something went wrong talking to the daemon ({codeOf(error)}).
-        </Notice>
-      );
-  }
-}
+/** What the service board says when its read fails (`app/errors.tsx` has the shared words). */
+const SERVICE_ERRORS: FogondErrorWords = {
+  what: "The service board",
+  setup: "The service board fills in",
+  codes: {
+    not_allowed: {
+      title: "The service board is not available",
+      body: "This connection is not allowed to read the board.",
+    },
+  },
+};
 
 /** An issue as a row's title: key and title on one line. */
 function IssueTitle({ issue }: { issue: IssueRef }) {
@@ -253,7 +213,13 @@ export function Service() {
 
   let content: ReactNode;
   if (board.isError) {
-    content = <ErrorNotice error={board.error} onRetry={() => void board.refetch()} />;
+    content = (
+      <FogondErrorNotice
+        error={board.error}
+        onRetry={() => void board.refetch()}
+        words={SERVICE_ERRORS}
+      />
+    );
   } else {
     const loading = data === undefined;
     // One grid of three columns for the figures and the board, so every edge lines up: the burners take two

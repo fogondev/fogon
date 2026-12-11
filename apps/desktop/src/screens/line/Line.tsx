@@ -4,9 +4,10 @@ import { Card, EmptyState, ListSkeleton, Page, PageHeader } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice } from "../../app/errors.tsx";
 import { Station } from "./Station.tsx";
 import { StationDetail } from "./StationDetail.tsx";
-import { ErrorNotice, lineSummary } from "./shared.tsx";
+import { LINE_ERRORS, lineSummary } from "./shared.tsx";
 
 type Board = { stations: components["schemas"]["LineCard"][] };
 
@@ -34,7 +35,11 @@ function Board() {
   return (
     <Page header={<PageHeader title="The line" description={summary} />}>
       {query.isError ? (
-        <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />
+        <FogondErrorNotice
+          error={query.error}
+          onRetry={() => void query.refetch()}
+          words={LINE_ERRORS}
+        />
       ) : stations === undefined ? (
         <Card padding="none" className="py-2">
           <ListSkeleton label="Stations" rows={4} twoLine leading className="px-2" />

@@ -15,8 +15,9 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
-import { BrigadeError } from "./errors.tsx";
+import { BRIGADE_ERRORS } from "./errors.tsx";
 import { StationDetail } from "./StationDetail.tsx";
 import { displayName } from "./shared.tsx";
 
@@ -47,7 +48,11 @@ function Stations() {
       }
     >
       {query.isError ? (
-        <BrigadeError error={query.error} onRetry={() => void query.refetch()} />
+        <FogondErrorNotice
+          error={query.error}
+          onRetry={() => void query.refetch()}
+          words={BRIGADE_ERRORS}
+        />
       ) : (
         <Card padding="none">
           <ListColumns leading="w-7" title="Station" columns={COLUMNS} chevron />

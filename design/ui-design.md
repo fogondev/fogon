@@ -66,11 +66,12 @@ screen. Copy the closest reference screen's shape: `screens/activity/` (a page o
 8. **Machine values through `labels.ts`.** Times are `Timestamp`; costs, durations, tokens and counts are
    `formatCost`, `formatDuration`, `formatTokens`, `formatCount`; a missing value is `CellValue` or `MISSING`. When
    no helper fits, add one to `packages/ui/src/labels.ts` with a test; never format in the screen.
-9. **Links.** Inside the app: the shared component's `renderLink={routerLink}`, or `Button asChild` around a
-   router `Link`. Out of the app: `OutsideLink onOpen={openOutside}`. Both come from `app/links.tsx`; never an `<a>`.
+9. **Links.** Inside the app: the shared component's `renderLink={routerLink}`, `routerLink({ href, className,
+   children })` for a link of the screen's own, or `Button asChild` around a router `Link`; never a `Link` styled by hand. Out of the app: `OutsideLink onOpen={openOutside}`. Both come from `app/links.tsx`; never an `<a>`.
 10. **Every state.** Loading holds the shape (`ListSkeleton`, `DataTable loading`, `Skeleton`, inside an
-    `aria-busy` region); empty is an `EmptyState` with the one thing to do; an error is a `Notice` in words with a
-    "Try again" (map fogond's error codes in the screen's `errors.tsx`); setup and offline point to `/welcome`.
+    `aria-busy` region); empty is an `EmptyState` with the one thing to do; a failed read is `FogondErrorNotice` from
+    `app/errors.tsx` with the screen's `FogondErrorWords` (what failed, what shows up after setup, the codes of its own
+    routes): the shared codes read the same on every screen; setup and offline point to `/welcome`.
 11. **Adapt, in both themes.** The sidebar turns into a rail below 1100 px, so the content must hold at 1440, 1100
     and 820 px wide. Let containers decide (`@container`, column `priority`, `hideBelow`), truncate long text,
     never scroll sideways. Tokens only, so dark and light both work.
@@ -81,7 +82,7 @@ screen. Copy the closest reference screen's shape: `screens/activity/` (a page o
     for both themes and the three widths. Do the declutter pass and list its changes in the PR.
 14. **Check:** `pnpm -r test` (the design rules run there), `pnpm --filter desktop typecheck`, `pnpm biome ci`.
 
-A list screen, modeled on Activity (`Thing`, `keys.things` and `ThingsError` stand for yours):
+A list screen, modeled on Activity (`Thing`, `keys.things` and `THINGS_ERRORS` stand for yours):
 
 ```tsx
 import { buildPath, type components, keys } from "@fogon/fogond-client";
@@ -90,10 +91,12 @@ import {
 } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice, type FogondErrorWords } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
-import { ThingsError } from "./errors.tsx";
 
 type Thing = components["schemas"]["Thing"];
+
+const THINGS_ERRORS: FogondErrorWords = { what: "Things", setup: "Things show up" };
 
 const COLUMNS: DataTableColumn<Thing>[] = [
   { key: "status", header: "Status", width: "w-32", cell: (t) => <StatusBadge size="sm" status={runStatus(t.state)} /> },
@@ -115,7 +118,7 @@ export function Things() {
     <Page header={<PageHeader title="Things" />}>
       <Section title="Recent" count={query.data?.length}>
         {query.isError ? (
-          <ThingsError error={query.error} onRetry={() => void query.refetch()} />
+          <FogondErrorNotice error={query.error} onRetry={() => void query.refetch()} words={THINGS_ERRORS} />
         ) : (
           <DataTable
             label="Things"

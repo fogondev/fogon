@@ -19,9 +19,10 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { FileCode } from "lucide-react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
 import { ActionIcon, actionParts, editCounts } from "./actions.tsx";
-import { ErrorNotice, issueHref } from "./shared.tsx";
+import { issueHref, LINE_ERRORS } from "./shared.tsx";
 
 type StationActions = {
   agent: string;
@@ -69,7 +70,11 @@ export function StationDetail({ agent }: { agent: string }) {
     >
       <section aria-label={`Station ${agent}`} className="flex min-w-0 flex-col gap-8">
         {query.isError ? (
-          <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />
+          <FogondErrorNotice
+            error={query.error}
+            onRetry={() => void query.refetch()}
+            words={LINE_ERRORS}
+          />
         ) : query.data === undefined ? (
           <ListSkeleton label="Actions" rows={6} leading />
         ) : (

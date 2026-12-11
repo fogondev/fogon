@@ -1,11 +1,10 @@
 import { Ember } from "@fogon/brand";
-import { buildPath, cacheEffects, type components, FogondError, keys } from "@fogon/fogond-client";
+import { buildPath, cacheEffects, type components, keys } from "@fogon/fogond-client";
 import {
   Button,
   DaySeparator,
   EmptyState,
   Monogram,
-  Notice,
   Page,
   PageHeader,
   Skeleton,
@@ -13,8 +12,9 @@ import {
 } from "@fogon/ui";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router";
+import { useParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { codeOf, FogondErrorNotice, type FogondErrorWords } from "../../app/errors.tsx";
 import { applyEffect } from "../../app/events.tsx";
 import { SyncDialog } from "../../app/ProjectSync.tsx";
 import { useProjects } from "../../app/projects.tsx";
@@ -34,65 +34,23 @@ const TOP_EDGE = 48;
 /** How close to the bottom (px) the thread still follows new messages. */
 const BOTTOM_EDGE = 120;
 
+/** What the chat says when a request fails; `refused` is the daemon's reason the project has no chat. */
+function chatErrors(refused: string | null | undefined): FogondErrorWords {
+  return {
+    what: "The chat",
+    setup: "The chat opens",
+    codes: {
+      not_allowed: {
+        title: "The chat is not available",
+        body: refused ?? "This project has no Chief of Staff the chat can talk to yet.",
+      },
+      not_found: { title: "Fogón does not know this project", body: "Check the project name." },
+    },
+  };
+}
+
 /** A request body of `POST /v1/chat/{project}/messages` (`text` alone, or with the card answer fields). */
 type SendBody = { text: string; in_reply_to?: string; choice?: string };
-
-function codeOf(error: unknown): string {
-  return error instanceof FogondError ? error.code : "unknown";
-}
-
-/** What went wrong, in the words of the contract's errors for the chat routes. */
-function ErrorNotice({
-  error,
-  refused,
-  onRetry,
-}: {
-  error: unknown;
-  refused: string | null | undefined;
-  onRetry?: () => void;
-}) {
-  const retry =
-    onRetry === undefined ? undefined : (
-      <Button size="sm" onClick={onRetry}>
-        Try again
-      </Button>
-    );
-  switch (codeOf(error)) {
-    case "setup_required":
-      return (
-        <Notice
-          title="Fogón is not set up yet"
-          action={
-            <Button asChild size="sm">
-              <Link to="/welcome">Go to setup</Link>
-            </Button>
-          }
-        >
-          The chat opens once the kitchen is set up.
-        </Notice>
-      );
-    case "not_allowed":
-      return (
-        <Notice title="The chat is not available">
-          {refused ?? "This project has no Chief of Staff the chat can talk to yet."}
-        </Notice>
-      );
-    case "orchestrator_unavailable":
-      return (
-        <Notice title="Multica did not answer" action={retry}>
-          Fogón could not reach Multica. Nothing was lost; try again in a moment.
-        </Notice>
-      );
-    case "not_found":
-      return <Notice title="Fogón does not know this project">Check the project name.</Notice>;
-    default:
-      return (
-        <Notice title="The chat failed" action={retry}>
-          Something went wrong talking to the daemon ({codeOf(error)}).
-        </Notice>
-      );
-  }
-}
 
 /** The Chief of Staff chat of one project (D57): the app's main path. */
 export function Chat() {
@@ -244,7 +202,11 @@ export function Chat() {
     );
   } else if (session.isError) {
     body = (
-      <ErrorNotice error={session.error} refused={refused} onRetry={() => void session.refetch()} />
+      <FogondErrorNotice
+        error={session.error}
+        words={chatErrors(refused)}
+        onRetry={() => void session.refetch()}
+      />
     );
   } else if (session.isPending) {
     body = <ThreadSkeleton />;
@@ -260,7 +222,9 @@ export function Chat() {
             <Button variant="primary" disabled={start.isPending} onClick={() => start.mutate()}>
               Start the conversation
             </Button>
-            {start.isError ? <ErrorNotice error={start.error} refused={refused} /> : null}
+            {start.isError ? (
+              <FogondErrorNotice error={start.error} words={chatErrors(refused)} />
+            ) : null}
           </div>
         }
       />
@@ -283,9 +247,9 @@ export function Chat() {
           </div>
         ) : null}
         {history.isError && !isFetchNextPageError ? (
-          <ErrorNotice
+          <FogondErrorNotice
             error={history.error}
-            refused={refused}
+            words={chatErrors(refused)}
             onRetry={() => void history.refetch()}
           />
         ) : null}
@@ -333,7 +297,7 @@ export function Chat() {
     );
     footer = (
       <>
-        {send.isError ? <ErrorNotice error={send.error} refused={refused} /> : null}
+        {send.isError ? <FogondErrorNotice error={send.error} words={chatErrors(refused)} /> : null}
         {chips.length > 0 ? (
           <ul className="flex flex-wrap gap-2" aria-label="Quick replies">
             {chips.map((chip) => (

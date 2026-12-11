@@ -193,7 +193,7 @@ describe("the line board", () => {
   it("opens a station's detail from its card", async () => {
     const user = userEvent.setup();
     const { router } = mount("/line");
-    await user.click(await screen.findByRole("link", { name: "Open developer" }));
+    await user.click(await screen.findByRole("link", { name: "Developer" }));
     expect(router.state.location.pathname).toBe("/line/developer");
     await screen.findByText("step 4");
   });

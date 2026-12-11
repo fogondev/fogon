@@ -1,4 +1,4 @@
-import { buildPath, type components, FogondError, keys } from "@fogon/fogond-client";
+import { buildPath, type components, keys } from "@fogon/fogond-client";
 import {
   Button,
   DataTable,
@@ -11,7 +11,6 @@ import {
   issueStatusLabel,
   KeyValue,
   type KeyValueItem,
-  Notice,
   runStatus,
   Section,
   Sheet,
@@ -24,6 +23,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice, type FogondErrorWords } from "../../app/errors.tsx";
 
 type ActivityRun = components["schemas"]["ActivityRun"];
 type IssueRef = components["schemas"]["IssueRef"];
@@ -76,6 +76,13 @@ const RUN_COLUMNS: DataTableColumn<ActivityRun>[] = [
   },
 ];
 
+/** What the detail says when its runs fail to load (`app/errors.tsx` has the shared words). */
+const RUNS_ERRORS: FogondErrorWords = {
+  what: "The runs",
+  setup: "The runs show up",
+  failed: "The runs failed to load",
+};
+
 /** Who holds the issue now, in one sentence. */
 function holder(handler: string | null): string {
   return handler === null ? "No station has it now" : `On the burner of ${stationName(handler)}`;
@@ -125,17 +132,11 @@ function IssueBody({ issueKey, issue }: { issueKey: string; issue: IssueRef | nu
       {facts.length === 0 ? null : <KeyValue items={facts} />}
       <Section title="Runs" count={runs.data?.runs.length}>
         {runs.isError ? (
-          <Notice
-            title="The runs failed to load"
-            action={
-              <Button size="sm" onClick={() => void runs.refetch()}>
-                Try again
-              </Button>
-            }
-          >
-            Something went wrong asking the daemon (
-            {runs.error instanceof FogondError ? runs.error.code : "unknown"}).
-          </Notice>
+          <FogondErrorNotice
+            error={runs.error}
+            onRetry={() => void runs.refetch()}
+            words={RUNS_ERRORS}
+          />
         ) : (
           <DataTable
             label="Runs"

@@ -189,7 +189,8 @@ export function OpenFolderButton({
   variant,
   size,
   icon,
-}: Pick<ButtonProps, "variant" | "size"> & {
+  className,
+}: Pick<ButtonProps, "variant" | "size" | "className"> & {
   children?: React.ReactNode;
   /** Show only this icon, with `label` as the accessible name and the tooltip (on `side`, top by default). */
   icon?: { node: React.ReactNode; label: string; side?: TooltipProps["side"] };
@@ -212,7 +213,7 @@ export function OpenFolderButton({
   return (
     <>
       {icon === undefined ? (
-        <Button variant={variant} size={size} onClick={() => void choose()}>
+        <Button variant={variant} size={size} className={className} onClick={() => void choose()}>
           {children}
         </Button>
       ) : (

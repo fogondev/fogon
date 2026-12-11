@@ -1,7 +1,7 @@
 import { Ember, stationEmberState } from "@fogon/brand";
 import { IssueLink, stationName, Timestamp } from "@fogon/ui";
 import { GitBranch } from "lucide-react";
-import { Link } from "react-router";
+import { routerLink } from "../../app/links.tsx";
 import { ActionSummary } from "./actions.tsx";
 import { type LineCard, StationBadge } from "./shared.tsx";
 
@@ -29,13 +29,13 @@ export function Station({ card }: { card: LineCard }) {
         </span>
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex h-6 min-w-0 items-center gap-2">
-            <Link
-              to={`/line/${encodeURIComponent(agent)}`}
-              aria-label={`Open ${agent}`}
-              className="truncate rounded-control text-body font-medium text-ink-foreground after:absolute after:inset-0 after:content-['']"
-            >
-              {name}
-            </Link>
+            {/* The name is the row's link, stretched over the whole row; its accessible name is the name shown. */}
+            {routerLink({
+              href: `/line/${encodeURIComponent(agent)}`,
+              className:
+                "truncate rounded-control text-body font-medium text-ink-foreground after:absolute after:inset-0 after:content-['']",
+              children: name,
+            })}
             {roleName === name ? null : (
               <span className="min-w-0 truncate text-body-sm text-ink-faint">{roleName}</span>
             )}

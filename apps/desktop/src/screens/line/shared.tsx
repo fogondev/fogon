@@ -1,6 +1,6 @@
-import { type components, FogondError } from "@fogon/fogond-client";
-import { Button, Notice, StatusBadge, stationStateLabel, stationStatus } from "@fogon/ui";
-import { Link } from "react-router";
+import type { components } from "@fogon/fogond-client";
+import { StatusBadge, stationStateLabel, stationStatus } from "@fogon/ui";
+import type { FogondErrorWords } from "../../app/errors.tsx";
 
 export type LineCard = components["schemas"]["LineCard"];
 export type ActionLine = components["schemas"]["ActionLine"];
@@ -27,49 +27,14 @@ export function issueHref(key: string): string {
   return `/service?${new URLSearchParams({ issue: key })}`;
 }
 
-export function codeOf(error: unknown): string {
-  return error instanceof FogondError ? error.code : "unknown";
-}
-
-/** What went wrong, in the words of the contract's errors for the line routes. */
-export function ErrorNotice({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
-  const retry =
-    onRetry === undefined ? undefined : (
-      <Button size="sm" variant="secondary" onClick={onRetry}>
-        Try again
-      </Button>
-    );
-  switch (codeOf(error)) {
-    case "setup_required":
-      return (
-        <Notice
-          title="Fogón is not set up yet"
-          action={
-            <Button asChild size="sm" variant="secondary">
-              <Link to="/welcome">Go to setup</Link>
-            </Button>
-          }
-        >
-          The line shows up once the kitchen is set up.
-        </Notice>
-      );
-    case "orchestrator_unavailable":
-      return (
-        <Notice title="Multica did not answer" action={retry}>
-          Fogón could not reach Multica. Nothing was lost; try again in a moment.
-        </Notice>
-      );
-    case "not_found":
-      return (
-        <Notice title="Fogón does not know this station">
-          Check the agent name, or go back to the line.
-        </Notice>
-      );
-    default:
-      return (
-        <Notice title="The line failed" action={retry}>
-          Something went wrong talking to the daemon ({codeOf(error)}).
-        </Notice>
-      );
-  }
-}
+/** What the line says when a read fails (`app/errors.tsx` has the shared words). */
+export const LINE_ERRORS: FogondErrorWords = {
+  what: "The line",
+  setup: "The line shows up",
+  codes: {
+    not_found: {
+      title: "Fogón does not know this station",
+      body: "Check the agent name, or go back to the line.",
+    },
+  },
+};

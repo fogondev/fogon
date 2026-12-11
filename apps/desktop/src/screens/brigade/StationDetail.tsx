@@ -25,9 +25,10 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { FogondErrorNotice } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
-import { BrigadeError } from "./errors.tsx";
+import { BRIGADE_ERRORS } from "./errors.tsx";
 import { displayName } from "./shared.tsx";
 
 type Detail = components["schemas"]["StationDetail"];
@@ -83,7 +84,11 @@ export function StationDetail({ agent }: { agent: string }) {
       }
     >
       {query.isError ? (
-        <BrigadeError error={query.error} onRetry={() => void query.refetch()} />
+        <FogondErrorNotice
+          error={query.error}
+          onRetry={() => void query.refetch()}
+          words={BRIGADE_ERRORS}
+        />
       ) : station === undefined ? (
         <Loading />
       ) : (
