@@ -334,3 +334,107 @@ async fn the_emulator_check_resolves_the_program_like_the_launch_does() {
         .unwrap();
     assert_eq!(lines(&mut process).await, vec!["emulated"]);
 }
+
+/// What the launcher cannot read as strict JSON, or cannot read in full, it cannot vouch for:
+/// a real provider with such `--settings` is refused (D3), and so is one whose working directory
+/// holds project settings that bypass the permissions.
+#[tokio::test]
+async fn settings_the_host_cannot_vouch_for_are_refused_for_a_real_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("claude");
+    script(&real, "#!/bin/sh\necho ran\n");
+    let emulator = dir.path().join("fogon-provider-emulator");
+    script(&emulator, "#!/bin/sh\necho emulated\n");
+    let big = dir.path().join("big.json");
+    std::fs::write(
+        &big,
+        format!(r#"{{"pad":"{}"}}"#, "x".repeat(2 * 1024 * 1024)),
+    )
+    .unwrap();
+    let comments = dir.path().join("comments.json");
+    std::fs::write(
+        &comments,
+        "// not strict\n{\"permissions\":{\"defaultMode\":\"bypassPermissions\"}}",
+    )
+    .unwrap();
+    let missing = dir.path().join("missing.json");
+    let unvouched = [
+        big.to_str().unwrap(),
+        comments.to_str().unwrap(),
+        missing.to_str().unwrap(),
+        "{not json",
+        r#"{"a":1,}"#,
+    ];
+    for value in unvouched {
+        let invocation = with_args(real.to_str().unwrap(), &["--settings", value]);
+        let refused = HostLauncher::default()
+            .launch(&invocation)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{value:?} should be refused"));
+        assert!(refused.0.contains("settings"), "{}", refused.0);
+        // The emulator is the one program allowed to take them.
+        let invocation = with_args(emulator.to_str().unwrap(), &["--settings", value]);
+        let mut process = HostLauncher::default().launch(&invocation).await.unwrap();
+        assert_eq!(lines(&mut process).await, vec!["emulated"], "{value:?}");
+    }
+    // Strict JSON that does not bypass stays untouched.
+    let ok = dir.path().join("ok.json");
+    std::fs::write(&ok, r#"{"permissions":{"defaultMode":"default"}}"#).unwrap();
+    let invocation = with_args(
+        real.to_str().unwrap(),
+        &["--settings", ok.to_str().unwrap()],
+    );
+    let mut process = HostLauncher::default().launch(&invocation).await.unwrap();
+    assert_eq!(lines(&mut process).await, vec!["ran"]);
+}
+
+#[tokio::test]
+async fn project_settings_that_bypass_permissions_are_refused_for_a_real_provider() {
+    let project = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let real = bin.path().join("claude");
+    script(&real, "#!/bin/sh\necho ran\n");
+    let emulator = bin.path().join("fogon-provider-emulator");
+    script(&emulator, "#!/bin/sh\necho emulated\n");
+    let claude_dir = project.path().join(".claude");
+    std::fs::create_dir(&claude_dir).unwrap();
+    let on_project = |program: &std::path::Path| {
+        let mut invocation = with_args(program.to_str().unwrap(), &[]);
+        invocation.cwd = project.path().to_path_buf();
+        invocation
+    };
+    // Nothing there: nothing to refuse.
+    let mut process = HostLauncher::default()
+        .launch(&on_project(&real))
+        .await
+        .unwrap();
+    assert_eq!(lines(&mut process).await, vec!["ran"]);
+    for name in ["settings.json", "settings.local.json"] {
+        let file = claude_dir.join(name);
+        for body in [
+            r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+            "{broken",
+        ] {
+            std::fs::write(&file, body).unwrap();
+            let refused = HostLauncher::default()
+                .launch(&on_project(&real))
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{name} {body} should be refused"));
+            assert!(refused.0.contains("settings"), "{}", refused.0);
+            let mut process = HostLauncher::default()
+                .launch(&on_project(&emulator))
+                .await
+                .unwrap();
+            assert_eq!(lines(&mut process).await, vec!["emulated"]);
+        }
+        std::fs::write(&file, r#"{"permissions":{"defaultMode":"plan"}}"#).unwrap();
+        let mut process = HostLauncher::default()
+            .launch(&on_project(&real))
+            .await
+            .unwrap();
+        assert_eq!(lines(&mut process).await, vec!["ran"], "{name}");
+        std::fs::remove_file(&file).unwrap();
+    }
+}

@@ -8,7 +8,7 @@ use std::path::Path;
 use fogon_claude_code::{ClaudeCodeConfig, ClaudeCodeDriver};
 use fogon_core::work::application::{PostMessage, RunTask};
 use fogon_core::work::domain::{ClaimRequest, EventKind, Origin, RunUsage};
-use fogon_core::work::runtime::{Decoded, ProviderDriver, ToolAccess, Turn};
+use fogon_core::work::runtime::{Decoded, Invocation, ProviderDriver, ToolAccess, Turn};
 use fogon_core::work::testing::{Harness, block_on};
 
 const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"/work/fogon/FOGO-1","session_id":"5e55a1d0-325b-4a13-be8f-57d8c9f76cda","tools":["Bash","Read"],"model":"claude-haiku-5-5","permissionMode":"default","claude_code_version":"2.1.345"}"#;
@@ -283,7 +283,7 @@ fn the_environment_is_fogon_orchestration_variables_and_nothing_else() {
 }
 
 #[test]
-fn the_gateway_and_the_run_secret_are_the_only_additions_to_the_environment() {
+fn the_gateway_is_the_only_addition_to_the_environment_and_the_run_secret_is_not_in_it() {
     let harness = Harness::new();
     let task = task(&harness, "Fix the login", None);
     let access = ToolAccess {
@@ -300,11 +300,16 @@ fn the_gateway_and_the_run_secret_are_the_only_additions_to_the_environment() {
             "FOGON_GATEWAY_URL",
             "FOGON_PROJECT",
             "FOGON_RUN_ID",
-            "FOGON_RUN_SECRET",
             "FOGON_TICKET"
         ]
     );
-    assert_eq!(invocation.env["FOGON_RUN_SECRET"], "s3cret");
+    assert!(
+        !invocation
+            .env
+            .values()
+            .any(|value| value.contains("s3cret"))
+    );
+    assert!(!format!("{invocation:?}").contains("s3cret"));
     assert!(!format!("{invocation:?}").contains("MULTICA"));
     // The secret never reaches the argument list (a process list shows it).
     assert!(!invocation.args.iter().any(|a| a.contains("s3cret")));
@@ -552,4 +557,123 @@ fn a_skill_the_agent_loads_is_named_in_its_tool_event() {
         })
         .collect();
     assert_eq!(skills, ["security", "qa"]);
+}
+
+fn with_access(config: ClaudeCodeConfig) -> (Invocation, Option<String>) {
+    let harness = Harness::new();
+    let task = task(&harness, "Fix the login", None);
+    let access = ToolAccess {
+        url: "http://127.0.0.1:4100".to_owned(),
+        secret: "s3cret".to_owned(),
+    };
+    let mut turn = turn(&task, None, false);
+    turn.access = Some(&access);
+    let driver = ClaudeCodeDriver::new(config);
+    let invocation = driver.invocation(&turn).unwrap();
+    let file = config_file_of(&invocation);
+    (invocation, file)
+}
+
+fn config_file_of(invocation: &Invocation) -> Option<String> {
+    let at = invocation.args.iter().position(|a| a == "--mcp-config")?;
+    invocation.args.get(at + 1).cloned()
+}
+
+const MCP: &str = r#"{"mcpServers":{"fogon":{"command":"fogon-mcp","args":["serve"]}}}"#;
+
+/// The secret reaches `fogon-mcp` through the `env` of its server definition, in a file nobody
+/// else can read, outside the agent's environment and the argument list.
+#[cfg(unix)]
+#[test]
+fn the_run_secret_goes_only_to_the_mcp_server_through_a_private_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    let config = ClaudeCodeConfig {
+        mcp_config: Some(MCP.to_owned()),
+        mcp_config_dir: Some(private.clone()),
+        ..ClaudeCodeConfig::default()
+    };
+    let harness = Harness::new();
+    let task = task(&harness, "Fix the login", None);
+    let access = ToolAccess {
+        url: "http://127.0.0.1:4100".to_owned(),
+        secret: "s3cret".to_owned(),
+    };
+    let mut turn = turn(&task, None, false);
+    turn.access = Some(&access);
+    let driver = ClaudeCodeDriver::new(config);
+    let invocation = driver.invocation(&turn).unwrap();
+
+    assert!(
+        !invocation.args.iter().any(|a| a.contains("s3cret")),
+        "{:?}",
+        invocation.args
+    );
+    assert!(!invocation.env.values().any(|v| v.contains("s3cret")));
+    let path = std::path::PathBuf::from(config_file_of(&invocation).unwrap());
+    assert!(path.starts_with(&private));
+    assert!(
+        path.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("fogon-run-mcp-"),
+        "{path:?}"
+    );
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let server = &written["mcpServers"]["fogon"];
+    assert_eq!(server["command"], "fogon-mcp");
+    assert_eq!(server["env"]["FOGON_RUN_SECRET"], "s3cret");
+    assert_eq!(server["env"]["FOGON_GATEWAY_URL"], "http://127.0.0.1:4100");
+    assert_eq!(server["env"]["FOGON_RUN_ID"], task.run.id.to_string());
+
+    // A second turn of the same run rewrites it; the end of the run removes it.
+    driver.invocation(&turn).unwrap();
+    assert!(path.exists());
+    driver.release(&task.run.id);
+    assert!(!path.exists());
+    driver.release(&task.run.id);
+}
+
+/// Where the host cannot hand `claude` a file (the sandboxes run it elsewhere), the same
+/// definition goes inline, with the same `env` for the server and none for the agent.
+#[test]
+fn without_a_private_directory_the_definition_goes_inline_with_the_server_env() {
+    let (invocation, inline) = with_access(ClaudeCodeConfig {
+        mcp_config: Some(MCP.to_owned()),
+        ..ClaudeCodeConfig::default()
+    });
+    let written: serde_json::Value = serde_json::from_str(&inline.unwrap()).unwrap();
+    assert_eq!(
+        written["mcpServers"]["fogon"]["env"]["FOGON_RUN_SECRET"],
+        "s3cret"
+    );
+    assert!(!invocation.env.values().any(|v| v.contains("s3cret")));
+    assert!(
+        !format!("{invocation:?}").contains("s3cret"),
+        "{invocation:?}"
+    );
+}
+
+/// A run without a gateway has no secret to give: the configuration is passed as it is.
+#[test]
+fn without_a_gateway_the_mcp_config_is_not_touched() {
+    let harness = Harness::new();
+    let task = task(&harness, "Fix the login", None);
+    let driver = ClaudeCodeDriver::new(ClaudeCodeConfig {
+        mcp_config: Some(MCP.to_owned()),
+        mcp_config_dir: Some(std::env::temp_dir().join("never-written")),
+        ..ClaudeCodeConfig::default()
+    });
+    let invocation = driver.invocation(&turn(&task, None, false)).unwrap();
+    assert_eq!(config_file_of(&invocation).as_deref(), Some(MCP));
 }

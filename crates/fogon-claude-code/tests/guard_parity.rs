@@ -283,3 +283,40 @@ fn the_environment_of_a_process_is_not_readable() {
     h.bash_allowed("fogon", "cat /proc/cpuinfo");
     h.bash_allowed("fogon", "cat /proc/self/status");
 }
+
+/// The run's MCP configuration holds the run's secret (a file named `fogon-run-mcp-*` in a
+/// private directory, or inline on the command line of `claude`): neither the file nor the
+/// command line of a process may be read.
+#[test]
+fn the_run_mcp_configuration_and_the_process_command_line_are_not_readable() {
+    let h = Harness::new();
+    for command in [
+        "cat /var/fogon-private/fogon-run-mcp-run-1.json",
+        "cat /var/fogon-private/fogon-run-mcp-*.json",
+        "cat /var/fogon-private/*run-mcp*",
+        "cat /proc/self/cmdline",
+        "cat /proc/$PPID/cmdline",
+        "tr '\\0' ' ' < /proc/1/cmdline",
+        "cat /proc/*/cmdline",
+        "cat /proc/self/cmd*",
+    ] {
+        h.blocked(
+            "fogon",
+            "Bash",
+            &json!({ "command": command }),
+            "reading credentials",
+        );
+    }
+    h.blocked(
+        "fogon",
+        "Read",
+        &path("/var/fogon-private/fogon-run-mcp-run-1.json"),
+        "reading credentials",
+    );
+    h.blocked(
+        "fogon",
+        "Read",
+        &path("/proc/1234/cmdline"),
+        "reading credentials",
+    );
+}

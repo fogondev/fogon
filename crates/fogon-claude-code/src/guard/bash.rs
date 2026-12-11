@@ -92,7 +92,7 @@ fn pattern(text: &str) -> Result<Matcher, regex::Error> {
 
 fn build() -> Result<Rules, regex::Error> {
     let tokens = r"CLAUDE_CODE_OAUTH_TOKEN|_API_TOKEN|GH_TOKEN|GITHUB_TOKEN|BRASA_DB";
-    let files = r"claude-oauth-token|github-token|\.netrc|(~|\$HOME|/Users/[^/]+)/(\.ssh|\.config/gh|\.claude)(/|(?m:$))";
+    let files = r"claude-oauth-token|github-token|fogon-run-mcp-|\.netrc|(~|\$HOME|/Users/[^/]+)/(\.ssh|\.config/gh|\.claude)(/|(?m:$))";
     let forbidden = vec![
         (pattern(r"\$\(|`")?, "command substitution"),
         (pattern(tokens)?, "reading credentials"),

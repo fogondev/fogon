@@ -44,27 +44,47 @@ fn is_bypass_mode(value: &str) -> bool {
     value.trim().eq_ignore_ascii_case(BYPASS_MODE)
 }
 
-/// Whether a `--settings` value (inline JSON or the path of a file, relative to `cwd`) sets
-/// `permissions.defaultMode` to the bypass mode.
-fn settings_bypass(value: &str, cwd: &std::path::Path) -> bool {
-    let text = if value.trim_start().starts_with('{') {
-        value.to_owned()
-    } else {
-        let path = cwd.join(value);
-        match std::fs::metadata(&path) {
-            Ok(meta) if meta.len() <= MAX_SETTINGS => {
-                std::fs::read_to_string(&path).unwrap_or_default()
-            }
-            _ => String::new(),
+/// Whether the settings text sets `permissions.defaultMode` to the bypass mode. Fails closed:
+/// text that is not strict JSON is one the launcher cannot vouch for, so it counts as a bypass.
+fn text_bypass(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).map_or(true, |json| {
+        json.pointer("/permissions/defaultMode")
+            .and_then(|mode| mode.as_str())
+            .is_some_and(is_bypass_mode)
+    })
+}
+
+/// Whether the settings file bypasses permissions; a file that cannot be read in full, or is too
+/// large to be checked, counts as a bypass (it cannot be vouched for).
+fn file_bypass(path: &std::path::Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() <= MAX_SETTINGS => {
+            std::fs::read_to_string(path).map_or(true, |text| text_bypass(&text))
         }
-    };
-    serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .and_then(|json| {
-            json.pointer("/permissions/defaultMode")
-                .and_then(|mode| mode.as_str().map(is_bypass_mode))
-        })
-        .unwrap_or(false)
+        _ => true,
+    }
+}
+
+/// Whether a `--settings` value (inline JSON or the path of a file, relative to `cwd`) bypasses
+/// the permissions or cannot be checked.
+fn settings_bypass(value: &str, cwd: &std::path::Path) -> bool {
+    if value.trim_start().starts_with('{') {
+        text_bypass(value)
+    } else {
+        file_bypass(&cwd.join(value))
+    }
+}
+
+/// The settings files of the project the provider reads on its own, whatever the flags say.
+const PROJECT_SETTINGS: [&str; 2] = [".claude/settings.json", ".claude/settings.local.json"];
+
+/// Whether a project settings file in `cwd` bypasses the permissions or cannot be checked; a
+/// project without the file has nothing to say.
+fn project_bypass(cwd: &std::path::Path) -> bool {
+    PROJECT_SETTINGS.iter().any(|name| {
+        let path = cwd.join(name);
+        std::fs::symlink_metadata(&path).is_ok() && file_bypass(&path)
+    })
 }
 
 /// Whether the arguments tell the provider to skip its permission prompts, in any form it takes.
@@ -85,7 +105,7 @@ fn bypasses(args: &[String], cwd: &std::path::Path) -> bool {
             return true;
         }
     }
-    false
+    project_bypass(cwd)
 }
 
 impl HostLauncher {
@@ -126,8 +146,8 @@ impl HostLauncher {
             && !self.is_emulator(invocation)
         {
             return Err(LaunchError(
-                "the host launcher does not run a real provider with bypassPermissions: \
-                 use the sbx launcher, or set allow_real_provider for development"
+                "the host launcher does not run a real provider with bypassPermissions (or with settings \
+                 it cannot check): use the sbx launcher, or set allow_real_provider for development"
                     .to_owned(),
             ));
         }
