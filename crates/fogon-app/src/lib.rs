@@ -15,7 +15,10 @@ pub use local::{
     LocalBus, LocalControl, LocalNode, NotifyWaker, SWEEP_EVERY, build_local, build_local_over,
     build_local_wired, open_local_config,
 };
-pub use production::{Placement, ProductionSetup, production_runtime};
+pub use production::{
+    Placement, ProductionError, ProductionSetup, parse_bridge_gateway, production_runtime,
+    production_runtime_with,
+};
 pub use runtime::{
     ClaudeCodeSetup, LauncherKind, ProfileDriver, RuntimeHandle, RuntimeParts, RuntimeSettings,
     build_remote_runtime, claude_code_parts, register_runtime, start_runtime,

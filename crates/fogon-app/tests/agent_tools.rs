@@ -148,6 +148,7 @@ fn scene() -> Scene {
             program: bin.join("claude").display().to_string(),
             mcp_config: Some(agent_mcp_config(&mcp.display().to_string())),
             mcp_config_dir: Some(root.join("private")),
+            allow_unguarded: true,
             ..ClaudeCodeConfig::default()
         },
         git_env: Vec::new(),

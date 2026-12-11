@@ -868,6 +868,7 @@ dependencies = [
  "fogon-sqlite",
  "serde_json",
  "tempfile",
+ "thiserror",
  "tokio",
  "uuid",
 ]

@@ -21,6 +21,7 @@ fogon-launcher = { path = "../fogon-launcher" }
 fogon-orchestrator-client = { path = "../fogon-orchestrator-client" }
 fogon-orchestrator-http = { path = "../fogon-orchestrator-http" }
 fogon-sqlite = { path = "../fogon-sqlite" }
+thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 uuid.workspace = true
 

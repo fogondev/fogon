@@ -1,29 +1,46 @@
-//! The production runtime of local mode (D132): what `fogond` and `fogon runtime serve` start
-//! with. The agent is Claude Code; it runs in the project's own sandbox (`sbx`) or, in
-//! development, as a process of this machine (`host`); its tools come through the runtime's
-//! gateway, which is open to that sandbox only.
+//! The production runtime of local mode (D132) and of `fogon runtime serve`: what both start
+//! with. The agent is Claude Code; it runs in the project's own sandbox (`sbx`), in a hardened
+//! container (`docker`) or, in development, as a process of this machine (`host`); its tools come
+//! through the runtime's gateway, which is open to that environment only, and every tool call
+//! passes the guard hook (the driver runs with its permissions bypassed, so the hook is the
+//! control: no placement runs without it).
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
-use fogon_claude_code::ClaudeCodeConfig;
+use fogon_claude_code::{ClaudeCodeConfig, GuardConfig};
 use fogon_launcher::config::{DEFAULT_GATEWAY_PORT, SandboxConfig};
 use fogon_launcher::env_file;
-use fogon_launcher::{HostLauncher, ProjectSbxLauncher, SbxLauncher};
+use fogon_launcher::{DockerLauncher, HostLauncher, ProjectSbxLauncher, SbxLauncher};
 
 use crate::runtime::{
     ClaudeCodeSetup, LauncherKind, RuntimeParts, RuntimeSettings, claude_code_parts,
 };
+
+/// `fogon` and `fogon-mcp` as the sandbox image and the agent image carry them.
+const GUEST_BIN: &str = "/opt/fogon/bin";
+/// Where a run's files (MCP configuration, guard policy) go inside a sandbox or a container.
+const GUEST_FILES: &str = "/tmp/fogon-run-files";
 
 /// Where the agents run.
 #[derive(Debug, Clone)]
 pub enum Placement {
     /// One sandbox per project; the sandbox settings come from `~/.fogon/sandbox.yaml`.
     Sbx(Box<SandboxConfig>),
+    /// One named sandbox for every run (`fogon runtime serve --sandbox`).
+    SbxFixed(Box<SbxLauncher>),
+    /// One hardened container per run.
+    Docker(Box<DockerLauncher>),
     /// A plain process of this machine (development and tests: the host launcher only lets the
     /// provider emulator run with its permissions bypassed, unless it is told otherwise).
     Host(HostLauncher),
 }
+
+/// Why the production runtime cannot be built (it never starts half-guarded).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct ProductionError(pub String);
 
 /// What a production runtime is made of.
 #[derive(Debug, Clone)]
@@ -38,13 +55,25 @@ pub struct ProductionSetup {
     pub max_concurrent: u32,
     /// The tool gateway's port (`0`: any free one; the sandboxes' rule needs a fixed one).
     pub gateway_port: u16,
+    /// Where the gateway listens, when the placement does not decide it: `docker` on Linux needs
+    /// the bridge's gateway address (found with `docker network inspect` unless given here); the
+    /// rest listen on the loopback.
+    pub gateway_bind: Option<IpAddr>,
     /// `claude`'s own configuration (the profile's model and effort win over it).
     pub claude: ClaudeCodeConfig,
     /// Variables for git alone (`GIT_CONFIG_GLOBAL` in tests).
     pub git_env: Vec<(String, String)>,
-    /// The program that serves the agent its tools (`fogon-mcp`): the one next to this
-    /// executable when there is one, else `fogon-mcp` on the `PATH`.
+    /// The program that serves the agent its tools (`fogon-mcp`) on this machine: the one next to
+    /// this executable when there is one, else `fogon-mcp` on the `PATH`. Sandboxes and containers
+    /// use their own at `/opt/fogon/bin`.
     pub mcp_server: String,
+    /// The `fogon` program that runs the guard on this machine, found as `mcp_server` is.
+    pub guard_program: String,
+    /// The root the workspaces live under (`<root>/work/<project>/<KEY>`); `~/.fogon` by default.
+    pub root: Option<PathBuf>,
+    /// Whether the machine is Linux (only there a container reaches the host through the
+    /// bridge); a field so the choice is testable.
+    pub linux: bool,
 }
 
 impl ProductionSetup {
@@ -57,39 +86,45 @@ impl ProductionSetup {
             placement,
             max_concurrent,
             gateway_port: DEFAULT_GATEWAY_PORT,
+            gateway_bind: None,
             claude: ClaudeCodeConfig::default(),
             git_env: Vec::new(),
-            mcp_server: default_mcp_server(),
+            mcp_server: sibling("fogon-mcp"),
+            guard_program: sibling("fogon"),
+            root: None,
+            linux: cfg!(target_os = "linux"),
         }
     }
 
-    /// The root the workspaces live under: `~/.fogon`, so a run's directory is
+    /// The root the workspaces live under: `~/.fogon` unless set, so a run's directory is
     /// `~/.fogon/work/<project>/<KEY>`.
     #[must_use]
     pub fn root(&self) -> PathBuf {
-        self.home.join(".fogon")
+        self.root.clone().unwrap_or_else(|| self.home.join(".fogon"))
     }
 
-    /// Where the per-run MCP configuration files go: `~/.fogon/run/mcp`.
+    /// Where the per-run MCP configuration and policy files of a host process go:
+    /// `~/.fogon/run/mcp`.
     #[must_use]
     pub fn mcp_dir(&self) -> PathBuf {
-        self.root().join("run").join("mcp")
+        self.home.join(".fogon").join("run").join("mcp")
     }
 
-    /// Whether the agents run in a sandbox, which reaches the gateway as `host.docker.internal`.
+    /// Whether the agents run apart from this machine's own processes (a sandbox or a
+    /// container), which reach the gateway as `host.docker.internal`.
     #[must_use]
     pub fn from_sandbox(&self) -> bool {
-        matches!(self.placement, Placement::Sbx(_))
+        !matches!(self.placement, Placement::Host(_))
     }
 }
 
-/// `fogon-mcp` next to the running executable, else by name.
-fn default_mcp_server() -> String {
+/// `name` next to the running executable, else by name.
+fn sibling(name: &str) -> String {
     std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("fogon-mcp")))
+        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
         .filter(|path| path.exists())
-        .map_or_else(|| "fogon-mcp".to_owned(), |path| path.display().to_string())
+        .map_or_else(|| name.to_owned(), |path| path.display().to_string())
 }
 
 /// Creates `dir` (and its parents) with mode 0700 and narrows it when it already exists wider.
@@ -102,13 +137,94 @@ fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
-/// The adapters and settings of the production runtime: the Claude Code driver with the profile's
-/// model and effort, the launcher of the placement, the workspace under `~/.fogon/work` and the
-/// per-run tool gateway.
+/// The address in the output of `docker network inspect <network> --format
+/// '{{range .IPAM.Config}}{{.Gateway}} {{end}}'`: the first one that is an IPv4 address.
 #[must_use]
-pub fn production_runtime(setup: &ProductionSetup) -> (RuntimeParts, RuntimeSettings) {
+pub fn parse_bridge_gateway(output: &str) -> Option<IpAddr> {
+    output
+        .split_whitespace()
+        .filter_map(|word| word.parse::<Ipv4Addr>().ok())
+        .find(|ip| !ip.is_unspecified())
+        .map(IpAddr::V4)
+}
+
+/// Asks Docker for the gateway address of `network`.
+fn discover_bridge_gateway(program: &str, network: &str) -> Option<IpAddr> {
+    let output = std::process::Command::new(program)
+        .args([
+            "network",
+            "inspect",
+            network,
+            "--format",
+            "{{range .IPAM.Config}}{{.Gateway}} {{end}}",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| parse_bridge_gateway(&String::from_utf8_lossy(&output.stdout)))
+        .flatten()
+}
+
+/// Where the gateway listens for this setup: the loopback, except for `docker` on Linux, where a
+/// container reaches the host through the bridge and only that address can be listened on
+/// (`--gateway-bind` sets it; else Docker is asked). It is never the unspecified address.
+fn gateway_bind(
+    setup: &ProductionSetup,
+    discover: &dyn Fn(&DockerLauncher) -> Option<IpAddr>,
+) -> Result<IpAddr, ProductionError> {
+    let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let bind = match (&setup.placement, setup.gateway_bind) {
+        (_, Some(bind)) => bind,
+        (Placement::Docker(docker), None) if setup.linux => discover(docker).ok_or_else(|| {
+            ProductionError(format!(
+                "cannot find the gateway address of the docker network {}: pass --gateway-bind <ADDRESS> (the bridge's gateway, never 0.0.0.0)",
+                docker.network
+            ))
+        })?,
+        _ => loopback,
+    };
+    if bind.is_unspecified() {
+        return Err(ProductionError(
+            "the tool gateway must not listen on every address: name the bridge's gateway address"
+                .to_owned(),
+        ));
+    }
+    Ok(bind)
+}
+
+/// The adapters and settings of the production runtime: the Claude Code driver with the profile's
+/// model and effort and the guard of every run, the launcher of the placement, the workspace
+/// under `~/.fogon/work` and the per-run tool gateway.
+///
+/// # Errors
+/// [`ProductionError`] when the guard cannot be carried (the private directory of a host run's
+/// files cannot be made) or the gateway has no safe address: the runtime does not start with the
+/// secret on a command line or the gateway open to the network.
+pub fn production_runtime(
+    setup: &ProductionSetup,
+) -> Result<(RuntimeParts, RuntimeSettings), ProductionError> {
+    production_runtime_with(setup, &|docker| {
+        discover_bridge_gateway(&docker.program, &docker.network)
+    })
+}
+
+/// [`production_runtime`] with the way the bridge's address is found given (tests).
+///
+/// # Errors
+/// As [`production_runtime`].
+pub fn production_runtime_with(
+    setup: &ProductionSetup,
+    discover: &dyn Fn(&DockerLauncher) -> Option<IpAddr>,
+) -> Result<(RuntimeParts, RuntimeSettings), ProductionError> {
+    let bind = gateway_bind(setup, discover)?;
     let launcher = match &setup.placement {
         Placement::Host(host) => LauncherKind::Host(host.clone()),
+        Placement::SbxFixed(sbx) => LauncherKind::Sbx((**sbx).clone()),
+        Placement::Docker(docker) => LauncherKind::Docker((**docker).clone()),
         Placement::Sbx(config) => LauncherKind::SbxPerProject(ProjectSbxLauncher {
             base: SbxLauncher {
                 program: "sbx".to_owned(),
@@ -123,18 +239,47 @@ pub fn production_runtime(setup: &ProductionSetup) -> (RuntimeParts, RuntimeSett
         }),
     };
     let mut claude = setup.claude.clone();
+    let host = matches!(setup.placement, Placement::Host(_));
     // The agent's tools (D122): the work tools through the runtime's gateway, with the run's
-    // secret added per turn by the driver.
+    // secret added per turn by the driver. A sandbox or container runs its own `fogon-mcp`.
     if claude.mcp_config.is_none() {
-        claude.mcp_config = Some(fogon_claude_code::agent_mcp_config(&setup.mcp_server));
+        let server = if host {
+            setup.mcp_server.clone()
+        } else {
+            format!("{GUEST_BIN}/fogon-mcp")
+        };
+        claude.mcp_config = Some(fogon_claude_code::agent_mcp_config(&server));
     }
-    // The run's secret is written to a private file for a host process (a sandbox reads the
-    // configuration inside its own VM): outside every workspace, mode 0700.
-    if matches!(setup.placement, Placement::Host(_)) && claude.mcp_config_dir.is_none() {
-        let dir = setup.mcp_dir();
-        if private_dir(&dir).is_ok() {
+    // The guard hook and the turn meter (D59, D80) go to every run, wherever it runs: the driver
+    // bypasses permissions, so the hook is the control. A host run keeps its files (the secret
+    // and the policy) in a private directory outside every workspace; a sandbox or container gets
+    // them written inside, by its launcher, from the private env file.
+    if claude.guard.is_none() {
+        claude.guard = Some(GuardConfig {
+            program: if host {
+                setup.guard_program.clone()
+            } else {
+                format!("{GUEST_BIN}/fogon")
+            },
+            // D83: inside a microVM or a container the isolation is the boundary.
+            open_commands: !host,
+            stack: Vec::new(),
+        });
+    }
+    if host {
+        if claude.mcp_config_dir.is_none() {
+            let dir = setup.mcp_dir();
+            private_dir(&dir).map_err(|error| {
+                ProductionError(format!(
+                    "cannot make the private directory {} for the run's secret and guard policy: {}; refusing to start with the secret on a command line",
+                    dir.display(),
+                    error.kind()
+                ))
+            })?;
             claude.mcp_config_dir = Some(dir);
         }
+    } else if claude.sandbox_files_dir.is_none() {
+        claude.sandbox_files_dir = Some(PathBuf::from(GUEST_FILES));
     }
     let parts = claude_code_parts(ClaudeCodeSetup {
         root: setup.root(),
@@ -143,10 +288,10 @@ pub fn production_runtime(setup: &ProductionSetup) -> (RuntimeParts, RuntimeSett
         claude,
         git_env: setup.git_env.clone(),
     })
-    .with_gateway(setup.gateway_port, setup.from_sandbox());
+    .with_gateway_bind(setup.gateway_port, setup.from_sandbox(), bind);
     let mut settings = RuntimeSettings::new(&setup.name);
     settings.slots = setup.max_concurrent;
-    (parts, settings)
+    Ok((parts, settings))
 }
 
 #[cfg(test)]
@@ -155,50 +300,33 @@ mod tests {
 
     use std::path::Path;
 
+    use fogon_core::work::application::PostMessage;
+    use fogon_core::work::domain::{ClaimRequest, Origin};
+    use fogon_core::work::runtime::{Invocation, ToolAccess, Turn};
+    use fogon_core::work::testing::Harness;
+
     use super::*;
 
     fn home() -> PathBuf {
         PathBuf::from("/Users/dev")
     }
 
-    #[test]
-    fn the_sandbox_runtime_works_under_fogon_work_with_a_gateway_for_the_sandbox() {
+    fn sbx_setup() -> ProductionSetup {
         let config = SandboxConfig::defaults(&home());
-        let setup = ProductionSetup::new(home(), Placement::Sbx(Box::new(config)), 3);
-        let (parts, settings) = production_runtime(&setup);
-        assert_eq!(settings.slots, 3);
-        assert_eq!(settings.name, "local");
-        let gateway = parts.gateway.expect("a gateway");
-        assert_eq!(gateway.port, DEFAULT_GATEWAY_PORT);
-        assert_eq!(gateway.advertise(), "host.docker.internal");
-        assert_eq!(setup.root(), Path::new("/Users/dev/.fogon"));
-        assert!(parts.repos.is_some(), "claims tell the workspace the repos");
+        ProductionSetup::new(home(), Placement::Sbx(Box::new(config)), 3)
     }
 
-    #[tokio::test]
-    async fn a_host_runtime_keeps_the_mcp_secret_in_a_private_dir_outside_the_workspaces() {
-        use std::os::unix::fs::PermissionsExt;
+    fn docker_setup(linux: bool) -> ProductionSetup {
+        let docker = DockerLauncher::new("fogon-agent:latest", home().join("env"), &home());
+        let mut setup = ProductionSetup::new(home(), Placement::Docker(Box::new(docker)), 1);
+        setup.linux = linux;
+        setup
+    }
 
-        use fogon_core::work::application::PostMessage;
-        use fogon_core::work::domain::{ClaimRequest, Origin};
-        use fogon_core::work::runtime::{ToolAccess, Turn};
-        use fogon_core::work::testing::Harness;
-
-        let home = tempfile::tempdir().unwrap();
-        let mut setup = ProductionSetup::new(
-            home.path().to_path_buf(),
-            Placement::Host(HostLauncher::default()),
-            1,
-        );
-        setup.mcp_server = "/opt/fogon/bin/fogon-mcp".to_owned();
-        let (parts, _) = production_runtime(&setup);
-        let dir = setup.mcp_dir();
-        assert_eq!(
-            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        assert!(!dir.starts_with(home.path().join(".fogon/work")));
-
+    /// The invocation the production driver builds for a claimed run, with the gateway's access.
+    async fn invocation_of(setup: &ProductionSetup) -> Invocation {
+        let (parts, _) =
+            production_runtime_with(setup, &|_| Some("172.17.0.1".parse().unwrap())).unwrap();
         let harness = Harness::new();
         harness
             .plane
@@ -226,7 +354,7 @@ mod tests {
             url: "http://127.0.0.1:1".to_owned(),
             secret: "run-secret-123".to_owned(),
         };
-        let invocation = parts
+        parts
             .driver
             .invocation(&Turn {
                 task: &task,
@@ -235,7 +363,110 @@ mod tests {
                 session_lost: false,
                 access: Some(&access),
             })
-            .unwrap();
+            .unwrap()
+    }
+
+    fn hook_commands(invocation: &Invocation) -> (String, String) {
+        let at = invocation
+            .args
+            .iter()
+            .position(|a| a == "--settings")
+            .expect("the production driver passes --settings");
+        let settings: serde_json::Value = serde_json::from_str(&invocation.args[at + 1]).unwrap();
+        let command = |event: &str| {
+            settings["hooks"][event][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        (command("PreToolUse"), command("PostToolUse"))
+    }
+
+    #[test]
+    fn the_sandbox_runtime_works_under_fogon_work_with_a_gateway_for_the_sandbox() {
+        let setup = sbx_setup();
+        let (parts, settings) = production_runtime(&setup).unwrap();
+        assert_eq!(settings.slots, 3);
+        assert_eq!(settings.name, "local");
+        let gateway = parts.gateway.expect("a gateway");
+        assert_eq!(gateway.port, DEFAULT_GATEWAY_PORT);
+        assert_eq!(gateway.advertise(), "host.docker.internal");
+        assert_eq!(gateway.bind, IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(setup.root(), Path::new("/Users/dev/.fogon"));
+        assert!(parts.repos.is_some(), "claims tell the workspace the repos");
+    }
+
+    #[tokio::test]
+    async fn every_placement_carries_the_guard_and_the_turn_meter() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = ProductionSetup::new(
+            dir.path().to_path_buf(),
+            Placement::Host(HostLauncher::default()),
+            1,
+        );
+        for (name, setup, guard) in [
+            ("host", host, "fogon guard --policy "),
+            ("sbx", sbx_setup(), "/opt/fogon/bin/fogon guard --policy "),
+            (
+                "docker",
+                docker_setup(true),
+                "/opt/fogon/bin/fogon guard --policy ",
+            ),
+        ] {
+            let invocation = invocation_of(&setup).await;
+            let (pre, post) = hook_commands(&invocation);
+            assert!(pre.contains(guard), "{name}: {pre}");
+            assert!(post.contains("fogon turn-meter"), "{name}: {post}");
+            assert!(
+                invocation
+                    .args
+                    .windows(2)
+                    .any(|w| w == ["--permission-mode", "bypassPermissions"]),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_run_keeps_its_secret_off_the_command_line_in_a_file_it_writes_inside() {
+        for setup in [sbx_setup(), docker_setup(true)] {
+            let invocation = invocation_of(&setup).await;
+            assert!(
+                !invocation.args.iter().any(|a| a.contains("run-secret-123")),
+                "{:?}",
+                invocation.args
+            );
+            let path = |f: &fogon_core::work::runtime::RunFile| f.path.display().to_string();
+            assert!(invocation.files.iter().any(|f| path(f).starts_with("/tmp/fogon-run-files/fogon-run-mcp-")));
+            assert!(invocation.files.iter().any(|f| path(f).starts_with("/tmp/fogon-run-files/fogon-run-policy-")));
+            let mcp = invocation
+                .files
+                .iter()
+                .find(|f| path(f).contains("run-mcp-"))
+                .unwrap();
+            assert!(mcp.content.contains("run-secret-123"));
+            assert!(mcp.content.contains("/opt/fogon/bin/fogon-mcp"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_runtime_keeps_the_mcp_secret_in_a_private_dir_outside_the_workspaces() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let mut setup = ProductionSetup::new(
+            home.path().to_path_buf(),
+            Placement::Host(HostLauncher::default()),
+            1,
+        );
+        setup.mcp_server = "/opt/fogon/bin/fogon-mcp".to_owned();
+        let invocation = invocation_of(&setup).await;
+        let dir = setup.mcp_dir();
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert!(!dir.starts_with(home.path().join(".fogon/work")));
         assert!(
             !invocation
                 .args
@@ -244,20 +475,78 @@ mod tests {
             "the secret is not on the command line"
         );
         let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
-        assert_eq!(files.len(), 1);
-        assert_eq!(
-            files[0].metadata().unwrap().permissions().mode() & 0o777,
-            0o600
+        assert_eq!(files.len(), 2, "the configuration and the policy");
+        for file in files {
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn a_host_runtime_that_cannot_keep_its_secret_private_does_not_start() {
+        let home = tempfile::tempdir().unwrap();
+        // `~/.fogon/run` is a file: no private directory can be made under it.
+        std::fs::create_dir_all(home.path().join(".fogon")).unwrap();
+        std::fs::write(home.path().join(".fogon/run"), "x").unwrap();
+        let setup = ProductionSetup::new(
+            home.path().to_path_buf(),
+            Placement::Host(HostLauncher::default()),
+            1,
         );
+        let error = production_runtime(&setup).err().expect("it refuses");
+        assert!(error.0.contains("private directory"), "{error}");
     }
 
     #[test]
     fn the_host_runtime_reaches_the_gateway_on_the_loopback() {
         let setup = ProductionSetup::new(home(), Placement::Host(HostLauncher::default()), 1);
-        let (parts, _) = production_runtime(&setup);
-        let gateway = parts.gateway.expect("a gateway");
-        assert_eq!(gateway.advertise(), "127.0.0.1");
+        assert_eq!(
+            gateway_bind(&setup, &|_| None).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
         assert!(!setup.from_sandbox());
+    }
+
+    #[test]
+    fn docker_on_linux_listens_on_the_bridge_gateway_never_on_every_address() {
+        let setup = docker_setup(true);
+        let bridge: IpAddr = "172.17.0.1".parse().unwrap();
+        assert_eq!(gateway_bind(&setup, &|_| Some(bridge)).unwrap(), bridge);
+        // Not found: it refuses, naming the flag, instead of opening 0.0.0.0.
+        let error = gateway_bind(&setup, &|_| None).unwrap_err();
+        assert!(error.0.contains("--gateway-bind"), "{error}");
+        // The operator's address wins, and 0.0.0.0 is refused.
+        let mut given = docker_setup(true);
+        given.gateway_bind = Some("10.0.0.5".parse().unwrap());
+        assert_eq!(
+            gateway_bind(&given, &|_| None).unwrap(),
+            "10.0.0.5".parse::<IpAddr>().unwrap()
+        );
+        given.gateway_bind = Some("0.0.0.0".parse().unwrap());
+        assert!(gateway_bind(&given, &|_| None).is_err());
+    }
+
+    #[test]
+    fn docker_elsewhere_and_the_other_placements_keep_the_loopback() {
+        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        assert_eq!(
+            gateway_bind(&docker_setup(false), &|_| None).unwrap(),
+            loopback
+        );
+        assert_eq!(gateway_bind(&sbx_setup(), &|_| None).unwrap(), loopback);
+    }
+
+    #[test]
+    fn the_bridge_gateway_is_read_from_the_docker_output() {
+        assert_eq!(
+            parse_bridge_gateway("172.17.0.1 "),
+            Some("172.17.0.1".parse().unwrap())
+        );
+        assert_eq!(
+            parse_bridge_gateway("fe80::1 172.18.0.1 "),
+            Some("172.18.0.1".parse().unwrap())
+        );
+        assert_eq!(parse_bridge_gateway("0.0.0.0"), None);
+        assert_eq!(parse_bridge_gateway(""), None);
     }
 
     #[test]

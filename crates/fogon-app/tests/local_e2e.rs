@@ -165,6 +165,7 @@ async fn scene(rules: &[Value], options: Options) -> Scene {
                 .unwrap_or_else(|| bin.join("claude"))
                 .display()
                 .to_string(),
+            allow_unguarded: true,
             ..ClaudeCodeConfig::default()
         },
         git_env: Vec::new(),
