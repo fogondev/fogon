@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -31,7 +31,9 @@ use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::caller::{AsAdmin, AsRuntime, AsUser, Caller, PROTOCOL, Q, check_protocol, json_body};
+use crate::caller::{
+    AsAdmin, AsRuntime, AsUser, Caller, P, PROTOCOL, Q, check_protocol, json_body,
+};
 use crate::error::ApiError;
 use crate::hub::{EventHub, Start};
 
@@ -356,7 +358,7 @@ async fn heartbeat(State(shared): State<Arc<Shared>>, caller: Caller<AsRuntime>)
 async fn start_run(
     State(shared): State<Arc<Shared>>,
     caller: Caller<AsRuntime>,
-    Path(run): Path<String>,
+    P(run): P<String>,
 ) -> Reply {
     let (_, name) = caller.runtime()?;
     let run = shared.plane.start(&RunId::new(run), name).await?;
@@ -366,7 +368,7 @@ async fn start_run(
 async fn append_events(
     State(shared): State<Arc<Shared>>,
     caller: Caller<AsRuntime>,
-    Path(run): Path<String>,
+    P(run): P<String>,
     request: Request,
 ) -> Reply {
     let (_, name) = caller.runtime()?;
@@ -384,7 +386,7 @@ async fn append_events(
 async fn call_tool(
     State(shared): State<Arc<Shared>>,
     caller: Caller<AsRuntime>,
-    Path((run, tool)): Path<(String, String)>,
+    P((run, tool)): P<(String, String)>,
     request: Request,
 ) -> Reply {
     let (_, name) = caller.runtime()?;
@@ -419,7 +421,7 @@ async fn call_tool(
 async fn complete_run(
     State(shared): State<Arc<Shared>>,
     caller: Caller<AsRuntime>,
-    Path(run): Path<String>,
+    P(run): P<String>,
     request: Request,
 ) -> Reply {
     let (_, name) = caller.runtime()?;
@@ -442,7 +444,7 @@ async fn list_projects(State(shared): State<Arc<Shared>>, _: Caller<AsUser>) -> 
 async fn apply_project(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
-    Path(name): Path<String>,
+    P(name): P<String>,
     request: Request,
 ) -> Reply {
     let body: ProjectDto = json_body(request, BODY_MAX).await?;
@@ -462,7 +464,7 @@ async fn list_runtimes(State(shared): State<Arc<Shared>>, _: Caller<AsUser>) -> 
 async fn revoke_runtime(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsAdmin>,
-    Path(runtime): Path<String>,
+    P(runtime): P<String>,
 ) -> Reply {
     shared.auth.revoke_runtime(&shared.plane, &runtime).await?;
     no_content()
@@ -481,7 +483,7 @@ fn posted(post: &fogon_core::work::application::Posted) -> PostedDto {
 async fn create_ticket(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
-    Path(project): Path<String>,
+    P(project): P<String>,
     request: Request,
 ) -> Reply {
     let body: CreateTicketBody = json_body(request, TEXT_MAX).await?;
@@ -501,7 +503,7 @@ async fn create_ticket(
 async fn list_tickets(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
-    Path(project): Path<String>,
+    P(project): P<String>,
     Q(query): Q<TicketQuery>,
 ) -> Reply {
     let status = query
@@ -525,7 +527,7 @@ async fn list_tickets(
 async fn start_thread(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
-    Path(project): Path<String>,
+    P(project): P<String>,
     request: Request,
 ) -> Reply {
     let body: PostMessageBody = json_body(request, TEXT_MAX).await?;
@@ -550,7 +552,7 @@ async fn start_thread(
 async fn get_ticket(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
-    Path(key): Path<String>,
+    P(key): P<String>,
 ) -> Reply {
     ok(&TicketDto::from(
         &shared.plane.ticket(&key_of(&key)?).await?,
@@ -560,7 +562,7 @@ async fn get_ticket(
 async fn move_ticket(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
-    Path(key): Path<String>,
+    P(key): P<String>,
     request: Request,
 ) -> Reply {
     let body: MoveTicketBody = json_body(request, BODY_MAX).await?;
@@ -573,7 +575,7 @@ async fn move_ticket(
 async fn post_message(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
-    Path(key): Path<String>,
+    P(key): P<String>,
     request: Request,
 ) -> Reply {
     let key = key_of(&key)?;
@@ -600,7 +602,7 @@ async fn post_message(
 async fn list_messages(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
-    Path(key): Path<String>,
+    P(key): P<String>,
     Q(paging): Q<Paging>,
 ) -> Reply {
     let after = u32::try_from(paging.after.unwrap_or(0)).unwrap_or(u32::MAX);
@@ -614,7 +616,7 @@ async fn list_messages(
 async fn cancel_ticket(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
-    Path(key): Path<String>,
+    P(key): P<String>,
 ) -> Reply {
     ok(&TicketDto::from(
         &shared.plane.cancel_ticket(&key_of(&key)?).await?,
@@ -624,7 +626,7 @@ async fn cancel_ticket(
 async fn list_runs(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
-    Path(key): Path<String>,
+    P(key): P<String>,
 ) -> Reply {
     let runs = shared.plane.runs(&key_of(&key)?).await?;
     ok(&json!({"runs": runs.iter().map(RunDto::from).collect::<Vec<_>>()}))
@@ -633,7 +635,7 @@ async fn list_runs(
 async fn list_run_events(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
-    Path(run): Path<String>,
+    P(run): P<String>,
     Q(paging): Q<Paging>,
 ) -> Reply {
     let run = RunId::new(run);
@@ -783,7 +785,7 @@ async fn create_registration_token(
 async fn revoke_token(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsAdmin>,
-    Path(id): Path<String>,
+    P(id): P<String>,
 ) -> Reply {
     shared.auth.revoke(&id).await?;
     no_content()

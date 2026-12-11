@@ -130,3 +130,17 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for Q<T> {
             .map_err(|_| ApiError::invalid("a query value is not valid"))
     }
 }
+
+/// A path value that fails with the stable JSON error, never axum's text.
+pub(crate) struct P<T>(pub(crate) T);
+
+impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for P<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        axum::extract::Path::<T>::from_request_parts(parts, state)
+            .await
+            .map(|axum::extract::Path(value)| Self(value))
+            .map_err(|_| ApiError::invalid("a path value is not valid"))
+    }
+}
