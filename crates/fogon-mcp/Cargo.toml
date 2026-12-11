@@ -1,6 +1,6 @@
 [package]
 name = "fogon-mcp"
-description = "Fogón memory MCP server for the agents."
+description = "Fogón MCP server for the agents: the work and memory tools, relayed to the runtime's gateway."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,22 +14,16 @@ name = "fogon-mcp"
 path = "src/main.rs"
 
 [dependencies]
-brasa-core = { path = "../brasa/brasa-core" }
 brasa-mcp = { path = "../brasa/brasa-mcp" }
-brasa-sqlite = { path = "../brasa/brasa-sqlite" }
 clap.workspace = true
-fogon-brasa = { path = "../fogon-brasa" }
-fogon-claude-code = { path = "../fogon-claude-code" }
 fogon-core = { path = "../fogon-core" }
-fogon-multica = { path = "../fogon-multica" }
-fogon-sqlite = { path = "../fogon-sqlite" }
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt", "net", "time"] }
+tokio = { workspace = true, features = ["io-util", "rt", "net", "time"] }
 
 [dev-dependencies]
-fogon-multica-emulator = { path = "../fogon-multica-emulator" }
+brasa-core = { path = "../brasa/brasa-core" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 

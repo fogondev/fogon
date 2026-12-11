@@ -1,70 +1,84 @@
-//! The MCP server of a project's agent: Brasa's memory tools plus `report_problem` (D103). Brasa
-//! stays a library that knows no Fogón crate (D62), so the extra tool is added here: this handler
-//! answers it itself and gives every other call to Brasa's server unchanged.
+//! The MCP handler: it lists the agent's tools and relays every call to the gateway.
 
-use std::sync::Arc;
-
-use brasa_mcp::BrasaServer;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, ListToolsResult, PaginatedRequestParams, ServerConfig,
-    Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
+    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 
-use crate::problems::{self, Reporter};
+use crate::gateway::Gateway;
+use crate::tools;
 
-/// Brasa's server and the problem reporter, behind one handler.
+/// The name agents and their MCP configuration know the server by.
+pub(crate) const SERVER_NAME: &str = "fogon";
+
+/// The relay.
 #[derive(Clone)]
 pub(crate) struct FogonServer {
-    memory: BrasaServer,
-    reporter: Arc<Reporter>,
+    gateway: Gateway,
+    tools: Vec<Tool>,
 }
 
 impl FogonServer {
-    pub(crate) fn new(memory: BrasaServer, reporter: Reporter) -> Self {
+    pub(crate) fn new(gateway: Gateway) -> Self {
         Self {
-            memory,
-            reporter: Arc::new(reporter),
+            gateway,
+            tools: tools::all(),
         }
     }
 }
 
 impl ServerHandler for FogonServer {
     fn get_info(&self) -> ServerConfig {
-        let info = self.memory.get_info();
-        let instructions = match info.instructions.clone() {
-            Some(text) => format!("{text}\n\n{}", problems::INSTRUCTIONS),
-            None => problems::INSTRUCTIONS.to_owned(),
-        };
-        info.with_instructions(instructions)
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(rmcp::model::Implementation::new(
+                SERVER_NAME,
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(tools::instructions())
     }
 
     async fn list_tools(
         &self,
-        request: Option<PaginatedRequestParams>,
-        context: RequestContext<RoleServer>,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let mut listed = self.memory.list_tools(request, context).await?;
-        listed.tools.push(problems::tool());
-        Ok(listed)
+        Ok(ListToolsResult {
+            tools: self.tools.clone(),
+            ..ListToolsResult::default()
+        })
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
+        _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if request.name == problems::TOOL {
-            return Ok(self.reporter.call(request.arguments).await.into());
+        // Only the tools this server lists are relayed: a name the agent invents goes nowhere.
+        if !self.tools.iter().any(|tool| tool.name == request.name) {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                "unknown tool {}",
+                request.name
+            ))])
+            .into());
         }
-        self.memory.call_tool(request, context).await
+        let arguments = serde_json::Value::Object(request.arguments.unwrap_or_default());
+        let result = match self
+            .gateway
+            .call(&request.name, &arguments.to_string())
+            .await
+        {
+            Ok(reply) if reply.is_error => {
+                CallToolResult::error(vec![ContentBlock::text(reply.content)])
+            }
+            Ok(reply) => CallToolResult::success(vec![ContentBlock::text(reply.content)]),
+            Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
+        };
+        Ok(result.into())
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        if name == problems::TOOL {
-            return Some(problems::tool());
-        }
-        self.memory.get_tool(name)
+        self.tools.iter().find(|tool| tool.name == name).cloned()
     }
 }
