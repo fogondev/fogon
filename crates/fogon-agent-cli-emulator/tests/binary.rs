@@ -1672,3 +1672,32 @@ fn issue_get_shows_the_parent_and_the_creator_when_the_case_has_them() {
         (Value::Null, Value::Null)
     );
 }
+
+/// `fogond` runs `gh` from more than one thread at a time: calls that overlap must neither fail
+/// nor lose one another's record.
+#[test]
+fn overlapping_calls_all_succeed_and_are_all_recorded() {
+    let r = Run::new(None);
+    let args = ["auth", "status", "--hostname", "github.com"];
+    let (rounds, width) = (8, 16);
+    for _ in 0..rounds {
+        let children: Vec<_> = (0..width)
+            .map(|_| {
+                Command::new(r.dir.path().join("bin").join("gh"))
+                    .args(args)
+                    .current_dir(r.work())
+                    .env("FOGON_AGENT_CLI_STATE", r.state_path())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .expect("spawn")
+            })
+            .collect();
+        for child in children {
+            let o = child.wait_with_output().expect("wait");
+            assert_eq!(o.status.code(), Some(0), "gh {args:?}: {}", text(&o.stderr));
+        }
+    }
+    let calls = r.state()["calls"].as_array().expect("calls").len();
+    assert_eq!(calls, rounds * width);
+}
