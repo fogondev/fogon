@@ -281,6 +281,34 @@ fn a_run_directory_with_dotdot_or_outside_the_root_is_refused() {
 }
 
 #[test]
+fn a_link_inside_the_root_that_leads_outside_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("x")).unwrap();
+    std::fs::create_dir(root.path().join("ticket")).unwrap();
+    let mut rooted = launcher(&PathBuf::from("/h"));
+    rooted.workspace_root = Some(root.path().to_path_buf());
+    let mut bad = invocation();
+    bad.cwd = root.path().join("x");
+    assert!(
+        rooted.plan(&bad, &|_| None, "f").is_err(),
+        "a link out of the root was accepted"
+    );
+    let mut good = invocation();
+    good.cwd = root.path().join("ticket");
+    let planned = rooted.plan(&good, &|_| None, "f").unwrap();
+    let real = root.path().join("ticket").canonicalize().unwrap();
+    assert!(
+        planned
+            .args
+            .iter()
+            .any(|a| a.contains(&real.display().to_string())),
+        "the mount names the real path: {:?}",
+        planned.args
+    );
+}
+
+#[test]
 fn the_smoke_script_never_names_a_real_resource() {
     let script = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
