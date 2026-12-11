@@ -10,8 +10,7 @@ use super::Blocked;
 /// Largest policy file accepted, in bytes.
 const MAX_POLICY_BYTES: u64 = 64 * 1024;
 
-/// What one project agent may do. Every key is required and unknown keys are refused, except the `multica` list that policies written
-/// before the orchestrator of Fogón carry: it is read and ignored (the CLI it allowed is gone).
+/// What one project agent may do. Every key is required and unknown keys are refused.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Policy {
@@ -19,10 +18,6 @@ pub(super) struct Policy {
     pub(super) write: Vec<String>,
     pub(super) deny_write: Vec<String>,
     pub(super) commands: Vec<String>,
-    /// Read and ignored: the old list of the `multica` CLI.
-    #[serde(default, rename = "multica")]
-    #[allow(dead_code)] // kept so a policy written before the own orchestrator still loads
-    pub(super) legacy_commands: Vec<String>,
     pub(super) network: bool,
     /// `workdir` confines `git` (FOGO-74). Absent: `git` is as it was.
     #[serde(default)]

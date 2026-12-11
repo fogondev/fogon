@@ -80,13 +80,12 @@ fn ordinary_brasa_work_stays_allowed() {
     }
 }
 
-/// P5 (CISO on FOGO-116): Multica writes the turn's task and token to
-/// `<tmp>/multica-claude-warm-<id>/task-env.json`, next to the agent's own temp directory
-/// `<tmp>/multica-claude-warm-<id>/tmp`. No station can write it, or the run could claim another
-/// issue's taint.
+/// P5 (CISO on FOGO-116): a runner may keep the turn's task and token in a file
+/// `<tmp>/<run>/task-env.json`, next to the agent's own temp directory `<tmp>/<run>/tmp`. No
+/// station can write it, or the run could claim another issue's taint.
 #[test]
 fn no_agent_writes_the_task_env_file() {
-    let file = "/var/folders/ab/xyz/T/multica-claude-warm-123/task-env.json";
+    let file = "/var/folders/ab/xyz/T/run-123/task-env.json";
     for station in ["fogon", "web"] {
         for (tool, input) in [
             ("Write", json!({"file_path": file, "content": "{}"})),

@@ -28,7 +28,6 @@ struct PolicyFile<'a> {
     write: &'a [String],
     deny_write: &'a [String],
     commands: &'a [String],
-    multica: &'a [String],
     network: bool,
     /// Written only for an agent that has the key, so the other policies do not change (FOGO-74).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,7 +46,6 @@ pub(super) fn policy_json(policy: &AgentPolicy, open_commands: bool) -> String {
         write: &policy.write,
         deny_write: &policy.deny_write,
         commands: &policy.commands,
-        multica: &policy.multica,
         network: policy.network,
         git_scope: policy.git_scope.map(GitScope::as_str),
         gh: policy.gh.as_deref(),
@@ -95,9 +93,9 @@ const FOGON_ATTRIBUTION: Attribution = Attribution {
 };
 
 /// D68 (security review G1 and H1-H3 on FOGO-116): Claude Code's OS sandbox around every Bash command and
-/// the processes it starts, `multica` included. The guard sees tool calls; the sandbox confines
+/// the processes it starts. The guard sees tool calls; the sandbox confines
 /// the code an agent runs (`make test`, a pull request's build), which shares the OS user that owns
-/// Brasa's database and Multica's task file. MCP servers and hooks run outside it.
+/// Brasa's database and the run's secrets. MCP servers and hooks run outside it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Sandbox {
@@ -116,8 +114,7 @@ struct SandboxFilesystem {
     /// Writable beyond the working directory and the run's own `TMPDIR`: the shared download
     /// caches of the toolchains. Never `~/.cargo/bin` or anything under `~/.fogon`.
     allow_write: Vec<&'static str>,
-    /// `multica` reads its run's token and server from the environment, not `~/.multica`.
-    deny_read: [&'static str; 5],
+    deny_read: [&'static str; 4],
 }
 
 #[derive(Serialize)]
@@ -126,7 +123,7 @@ struct SandboxNetwork {
     allowed_domains: Vec<String>,
     /// Unlisted hosts fail even in `bypassPermissions`.
     strict_allowlist: bool,
-    /// macOS certificate checks: without them Go tools such as `gh` and `multica` fail TLS.
+    /// macOS certificate checks: without them Go tools such as `gh` fail TLS.
     allow_mach_lookup: [&'static str; 2],
     allow_unix_sockets: Vec<&'static str>,
 }
@@ -174,7 +171,6 @@ fn sandbox(policy: &AgentPolicy, options: &InstallOptions, os_sandbox: bool) -> 
                 "~/.fogon/brasa",
                 "~/.fogon/fogond",
                 "~/.fogon/fogond.json",
-                "~/.multica",
                 "~/.ssh",
             ],
         },
@@ -259,7 +255,7 @@ pub(super) fn hook_command(guard: &str, dir: &str, station: &str) -> String {
 /// A `deny_write` glob is relative to the repository root. Claude Code reads a rule without a `/`
 /// gitignore-style, at any depth, so `Edit(package.json)` would also refuse
 /// `apps/desktop/package.json`. The `*/` prefix anchors the rule one level below the session's
-/// working directory, and (D70) Multica starts the session in the run directory with each checkout
+/// working directory, and (D70) the runtime starts the session in the run directory with each checkout
 /// directly inside it, so `*/g` means "`g` at the root of every checkout". It also makes the OS
 /// sandbox fence subprocess writes there. If that layout changes, this anchor must change in the
 /// same pull request. Only `Edit(...)` is known to take effect; `Write(...)` is kept for safety.
@@ -286,8 +282,6 @@ pub(super) fn settings_json(
         .collect();
     deny.push(format!("Read(/{dir}/claude-oauth-token)"));
     deny.push(format!("Read(/{dir}/github-token)"));
-    // El instalador sirve al camino Multica vivo hasta R8: su token sigue protegido.
-    deny.push("Read(~/.multica/**)".to_owned());
     deny.push("Read(~/.ssh/**)".to_owned());
     deny.extend(deny_write_rules(&policy.deny_write));
     if !policy.network {
@@ -422,7 +416,7 @@ pub(super) struct Manifest {
     /// Absent in manifests written before the memory server: those installs had no `mcp.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) mcp: Option<McpRecord>,
-    /// Absent in manifests written before the sandbox let `multica` reach its server (D68).
+    /// Absent in manifests written before the sandbox let the agent's tools reach the orchestrator (D68).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) orchestrator_host: Option<String>,
     /// Written only when off (D82, a microVM per agent); absent means on, as every install before.
@@ -438,14 +432,12 @@ pub(super) struct Manifest {
     pub(super) project_agents: Vec<ProjectAgentRecord>,
 }
 
-/// One allowed rule as the manifest records it: exactly one of the two keys.
+/// One allowed rule as the manifest records it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AllowRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) command: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) multica: Option<String>,
 }
 
 #[expect(
@@ -485,7 +477,6 @@ mod tests {
             write: Vec::new(),
             deny_write: Vec::new(),
             commands: Vec::new(),
-            multica: Vec::new(),
             network: false,
             git_scope,
             gh,
@@ -639,6 +630,5 @@ mod tests {
             "/opt/fogon/bin/fogon guard --policy /run/policy.json"
         );
         assert!(!text.contains("prepare-run") && !text.contains("skill-loaded"));
-        assert!(!text.to_lowercase().contains("multica"));
     }
 }

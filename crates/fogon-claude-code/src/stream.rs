@@ -219,7 +219,7 @@ fn printable(text: &str) -> String {
 const MAX_TOOL_CALLS: usize = 200;
 /// The longest label, in characters.
 const MAX_LABEL_CHARS: usize = 80;
-/// The most subcommand words a label keeps after a known CLI (`multica issue comment add`).
+/// The most subcommand words a label keeps after a known CLI (`gh pr view`).
 const MAX_SUBCOMMANDS: usize = 3;
 
 /// The label of one tool call: `Read`, `Write`, or `Bash: <program> <subcommands>`.
@@ -237,8 +237,8 @@ fn tool_label(tool: &str, command: Option<&str>) -> String {
 
 /// The CLIs whose subcommands are a fixed vocabulary, so their words are safe to keep. Any other
 /// program takes free text (`echo`, `curl`, `node`, `npx`, ...), and only its name is kept.
-const KNOWN_CLIS: [&str; 9] = [
-    "multica", "gh", "git", "fogon", "cargo", "docker", "make", "npm", "pnpm",
+const KNOWN_CLIS: [&str; 8] = [
+    "gh", "git", "fogon", "cargo", "docker", "make", "npm", "pnpm",
 ];
 const OTHER: &str = "<other>";
 
@@ -452,16 +452,12 @@ mod tests {
 
     #[test]
     fn a_known_cli_keeps_its_subcommand_words() {
-        assert_eq!(
-            bash("multica issue comment add FOGO-1 --content-stdin"),
-            "Bash: multica issue comment add"
-        );
         assert_eq!(bash("gh pr view 12"), "Bash: gh pr view");
         assert_eq!(bash("fogon check --json"), "Bash: fogon check");
         assert_eq!(bash("git commit -m 'a secret message'"), "Bash: git commit");
         assert_eq!(bash("cargo test | tee out.txt"), "Bash: cargo test");
         assert_eq!(bash("make test && git push"), "Bash: make test");
-        assert_eq!(bash("multica a b c d e"), "Bash: multica a b c");
+        assert_eq!(bash("gh a b c d e"), "Bash: gh a b c");
     }
 
     #[test]

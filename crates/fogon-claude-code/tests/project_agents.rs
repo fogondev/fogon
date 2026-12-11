@@ -262,10 +262,7 @@ fn a_permitir_siempre_rule_reaches_only_the_policy_of_its_station() {
     let mut options = s.options();
     options.allow = BTreeMap::from([(
         "shop".to_owned(),
-        vec![
-            AllowRule::Command("pnpm".to_owned()),
-            AllowRule::Multica("issue create".to_owned()),
-        ],
+        vec![AllowRule::Command("pnpm".to_owned())],
     )]);
     install_permissions(&FsPermissionsInstaller, &options).unwrap();
     let list = |station: &str, key: &str| -> Vec<String> {
@@ -277,9 +274,7 @@ fn a_permitir_siempre_rule_reaches_only_the_policy_of_its_station() {
             .collect()
     };
     assert!(list("shop", "commands").contains(&"pnpm".to_owned()));
-    assert!(list("shop", "multica").contains(&"issue create".to_owned()));
     assert!(!list("blog", "commands").contains(&"pnpm".to_owned()));
-    assert!(!list("blog", "multica").contains(&"issue create".to_owned()));
     // The recorded inputs keep the rule, so `check` finds no drift and sees the same policy.
     let drift = check_permissions(&FsPermissionsInstaller, &s.dir).unwrap();
     assert!(drift.is_empty(), "{drift:?}");

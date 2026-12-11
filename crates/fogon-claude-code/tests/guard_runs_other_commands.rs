@@ -13,7 +13,7 @@ const ALL: [&str; 2] = ["fogon", "web"];
 /// Roles whose commands include `git` and `gh`.
 const GIT_ROLES: [&str; 2] = ["fogon", "web"];
 const GH_ROLES: [&str; 2] = ALL;
-const MULTICA: &str = "multica agent update x";
+const PAYLOAD: &str = "payload agent update x";
 
 fn blocked_for(h: &Harness, roles: &[&str], cases: &[(String, &str)]) {
     for station in roles {
@@ -41,9 +41,9 @@ fn gh_config_alias_extension_browse_and_web_are_refused() {
     let mut all = cases(
         "gh configuration runs other commands",
         &[
-            &format!("gh config set browser '{MULTICA}'"),
-            &format!("gh config set pager '{MULTICA}'"),
-            &format!("gh config set editor '{MULTICA}'"),
+            &format!("gh config set browser '{PAYLOAD}'"),
+            &format!("gh config set pager '{PAYLOAD}'"),
+            &format!("gh config set editor '{PAYLOAD}'"),
             "gh config set http_unix_socket /tmp/s",
             "gh config clear-cache",
         ],
@@ -62,7 +62,7 @@ fn gh_config_alias_extension_browse_and_web_are_refused() {
     all.extend(cases(
         "passing options to git through gh",
         &[
-            &format!("gh repo clone o/r -- --upload-pack='{MULTICA}'"),
+            &format!("gh repo clone o/r -- --upload-pack='{PAYLOAD}'"),
             "gh repo fork o/r -- --template=x",
         ],
     ));
@@ -89,20 +89,20 @@ fn git_options_and_subcommands_that_run_commands_are_refused() {
     let mut all = cases(
         "git option runs another command",
         &[
-            &format!("git rebase --exec '{MULTICA}' HEAD~1"),
-            &format!("git rebase -x '{MULTICA}' HEAD~1"),
+            &format!("git rebase --exec '{PAYLOAD}' HEAD~1"),
+            &format!("git rebase -x '{PAYLOAD}' HEAD~1"),
             "git push --exec=x origin b",
             "git --exec-path=./bin foo",
-            &format!("git fetch --upload-pack='{MULTICA}'"),
+            &format!("git fetch --upload-pack='{PAYLOAD}'"),
             "git clone -u x r d",
             "git ls-remote -u x r",
-            &format!("git grep -O'{MULTICA}' foo"),
+            &format!("git grep -O'{PAYLOAD}' foo"),
             "git grep --open-files-in-pager=x foo",
             "git difftool --extcmd=x",
             "git init --template=./t d",
             // B1: git accepts unambiguous abbreviations of long options.
-            &format!("git rebase --exe '{MULTICA}' HEAD~1"),
-            &format!("git fetch --upload-p='{MULTICA}'"),
+            &format!("git rebase --exe '{PAYLOAD}' HEAD~1"),
+            &format!("git fetch --upload-p='{PAYLOAD}'"),
             "git ls-remote --upload-pa=false .",
             "git grep --open-files=x foo",
             "git init --templ=./t d",
@@ -122,7 +122,7 @@ fn git_options_and_subcommands_that_run_commands_are_refused() {
             "git web--browse u",
             "git send-email x",
             "git daemon --access-hook=x",
-            &format!("git submodule foreach '{MULTICA}'"),
+            &format!("git submodule foreach '{PAYLOAD}'"),
             "git bisect run x",
         ],
     ));
@@ -166,7 +166,7 @@ fn helpers_scanners_and_launchers_are_refused() {
         &cases(
             "helper option runs another command",
             &[
-                &format!("rg --pre '{MULTICA}' foo"),
+                &format!("rg --pre '{PAYLOAD}' foo"),
                 "rg --pre=x foo",
                 "sort --compress-program=x f",
                 "sort --compress-prog=x f",

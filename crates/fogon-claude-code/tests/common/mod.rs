@@ -48,8 +48,7 @@ impl Harness {
             let policy = agent_policy(station, &stack);
             let mut json = json!({
                 "station": policy.station, "write": policy.write, "deny_write": policy.deny_write,
-                "commands": policy.commands, "multica": policy.multica,
-                "network": policy.network,
+                "commands": policy.commands, "network": policy.network,
             });
             if let Some(scope) = policy.git_scope {
                 json["git_scope"] = json!(scope.as_str());

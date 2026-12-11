@@ -287,7 +287,6 @@ fn the_environment_is_fogon_orchestration_variables_and_nothing_else() {
     assert_eq!(invocation.env["FOGON_TICKET"], "FOGO-1");
     assert_eq!(invocation.env["FOGON_PROJECT"], "fogon");
     assert_eq!(invocation.env["FOGON_RUN_ID"], task.run.id.to_string());
-    assert!(!format!("{invocation:?}").contains("MULTICA"));
 }
 
 #[test]
@@ -318,7 +317,6 @@ fn the_gateway_is_the_only_addition_to_the_environment_and_the_run_secret_is_not
             .any(|value| value.contains("s3cret"))
     );
     assert!(!format!("{invocation:?}").contains("s3cret"));
-    assert!(!format!("{invocation:?}").contains("MULTICA"));
     // The secret never reaches the argument list (a process list shows it).
     assert!(!invocation.args.iter().any(|a| a.contains("s3cret")));
 }

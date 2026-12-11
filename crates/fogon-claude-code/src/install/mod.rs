@@ -348,11 +348,6 @@ fn allow_record(options: &InstallOptions) -> BTreeMap<String, Vec<AllowRecord>> 
                 .map(|rule| match rule {
                     AllowRule::Command(program) => AllowRecord {
                         command: Some(program.clone()),
-                        multica: None,
-                    },
-                    AllowRule::Multica(words) => AllowRecord {
-                        command: None,
-                        multica: Some(words.clone()),
                     },
                 })
                 .collect();
@@ -367,11 +362,7 @@ fn allow_of(records: BTreeMap<String, Vec<AllowRecord>>) -> BTreeMap<String, Vec
         .map(|(station, records)| {
             let rules = records
                 .into_iter()
-                .filter_map(|record| match (record.command, record.multica) {
-                    (Some(program), None) => Some(AllowRule::Command(program)),
-                    (None, Some(words)) => Some(AllowRule::Multica(words)),
-                    _ => None,
-                })
+                .filter_map(|record| record.command.map(AllowRule::Command))
                 .collect();
             (station, rules)
         })

@@ -88,8 +88,8 @@ fn tool_allowed(tool: &str, input: &Value) {
 
 #[test]
 fn ac1_the_reported_commands() {
-    refused(r#"grep -rh "" ~/.multica"#);
-    refused(r#"grep -rh "" ~/.multica -s"#);
+    refused(r#"grep -rh "" ~/.claude"#);
+    refused(r#"grep -rh "" ~/.claude -s"#);
     refused("grep -r x /Users/fogon/.ssh -s");
 }
 
@@ -102,7 +102,7 @@ fn ac2_to_4_arguments_locations_and_attached_paths() {
         "cat ~/.netrc x",
         "ls ~/.fogon x",
         "ls $HOME/.ssh x",
-        "ls ${HOME}/.multica x",
+        "ls ${HOME}/.claude x",
         "ls /home/agent/.ssh x",
         "grep --file=~/.ssh/id_ed25519 x",
         "grep -f/Users/fogon/.ssh/id_ed25519 x",
@@ -180,7 +180,7 @@ fn ac8_doubled_slashes_and_dots() {
 fn ac9_and_10_case_unicode_and_firmlinks() {
     for command in [
         "cat ~/.SSH/id_ed25519 x",
-        "cat /USERS/FOGON/.Multica/config.json x",
+        "cat /USERS/FOGON/.Claude/config.json x",
         "cat ~/.\u{17f}sh/id_ed25519",
         "cat ~/.\u{df}h/id_ed25519",
         "cat /System/Volumes/Data/Users/fogon/.SSH/id_ed25519 x",
@@ -228,7 +228,7 @@ fn ac14_input_redirection() {
     for command in [
         "cat <~/.ssh/id_ed25519",
         "cat < ~/.ssh/id_ed25519",
-        "wc -l 0<~/.multica/config.json",
+        "wc -l 0<~/.claude/config.json",
     ] {
         refused(command);
     }
@@ -387,17 +387,11 @@ fn ac21_to_23_read_tools() {
     }
     tool_allowed("Read", &json!({"file_path": "README.md"}));
     tool_allowed("Read", &json!({"file_path": "~/developments/x/README.md"}));
-    for path in [
-        "~/.multica",
-        "~/.config/gh",
-        "/Users/fogon/.claude",
-        "~/.SSH",
-    ] {
+    for path in ["~/.config/gh", "/Users/fogon/.claude", "~/.SSH"] {
         tool_refused("Grep", &json!({"path": path}));
     }
     tool_allowed("Grep", &json!({"path": "src", "glob": "*.rs"}));
     for pattern in [
-        "~/.mul*",
         "~/.*",
         "/Users/*/.ssh/*",
         "{/Users/fogon/.ssh,src}/*",

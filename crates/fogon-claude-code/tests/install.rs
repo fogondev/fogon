@@ -206,7 +206,6 @@ fn deny_list_keeps_the_order_of_the_old_builder() {
             "Bash(git push --force:*)".into(),
             format!("Read(/{dir}/claude-oauth-token)"),
             format!("Read(/{dir}/github-token)"),
-            "Read(~/.multica/**)".into(),
             "Read(~/.ssh/**)".into(),
         ];
         for glob in &permissions.deny_write {
@@ -635,18 +634,18 @@ fn install_refuses_an_mcp_server_or_memory_path_that_needs_quoting() {
     assert!(!s.dir.exists());
 }
 
-/// FOGO-79: `policy.json` carries the agent's `multica` list, and `settings.json` pins git.
+/// FOGO-79: `policy.json` carries the agent's `commands`, and `settings.json` pins git.
 #[test]
-fn policy_has_the_multica_list_and_settings_pin_the_git_configuration() {
+fn policy_has_the_commands_and_settings_pin_the_git_configuration() {
     let Some(setup) = setup() else { return };
     install(&setup.options()).unwrap();
     for station in STATIONS {
         let policy = json(&setup.file(&format!("stations/{station}/policy.json")));
-        let listed = agent_policy(station, &StackCommands::new(Vec::new())).multica;
-        assert_eq!(policy["multica"], serde_json::json!(listed), "{station}");
+        let listed = agent_policy(station, &StackCommands::new(Vec::new())).commands;
+        assert_eq!(policy["commands"], serde_json::json!(listed), "{station}");
         let text =
             fs::read_to_string(setup.file(&format!("stations/{station}/policy.json"))).unwrap();
-        assert!(text.find("\"commands\"") < text.find("\"multica\""));
+        assert!(text.find("\"commands\"") < text.find("\"network\""));
         // No `git_scope` and no `gh` list: the project agent opens its own pull requests.
         assert!(
             policy.get("git_scope").is_none() && policy.get("gh").is_none(),
@@ -667,14 +666,14 @@ fn policy_has_the_multica_list_and_settings_pin_the_git_configuration() {
     }
 }
 
-/// D68 (security review G1 and H3 on FOGO-116): every agent's Bash, `multica` included, runs in Claude
+/// D68 (security review G1 and H3 on FOGO-116): every agent's Bash runs in Claude
 /// Code's OS sandbox, so the code an agent runs (`make test`, a pull request's build) cannot reach
-/// Brasa's database or Multica's task file, and cannot step out of the sandbox.
+/// Brasa's database or the run's secrets, and cannot step out of the sandbox.
 #[test]
 fn every_agent_runs_bash_in_the_os_sandbox() {
     let Some(setup) = setup() else { return };
     let options = InstallOptions {
-        orchestrator_host: Some("multica.example".to_owned()),
+        orchestrator_host: Some("orchestrator.example".to_owned()),
         ..setup.options()
     };
     install(&options).unwrap();
@@ -690,7 +689,6 @@ fn every_agent_runs_bash_in_the_os_sandbox() {
             "~/.fogon/brasa",
             "~/.fogon/fogond",
             "~/.fogon/fogond.json",
-            "~/.multica",
             "~/.ssh",
         ] {
             assert!(deny_read.contains(&Value::from(path)), "{station}: {path}");
@@ -715,7 +713,7 @@ fn every_agent_runs_bash_in_the_os_sandbox() {
             "{station}"
         );
         assert!(
-            domains.contains(&Value::from("multica.example")),
+            domains.contains(&Value::from("orchestrator.example")),
             "{station}"
         );
         let lookups = network["allowMachLookup"].as_array().unwrap();
@@ -736,7 +734,7 @@ fn without_an_orchestrator_host_only_the_fixed_domains_are_allowed() {
     let domains = settings["sandbox"]["network"]["allowedDomains"]
         .as_array()
         .unwrap();
-    assert!(!domains.iter().any(|d| d == "multica.example"));
+    assert!(!domains.iter().any(|d| d == "orchestrator.example"));
     assert!(domains.contains(&Value::from("index.crates.io")));
 }
 

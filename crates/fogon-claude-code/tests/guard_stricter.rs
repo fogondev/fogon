@@ -305,10 +305,7 @@ fn s15_credential_and_home_reads_block() {
     h.allowed("fogon", "Read", &json!({"file_path": "src/main.rs"}));
     h.allowed("fogon", "LS", &json!({}));
     h.bash_allowed("fogon", "ls .fogon/specs");
-    h.bash_allowed(
-        "fogon",
-        "cd /Users/fogon/multica_workspaces_fogon/x/workdir",
-    );
+    h.bash_allowed("fogon", "cd /Users/fogon/work/x/workdir");
 }
 
 #[test]

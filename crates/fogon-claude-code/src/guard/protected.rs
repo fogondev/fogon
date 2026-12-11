@@ -10,8 +10,7 @@ use super::paths::{Context, automounted, fnmatch, realpath, realpath_limited};
 use super::{Blocked, Check};
 
 /// The protected locations below a home, as components.
-const LOCATIONS: [&[&str]; 6] = [
-    &[".multica"],
+const LOCATIONS: [&[&str]; 5] = [
     &[".ssh"],
     &[".config", "gh"],
     &[".claude"],
