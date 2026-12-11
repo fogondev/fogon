@@ -388,6 +388,12 @@ describe("a station's detail", () => {
     expect(screen.getByRole("link", { name: "Ask the Chief of Staff about this" })).toBeTruthy();
   });
 
+  it("is a page about one station: held at the focus measure, centred, the bar on its edge", async () => {
+    mount("/line/developer");
+    await screen.findByText("step 4");
+    expect(screen.getByRole("main").dataset.pageWidth).toBe("focus");
+  });
+
   it("titles the page with the station and leads back to the line", async () => {
     const user = userEvent.setup();
     const { router } = mount("/line/developer");

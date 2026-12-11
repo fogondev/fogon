@@ -41,6 +41,7 @@
   --fogon-space-1-5: 6px;
   --fogon-page-max: 2240px;
   --fogon-page-max-reading: 760px;
+  --fogon-page-max-focus: 1440px;
   --fogon-sidebar-width: 240px;
   --fogon-sidebar-width-min: 200px;
   --fogon-sidebar-width-max: 320px;
@@ -218,7 +219,7 @@
     --fogon-color-ui-skeleton: #1E17120F;
     --fogon-color-shadow: #2A1D1426;
     --fogon-color-focus: #B07A00;
-    --fogon-color-glow-lamp: #FFA64D40;
+    --fogon-color-glow-lamp: #FFA64D55;
     --fogon-color-glow-hearth: #FF6B2C36;
   }
 }
@@ -274,7 +275,7 @@
   --fogon-color-ui-skeleton: #1E17120F;
   --fogon-color-shadow: #2A1D1426;
   --fogon-color-focus: #B07A00;
-  --fogon-color-glow-lamp: #FFA64D40;
+  --fogon-color-glow-lamp: #FFA64D55;
   --fogon-color-glow-hearth: #FF6B2C36;
 }
 

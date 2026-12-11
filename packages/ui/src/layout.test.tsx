@@ -152,6 +152,125 @@ describe("Page aside", () => {
   });
 });
 
+describe("Page focus", () => {
+  it("holds a page about one thing at the focus measure, centred in the pane", () => {
+    const { container } = render(
+      <Page width="focus" header={<PageHeader title="Developer" />}>
+        body
+      </Page>,
+    );
+    const column = container.querySelector("[data-page-column]") as HTMLElement;
+    expect(column.className).toContain("max-w-(--fogon-page-max-focus)");
+    expect(column.className).toContain("mx-auto");
+    expect(screen.getByRole("main").dataset.pageWidth).toBe("focus");
+  });
+
+  it("puts the aside beside the content, one frame centred in the pane, instead of on the window's edge", () => {
+    const { container } = render(
+      <Page width="focus" aside={<p>your call</p>} asideLabel="Your call" asideBelow="hidden">
+        <p>pull requests</p>
+      </Page>,
+    );
+    const aside = screen.getByRole("complementary", { name: "Your call", hidden: true });
+    const body = container.querySelector("[data-page-body]") as HTMLElement;
+    const frame = container.querySelector("[data-page-frame]") as HTMLElement;
+    const column = container.querySelector("[data-page-column]") as HTMLElement;
+    // One scroll: the aside is in the body's frame, right after the content column, not a panel of the window.
+    expect(body.contains(frame)).toBe(true);
+    expect(frame.contains(aside)).toBe(true);
+    expect(column.compareDocumentPosition(aside) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(frame.className).toContain("mx-auto");
+    expect(frame.className).toContain("max-w-(--fogon-page-frame)");
+    // A column of cards beside the content, held while the content scrolls: no band, no hairline.
+    expect(aside.className).not.toContain("bg-surface-aside");
+    expect(aside.className).not.toContain("border-l");
+    expect(aside.className).toContain("rail:sticky");
+    expect(aside.className).toContain("w-(--fogon-aside-width)");
+    expect(aside.className).toContain("ultra:w-(--fogon-aside-width-wide)");
+    expect(aside.className).toContain("hidden");
+    expect(aside.className).toContain("rail:flex");
+  });
+
+  it("measures the frame with the aside where it stands beside, so the bar lines up with the content", () => {
+    const { container } = render(
+      <Page
+        width="focus"
+        header={<PageHeader title="The pass" />}
+        aside="your call"
+        asideLabel="Your call"
+      >
+        body
+      </Page>,
+    );
+    const main = screen.getByRole("main");
+    expect(main.className).toContain("[--fogon-page-frame:var(--fogon-page-max-focus)]");
+    expect(main.className).toContain(
+      "rail:[--fogon-page-frame:calc(var(--fogon-page-max-focus)+var(--fogon-aside-width)+var(--fogon-page-gutter))]",
+    );
+    expect(main.className).toContain(
+      "ultra:[--fogon-page-frame:calc(var(--fogon-page-max-focus)+var(--fogon-aside-width-wide)+var(--fogon-page-gutter))]",
+    );
+    // The bar's content starts where the frame's content does: its inset grows with the margin around the frame.
+    const bar = container.querySelector("[data-page-header]") as HTMLElement;
+    expect(bar.className).toContain("px-[var(--fogon-page-inset,var(--fogon-page-gutter))]");
+    expect(main.className).toContain("[--fogon-page-inset:max(");
+  });
+
+  it("composes a centred reading column with its aside the same way: the thread and the live feed beside it", () => {
+    const { container } = render(
+      <Page
+        width="reading"
+        align="center"
+        fill
+        header={<PageHeader title="Chief of Staff" />}
+        footer={<p>composer</p>}
+        aside="live"
+        asideLabel="Live from the line"
+        asideFrom="ultra"
+        asideBelow="hidden"
+      >
+        thread
+      </Page>,
+    );
+    const main = screen.getByRole("main");
+    const frame = container.querySelector("[data-page-frame]") as HTMLElement;
+    const aside = screen.getByRole("complementary", { name: "Live from the line", hidden: true });
+    expect(frame.contains(aside)).toBe(true);
+    expect(main.className).toContain("[--fogon-page-frame:var(--fogon-page-max-reading)]");
+    expect(main.className).toContain(
+      "ultra:[--fogon-page-frame:calc(var(--fogon-page-max-reading)+var(--fogon-aside-width-wide)+var(--fogon-page-gutter))]",
+    );
+    // The composer stays under the thread: a spacer as wide as the aside keeps it out of the aside's column.
+    const footer = container.querySelector("[data-page-footer]") as HTMLElement;
+    const spacer = footer.querySelector("[data-page-footer-aside]") as HTMLElement;
+    expect(spacer.className).toContain("hidden");
+    expect(spacer.className).toContain("ultra:block");
+    expect(spacer.className).toContain("ultra:w-(--fogon-aside-width-wide)");
+    // A filled page: the column runs the pane's height, the aside keeps its own.
+    expect(frame.className).toContain("min-h-full");
+    expect(frame.className).not.toContain("items-start");
+    expect(aside.className).toContain("ultra:self-start");
+  });
+
+  it("lines the bar up with a centred reading column", () => {
+    render(
+      <Page width="reading" align="center" header={<PageHeader title="Chief of Staff" />}>
+        thread
+      </Page>,
+    );
+    const main = screen.getByRole("main");
+    expect(main.className).toContain("[--fogon-page-frame:var(--fogon-page-max-reading)]");
+    expect(main.className).toContain("[--fogon-page-inset:max(");
+  });
+
+  it("keeps every other page's bar on the gutter", () => {
+    render(<Page header={<PageHeader title="Service" />}>body</Page>);
+    const main = screen.getByRole("main");
+    expect(main.className).toContain("[--fogon-page-inset:var(--fogon-page-gutter)]");
+    expect(main.className).not.toContain("--fogon-page-frame");
+  });
+});
+
 describe("Page fill and footer", () => {
   it("fills the pane with its column when asked, without the bottom padding", () => {
     const { container, unmount } = render(<Page>body</Page>);
@@ -252,7 +371,8 @@ describe("PageHeader", () => {
     const bar = screen.getByRole("banner");
     for (const name of [
       "min-h-(--fogon-header-height)",
-      "px-(--fogon-page-gutter)",
+      // On the gutter, or a focus page's inset (the same outside a page).
+      "px-[var(--fogon-page-inset,var(--fogon-page-gutter))]",
       "border-b",
       "border-line-divider",
       "shrink-0",

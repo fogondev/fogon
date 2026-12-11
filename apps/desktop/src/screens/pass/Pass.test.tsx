@@ -497,9 +497,9 @@ describe("approval cards", () => {
     expect(screen.getByText(/it runs the repository's build scripts/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Allow always" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
-    // Deny and Allow always stay near the refusal they answer: the list holds the reading measure.
+    // Deny and Allow always stay near the refusal they answer: the list holds the first of the two columns.
     const list = screen.getByRole("list", { name: "Approval cards" });
-    expect(list.closest("[class*='max-w-(--fogon-page-max-reading)']")).not.toBeNull();
+    expect(list.closest("[class*='@5xl:max-w-[calc(50%-0.375rem)]']")).not.toBeNull();
   });
 
   it("does not offer Allow always for a card that is not allowable", async () => {
@@ -703,6 +703,23 @@ describe("your call, beside the facts on a wide window", () => {
     await user.click(merge as HTMLElement);
     expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(count("POST", "/merge")).toBe(0);
+  });
+
+  it("composes the facts and your call as one frame, the lists sharing two columns and their edges", async () => {
+    windowOf(2560);
+    mount();
+    const aside = await screen.findByRole("complementary", { name: "Your call" });
+    const main = screen.getByRole("main");
+    // A page about one issue: held at the focus measure, centred, with your call right beside the facts.
+    expect(main.dataset.pageWidth).toBe("focus");
+    const frame = main.querySelector("[data-page-frame]") as HTMLElement;
+    expect(frame.contains(aside)).toBe(true);
+    // PS-3: the pull requests and the checks share the same two columns, so they end on one right edge.
+    for (const name of ["Pull requests", "What each station checked"]) {
+      const list = screen.getByRole("list", { name });
+      expect(list.className).toContain("grid-cols-1");
+      expect(list.className).toContain("@5xl:grid-cols-2");
+    }
   });
 
   it("keeps Merge enabled while CI runs, as the bar does", async () => {

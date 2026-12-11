@@ -250,6 +250,42 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
       </Page>
     </div>
   ),
+  "page-focus": () => (
+    <div className="h-96 overflow-hidden rounded-card border border-surface-border bg-surface-background">
+      <Page
+        as="div"
+        width="focus"
+        header={<PageHeader title="FOGO-1 Waitlist API" />}
+        aside={
+          <Section title="Your call">
+            <Card variant="panel" className="flex flex-col gap-3">
+              <p className="text-body-sm text-ink-muted">
+                Merges 2 pull requests at the heads shown.
+              </p>
+              <Button variant="primary" size="lg" className="w-full">
+                Merge
+              </Button>
+              <Button size="lg" className="w-full">
+                Send back
+              </Button>
+            </Card>
+          </Section>
+        }
+        asideLabel="Your call"
+      >
+        <Section title="Pull requests" count={2}>
+          <div className="grid grid-cols-2 gap-3">
+            <Card variant="panel">
+              <Skeleton className="h-20 w-full" />
+            </Card>
+            <Card variant="panel">
+              <Skeleton className="h-20 w-full" />
+            </Card>
+          </div>
+        </Section>
+      </Page>
+    </div>
+  ),
   "page-fill": () => (
     <div className="h-72 overflow-hidden rounded-card border border-surface-border bg-surface-background">
       <Page as="div" width="reading" fill>

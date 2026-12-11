@@ -71,7 +71,7 @@ export function Checks({ pass }: { pass: Pass }) {
       ) : (
         <ul
           aria-label="What each station checked"
-          className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3"
+          className="grid grid-cols-1 gap-3 @5xl:grid-cols-2"
         >
           {pass.checks.map((check) => (
             <CheckCard key={check.gate} check={check} />

@@ -139,6 +139,21 @@ describe("StationAvatar", () => {
     expect(resting.querySelector("svg")?.getAttribute("data-state")).toBe("resting");
   });
 
+  it("draws a neutral mark, not a character, for a run no station took (SV-8)", () => {
+    for (const station of ["unmapped", ""]) {
+      const { container, unmount } = withCharacters(
+        <StationAvatar station={station} state="cooking" size="lg" />,
+      );
+      const avatar = container.firstElementChild as HTMLElement;
+      expect(avatar.querySelector("svg[data-character]")).toBeNull();
+      expect(avatar.hasAttribute("data-unattributed")).toBe(true);
+      expect(avatar.className).toContain("border-dashed");
+      expect(avatar.className).not.toContain("bg-role-");
+      expect(avatar.textContent).toBe("");
+      unmount();
+    }
+  });
+
   it("shows the initials without a character slot, or when asked", () => {
     const plain = render(<StationAvatar station="developer" />).container;
     expect(plain.textContent).toBe("D");

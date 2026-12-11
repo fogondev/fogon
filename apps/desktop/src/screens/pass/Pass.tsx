@@ -49,7 +49,7 @@ function IssueMeta({ pass }: { pass: Pass }) {
 
 /**
  * The moment first, then the facts: the pull requests, the approvals the stations wait for, and what each gate's
- * station checked. Each list adds columns as the page widens.
+ * station checked. From 64 rem the lists share two columns, so their cards end on the same edges.
  */
 function Body({ pass, issueKey, ready }: { pass: Pass; issueKey: string; ready: boolean }) {
   return (
@@ -121,8 +121,10 @@ export function Pass() {
             asideBelow: "hidden" as const,
           }
         : { footer: <Decisions pass={pass} /> };
+  // A page about one issue: held at the focus measure and centred, with your call beside the facts as one frame.
   return (
     <Page
+      width="focus"
       header={
         // The issue is the hero's headline (34 px): the bar keeps the way back and the status, no second title.
         // While it loads or fails there is no hero, so the bar says where this is.

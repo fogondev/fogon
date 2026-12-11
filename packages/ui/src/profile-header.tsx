@@ -67,7 +67,7 @@ export function ProfileHeader({
       ref={ref as Ref<HTMLElement>}
       data-profile-header
       className={cn(
-        "flex shrink-0 flex-col gap-4 border-b border-line-divider bg-surface-background px-(--fogon-page-gutter) pt-5",
+        "flex shrink-0 flex-col gap-4 border-b border-line-divider bg-surface-background px-[var(--fogon-page-inset,var(--fogon-page-gutter))] pt-5",
         tabs === undefined ? "pb-5" : "pb-0",
         className,
       )}

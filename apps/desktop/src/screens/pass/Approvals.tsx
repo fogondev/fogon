@@ -265,8 +265,9 @@ export function Approvals({ issue, ready }: { issue: string; ready: boolean }) {
       count={shown.size}
       description="Commands a station's guard refused on this issue."
     >
-      {/* The reading measure: Deny and Allow always stay near the refusal they answer on a wide pass. */}
-      <Card padding="list" className="max-w-(--fogon-page-max-reading)">
+      {/* The first of the pass's two columns: Deny and Allow always stay near the refusal they answer, and the
+          card ends on the pull requests' and the checks' first edge. */}
+      <Card padding="list" className="@5xl:max-w-[calc(50%-0.375rem)]">
         <List label="Approval cards">
           {[...shown.values()].map((card) => (
             <CardRow key={card.id} card={card} decision={decisions[card.id]} onDecide={decide} />

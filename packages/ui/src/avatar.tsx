@@ -144,6 +144,26 @@ export function StationAvatar({
   const role = stationRole(station, agent);
   const box = BOX[size];
   const bare = variant === "bare";
+  if (station === "" || station === "unmapped") {
+    // A run no station took: an empty station's slot (a dashed tile with a dot), so no character suggests a
+    // station that is not there. Its name beside it says "No station".
+    return (
+      <span
+        data-station={station}
+        data-unattributed
+        {...(label === undefined ? { "aria-hidden": true } : { role: "img", "aria-label": label })}
+        className={cn(
+          "relative inline-grid shrink-0 place-items-center border border-dashed border-line-control",
+          box.box,
+          box.radius,
+          className,
+        )}
+        {...props}
+      >
+        <span className="size-1.5 rounded-full bg-ink-faint" />
+      </span>
+    );
+  }
   return (
     <span
       data-station={station}

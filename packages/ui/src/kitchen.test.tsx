@@ -396,4 +396,11 @@ describe("Burner", () => {
     expect(stove.getAttribute("data-lit")).toBe("8");
     expect(stove.getAttribute("aria-hidden")).toBe("true");
   });
+
+  it("grows with its card in two steps: 30 % from 16 rem inside, 60 % from 24 rem (an ultrawide's row)", () => {
+    render(<Burner station="developer" state="cooking" />);
+    const stove = document.querySelector("[data-burner]") as HTMLElement;
+    expect(stove.className).toContain("@min-[16rem]:[zoom:1.3]");
+    expect(stove.className).toContain("@min-[24rem]:[zoom:1.6]");
+  });
 });

@@ -269,6 +269,14 @@ describe("the service screen", () => {
     expect(arch?.textContent).toContain("Nothing on the burner");
   });
 
+  it("lets the burners fill an ultrawide's row, up to 30 rem a card, so a small brigade is not stretched thin", async () => {
+    mount();
+    const burners = await screen.findByRole("list", { name: "Burners" });
+    const count = within(burners).getAllByRole("listitem").length;
+    // `count` cards of 30 rem and the 0.75 rem gaps between them (the DOM folds the sum).
+    expect(burners.style.maxWidth).toBe(`calc(${count * 30 + (count - 1) * 0.75}rem)`);
+  });
+
   it("stands each station's character on its burner, lit by its state", async () => {
     mount();
     const burners = await screen.findByRole("list", { name: "Burners" });
@@ -423,6 +431,9 @@ describe("the service screen", () => {
     expect(second?.textContent).toContain("Failed");
     expect(second?.textContent).toContain("No station");
     expect(second?.textContent).not.toContain("tokens");
+    // SV-8: a run no station took wears a neutral mark, not a character.
+    expect(second?.querySelector("svg[data-character]")).toBeNull();
+    expect(second?.querySelector("[data-unattributed]")).not.toBeNull();
     // Not at the pass yet: nothing to decide there.
     expect(within(detail).queryByRole("link", { name: "Open the pass" })).toBeNull();
     expect(within(detail).getByRole("link", { name: "Ask in the chat" }).getAttribute("href")).toBe(
@@ -532,6 +543,11 @@ describe("the service screen", () => {
     const sheet = await screen.findByRole("dialog");
     expect(sheet.textContent).toContain("FOGO-12");
     expect(within(sheet).getByRole("region", { name: "FOGO-12" })).toBeTruthy();
+    // SV-9: the paper, the stove and the runs share one width (the ticket's), centred in the full-width sheet.
+    const ticket = (sheet.querySelector("[data-ticket-paper]") as HTMLElement)
+      .parentElement as HTMLElement;
+    expect(ticket.className).toContain("max-w-md");
+    expect(ticket.className).toContain("mx-auto");
     expect(within(sheet).getByRole("link", { name: "Ask in the chat" })).toBeTruthy();
     // The sheet holds the focus while it is open.
     await waitFor(() => expect(sheet.contains(document.activeElement)).toBe(true));

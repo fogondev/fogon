@@ -444,9 +444,10 @@ export function Burner({ station, agent, state, className }: BurnerProps) {
       data-burner-state={state ?? "resting"}
       data-lit={flame.lit.length}
       className={cn(
-        // A wide card (from 16 rem inside, an ultrawide's board) gets a stove and a character 30 % bigger: the room
-        // goes to what the human wants to see. `zoom` scales the drawing and its layout box together.
-        "relative grid size-30 shrink-0 place-items-center @min-[16rem]:[zoom:1.3]",
+        // A wide card gets a stove and a character 30 % bigger from 16 rem inside, 60 % from 24 rem (a row of an
+        // ultrawide's board): the room goes to what the human wants to see. `zoom` scales the drawing and its layout
+        // box together.
+        "relative grid size-30 shrink-0 place-items-center @min-[16rem]:[zoom:1.3] @min-[24rem]:[zoom:1.6]",
         roleInk(station, agent),
         className,
       )}
@@ -545,8 +546,8 @@ export interface BurnerCardProps extends HTMLAttributes<HTMLLIElement> {
 /**
  * One burner of the line on the service board: a panel card with the station's state, its stove with the character
  * standing on it, its name in its colour, what it is cooking and for how long. A list item of a grid that adds
- * columns as the window widens (`repeat(auto-fit, minmax(184px, 1fr))`); a card wider than 16 rem inside (an
- * ultrawide) draws its stove and character 30 % bigger.
+ * columns as the window widens (`repeat(auto-fit, minmax(184px, 1fr))`); a card wider than 16 rem inside draws
+ * its stove and character 30 % bigger, wider than 24 rem (an ultrawide's row) 60 %.
  */
 export function BurnerCard({
   station,

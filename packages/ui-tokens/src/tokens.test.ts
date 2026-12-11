@@ -99,6 +99,7 @@ describe("layout, depth and motion tokens", () => {
     for (const name of [
       "page-max",
       "page-max-reading",
+      "page-max-focus",
       "sidebar-width",
       "sidebar-width-min",
       "sidebar-width-max",
@@ -219,6 +220,8 @@ describe("Andrew's reference (design/critique/reference-study.md, 5.1)", () => {
       "aside-width": 360,
       "aside-width-wide": 400,
       "page-max": 2240,
+      // A page about one thing (the pass, a station) and its aside make one frame: the reference boards' 1440.
+      "page-max-focus": 1440,
     });
     expect(source.radius).toMatchObject({ control: 12, card: 16, panel: 18, item: 10, tag: 8 });
     expect(source.breakpoint.ultra).toBe(1600);
@@ -232,7 +235,7 @@ describe("Andrew's reference (design/critique/reference-study.md, 5.1)", () => {
     }
   });
 
-  it("has the brand glows as gradients over a themed color, at half strength in the light theme", () => {
+  it("has the brand glows as gradients over a themed color, the hearth at half strength in the light theme and the lamp at two-thirds", () => {
     // The lamp's light, its beam down to the pass and the pool it leaves on the first order, and the hearth.
     expect(Object.keys(source.glow)).toEqual(["lamp", "hearth", "beam", "pool"]);
     const colorOf: Record<string, string> = {
@@ -250,11 +253,13 @@ describe("Andrew's reference (design/critique/reference-study.md, 5.1)", () => {
         (flattenColors(colors).find((entry) => entry.name === name)?.value ?? "").slice(7, 9),
         16,
       );
-    for (const name of ["glow-lamp", "glow-hearth"]) {
-      expect(
-        Math.abs(alpha(palette.color, name) * 2 - alpha(source.color, name)),
-      ).toBeLessThanOrEqual(1);
-    }
+    expect(
+      Math.abs(alpha(palette.color, "glow-hearth") * 2 - alpha(source.color, "glow-hearth")),
+    ).toBeLessThanOrEqual(1);
+    // The lamp, its beam and its pool read as one object on the warm light background too (LT-1).
+    expect(
+      Math.abs(alpha(palette.color, "glow-lamp") * 3 - alpha(source.color, "glow-lamp") * 2),
+    ).toBeLessThanOrEqual(2);
   });
 
   it("has the new surfaces, lines, the fire tint and the focus color in both themes", () => {

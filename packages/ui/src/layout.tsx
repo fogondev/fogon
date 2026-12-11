@@ -5,9 +5,10 @@ import { cn } from "./lib/cn.ts";
 /**
  * How wide a page's content runs: `content` fills the window up to 2240 px (a 32" ultrawide fills; a 5K window
  * stops there, start-aligned), its grids adding columns as it grows; `reading` for what is read top to bottom
- * (760 px); `full` for a screen with no maximum at all (a board that scrolls sideways).
+ * (760 px); `focus` for a page about one thing (the pass, a station): 1440 px, centred in the pane, with its aside
+ * beside it as one frame; `full` for a screen with no maximum at all (a board that scrolls sideways).
  */
-export type PageWidth = "content" | "reading" | "full";
+export type PageWidth = "content" | "reading" | "focus" | "full";
 
 /** Where a reading page's column sits: on the content column's left edge (`start`), or centered in the pane. */
 export type PageAlign = "start" | "center";
@@ -21,6 +22,7 @@ export type PageAsideBelow = "stack" | "before" | "hidden";
 const MAX_WIDTH = {
   content: "max-w-(--fogon-page-max)",
   reading: "max-w-(--fogon-page-max-reading)",
+  focus: "max-w-(--fogon-page-max-focus) mx-auto",
   full: "max-w-none",
 } as const;
 
@@ -37,6 +39,67 @@ function pageWidths(width: PageWidth, align: PageAlign): { column: string; measu
   }
   return { column: MAX_WIDTH[width] };
 }
+
+/**
+ * The bar's inset (`--fogon-page-inset`, read by `PageHeader` and `ProfileHeader`): the gutter, or on a framed page
+ * (focus, or a centred reading column) the margin around its frame plus the gutter, so the bar's first word sits
+ * over the content's left edge. The percentage resolves on the bar, against the pane's width.
+ */
+const INSET = {
+  gutter: "[--fogon-page-inset:var(--fogon-page-gutter)]",
+  frame:
+    "[--fogon-page-inset:max(var(--fogon-page-gutter),calc((100%_-_var(--fogon-page-frame))/2_+_var(--fogon-page-gutter)))]",
+} as const;
+
+/** A framed page's measure: `focus` (a page about one thing) or `reading` (a centred thread). */
+type FrameMeasure = "focus" | "reading";
+
+/**
+ * A framed page's frame (`--fogon-page-frame`): its measure, plus the aside and a gutter from the width where the
+ * aside stands beside the content. Written out per measure and breakpoint so Tailwind sees them.
+ */
+const FRAME = {
+  focus: {
+    alone: "[--fogon-page-frame:var(--fogon-page-max-focus)]",
+    rail: "[--fogon-page-frame:var(--fogon-page-max-focus)] rail:[--fogon-page-frame:calc(var(--fogon-page-max-focus)+var(--fogon-aside-width)+var(--fogon-page-gutter))] ultra:[--fogon-page-frame:calc(var(--fogon-page-max-focus)+var(--fogon-aside-width-wide)+var(--fogon-page-gutter))]",
+    ultra:
+      "[--fogon-page-frame:var(--fogon-page-max-focus)] ultra:[--fogon-page-frame:calc(var(--fogon-page-max-focus)+var(--fogon-aside-width-wide)+var(--fogon-page-gutter))]",
+  },
+  reading: {
+    alone: "[--fogon-page-frame:var(--fogon-page-max-reading)]",
+    rail: "[--fogon-page-frame:var(--fogon-page-max-reading)] rail:[--fogon-page-frame:calc(var(--fogon-page-max-reading)+var(--fogon-aside-width)+var(--fogon-page-gutter))] ultra:[--fogon-page-frame:calc(var(--fogon-page-max-reading)+var(--fogon-aside-width-wide)+var(--fogon-page-gutter))]",
+    ultra:
+      "[--fogon-page-frame:var(--fogon-page-max-reading)] ultra:[--fogon-page-frame:calc(var(--fogon-page-max-reading)+var(--fogon-aside-width-wide)+var(--fogon-page-gutter))]",
+  },
+} as const;
+
+/**
+ * A framed page's aside, composed with the content (the reference's pass): one scroll, the content column and the
+ * aside side by side from the aside's breakpoint, the aside a column of cards held at the top while the content
+ * scrolls, with no band or hairline of its own. Below the breakpoint it stacks after the content, before it, or
+ * hides. The footer keeps to the content column: a spacer as wide as the aside stands beside it.
+ */
+const COMPOSED = {
+  rail: {
+    frame: "flex-col rail:flex-row",
+    aside:
+      "w-full px-(--fogon-page-gutter) rail:sticky rail:top-0 rail:self-start rail:w-(--fogon-aside-width) rail:shrink-0 rail:pt-6 rail:pb-12 rail:pl-0 ultra:w-(--fogon-aside-width-wide)",
+    stack: "flex pb-12",
+    before: "flex pt-6 rail:order-last",
+    hidden: "hidden rail:flex",
+    spacer:
+      "hidden shrink-0 rail:block rail:w-(--fogon-aside-width) ultra:w-(--fogon-aside-width-wide)",
+  },
+  ultra: {
+    frame: "flex-col ultra:flex-row",
+    aside:
+      "w-full px-(--fogon-page-gutter) ultra:sticky ultra:top-0 ultra:self-start ultra:w-(--fogon-aside-width-wide) ultra:shrink-0 ultra:pt-6 ultra:pb-12 ultra:pl-0",
+    stack: "flex pb-12",
+    before: "flex pt-6 ultra:order-last",
+    hidden: "hidden ultra:flex",
+    spacer: "hidden shrink-0 ultra:block ultra:w-(--fogon-aside-width-wide)",
+  },
+} as const;
 
 /**
  * The classes that switch a page with an aside between its two layouts, written out per breakpoint so Tailwind sees
@@ -72,7 +135,8 @@ const ASIDE_LAYOUT = {
 export interface PageProps extends HTMLAttributes<HTMLElement> {
   /**
    * The content's maximum width: `content` (default: fills up to 2240 px), `reading` (760 px,
-   * threads and details) or `full` (the operational screens: no maximum).
+   * threads and details), `focus` (1440 px centred, a page about one thing; its aside joins it as one frame) or
+   * `full` (no maximum).
    */
   width?: PageWidth;
   /**
@@ -96,7 +160,8 @@ export interface PageProps extends HTMLAttributes<HTMLElement> {
   footerEdge?: "border" | "fade";
   /**
    * The live or selected thing beside the body (the pass under the lamps, the station being watched): a panel on
-   * the aside surface right of the body, under the bar, 360 px wide (400 px on an ultrawide window).
+   * the aside surface right of the body, under the bar, 360 px wide (400 px on an ultrawide window). On a `focus`
+   * page it is a column of cards right beside the content instead, the two centred in the pane as one frame.
    */
   aside?: ReactNode;
   /** The aside's accessible name ("The pass", "Watching"); required with `aside`. */
@@ -147,6 +212,34 @@ export function Page({
   const hasAside = aside !== undefined && aside !== null;
   const stacked = hasAside && asideBelow !== "hidden";
   const layout = ASIDE_LAYOUT[asideFrom];
+  // A page about one thing, or a centred thread, is framed: its bar lines up with it, and its aside joins it.
+  const measure: FrameMeasure | null =
+    width === "focus" ? "focus" : width === "reading" && align === "center" ? "reading" : null;
+  const frameVars =
+    measure === null
+      ? INSET.gutter
+      : cn(hasAside ? FRAME[measure][asideFrom] : FRAME[measure].alone, INSET.frame);
+  if (measure !== null && hasAside) {
+    return (
+      <ComposedPage
+        as={Root}
+        width={width}
+        ref={ref}
+        header={header}
+        filled={filled}
+        footer={footer}
+        footerEdge={footerEdge}
+        aside={aside}
+        asideLabel={asideLabel}
+        asideFrom={asideFrom}
+        asideBelow={asideBelow}
+        className={cn(frameVars, className)}
+        {...props}
+      >
+        {children}
+      </ComposedPage>
+    );
+  }
   const asideElement = hasAside ? (
     <aside
       data-page-aside
@@ -165,6 +258,7 @@ export function Page({
       className={cn(
         "group/page flex h-full min-h-0 min-w-0 flex-1 flex-col",
         stacked && layout.root,
+        frameVars,
         className,
       )}
       data-page-width={width}
@@ -230,6 +324,118 @@ export function Page({
   );
 }
 
+/** Props of {@link ComposedPage}: what `Page` hands over for a framed page with an aside. */
+interface ComposedPageProps extends HTMLAttributes<HTMLElement> {
+  as: "main" | "div";
+  width: PageWidth;
+  header: ReactNode;
+  filled: boolean;
+  footer: ReactNode;
+  footerEdge: "border" | "fade";
+  aside: ReactNode;
+  asideLabel: string | undefined;
+  asideFrom: PageAsideFrom;
+  asideBelow: PageAsideBelow;
+  ref?: Ref<HTMLElement>;
+}
+
+/**
+ * A framed page with its aside (`Page width="focus" aside`, or a centred reading column with one): one scrolling
+ * body holding one frame, centred in the pane, of the content column and the aside beside it. The bar's inset lines
+ * up with the frame; the footer keeps to the content column.
+ */
+function ComposedPage({
+  as: Root,
+  width,
+  header,
+  filled,
+  footer,
+  footerEdge,
+  aside,
+  asideLabel,
+  asideFrom,
+  asideBelow,
+  className,
+  children,
+  ref,
+  ...props
+}: ComposedPageProps) {
+  const [scrolled, setScrolled] = useState(false);
+  const composed = COMPOSED[asideFrom];
+  const asideElement = (
+    <aside
+      data-page-aside
+      aria-label={asideLabel}
+      className={cn("flex-col gap-6", composed.aside, composed[asideBelow])}
+    >
+      {aside}
+    </aside>
+  );
+  return (
+    <Root
+      ref={ref as Ref<HTMLDivElement>}
+      className={cn("group/page flex h-full min-h-0 min-w-0 flex-1 flex-col", className)}
+      data-page-width={width}
+      data-page-align="center"
+      data-scrolled={scrolled ? "true" : "false"}
+      data-aside-from={asideFrom}
+      data-aside-below={asideBelow}
+      {...props}
+    >
+      {header}
+      <div data-page-split className="flex min-h-0 min-w-0 flex-1 flex-row">
+        <div data-page-main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div
+            data-page-body
+            className="min-h-0 flex-1 overflow-y-auto"
+            onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
+          >
+            <div
+              data-page-frame
+              className={cn(
+                "mx-auto flex w-full max-w-(--fogon-page-frame) min-w-0",
+                composed.frame,
+                filled && "min-h-full",
+              )}
+            >
+              {asideBelow === "before" ? asideElement : null}
+              <div
+                data-page-column
+                className={cn(
+                  "flex w-full min-w-0 flex-1 flex-col px-(--fogon-page-gutter) pt-6",
+                  filled ? "min-h-full" : "pb-12",
+                )}
+              >
+                <div data-page-measure className="flex w-full min-w-0 flex-1 flex-col">
+                  <div className="flex min-w-0 flex-1 flex-col gap-8">{children}</div>
+                </div>
+              </div>
+              {asideBelow === "before" ? null : asideElement}
+            </div>
+          </div>
+          {footer === undefined ? null : (
+            <div
+              data-page-footer
+              data-edge={footerEdge}
+              className={cn(
+                "relative z-(--fogon-z-sticky) shrink-0 bg-surface-background",
+                FOOTER_EDGE[footerEdge],
+              )}
+            >
+              <div className="mx-auto flex w-full max-w-(--fogon-page-frame) min-w-0">
+                <div className="flex w-full min-w-0 flex-1 flex-col gap-2 px-(--fogon-page-gutter)">
+                  {footer}
+                </div>
+                <div aria-hidden data-page-footer-aside className={composed.spacer} />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </Root>
+  );
+}
+
 /** Props of {@link PageHeader}. */
 export interface PageHeaderProps extends Omit<HTMLAttributes<HTMLElement>, "title"> {
   /**
@@ -274,7 +480,7 @@ export function PageHeader({
     <header
       data-page-header
       className={cn(
-        "sticky top-0 z-(--fogon-z-sticky) flex min-h-(--fogon-header-height) shrink-0 flex-col justify-center gap-1 border-b border-line-divider bg-surface-background px-(--fogon-page-gutter)",
+        "sticky top-0 z-(--fogon-z-sticky) flex min-h-(--fogon-header-height) shrink-0 flex-col justify-center gap-1 border-b border-line-divider bg-surface-background px-[var(--fogon-page-inset,var(--fogon-page-gutter))]",
         tabs === undefined ? "py-3" : "pt-3",
         className,
       )}
