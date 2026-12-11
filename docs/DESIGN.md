@@ -842,6 +842,7 @@ Los agentes corren con permisos amplios y sin aprobación por acción, así que 
 - **El servicio de memoria no se expone a internet** (los MCP de memoria evaluados vienen sin autenticación por defecto); si hace falta acceso remoto, detrás de un proxy con autenticación.
 - **Ramas protegidas** en los repos de los proyectos: el merge a `master` lo hace siempre el humano.
 - **Secrets en `.env`**, nunca en `factory.yaml` (que se referencia con `${VAR}`).
+- **El secret de un run** solo da acceso a las herramientas de ese run, y un intérprete abierto (D83) puede leer los archivos del run con el uid del agente; los límites de tokens y minutos los aplica el runtime desde el stream y el reloj, no el hook del medidor de turno (D83).
 ## Mapeo del puerto Orchestrator a Multica
 
 > **Reemplazada por D116:** Fogón tiene su propio orquestador y Multica sale; el diseño vigente está en "Orquestador y runtimes". Esta sección queda como historia hasta que R8 la borre.

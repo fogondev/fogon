@@ -17,7 +17,7 @@ use support::{Machine, Server, text};
 /// `FAKE_CLAUDE` the answer of `exec <sandbox> claude --version` (`fail` fails).
 const FAKE_SBX: &str = r#"#!/bin/sh
 case "$1" in
-  ls) printf '%s\n' "$FAKE_LS" ;;
+  ls) if [ "$2" = --json ] && [ -n "$FAKE_JSON" ]; then printf '%s\n' "$FAKE_JSON"; else printf '%s\n' "$FAKE_LS"; fi ;;
   policy) printf '%s\n' "$FAKE_POLICY" ;;
   exec)
     if [ "$FAKE_CLAUDE" = fail ]; then exit 1; fi
@@ -105,6 +105,57 @@ fn local_with_a_running_sandbox_a_claude_and_the_gateway_rule_is_healthy() {
         "{shown}"
     );
     assert!(shown.contains("ok   gateway rule web"), "{shown}");
+}
+
+#[test]
+fn a_sandbox_that_still_mounts_the_whole_root_fails_and_names_the_recreate_command() {
+    let machine = Machine::new();
+    write_factory(&machine, "mode: local", &["web"]);
+    let sbx = fake_sbx(&machine);
+    let root = machine.home.path().join(".fogon/work");
+    let wide = format!(
+        r#"[{{"name":"fogon-web","workspaces":["{}"]}}]"#,
+        root.display()
+    );
+    let mut env = sbx_env(
+        sbx.to_str().unwrap(),
+        "NAME AGENT STATUS\nfogon-web claude running",
+        RULES,
+        "2.1.0",
+    );
+    env.push(("FAKE_JSON", &wide));
+    let run = doctor(&machine, &env);
+    let shown = text(&run.stdout);
+    assert_eq!(run.status.code(), Some(1), "{shown}");
+    assert!(shown.contains("FAIL mounts of sandbox fogon-web"), "{shown}");
+    assert!(shown.contains("fogon sandbox up web"), "{shown}");
+    // Its own folder only: healthy.
+    let own = format!(
+        r#"[{{"name":"fogon-web","workspaces":["{}/web"]}}]"#,
+        root.display()
+    );
+    env.pop();
+    env.push(("FAKE_JSON", &own));
+    assert_eq!(doctor(&machine, &env).status.code(), Some(0));
+}
+
+#[test]
+fn a_gateway_rule_of_a_sandbox_with_a_longer_name_is_not_this_sandboxs() {
+    let machine = Machine::new();
+    write_factory(&machine, "mode: local", &["web"]);
+    let sbx = fake_sbx(&machine);
+    let env = sbx_env(
+        sbx.to_str().unwrap(),
+        "NAME AGENT STATUS\nfogon-web claude running",
+        "fogon-web-2  allow  localhost:47830\nfogon-web-2  allow  host.docker.internal:47830",
+        "2.1.0",
+    );
+    let run = doctor(&machine, &env);
+    assert!(
+        text(&run.stdout).contains("FAIL gateway rule web"),
+        "{}",
+        text(&run.stdout)
+    );
 }
 
 #[test]
