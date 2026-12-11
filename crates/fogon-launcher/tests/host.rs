@@ -211,3 +211,120 @@ async fn the_host_never_runs_a_real_provider_with_bypassed_permissions() {
         .unwrap();
     assert_eq!(lines(&mut process).await, vec!["plain"]);
 }
+
+fn script(path: &std::path::Path, body: &str) {
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+fn with_args(program: &str, args: &[&str]) -> Invocation {
+    let mut invocation = sh("echo ran", &[], None);
+    program.clone_into(&mut invocation.program);
+    invocation.args = args.iter().map(|a| (*a).to_owned()).collect();
+    invocation
+}
+
+/// Every way the provider CLI accepts to skip its permission prompts is refused for a real
+/// provider on the host, and allowed for the emulator or with the development switch.
+#[tokio::test]
+async fn every_spelling_of_a_permission_bypass_is_refused_for_a_real_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("claude");
+    script(&real, "#!/bin/sh\necho ran\n");
+    let emulator = dir.path().join("fogon-provider-emulator");
+    script(&emulator, "#!/bin/sh\necho emulated\n");
+    let settings_file = dir.path().join("settings.json");
+    std::fs::write(
+        &settings_file,
+        r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+    )
+    .unwrap();
+    let inline = r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#;
+    let file = settings_file.to_str().unwrap();
+    let inline_eq = format!("--settings={inline}");
+    let file_eq = format!("--settings={file}");
+    let forms: Vec<Vec<&str>> = vec![
+        vec!["--permission-mode=bypassPermissions"],
+        vec!["--permission-mode=BypassPermissions"],
+        vec!["--permission-mode", "BYPASSPERMISSIONS"],
+        vec!["--allow-dangerously-skip-permissions"],
+        vec!["--dangerously-skip-permissions"],
+        vec!["--settings", inline],
+        vec![&inline_eq],
+        vec!["--settings", file],
+        vec![&file_eq],
+    ];
+    for args in forms {
+        let refused = HostLauncher::default()
+            .launch(&with_args(real.to_str().unwrap(), &args))
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{args:?} should be refused"));
+        assert!(refused.0.contains("bypassPermissions"), "{}", refused.0);
+        let allowed = HostLauncher {
+            allow_real_provider: true,
+            ..HostLauncher::default()
+        };
+        let mut process = allowed
+            .launch(&with_args(real.to_str().unwrap(), &args))
+            .await
+            .unwrap();
+        assert_eq!(lines(&mut process).await, vec!["ran"], "{args:?}");
+        let mut process = HostLauncher::default()
+            .launch(&with_args(emulator.to_str().unwrap(), &args))
+            .await
+            .unwrap();
+        assert_eq!(lines(&mut process).await, vec!["emulated"], "{args:?}");
+    }
+    // Settings that do not bypass, and a plain permission mode, are not touched.
+    let mut process = HostLauncher::default()
+        .launch(&with_args(
+            real.to_str().unwrap(),
+            &[
+                "--settings",
+                r#"{"permissions":{"defaultMode":"default"}}"#,
+                "--permission-mode=plan",
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(lines(&mut process).await, vec!["ran"]);
+}
+
+/// The check resolves the program as the launch will: with the PATH the agent gets, not the
+/// launcher's own. A fake emulator earlier in the launcher's lookup must not vouch for a real
+/// `claude` the agent's PATH finds.
+#[tokio::test]
+async fn the_emulator_check_resolves_the_program_like_the_launch_does() {
+    let fake = tempfile::tempdir().unwrap();
+    let real = tempfile::tempdir().unwrap();
+    let emulator = fake.path().join("fogon-provider-emulator");
+    script(&emulator, "#!/bin/sh\necho emulated\n");
+    std::os::unix::fs::symlink(&emulator, fake.path().join("claude")).unwrap();
+    script(&real.path().join("claude"), "#!/bin/sh\necho ran\n");
+    let launcher = HostLauncher {
+        path_prefix: vec![fake.path().to_path_buf()],
+        // The agent's PATH is only the real directory: that is where `claude` runs from.
+        extra_env: vec![(
+            "PATH".to_owned(),
+            format!("{}:/usr/bin:/bin", real.path().display()),
+        )],
+        ..HostLauncher::default()
+    };
+    let refused = launcher
+        .launch(&with_args("claude", &["--permission-mode=bypassPermissions"]))
+        .await
+        .err()
+        .expect("the real claude is refused");
+    assert!(refused.0.contains("bypassPermissions"), "{}", refused.0);
+    // The same name that does resolve to the emulator runs.
+    let launcher = HostLauncher {
+        path_prefix: vec![fake.path().to_path_buf()],
+        ..HostLauncher::default()
+    };
+    let mut process = launcher
+        .launch(&with_args("claude", &["--permission-mode=bypassPermissions"]))
+        .await
+        .unwrap();
+    assert_eq!(lines(&mut process).await, vec!["emulated"]);
+}
