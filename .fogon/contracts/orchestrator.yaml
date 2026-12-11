@@ -1,0 +1,1039 @@
+# Contract of the Fogón orchestrator API (R3 of the Multica exit; design: docs/DESIGN.md, "Orquestador y runtimes",
+# D116-D131).
+#
+# The orchestrator is the control plane: projects, tickets, threads, runs, ordered run events, the queue with its
+# leases and the registry of runtimes. A runtime (the execution plane) always connects outward: it registers, claims
+# work by long-poll, sends heartbeats and events, and completes the run. The orchestrator never calls a runtime.
+#
+# Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
+# an optional field, an event type or an error code is minor (clients ignore unknown fields and codes). The wire
+# protocol (`Fogon-Protocol`) is the integer 1; the server answers `426` to a protocol it does not support.
+#
+# `x-fogon-who` names who may call an operation: `none`, `registration` (a one-time registration token), `runtime`
+# (a runtime token), `user` (a user or admin token) or `admin` (an admin token). Every operation but `none` needs
+# `Authorization: Bearer <token>`; a token of another kind is `403 forbidden`, an unknown, revoked or expired one is
+# `401 unauthorized` (one answer for all, so a caller learns nothing about which tokens exist).
+openapi: 3.1.0
+info:
+  title: Fogón orchestrator API
+  version: 1.0.0
+  description: |
+    HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
+
+    **Protocol header.** The runtime routes (`/v1/runtimes/register`, `/v1/runtime/*`, `/v1/runs/{run}/start`,
+    `/events` of a run's POST, `/tools/{tool}` and `/complete`) require `Fogon-Protocol: 1`; a missing or unsupported
+    value is `426 protocol_unsupported` and the body names the supported protocols. Every other route accepts a
+    request without the header and refuses one that names an unsupported protocol. Every response carries
+    `Fogon-Protocol: 1`.
+
+    **Bodies.** JSON, at most 1 MiB (`413 payload_too_large`); the routes that carry a person's text (a ticket, a
+    message) take at most 16 KiB. A request with a body needs `Content-Type: application/json` (`415`). A run event
+    is at most 16 KiB and a batch at most 256 events; a full batch of large events does not fit in 1 MiB, so a
+    runtime sends several batches. Times are Unix milliseconds; names are `snake_case`; ids and keys are strings.
+
+    **Errors.** `{ "error": { "code": ..., "message": ... } }`, with a stable `code`, and never an internal detail, a
+    path, a SQL text or a token. `409 seq_gap` also carries `expected_seq`.
+
+    **Transport.** https except loopback, redirects never followed, certificates always verified (client rules).
+
+    **Order of events (D121).** The orchestrator accepts only the next `seq` of a run: what is already stored is
+    ignored (idempotent), a hole is `409 seq_gap { expected_seq }` and the runtime resends from there. Every events
+    reply renews the lease and says whether to cancel. A runtime that comes back after its lease lapsed gets
+    `409 lease_lost` and must kill the agent process.
+
+    **Long-poll.** `POST /v1/runtime/claim` waits up to 30 s for a run the runtime can take: `200` with the task, or
+    `204` when nothing came.
+servers:
+  - url: http://127.0.0.1:{port}
+    variables:
+      port:
+        default: "8787"
+security:
+  - bearer: []
+tags:
+  - name: daemon
+  - name: runtime
+  - name: runs
+  - name: projects
+  - name: tickets
+  - name: stats
+  - name: events
+  - name: tokens
+
+paths:
+  /v1/health:
+    get:
+      tags: [daemon]
+      operationId: getHealth
+      x-fogon-who: none
+      summary: Whether the orchestrator is up. No data.
+      security: []
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+
+  /v1/version:
+    get:
+      tags: [daemon]
+      operationId: getVersion
+      x-fogon-who: none
+      summary: The contract version and the protocol range the server supports.
+      security: []
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Version" }
+
+  /v1/runtimes/register:
+    post:
+      tags: [runtime]
+      operationId: registerRuntime
+      x-fogon-who: registration
+      summary: Trades a one-time registration token for a runtime and its own token.
+      description: >-
+        The registration token is spent only when the request is valid and the name is free. The runtime token is shown
+        once. `409 conflict` when a registered runtime has the name; `400 invalid_request` for a bad name, no providers
+        or a capacity outside 1 to 64.
+      parameters: [{ $ref: "#/components/parameters/Protocol" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterBody" }
+      responses:
+        "201":
+          description: Registered.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Registered" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/runtime:
+    delete:
+      tags: [runtime]
+      operationId: deregisterRuntime
+      x-fogon-who: runtime
+      summary: The runtime leaves. Its token stops working and the runs it holds go back.
+      description: >-
+        A claimed run returns to the queue (one attempt later, or `failed` after three); a running one is `lost` and its
+        ticket `blocked`, as when its lease lapses.
+      parameters: [{ $ref: "#/components/parameters/Protocol" }]
+      responses:
+        "204": { description: Gone. }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/runtime/claim:
+    post:
+      tags: [runtime]
+      operationId: claimRun
+      x-fogon-who: runtime
+      summary: Long-poll for the oldest run this runtime can take (up to 30 s).
+      description: >-
+        The orchestrator takes the providers and labels from the registration and caps `free_slots` at the registered
+        capacity. A claim also counts as being heard from (the runtime is online).
+      parameters: [{ $ref: "#/components/parameters/Protocol" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClaimBody" }
+      responses:
+        "200":
+          description: A run, claimed, with its lease.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "204": { description: Nothing to run; ask again. }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/runtime/heartbeat:
+    post:
+      tags: [runtime]
+      operationId: heartbeat
+      x-fogon-who: runtime
+      summary: Renews every lease the runtime holds; says which runs to cancel and which it lost.
+      parameters: [{ $ref: "#/components/parameters/Protocol" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Heartbeat" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/runs/{run}/start:
+    post:
+      tags: [runs]
+      operationId: startRun
+      x-fogon-who: runtime
+      summary: The agent started; the run is `running`.
+      parameters: [{ $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/Run" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/runs/{run}/events:
+    post:
+      tags: [runs]
+      operationId: appendEvents
+      x-fogon-who: runtime
+      summary: An ordered batch of events of a run the runtime holds.
+      description: >-
+        `200` with `acked_seq` (the last seq stored) and `cancel`; `409 seq_gap` with `expected_seq` for a hole (nothing
+        of the batch is stored); `409 lease_lost` when the runtime no longer holds the run; `413 batch_too_large` or
+        `event_too_large`.
+      parameters: [{ $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/Run" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EventsBatch" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EventsAck" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [runs]
+      operationId: listRunEvents
+      x-fogon-who: user
+      summary: The events of a run after `after`, in order (live and past activity).
+      parameters:
+        - { $ref: "#/components/parameters/Run" }
+        - { $ref: "#/components/parameters/After" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EventList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/runs/{run}/tools/{tool}:
+    post:
+      tags: [runs]
+      operationId: callTool
+      x-fogon-who: runtime
+      summary: One work tool of the agent (`get_ticket`, `deliver_result`, `report_problem`, `link_pr`, memory).
+      description: >-
+        The agent never talks to the orchestrator: the runtime's gateway relays the call with the runtime token. Only
+        for a run the runtime holds (`409 lease_lost` otherwise). A failure of the tool is `200` with `is_error: true`.
+      parameters:
+        - { $ref: "#/components/parameters/Protocol" }
+        - { $ref: "#/components/parameters/Run" }
+        - name: tool
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ToolCall" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ToolReply" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/runs/{run}/complete:
+    post:
+      tags: [runs]
+      operationId: completeRun
+      x-fogon-who: runtime
+      summary: Closes the run with its result, usage, session and failure.
+      parameters: [{ $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/Run" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Completion" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects:
+    get:
+      tags: [projects]
+      operationId: listProjects
+      x-fogon-who: user
+      summary: The projects and their agent profiles, by name.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects/{project}:
+    put:
+      tags: [projects]
+      operationId: applyProject
+      x-fogon-who: user
+      summary: Creates or updates a project and its agent profile (apply the configuration).
+      description: >-
+        `name` in the body must be the path's. `409 conflict` when another project has the key prefix or the prefix
+        changes while the project has tickets.
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Project" }
+      responses:
+        "200":
+          description: Applied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Project" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/runtimes:
+    get:
+      tags: [runtime]
+      operationId: listRuntimes
+      x-fogon-who: user
+      summary: The registered runtimes, their capacity and whether they are online.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RuntimeList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects/{project}/tickets:
+    post:
+      tags: [tickets]
+      operationId: createTicket
+      x-fogon-who: user
+      summary: Creates a ticket (in the backlog, or sent to work with `send_to_work`). At most 16 KiB.
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateTicketBody" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Posted" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [tickets]
+      operationId: listTickets
+      x-fogon-who: user
+      summary: The project's tickets, newest first.
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: "#/components/schemas/TicketStatus" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects/{project}/messages:
+    post:
+      tags: [tickets]
+      operationId: startThread
+      x-fogon-who: user
+      summary: A first message: creates the ticket (title: the first line) and queues a run. At most 16 KiB.
+      description: >-
+        Idempotent by `submission_id` within the project: a repeat answers `200` with `replayed: true`.
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PostMessageBody" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Posted" }
+        "200":
+          description: The same submission, already posted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Posted" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/tickets/{key}:
+    get:
+      tags: [tickets]
+      operationId: getTicket
+      x-fogon-who: user
+      summary: A ticket by key.
+      parameters: [{ $ref: "#/components/parameters/Key" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ticket" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [tickets]
+      operationId: moveTicket
+      x-fogon-who: user
+      summary: Moves the ticket along the state table (`todo` queues a run, `cancelled` cancels).
+      description: A move the table does not declare is `409 invalid_transition`.
+      parameters: [{ $ref: "#/components/parameters/Key" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MoveTicketBody" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ticket" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/tickets/{key}/messages:
+    post:
+      tags: [tickets]
+      operationId: postMessage
+      x-fogon-who: user
+      summary: A human message on a ticket: continues the thread and queues a run. At most 16 KiB.
+      description: Idempotent by `submission_id`; a repeat answers `200` with `replayed: true`.
+      parameters: [{ $ref: "#/components/parameters/Key" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PostMessageBody" }
+      responses:
+        "201":
+          description: Posted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Posted" }
+        "200":
+          description: The same submission, already posted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Posted" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [tickets]
+      operationId: listMessages
+      x-fogon-who: user
+      summary: The thread after `after`, in order.
+      parameters:
+        - { $ref: "#/components/parameters/Key" }
+        - { $ref: "#/components/parameters/After" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MessageList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/tickets/{key}/cancel:
+    post:
+      tags: [tickets]
+      operationId: cancelTicket
+      x-fogon-who: user
+      summary: Cancels the ticket and its runs (a running one is asked to stop at the next heartbeat or events reply).
+      parameters: [{ $ref: "#/components/parameters/Key" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ticket" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/tickets/{key}/runs:
+    get:
+      tags: [tickets]
+      operationId: listRuns
+      x-fogon-who: user
+      summary: The runs of a ticket, oldest first.
+      parameters: [{ $ref: "#/components/parameters/Key" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/stats:
+    get:
+      tags: [stats]
+      operationId: getStats
+      x-fogon-who: user
+      summary: Runs and tokens by project and state.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Stats" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/events:
+    get:
+      tags: [events]
+      operationId: streamEvents
+      x-fogon-who: user
+      summary: Server-sent events of the domain, resumable with `Last-Event-ID`.
+      description: |
+        Ids are `<epoch>-<seq>`, ordered within a server start. A new stream with no `Last-Event-ID` starts with
+        `hello`; a good resume point replays what came after it and then goes live; an id of another epoch, or one the
+        server no longer holds, starts with `resync` (the client reads everything again). A client that falls behind
+        is sent `resync` and goes on. Event types: `ticket.created`, `ticket.status_changed`, `message.added`,
+        `run.queued`, `run.started`, `run.finished`, `problem.reported`. At most 32 streams are open at once
+        (`503 too_many_streams`). A comment line `keep-alive` is sent every 15 s.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[0-9a-f]{8}-[0-9]{1,19}$" }
+      responses:
+        "200":
+          description: The stream. `data` is one line of JSON, see `DomainEvent`.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/tokens:
+    post:
+      tags: [tokens]
+      operationId: createToken
+      x-fogon-who: admin
+      summary: Issues a user token (or an admin one with `admin: true`). The secret is shown once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateTokenBody" }
+      responses:
+        "201":
+          description: Issued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Token" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/runtimes/tokens:
+    post:
+      tags: [tokens]
+      operationId: createRegistrationToken
+      x-fogon-who: admin
+      summary: Issues a one-time registration token with an expiry (an hour by default, at most a week).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateRegistrationBody" }
+      responses:
+        "201":
+          description: Issued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Token" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/tokens/{id}:
+    delete:
+      tags: [tokens]
+      operationId: revokeToken
+      x-fogon-who: admin
+      summary: Revokes a token at once.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        "204": { description: Revoked. }
+        default: { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: >-
+        A token issued by the orchestrator: a user or admin token (people, the CLI, `fogond`), a runtime token, or a
+        one-time registration token. Only its hash is stored; the secret is shown once when it is issued.
+
+  parameters:
+    Protocol:
+      name: Fogon-Protocol
+      in: header
+      required: true
+      description: The wire protocol the client speaks; `1`.
+      schema: { type: string, enum: ["1"] }
+    Run:
+      name: run
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 64 }
+    Project:
+      name: project
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 64 }
+    Key:
+      name: key
+      in: path
+      required: true
+      description: A ticket key such as `FOGO-12`.
+      schema: { type: string, pattern: "^[A-Z0-9]{2,6}-[0-9]{1,9}$" }
+    After:
+      name: after
+      in: query
+      required: false
+      description: Return what comes after this number (a message `seq` or an event `seq`).
+      schema: { type: integer, minimum: 0, default: 0 }
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+
+  responses:
+    Error:
+      description: |
+        Any error: `{ "error": { "code", "message" } }`. Status and `code`: 400 `invalid_request`, `invalid_key`,
+        `empty_message`, `message_too_long`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `forbidden`;
+        404 `not_found`; 409 `conflict`, `invalid_transition`, `lease_lost`, `seq_gap` (with `expected_seq`);
+        413 `payload_too_large`, `batch_too_large`, `event_too_large`; 415 `unsupported_media_type`;
+        426 `protocol_unsupported` (with `supported`); 500 `internal`; 503 `unavailable`, `too_many_streams`.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            expected_seq: { type: integer, minimum: 1, description: "Only on `seq_gap`." }
+            supported: { type: array, items: { type: integer }, description: "Only on `protocol_unsupported`." }
+
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok] }
+
+    Version:
+      type: object
+      required: [version, protocol_min, protocol_max]
+      properties:
+        version: { type: string, description: "The contract version this server implements." }
+        protocol_min: { type: integer }
+        protocol_max: { type: integer }
+
+    TicketStatus:
+      type: string
+      enum: [backlog, todo, in_progress, in_review, done, blocked, cancelled]
+
+    RunStatus:
+      type: string
+      enum: [queued, claimed, running, succeeded, failed, cancelled, lost]
+
+    Profile:
+      type: object
+      required: [provider]
+      properties:
+        provider: { type: string }
+        runtime: { type: string, description: "The runtime by name that must run it." }
+        label: { type: string, description: "A label the runtime must have." }
+        retry_lost: { type: boolean, default: false }
+        limits_minutes: { type: integer, minimum: 1 }
+
+    Project:
+      type: object
+      required: [name, key_prefix, max_concurrent_runs, profile]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        key_prefix: { type: string, pattern: "^[A-Z0-9]{2,6}$" }
+        max_concurrent_runs: { type: integer, minimum: 1 }
+        profile: { $ref: "#/components/schemas/Profile" }
+
+    ProjectList:
+      type: object
+      required: [projects]
+      properties:
+        projects: { type: array, items: { $ref: "#/components/schemas/Project" } }
+
+    TicketResult:
+      type: object
+      required: [summary]
+      properties:
+        summary: { type: string }
+        pull_requests: { type: array, items: { type: string } }
+
+    Session:
+      type: object
+      required: [id, runtime]
+      properties:
+        id: { type: string }
+        runtime: { type: string }
+
+    Ticket:
+      type: object
+      required: [id, project, key, title, description, status, origin, consumed_messages, created_at, updated_at, rev]
+      properties:
+        id: { type: string }
+        project: { type: string }
+        key: { type: string, pattern: "^[A-Z0-9]{2,6}-[0-9]+$" }
+        title: { type: string, maxLength: 120, x-fogon-untrusted: true }
+        description: { type: string, x-fogon-untrusted: true }
+        status: { $ref: "#/components/schemas/TicketStatus" }
+        result: { $ref: "#/components/schemas/TicketResult" }
+        session: { $ref: "#/components/schemas/Session" }
+        origin: { type: string, enum: [chat, cli, api] }
+        consumed_messages: { type: integer, minimum: 0 }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+        rev: { type: integer, minimum: 0 }
+
+    TicketList:
+      type: object
+      required: [tickets]
+      properties:
+        tickets: { type: array, items: { $ref: "#/components/schemas/Ticket" } }
+
+    Message:
+      type: object
+      required: [id, ticket, seq, author, text, created_at]
+      properties:
+        id: { type: string }
+        ticket: { type: string }
+        seq: { type: integer, minimum: 1 }
+        author: { type: string, enum: [human, agent] }
+        text: { type: string, maxLength: 16384, x-fogon-untrusted: true }
+        submission_id: { type: string }
+        created_at: { type: integer }
+
+    MessageList:
+      type: object
+      required: [messages]
+      properties:
+        messages: { type: array, items: { $ref: "#/components/schemas/Message" } }
+
+    Usage:
+      type: object
+      properties:
+        input_tokens: { type: integer, minimum: 0 }
+        output_tokens: { type: integer, minimum: 0 }
+        cache_read_tokens: { type: integer, minimum: 0 }
+        cache_creation_tokens: { type: integer, minimum: 0 }
+
+    Failure:
+      type: object
+      required: [code, text]
+      properties:
+        code: { type: string }
+        text: { type: string, x-fogon-untrusted: true }
+
+    Lease:
+      type: object
+      required: [runtime, expires_at, last_heartbeat]
+      properties:
+        runtime: { type: string }
+        expires_at: { type: integer }
+        last_heartbeat: { type: integer }
+
+    Run:
+      type: object
+      required: [id, ticket, project, attempt, status, requirements, retry_lost, max_minutes, cancel_requested, messages_to, usage, queued_at, rev]
+      properties:
+        id: { type: string }
+        ticket: { type: string }
+        project: { type: string }
+        attempt: { type: integer, minimum: 1 }
+        status: { $ref: "#/components/schemas/RunStatus" }
+        requirements:
+          type: object
+          required: [provider]
+          properties:
+            provider: { type: string }
+            runtime: { type: string }
+            label: { type: string }
+        retry_lost: { type: boolean }
+        max_minutes: { type: integer }
+        runtime: { type: string }
+        lease: { $ref: "#/components/schemas/Lease" }
+        cancel_requested: { type: boolean }
+        session_in: { type: string }
+        session_out: { type: string }
+        messages_to: { type: integer, minimum: 0 }
+        usage: { $ref: "#/components/schemas/Usage" }
+        failure: { $ref: "#/components/schemas/Failure" }
+        queued_at: { type: integer }
+        started_at: { type: integer }
+        finished_at: { type: integer }
+        rev: { type: integer, minimum: 0 }
+
+    RunList:
+      type: object
+      required: [runs]
+      properties:
+        runs: { type: array, items: { $ref: "#/components/schemas/Run" } }
+
+    Event:
+      type: object
+      required: [seq, at, kind, payload]
+      description: >-
+        One event of a run. In a batch a runtime sends, `run` is left out: the path decides. At most 16 KiB of payload;
+        what exceeds it is cut by the runtime and marked `truncated`.
+      properties:
+        run: { type: string }
+        seq: { type: integer, minimum: 1 }
+        at: { type: integer }
+        kind: { type: string, enum: [session, text, tool_use, tool_result, usage, refusal, problem, result] }
+        payload: { type: string, maxLength: 16384, x-fogon-untrusted: true }
+        truncated: { type: boolean, default: false }
+
+    EventList:
+      type: object
+      required: [events]
+      properties:
+        events: { type: array, items: { $ref: "#/components/schemas/Event" } }
+
+    EventsBatch:
+      type: object
+      required: [events]
+      properties:
+        events: { type: array, maxItems: 256, items: { $ref: "#/components/schemas/Event" } }
+
+    EventsAck:
+      type: object
+      required: [acked_seq, cancel]
+      properties:
+        acked_seq: { type: integer, minimum: 0 }
+        cancel: { type: boolean, description: "A person asked to stop the run." }
+
+    Prompt:
+      type: object
+      properties:
+        system: { type: string }
+        memory: { type: string, x-fogon-untrusted: true }
+
+    Task:
+      type: object
+      required: [run, ticket, project, messages, lease, prompt]
+      properties:
+        run: { $ref: "#/components/schemas/Run" }
+        ticket: { $ref: "#/components/schemas/Ticket" }
+        project: { $ref: "#/components/schemas/Project" }
+        messages: { type: array, items: { $ref: "#/components/schemas/Message" } }
+        session: { type: string, description: "The provider session to resume." }
+        lease: { $ref: "#/components/schemas/Lease" }
+        prompt: { $ref: "#/components/schemas/Prompt" }
+
+    ClaimBody:
+      type: object
+      required: [free_slots]
+      properties:
+        free_slots: { type: integer, minimum: 0, maximum: 64 }
+
+    Heartbeat:
+      type: object
+      required: [renewed, cancel, lost]
+      properties:
+        renewed: { type: array, items: { type: string } }
+        cancel: { type: array, items: { type: string }, description: "Runs to stop." }
+        lost: { type: array, items: { type: string }, description: "Runs the runtime no longer holds: kill their agents." }
+
+    Completion:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [succeeded, failed, cancelled] }
+        usage: { $ref: "#/components/schemas/Usage" }
+        session: { type: string }
+        failure: { $ref: "#/components/schemas/Failure" }
+        delivered: { type: string, enum: [done, review, blocked], description: "What `deliver_result` said; none means review." }
+        result: { $ref: "#/components/schemas/TicketResult" }
+
+    ToolCall:
+      type: object
+      required: [arguments]
+      properties:
+        arguments: { description: "The arguments the agent sent: any JSON value." }
+
+    ToolReply:
+      type: object
+      required: [content, is_error]
+      properties:
+        content: { type: string, description: "JSON text for the agent." }
+        is_error: { type: boolean }
+
+    RegisterBody:
+      type: object
+      required: [name, providers, capacity]
+      properties:
+        name: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$" }
+        labels: { type: array, maxItems: 16, items: { type: string, minLength: 1, maxLength: 64 } }
+        providers: { type: array, minItems: 1, maxItems: 8, items: { type: string, minLength: 1, maxLength: 64 } }
+        launchers: { type: array, maxItems: 8, items: { type: string, minLength: 1, maxLength: 64 } }
+        capacity: { type: integer, minimum: 1, maximum: 64 }
+
+    Registered:
+      type: object
+      required: [runtime_id, name, token, lease_ttl_ms, heartbeat_ms, long_poll_max_ms]
+      properties:
+        runtime_id: { type: string }
+        name: { type: string }
+        token: { type: string, description: "The runtime's own token, shown once." }
+        lease_ttl_ms: { type: integer }
+        heartbeat_ms: { type: integer }
+        long_poll_max_ms: { type: integer }
+
+    Runtime:
+      type: object
+      required: [id, name, labels, providers, launchers, capacity, registered_at, last_seen_at, online]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        labels: { type: array, items: { type: string } }
+        providers: { type: array, items: { type: string } }
+        launchers: { type: array, items: { type: string } }
+        capacity: { type: integer }
+        registered_at: { type: integer }
+        last_seen_at: { type: integer }
+        online: { type: boolean }
+
+    RuntimeList:
+      type: object
+      required: [runtimes]
+      properties:
+        runtimes: { type: array, items: { $ref: "#/components/schemas/Runtime" } }
+
+    CreateTicketBody:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1 }
+        description: { type: string }
+        origin: { type: string, enum: [chat, cli, api], default: cli }
+        send_to_work: { type: boolean, default: false }
+
+    PostMessageBody:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 16384 }
+        submission_id: { type: string, minLength: 1, maxLength: 64 }
+        origin: { type: string, enum: [chat, cli, api], default: chat }
+
+    Posted:
+      type: object
+      required: [ticket, created, replayed]
+      properties:
+        ticket: { $ref: "#/components/schemas/Ticket" }
+        message: { $ref: "#/components/schemas/Message" }
+        run: { $ref: "#/components/schemas/Run" }
+        created: { type: boolean }
+        replayed: { type: boolean }
+
+    MoveTicketBody:
+      type: object
+      required: [status]
+      properties:
+        status: { $ref: "#/components/schemas/TicketStatus" }
+
+    Stats:
+      type: object
+      required: [projects]
+      properties:
+        projects:
+          type: array
+          items:
+            type: object
+            required: [project, runs, by_status, usage]
+            properties:
+              project: { type: string }
+              runs: { type: integer, minimum: 0 }
+              by_status: { type: object, additionalProperties: { type: integer } }
+              usage: { $ref: "#/components/schemas/Usage" }
+
+    CreateTokenBody:
+      type: object
+      required: [label]
+      properties:
+        label: { type: string, minLength: 1, maxLength: 64 }
+        admin: { type: boolean, default: false }
+
+    CreateRegistrationBody:
+      type: object
+      required: [label]
+      properties:
+        label: { type: string, minLength: 1, maxLength: 64 }
+        ttl_seconds: { type: integer, minimum: 1, maximum: 604800, default: 3600 }
+
+    Token:
+      type: object
+      required: [id, kind, label, token, created_at]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [admin, user, registration] }
+        label: { type: string }
+        token: { type: string, description: "The secret, shown once." }
+        created_at: { type: integer }
+        expires_at: { type: integer }
+
+    DomainEvent:
+      type: object
+      required: [type]
+      description: >-
+        The `data` of an SSE frame (its `event:` field repeats `type`). `hello` and `resync` carry `{}` plus the epoch.
+      properties:
+        type:
+          type: string
+          enum: [ticket.created, ticket.status_changed, message.added, run.queued, run.started, run.finished, problem.reported]
+        ticket: { type: string, description: "A ticket key." }
+        from: { $ref: "#/components/schemas/TicketStatus" }
+        to: { $ref: "#/components/schemas/TicketStatus" }
+        seq: { type: integer, description: "A message's place in its thread." }
+        run: { type: string }
+        status: { $ref: "#/components/schemas/RunStatus" }
