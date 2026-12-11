@@ -1,6 +1,6 @@
 [package]
 name = "fogon-evals"
-description = "Evals adapter: reads the eval suite directory, run records and the brigade's role pack."
+description = "Evals adapter: reads the eval suite directory, run records and the agent profiles."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

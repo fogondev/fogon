@@ -40,9 +40,9 @@ fn every_skill_has_front_matter_with_its_name_and_a_description() {
     }
 }
 
-/// A skill is craft knowledge, not brigade process (D99): no statuses, handoffs or verdicts.
+/// A skill is craft knowledge, not process (D99): no statuses, handoffs or verdicts.
 #[test]
-fn no_skill_carries_brigade_process() {
+fn no_skill_carries_workflow_process() {
     let process = [
         "in_dev",
         "spec_ready",

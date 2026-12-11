@@ -121,12 +121,15 @@ fn no_file(_: &Path) -> Option<String> {
     None
 }
 
-/// The CI gate has no memory server: the daemon passes no `--mcp-config`, and the sandbox has no
-/// `mcp.json` for it, so none is added (FOGO-155's gate run failed on a missing file).
+/// A turn with no memory server: the daemon passes no `--mcp-config`, and the sandbox has no
+/// `mcp.json` for it, so none is added (a run once failed on a missing file).
 #[test]
 fn a_turn_without_an_mcp_config_gets_none() {
     let config = SandboxConfig::defaults(&home());
-    let vars = env(&[("MULTICA_AGENT_NAME", "CI gate"), ("MULTICA_TASK_ID", "t2")]);
+    let vars = env(&[
+        ("MULTICA_AGENT_NAME", "Docs site"),
+        ("MULTICA_TASK_ID", "t2"),
+    ]);
     let args = strings(&["-p", "--strict-mcp-config", "--model", "sonnet"]);
     let plan = shim::plan(
         &config,
@@ -141,7 +144,7 @@ fn a_turn_without_an_mcp_config_gets_none() {
         },
     )
     .unwrap();
-    assert_eq!(plan.sandbox, "fogon-ci-gate");
+    assert_eq!(plan.sandbox, "fogon-docs-site");
     let joined = plan.sbx_args.join(" ");
     assert!(!joined.contains("--mcp-config"), "{joined}");
     assert!(

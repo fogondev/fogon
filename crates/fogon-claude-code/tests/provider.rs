@@ -321,7 +321,7 @@ fn the_result_line_gives_the_turns_and_the_assistant_lines_the_tool_calls() {
         tool("toolu_2", "Bash", json!({"command": "multica issue comment add FOO-1 --content-stdin"})),
     ]}});
     let second = json!({"type": "assistant", "message": {"id": "msg_a", "usage": usage, "content": [
-        tool("toolu_3", "Bash", json!({"command": "fogon handoff --status in_review"})),
+        tool("toolu_3", "Bash", json!({"command": "fogon check --pr 7"})),
         {"type": "tool_use", "name": "Write"},
     ]}});
     let result = json!({
@@ -338,11 +338,11 @@ fn the_result_line_gives_the_turns_and_the_assistant_lines_the_tool_calls() {
         [
             "Read",
             "Bash: multica issue comment add",
-            "Bash: fogon handoff"
+            "Bash: fogon check"
         ]
     );
     let shown = format!("{:?}", meter.tool_calls());
-    assert!(!shown.contains("secret") && !shown.contains("FOO-1") && !shown.contains("in_review"));
+    assert!(!shown.contains("secret") && !shown.contains("FOO-1") && !shown.contains("--pr"));
 }
 
 #[test]

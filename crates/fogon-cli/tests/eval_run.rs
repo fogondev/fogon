@@ -1,7 +1,7 @@
 //! `fogon eval run` as a user runs it (FOGO-84): a scripted `docker`, a directory keychain and, for
 //! the confirmation, a pseudo-terminal from `script(1)`. No engine, no provider, no tokens.
 //!
-//! The binary refuses to run as the brigade's own OS account (`fogon`), as the product must; the
+//! The binary refuses to run as the agents' own OS account (`fogon`), as the product must; the
 //! tests give it a stand-in `id` first on `PATH`, which changes nothing else.
 #![cfg(all(unix, feature = "test-credential-store"))]
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic

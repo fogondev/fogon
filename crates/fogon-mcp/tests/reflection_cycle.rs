@@ -25,7 +25,7 @@ const RUN: &str = "00000000-0000-4000-8000-000000000114";
 
 fn emulator() -> Emulator {
     let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fogon-multica-emulator/examples/handmade-brigade.json");
+        .join("../fogon-multica-emulator/examples/handmade-project.json");
     let emulator = Emulator::start(Seed::from_file(&seed).unwrap()).unwrap();
     // A person opened the issue, as `GET /api/issues/{id}` reports it.
     emulator.with_state(|state| {

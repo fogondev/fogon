@@ -51,7 +51,7 @@ export function kitchenEmberState(
 /** A station's state as `fogond` reports it. */
 export type StationState = "cooking" | "listening" | "waiting_on_you" | "handed_off" | "idle";
 
-/** A station's Ember (burners, the line, the brigade): `handed_off` rests, like `idle`. */
+/** A station's Ember (burners, the service): `handed_off` rests, like `idle`. */
 export function stationEmberState(state: StationState): EmberState {
   switch (state) {
     case "cooking":

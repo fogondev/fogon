@@ -1,5 +1,5 @@
 //! The skill pack compiled into the binary (D99): the `SKILL.md` of each role's craft knowledge,
-//! read through the [`SkillPack`] port. Like the brigade pack, the files are `include_str!`ed.
+//! read through the [`SkillPack`] port. Like the other packs, the files are `include_str!`ed.
 
 use fogon_core::factory::application::{Skill, SkillError, SkillPack};
 use serde::Deserialize;

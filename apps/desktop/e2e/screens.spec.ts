@@ -12,8 +12,8 @@ const WIDTHS = [2560, 1440, 1100, 820] as const;
 const HEIGHT = 900;
 
 const AGENT_ID = "00000000-0000-4000-8000-00000000000a";
-const DEVELOPER = "00000000-0000-4000-8000-00000000000c";
-const DEVOPS = "00000000-0000-4000-8000-00000000000d";
+const API_AGENT = "00000000-0000-4000-8000-00000000000c";
+const INFRA = "00000000-0000-4000-8000-00000000000d";
 const QA = "00000000-0000-4000-8000-00000000000f";
 const PROJECT = "00000000-0000-4000-8000-00000000001e";
 const MINUTE = 60_000;
@@ -44,7 +44,7 @@ async function capture(
 }
 
 /**
- * The handmade brigade with a kitchen in service: every date moved to the last days (so Activity and Stats have
+ * The handmade project with a kitchen in service: every date moved to the last days (so Activity and Stats have
  * them), titled issues in the rail, on the burners, at the pass and done, two stations cooking with their last
  * actions, and linked pull requests on the issues at the pass.
  */
@@ -129,7 +129,7 @@ function serviceSeed(seed: Record<string, unknown>): void {
     {
       id: devRun,
       issue_id: id(0x102),
-      agent_id: DEVELOPER,
+      agent_id: API_AGENT,
       status: "running",
       created_at: iso(now - 40 * 60_000),
       started_at: iso(now - 40 * 60_000),
@@ -155,7 +155,7 @@ function serviceSeed(seed: Record<string, unknown>): void {
     {
       id: id(0x212),
       issue_id: id(0x108),
-      agent_id: DEVOPS,
+      agent_id: INFRA,
       status: "completed",
       created_at: iso(now - 3 * HOUR),
       started_at: iso(now - 3 * HOUR),
@@ -167,7 +167,7 @@ function serviceSeed(seed: Record<string, unknown>): void {
     {
       id: id(0x213),
       issue_id: id(0x109),
-      agent_id: DEVOPS,
+      agent_id: INFRA,
       status: "failed",
       created_at: iso(now - 50 * HOUR),
       started_at: iso(now - 50 * HOUR),
@@ -388,7 +388,7 @@ test("captures the chat home with no projects", async ({ page }) => {
 test("captures every screen of a kitchen in service", async ({ page }) => {
   test.setTimeout(300_000);
   const replies = [
-    "Hola Andrew. FOGO-2 is on the developer's burner: the hero is done and the pricing section is next.",
+    "Hola Andrew. FOGO-2 is on the agent's burner: the hero is done and the pricing section is next.",
     "Done: FOGO-8 is at the pass with its pull request. The checks are green; it is yours to merge or send back.",
   ];
   const kitchen = new Kitchen(replies, {}, serviceSeed);
@@ -526,7 +526,7 @@ test("captures the pass with pull requests and checks", async ({ page }) => {
   test.setTimeout(180_000);
   const comments = {
     [id(0x101)]: [
-      verdict(1, DEVOPS, "integration", "approved", CHECKED, 190),
+      verdict(1, INFRA, "integration", "approved", CHECKED, 190),
       verdict(2, QA, "qa_review", "rejected", EARLIER, 300),
       verdict(3, QA, "qa_review", "approved", CHECKED, 120),
     ],

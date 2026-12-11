@@ -53,7 +53,7 @@ describe("stationName", () => {
 });
 
 describe("issue statuses", () => {
-  it("labels every status key of the brigade workflow", () => {
+  it("labels every status key of the issue workflow", () => {
     expect(issueStatusLabel("backlog")).toBe("Backlog");
     expect(issueStatusLabel("todo")).toBe("To do");
     expect(issueStatusLabel("in_dev")).toBe("In development");

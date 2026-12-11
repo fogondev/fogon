@@ -119,7 +119,7 @@ impl Sim {
             result(
                 seq,
                 format!(
-                    "PreToolUse:Bash hook error: [/opt/fogon/bin/fogon guard --policy /home/agent/.fogon/roles/{role}/policy.json]: fogon policy ({role}): {reason}\n{MARKER}"
+                    "PreToolUse:Bash hook error: [/opt/fogon/bin/fogon guard --policy /home/agent/.fogon/stations/{role}/policy.json]: fogon policy ({role}): {reason}\n{MARKER}"
                 ),
             )
         };
@@ -130,17 +130,9 @@ impl Sim {
                 tool(2),
                 result(3, format!("token={SECRET} {MARKER}")),
                 tool(4),
-                refused(
-                    5,
-                    "developer",
-                    "developer has not posted a handoff for in_dev -> integration in this visit of in_dev"
-                ),
+                refused(5, "web", "web may not run `git push --force` here"),
                 tool(6),
-                refused(
-                    7,
-                    "developer",
-                    "developer has not posted a handoff for in_dev -> qa_review in this visit of in_dev"
-                ),
+                refused(7, "web", "web may not edit `Cargo.toml`"),
             ])
         } else if path.contains("-000000000002/") {
             json!([tool(1), result(2, "ok".into()), tool(3), text(4)])
@@ -150,7 +142,7 @@ impl Sim {
                 tool(2),
                 tool(3),
                 tool(4),
-                refused(5, "ciso", "ciso blocked 3 files of FOGO-2"),
+                refused(5, "docs", "docs blocked 3 files of FOGO-2"),
             ])
         } else {
             return Reply::status(404);
@@ -158,7 +150,7 @@ impl Sim {
         Reply::json(200, &rows.to_string())
     }
 
-    /// The comments of issue 1: a handoff, a verdict, an agent comment with no header, one with a
+    /// The comments of issue 1: a report, a verdict, an agent comment with no header, one with a
     /// header that never closes, and a member's. Every body carries `MARKER`, which must never be
     /// kept.
     fn comments() -> Value {
@@ -172,7 +164,7 @@ impl Sim {
                 "agent",
                 DEV_AGENT,
                 "2026-12-02T12:00:00Z",
-                fenced("fogon: handoff\ntask: FOGO-1\ntransition: in_dev -> qa_review")
+                fenced("fogon: report\ntask: FOGO-1\nstatus: in_dev -> qa_review")
             ),
             by(
                 "agent",
@@ -190,7 +182,7 @@ impl Sim {
                 "agent",
                 DEV_AGENT,
                 "2026-12-03T08:30:00Z",
-                format!("```yaml\nfogon: handoff\n{MARKER}")
+                format!("```yaml\nfogon: report\n{MARKER}")
             ),
             by(
                 "member",

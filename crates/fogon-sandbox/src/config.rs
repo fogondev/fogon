@@ -73,7 +73,7 @@ pub struct SandboxConfig {
     pub template: String,
     /// The file with `CLAUDE_CODE_OAUTH_TOKEN` (and any other secret env), passed with `--env-file`.
     pub env_file: PathBuf,
-    /// The brigade's GitHub token, handed to each sandbox's credential proxy (`sbx secret set
+    /// The agents' GitHub token, handed to each sandbox's credential proxy (`sbx secret set
     /// github --sandbox`): the token never enters the microVM.
     pub github_token_file: PathBuf,
     /// The root of the Multica run directories, mounted read-write at the same path.

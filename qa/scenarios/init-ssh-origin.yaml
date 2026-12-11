@@ -7,7 +7,7 @@ version: 1
 name: init-with-ssh-origins
 emulators:
   multica: { seed: qa/seeds/two-machines.json }
-  provider: { script: crates/fogon-provider-emulator/examples/claude-brigade.json }
+  provider: { script: crates/fogon-provider-emulator/examples/claude-project.json }
 repos:
   - { at: work/app, origin: "git@github.com:example/app.git" }
   - { at: work/again, origin: "ssh://github.com/example/app.git" }

@@ -1,5 +1,5 @@
 //! The types of a sync plan and `plan_sync`, which computes it by comparing `factory.yaml`, the
-//! brigade pack, the state and a live snapshot. Nothing here writes anywhere.
+//! state and a live snapshot. Nothing here writes anywhere.
 
 use std::hash::Hasher;
 

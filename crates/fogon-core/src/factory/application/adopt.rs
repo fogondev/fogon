@@ -1,4 +1,4 @@
-//! `adopt` and `forget`: take an entity of the hand-made brigade under sync's control, or release
+//! `adopt` and `forget`: take an entity of the hand-made agents under sync's control, or release
 //! it. Both write the local state only; neither calls a write endpoint of the orchestrator.
 
 use super::apply::{ensure_runtime, sync_change as change};

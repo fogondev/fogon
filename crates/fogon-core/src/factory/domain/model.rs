@@ -441,7 +441,7 @@ pub struct Repo {
     pub home: bool,
 }
 
-/// A project the brigade works on.
+/// A project the factory works on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
     /// Unique name.

@@ -361,8 +361,8 @@ fn update_assign_and_metadata_change_the_issue() {
     assert_eq!(r.state()["issues"][0]["assignee_id"], "uuid-1");
     r.ok("multica", &["issue", "assign", "EVAL-1", "--unassign"]);
     assert_eq!(r.state()["issues"][0]["assignee_id"], Value::Null);
-    r.ok("multica", &["issue", "assign", "EVAL-1", "--to", "devops"]);
-    assert_eq!(r.state()["issues"][0]["assignee_id"], "devops");
+    r.ok("multica", &["issue", "assign", "EVAL-1", "--to", "deploy"]);
+    assert_eq!(r.state()["issues"][0]["assignee_id"], "deploy");
     assert_eq!(
         r.call("multica", &["issue", "assign", "EVAL-1"])
             .status
@@ -532,7 +532,7 @@ fn metadata_reads_reject_other_outputs() {
 
 #[test]
 fn metadata_get_and_list_read_what_set_wrote_and_are_not_unsupported() {
-    // The third confirmation run: a real CISO reads its rejection counter before writing it.
+    // The third confirmation run: a real agent reads its rejection counter before writing it.
     let r = Run::new(None);
     assert_eq!(
         r.ok(
@@ -1252,7 +1252,7 @@ fn issue_list_filters_and_renders_issues() {
             "--status",
             "todo",
             "--assignee",
-            "devops",
+            "deploy",
         ],
     );
     let o = read(&r, "multica", &["issue", "list"], 0);
@@ -1260,7 +1260,7 @@ fn issue_list_filters_and_renders_issues() {
         text(&o.stdout),
         "KEY       TITLE    STATUS  PRIORITY  ASSIGNEE      START DATE\n\
          EVAL-1    A title  in_dev  none\n\
-         EVAL-101  Child    todo    none      agent:devops\n"
+         EVAL-101  Child    todo    none      agent:deploy\n"
     );
     let o = read(&r, "multica", &["issue", "list", "--status", "todo"], 0);
     assert!(text(&o.stdout).contains("EVAL-101") && !text(&o.stdout).contains("EVAL-1 "));

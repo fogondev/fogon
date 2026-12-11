@@ -27,8 +27,8 @@ pub struct FactoryDraft {
     pub memory_repo: Option<String>,
     /// The top-level `attribution` key; absent means on (D49).
     pub attribution: Option<bool>,
-    /// The top-level `stack_commands` list: the project's toolchain commands for the roles that
-    /// ask for them (`fogon permissions install`, the brigade view). Absent means none.
+    /// The top-level `stack_commands` list: the project's toolchain commands for the agents that
+    /// ask for them (`fogon permissions install`). Absent means none.
     pub stack_commands: Option<Vec<String>>,
     /// The top-level `telemetry` key (D50): the answer to the usage-data question. Only stored.
     pub telemetry: Option<bool>,

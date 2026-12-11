@@ -98,7 +98,6 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/api/issues/{}", "getIssue"),
     ("PUT", "/api/issues/{}", "updateIssue"),
     ("GET", "/api/issues/{}/children", "listIssueChildren"),
-    ("PUT", "/api/issues/{}/metadata/{}", "setIssueMetadata"),
     ("GET", "/api/issues/{}/comments", "listIssueComments"),
     ("POST", "/api/issues/{}/comments", "addIssueComment"),
     ("GET", "/api/issues/{}/wakeups", "listIssueWakeups"),
@@ -389,22 +388,6 @@ static ISSUE_UPDATE: ObjectSchema = ObjectSchema {
     closed: true,
     min_props: 1,
 };
-/// `MetadataWrite` (1.5.0).
-static METADATA_WRITE: ObjectSchema = ObjectSchema {
-    required: &["value"],
-    fields: &[("value", Schema::Str(0, 256))],
-    closed: true,
-    min_props: 0,
-};
-/// The metadata keys `fogon` may write (1.10.0): the CI gate's two, and the routing's counters.
-const WRITABLE_METADATA: [&str; 5] = [
-    "fogon_rejects_integration",
-    "fogon_rejects_design_review",
-    "fogon_rejects_security_review",
-    "fogon_rejects_qa_review",
-    "fogon_resume_status",
-];
-
 /// `^#[0-9a-f]{6}$`.
 fn is_color(text: &str) -> bool {
     text.strip_prefix('#').is_some_and(|hex| {
@@ -431,7 +414,6 @@ fn body_schema(operation: &str) -> Option<&'static ObjectSchema> {
         "setEmulatorIssueStatus" => &ISSUE_STATUS,
         "addIssueComment" => &COMMENT_WRITE,
         "updateIssue" => &ISSUE_UPDATE,
-        "setIssueMetadata" => &METADATA_WRITE,
         _ => return None,
     })
 }
@@ -943,24 +925,6 @@ impl State {
         self.issue(issue)
     }
 
-    /// `setIssueMetadata`: one of the four keys `fogon` writes, as a string.
-    fn set_metadata(&mut self, issue: &str, key: &str, body: &Map<String, Value>) -> Outcome {
-        if !WRITABLE_METADATA.contains(&key) {
-            return Err(unexpected(
-                400,
-                "a metadata key the contract does not allow".to_owned(),
-            ));
-        }
-        let Some(row) = self.row("issues", issue) else {
-            return Err(refuse(404, "issue not found"));
-        };
-        if !row["metadata"].is_object() {
-            row["metadata"] = json!({});
-        }
-        row["metadata"][key] = body["value"].clone();
-        self.issue(issue)
-    }
-
     /// `createIssueWakeup`: adds a live `once` wakeup (Multica never deduplicates), and fires it at
     /// once when the open issue already meets its condition, as Multica's scheduler does at its
     /// next check; on a closed issue it is disabled at once.
@@ -1126,9 +1090,6 @@ impl State {
             "createIssueWakeup" => self.create_wakeup(id, body),
             "addIssueComment" => self.add_comment(id, &body),
             "updateIssue" => self.update_issue(id, &body),
-            "setIssueMetadata" => {
-                self.set_metadata(id, ids.get(1).copied().unwrap_or_default(), &body)
-            }
             _ => Err(unexpected(501, format!("not implemented: {operation}"))),
         }
     }
@@ -1563,7 +1524,7 @@ mod tests {
             .lines()
             .filter_map(|l| l.trim().strip_prefix("operationId: "))
             .collect();
-        assert_eq!(operations.len(), 41);
+        assert_eq!(operations.len(), 40);
         for operation in operations {
             assert!(
                 ROUTES.iter().any(|(_, _, op)| *op == operation),

@@ -16,7 +16,7 @@ pub(crate) const WORKSPACE: &str = "fogondev";
 
 /// The example seed, which is also what these tests run against.
 pub(crate) fn seed_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/handmade-brigade.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/handmade-project.json")
 }
 
 pub(crate) fn seed() -> Seed {

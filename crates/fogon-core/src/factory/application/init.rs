@@ -12,7 +12,7 @@ use crate::factory::domain::{
 /// The question about anonymous usage data (D50), word for word.
 pub const TELEMETRY_QUESTION: &str = "Share anonymous usage data to help improve Fogón? Nothing is sent in this version; your answer is only stored.
 When it is sent, it will be: the Fogón version, the operating system, the providers and models in use, token
-counts and brigade totals (runs, rejections, time per gate), with a random id for this installation.
+counts and usage totals (runs and time per project), with a random id for this installation.
 Never: code, prompts, diffs, repository names or URLs, or anything that identifies you.
 Change it later in factory.yaml (telemetry: false), or with FOGON_TELEMETRY=0 or DO_NOT_TRACK=1.
 Share usage data? [Y/n] ";

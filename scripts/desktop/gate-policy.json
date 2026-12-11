@@ -1,5 +1,5 @@
 {
-  "_comment": "Expected values for the desktop app gate checks (FOGO-171, spec FOGO-151 'Gate ownership'). DevOps-owned. A change here is a gate change: it needs the human's review.",
+  "_comment": "Expected values for the desktop app gate checks (FOGO-171, spec FOGO-151 'Gate ownership'). Human-owned. A change here is a gate change: it needs the human's review.",
   "workspace_globs": ["apps/*", "packages/*"],
   "min_release_age": 10080,
   "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'",

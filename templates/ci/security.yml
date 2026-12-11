@@ -1,7 +1,7 @@
 # Security checks for Fogón projects: secrets (gitleaks), code (semgrep),
 # dependencies and misconfiguration (trivy). Copied into each project by
 # `fogon init project`. Stack-specific checks (lint, tests, E2E) are added by
-# the project's DevOps role once the stack ADR exists.
+# the project's own CI once the stack ADR exists.
 name: security
 
 on:

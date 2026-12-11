@@ -1,13 +1,13 @@
-# The brigade's sandbox template (D82): the image every role's Docker Sandboxes microVM starts from.
+# The sandbox template (D82): the image every project agent's Docker Sandboxes microVM starts from.
 # Built on the user's machine by `fogon sandbox build` and loaded with `sbx template load`; never pushed
 # to a registry (Claude Code's license does not allow redistributing it, as for the eval image).
 # Build context: the repository root, filtered by the root `.dockerignore` (an allow-list).
 #
-# What a role finds inside: the Claude Code of the Docker Sandboxes kit, the project's toolchains
+# What an agent finds inside: the Claude Code of the Docker Sandboxes kit, the project's toolchains
 # (Rust, Node, pnpm, Playwright's Chromium) and the Linux build of `fogon` (the guard and the hooks)
 # in /opt/fogon/bin. `fogon-mcp` there is only a relay: Brasa's database stays on the host and the
-# memory commands run there, through `fogon sandbox serve`'s bridge. Anything a role installs later
-# stays on that role's sandbox disk until the sandbox is removed.
+# memory commands run there, through `fogon sandbox serve`'s bridge. Anything an agent installs later
+# stays on that agent's sandbox disk until the sandbox is removed.
 
 ARG KIT_IMAGE=docker.io/sbx/claude@sha256:72be923843e0be4609efd136987a39ee45566e33b74f0a09c5da33759beb1bd5
 
@@ -16,7 +16,6 @@ FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
-COPY roles ./roles
 COPY templates ./templates
 RUN cargo build --release --locked -p fogon-cli
 # The memory server runs on the host (D82): the sandbox's fogon-mcp only relays to the bridge.
@@ -51,7 +50,7 @@ RUN corepack enable && corepack prepare "pnpm@${PNPM_VERSION}" --activate
 # Playwright's system libraries for Chromium (the browser itself goes in the agent's home below).
 # HOME is /home/agent even for root here, so npm's root-owned cache is removed before switching users.
 RUN npx -y "playwright@${PLAYWRIGHT_VERSION}" install-deps chromium && rm -rf /var/lib/apt/lists/* /home/agent/.npm /root/.npm
-# The multica CLI the roles call ($MULTICA_CLI_PATH), checked against the release's checksums.
+# The multica CLI the agents call ($MULTICA_CLI_PATH), checked against the release's checksums.
 RUN set -eu; arch=$(dpkg --print-architecture); f="multica-cli-${MULTICA_VERSION}-linux-${arch}.tar.gz"; \
     base="https://github.com/multica-ai/multica/releases/download/v${MULTICA_VERSION}"; cd /tmp; \
     curl -fsSLO "${base}/${f}"; \

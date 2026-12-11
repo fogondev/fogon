@@ -87,7 +87,7 @@ export const GALLERY_STATIONS = [
   "release-manager",
 ] as const;
 
-/** A brigade of six in every state, for the list's motion budget. */
+/** A service of six agents in every state, for the list's motion budget. */
 const LIST_OF_SIX = [
   {
     agent: "agent",
@@ -461,7 +461,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         </ListGroup>
       </List>
       <div className="flex flex-col gap-8">
-        <List label="The brigade">
+        <List label="The service">
           {GALLERY_STATIONS.slice(0, 3).map((station) => (
             <ListRow
               key={station}
@@ -579,7 +579,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
     <div className="flex max-w-sm flex-col gap-3">
       <CodeSnippet code="gh auth login" />
       <CodeSnippet code="fogond" copyLabel="Copy the command" />
-      <CodeSnippet code="fogon init --project fogon.dev --template brigade --runtime host" />
+      <CodeSnippet code="fogon project add ./fogon.dev" />
     </div>
   ),
   timeline: () => (

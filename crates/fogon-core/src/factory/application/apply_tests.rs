@@ -442,7 +442,7 @@ fn uuid(n: u32) -> String {
 /// workflow, with its repositories.
 fn handmade(world: &World) {
     world.live(|w| {
-        w.registry = [FOGON, OTHER, "https://github.com/fogondev/brigade-memory"]
+        w.registry = [FOGON, OTHER, "https://github.com/fogondev/project-memory"]
             .map(|url| RegistryEntry {
                 url: url.into(),
                 raw: format!("{{\"url\":\"{url}\"}}"),
@@ -605,11 +605,11 @@ async fn adopt_refuses_what_it_should_without_writing() {
 
 #[tokio::test]
 async fn arguments_are_validated_before_anything_is_read() {
-    let bad_id = AdoptTarget::parse("agent", "architect", "not-a-uuid");
+    let bad_id = AdoptTarget::parse("agent", "web", "not-a-uuid");
     assert!(matches!(bad_id, Err(SyncError::Adopt(_))));
     let bad_name = AdoptTarget::parse("agent", "Not A Name", &uuid(1));
     assert!(matches!(bad_name, Err(SyncError::Adopt(_))));
-    let bad_kind = AdoptTarget::parse("squad", "architect", &uuid(1));
+    let bad_kind = AdoptTarget::parse("squad", "web", &uuid(1));
     assert!(matches!(bad_kind, Err(SyncError::Adopt(_))));
     assert!(matches!(
         ForgetTarget::parse("repo", "http://x.dev/a"),

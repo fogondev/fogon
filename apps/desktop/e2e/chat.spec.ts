@@ -112,7 +112,7 @@ function longThread(): Record<string, unknown>[] {
       text: "Plan the waitlist for the landing page.",
     }),
     message("chat:2", yesterday(38), {
-      text: "Here is the plan. The developer takes the API first, then DevOps wires the deploy.",
+      text: "Here is the plan. The API comes first, then the deploy.",
       card: {
         type: "plan",
         id: "p1",
@@ -161,7 +161,7 @@ function longThread(): Record<string, unknown>[] {
         "  --> crates/fogon-waitlist/src/infrastructure/postgres/waitlist_store_repository.rs:118:14",
         "```",
         "",
-        "The file is crates/fogon-waitlist/src/infrastructure/postgres/waitlist_store_repository.rs. DevOps is retrying it now.",
+        "The file is crates/fogon-waitlist/src/infrastructure/postgres/waitlist_store_repository.rs. The agent is retrying it now.",
       ].join("\n"),
     }),
     message("chat:5", at(18), {

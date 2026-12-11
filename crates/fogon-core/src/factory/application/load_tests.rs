@@ -611,12 +611,12 @@ fn the_token_never_appears_in_any_debug_or_display() {
 fn the_sync_keys_load_and_are_checked() {
     let env = FakeEnv::standard();
     let mut draft = valid();
-    draft.memory_repo = Some("https://github.com/fogondev/brigade-memory".into());
+    draft.memory_repo = Some("https://github.com/fogondev/project-memory".into());
     draft.runtimes[0].machine = Some("fogon-mac-mini.local_1".into());
     let factory = load(draft, &env).unwrap();
     assert_eq!(
         factory.memory_repo(),
-        Some("https://github.com/fogondev/brigade-memory")
+        Some("https://github.com/fogondev/project-memory")
     );
     assert_eq!(
         factory.runtimes()[0].machine.as_deref(),

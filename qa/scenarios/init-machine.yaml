@@ -4,7 +4,7 @@ version: 1
 name: init-with-two-machines
 emulators:
   multica: { seed: qa/seeds/two-machines.json }
-  provider: { script: crates/fogon-provider-emulator/examples/claude-brigade.json }
+  provider: { script: crates/fogon-provider-emulator/examples/claude-project.json }
 path_links:
   claude: fogon-provider-emulator
 env:

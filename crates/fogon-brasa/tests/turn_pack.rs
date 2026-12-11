@@ -130,7 +130,7 @@ async fn memory() -> Memory {
         )
     };
     for (project, text) in [
-        ("fogon", "Run make check before every handoff."),
+        ("fogon", "Run make check before every push."),
         ("other", "Check every bound in the spec against the code."),
     ] {
         let space = SpaceId::new(project).unwrap();
@@ -150,10 +150,7 @@ async fn the_pack_is_for_the_runs_issue_and_the_projects_memory() {
         .unwrap();
     assert!(text.contains("FOGO-123"), "{text}");
     assert!(text.contains("# Context pack"), "{text}");
-    assert!(
-        text.contains("Run make check before every handoff."),
-        "{text}"
-    );
+    assert!(text.contains("Run make check before every push."), "{text}");
     assert!(!text.contains("Check every bound"), "{text}");
 }
 
@@ -165,10 +162,7 @@ async fn a_turn_without_an_issue_gets_the_projects_memory() {
         .await
         .unwrap();
     assert!(text.contains("# Context pack"), "{text}");
-    assert!(
-        text.contains("Run make check before every handoff."),
-        "{text}"
-    );
+    assert!(text.contains("Run make check before every push."), "{text}");
     assert!(!text.contains("Check every bound"), "{text}");
     assert!(text.contains("not on an issue"), "{text}");
     assert!(!text.contains("FOGO-"), "{text}");
@@ -182,7 +176,7 @@ async fn every_session_of_a_project_shares_its_memory_and_no_other_project_leaks
     for agent in ["fogon", "alpha", "session-2"] {
         let text = turn_pack(&memory, &host(agent, true), 4_000).await.unwrap();
         assert!(
-            text.contains("Run make check before every handoff."),
+            text.contains("Run make check before every push."),
             "{agent}: {text}"
         );
         assert!(!text.contains("Check every bound"), "{agent}: {text}");
@@ -217,7 +211,7 @@ async fn a_rule_that_does_not_fit_the_budget_becomes_a_pointer() {
         .await
         .unwrap();
     assert!(
-        !text.contains("Run make check before every handoff."),
+        !text.contains("Run make check before every push."),
         "{text}"
     );
     assert!(text.contains("Not included"), "{text}");

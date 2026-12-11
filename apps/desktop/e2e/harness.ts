@@ -25,7 +25,7 @@ const BRIGADE_SEED = join(
   "crates",
   "fogon-multica-emulator",
   "examples",
-  "handmade-brigade.json",
+  "handmade-project.json",
 );
 
 /** A real `fogond` on a temporary HOME, allowing the E2E app's origin. By default it starts in setup mode (no `factory.yaml`). */
@@ -240,7 +240,7 @@ export function writeGhStandIn(dir: string, world: GithubWorld): void {
 const TOKEN = "mul_e2e_placeholder_token";
 /** A Multica user that is not the human: the chat guard (D32) refuses a runtime owned by the human. */
 const BRIGADE_USER = "00000000-0000-4000-8000-0000000e0002";
-/** The id of the project agent in `handmade-brigade.json`; the scripted replies are keyed by it. */
+/** The id of the project agent in `handmade-project.json`; the scripted replies are keyed by it. */
 const AGENT_ID = "00000000-0000-4000-8000-00000000000a";
 
 /** The agent of the project `fogon` (D105): its name is the project's, and it adopts the agent the seed scripts. */
@@ -254,7 +254,7 @@ export interface KitchenOptions {
 }
 
 /**
- * A whole kitchen on a temporary HOME: the real Multica emulator seeded from `handmade-brigade.json` (with the
+ * A whole kitchen on a temporary HOME: the real Multica emulator seeded from `handmade-project.json` (with the
  * scripted agent replies), a `factory.yaml` for the project `fogon`, the state brought to synced by the real
  * `fogon adopt` and `fogon sync --apply`, and a connected `fogond` (not setup mode).
  */
@@ -442,7 +442,7 @@ function factory(url: string): string {
   workspace: fogondev
 providers: [claude-code]
 memory:
-  repo: https://github.com/fogondev/brigade-memory
+  repo: https://github.com/fogondev/project-memory
 runtimes:
   - name: local
     type: host

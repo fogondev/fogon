@@ -17,7 +17,7 @@ pub struct ContextRequest {
     pub query: String,
     /// Tokens the pack may use.
     pub budget_tokens: usize,
-    /// Items newer than this rank above older ones (for example, the last handoff).
+    /// Items newer than this rank above older ones (for example, the last decision).
     pub since: Option<Timestamp>,
 }
 

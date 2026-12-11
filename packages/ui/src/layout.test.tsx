@@ -458,7 +458,7 @@ describe("Breadcrumb", () => {
   it("draws links with the app's router through renderLink", () => {
     render(
       <Breadcrumb
-        items={[{ label: "The brigade", href: "/brigade" }, { label: "Developer" }]}
+        items={[{ label: "The service", href: "/service" }, { label: "Web" }]}
         renderLink={({ href, className, children }) => (
           <a href={`#${href}`} className={className} data-router-link>
             {children}
@@ -466,8 +466,8 @@ describe("Breadcrumb", () => {
         )}
       />,
     );
-    const link = screen.getByRole("link", { name: "The brigade" });
-    expect(link.getAttribute("href")).toBe("#/brigade");
+    const link = screen.getByRole("link", { name: "The service" });
+    expect(link.getAttribute("href")).toBe("#/service");
     expect(link.hasAttribute("data-router-link")).toBe(true);
   });
 });

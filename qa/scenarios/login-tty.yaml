@@ -4,7 +4,7 @@
 version: 1
 name: login-in-a-real-terminal
 emulators:
-  multica: { seed: crates/fogon-multica-emulator/examples/handmade-brigade.json }
+  multica: { seed: crates/fogon-multica-emulator/examples/handmade-project.json }
 env:
   NO_COLOR: "1"
 steps:

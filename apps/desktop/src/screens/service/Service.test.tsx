@@ -80,7 +80,7 @@ const run = (id: string, over: Obj = {}): Obj => ({
   completed_at: "2026-12-09T10:05:00Z",
   tokens,
   issue: issue("FOGO-12", "Waitlist", { status: "in_dev" }),
-  description: "developer on FOGO-12",
+  description: "agent on FOGO-12",
   activity_status: "completed",
   duration_seconds: 300,
   ...over,
@@ -340,7 +340,7 @@ describe("the service screen", () => {
     expect(arch?.textContent).toContain("Nothing on the burner");
   });
 
-  it("lets the burners fill an ultrawide's row, up to 30 rem a card, so a small brigade is not stretched thin", async () => {
+  it("lets the burners fill an ultrawide's row, up to 30 rem a card, so a small service is not stretched thin", async () => {
     mount();
     const burners = await screen.findByRole("list", { name: "Burners" });
     const count = within(burners).getAllByRole("listitem").length;
@@ -730,7 +730,7 @@ describe("the service screen", () => {
 
   it("marks the burner whose state just changed, and only that one", async () => {
     let n = 0;
-    const architect = (state: string) => ({
+    const second = (state: string) => ({
       agent: "architecture",
       project: "fogon",
       state,
@@ -740,10 +740,8 @@ describe("the service screen", () => {
     const { push } = mount({
       service: () => {
         const base = service() as { burners: Obj[] };
-        const [developer] = base.burners;
-        return Response.json(
-          service({ burners: [developer, architect(n++ === 0 ? "idle" : "blocked")] }),
-        );
+        const [first] = base.burners;
+        return Response.json(service({ burners: [first, second(n++ === 0 ? "idle" : "blocked")] }));
       },
     });
     const burners = await screen.findByRole("list", { name: "Burners" });
@@ -758,19 +756,19 @@ describe("the service screen", () => {
     let n = 0;
     const { push } = mount({
       service: () => {
-        const first = n++ === 0;
+        const firstCall = n++ === 0;
         const base = service() as { burners: Obj[]; pass: Obj[] };
-        const [developer, architect] = base.burners;
-        // Then: the architect takes FOGO-10 off the rail, and FOGO-12 goes up to the pass.
+        const [first, second] = base.burners;
+        // Then: the second takes FOGO-10 off the rail, and FOGO-12 goes up to the pass.
         return Response.json(
-          first
+          firstCall
             ? base
             : service({
                 rail: [rail("FOGO-20", "Newer", "2026-12-09T11:00:00Z")],
                 burners: [
-                  developer,
+                  first,
                   {
-                    ...architect,
+                    ...second,
                     state: "cooking",
                     issue: issue("FOGO-10", "Older"),
                     on_burner_seconds: 5,
@@ -800,7 +798,7 @@ describe("the service screen", () => {
     });
     expect(card.dataset.landing).toBe("FOGO-10");
     expect(within(card).getByText("Architecture")).toBeTruthy();
-    // The developer kept its ticket: its burner does not move.
+    // The first kept its ticket: its burner does not move.
     expect(burners.querySelectorAll("[data-landing]")).toHaveLength(1);
     const pass = screen.getByRole("list", { name: "The pass" });
     const risen = [...pass.querySelectorAll(".fogon-rise-up")].map((el) => el.textContent);

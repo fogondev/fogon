@@ -701,7 +701,7 @@ async fn sync_changes_hold_a_subject_and_the_new_actions_and_kinds() {
             EntityKind::Repo,
             "https://github.com/fogondev/a",
         ),
-        (ChangeAction::Adopted, EntityKind::Agent, "architect"),
+        (ChangeAction::Adopted, EntityKind::Agent, "web"),
         (ChangeAction::Forgotten, EntityKind::Workflow, "fogon"),
     ];
     let changes: Vec<SyncChange> = subjects
