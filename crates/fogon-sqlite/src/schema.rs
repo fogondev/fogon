@@ -41,6 +41,7 @@ pub(crate) enum Agents {
     Provider,
     RuntimeId,
     RemoteId,
+    Project,
 }
 
 #[derive(Iden, Clone, Copy)]
@@ -121,6 +122,23 @@ pub(crate) enum ApprovalCards {
 }
 
 #[derive(Iden, Clone, Copy)]
+pub(crate) enum Problems {
+    Table,
+    Id,
+    Project,
+    Kind,
+    Summary,
+    Key,
+    Details,
+    Run,
+    Count,
+    FirstSeenAt,
+    LastSeenAt,
+    Status,
+    ResolvedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum ChatSessions {
     Table,
     Scope,
@@ -128,6 +146,33 @@ pub(crate) enum ChatSessions {
     RemoteSessionId,
     CosAgentId,
     CreatedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Chats {
+    Table,
+    Scope,
+    Project,
+    RemoteSessionId,
+    AgentId,
+    CreatedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum ChatTasks {
+    Table,
+    Scope,
+    RemoteSessionId,
+    TaskId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum SkillLoads {
+    Table,
+    Project,
+    Task,
+    Skill,
+    LoadedAt,
 }
 
 #[derive(Iden, Clone, Copy)]
@@ -227,6 +272,7 @@ pub(crate) enum MetricRuns {
     RecipeToggles,
     RoleRecipe,
     BrigadeRecipe,
+    Project,
 }
 
 #[derive(Iden, Clone, Copy)]

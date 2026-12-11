@@ -1,9 +1,8 @@
-//! The human's writes at the pass: send back (W2, FOGO-103) and merge (W4, FOGO-105).
+//! The human's write at the pass: merge (W4, FOGO-105).
 //!
-//! Both read the issue's live status first and act only when it is the status the human saw
+//! It reads the issue's live status first and act only when it is the status the human saw
 //! (`expected_status`), under one lock per issue, so two requests never race. A repeated
-//! `Idempotency-Key` returns the stored answer and acts once. The send-back's target status comes
-//! from the workflow, never from the request; the merge acts only on the issue's own linked pull
+//! `Idempotency-Key` returns the stored answer and acts once. The merge acts only on the issue's own linked pull
 //! requests, only at the head the human saw, only from `ready_for_human`, and never bypasses the
 //! repository's rules.
 
@@ -11,13 +10,11 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use fogon_core::check::application::Forge;
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::metrics::domain::{IssueRef, Snapshot};
 use fogon_core::pass::application::{IssueDone, LinkedPrs, LinkedPrsError, PullMerger};
-use fogon_core::pass::domain::{
-    MAX_SHOWN, filter_linked, is_same_repo, pull_url, send_back_comment_ok, send_back_text,
-};
-use fogon_core::workflow::application::{Forge, GateIssues};
+use fogon_core::pass::domain::{MAX_SHOWN, filter_linked, is_same_repo, pull_url};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
@@ -38,8 +35,6 @@ pub(crate) enum ActionFailure {
     NotFound,
     /// `400 invalid_body`, with a fixed line.
     InvalidBody(&'static str),
-    /// `400 invalid_comment`.
-    InvalidComment,
     /// `409 conflict`: the issue moved, or the pull requests are not what the human saw. `status`
     /// is the issue's current status when it is what differs.
     Conflict {
@@ -69,43 +64,6 @@ fn status_ok(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SendBackBody {
-    expected_status: String,
-    comment: String,
-}
-
-/// A parsed `POST /v1/issues/{key}/send-back`.
-pub(crate) struct SendBackRequest {
-    expected: String,
-    comment: String,
-}
-
-impl SendBackRequest {
-    pub(crate) fn parse(body: &[u8]) -> Result<Self, ActionFailure> {
-        let body: SendBackBody = serde_json::from_slice(body).map_err(|_| {
-            ActionFailure::InvalidBody("the body must be {expected_status, comment} and no more")
-        })?;
-        if !status_ok(&body.expected_status) {
-            return Err(ActionFailure::InvalidBody(
-                "expected_status is not a status key",
-            ));
-        }
-        if !send_back_comment_ok(&body.comment) {
-            return Err(ActionFailure::InvalidComment);
-        }
-        Ok(Self {
-            expected: body.expected_status,
-            comment: body.comment,
-        })
-    }
-
-    fn payload(&self) -> String {
-        format!("{}\u{0}{}", self.expected, self.comment)
-    }
 }
 
 #[derive(Deserialize)]
@@ -273,68 +231,6 @@ impl PassHub {
         Ok((issue, remote, repos))
     }
 
-    /// `POST /v1/issues/{key}/send-back`: the human's comment, then the issue to the return
-    /// status of its current step. Answers `(200, {issue, from, to})`.
-    pub(crate) async fn send_back(
-        &self,
-        snapshot: &Snapshot,
-        key: &str,
-        request: SendBackRequest,
-        idempotency: Option<&str>,
-    ) -> Result<(u16, Value), ActionFailure> {
-        let (issue, remote, _) = self.target(snapshot, key)?;
-        let lock = self.writes.lock_of(key);
-        let _one_at_a_time = lock.lock().await;
-        let payload = request.payload();
-        let scope = ("send-back", key);
-        if let Some(idempotency) = idempotency
-            && let Some(answer) = self.writes.repeated(scope, idempotency, &payload)?
-        {
-            return Ok(answer);
-        }
-        let live = self
-            .orchestrator
-            .issue(remote)
-            .await
-            .map_err(|error| orchestrator_failed(&error))?;
-        if live.status != request.expected {
-            return Err(ActionFailure::Conflict {
-                message: "the issue is no longer at the status you saw",
-                status: Some(live.status),
-            });
-        }
-        let Some(back) = self.setup.backs.get(&live.status) else {
-            return Err(ActionFailure::NotAllowed(
-                "this step of the workflow has no return status",
-            ));
-        };
-        let text = send_back_text(&issue.key, &live.status, back, &request.comment);
-        self.orchestrator
-            .post_comment(remote, &text)
-            .await
-            .map_err(|error| orchestrator_failed(&error))?;
-        self.orchestrator
-            .set_status(remote, back)
-            .await
-            .map_err(|error| orchestrator_failed(&error))?;
-        let moved = IssueRef {
-            status: back.clone(),
-            ..issue.clone()
-        };
-        self.events.append(
-            "issue.sent_back",
-            &json!({"issue": issue_json(&moved), "from": live.status, "to": back}),
-        );
-        let answer = (
-            200,
-            json!({"issue": issue.key, "from": live.status, "to": back}),
-        );
-        if let Some(idempotency) = idempotency {
-            self.writes.remember(scope, idempotency, payload, &answer);
-        }
-        Ok(answer)
-    }
-
     /// `POST /v1/issues/{key}/merge`: every linked pull request, in order, at the head the human
     /// saw; the issue to `done` when all are merged. Answers `(200 | 207, MergeResult)`.
     pub(crate) async fn merge(
@@ -356,16 +252,16 @@ impl PassHub {
         }
         let live = self
             .orchestrator
-            .issue(remote)
+            .issue_status(remote)
             .await
             .map_err(|error| orchestrator_failed(&error))?;
-        if live.status != request.expected {
+        if live != request.expected {
             return Err(ActionFailure::Conflict {
                 message: "the issue is no longer at the status you saw",
-                status: Some(live.status),
+                status: Some(live),
             });
         }
-        if live.status != MERGE_FROM {
+        if live != MERGE_FROM {
             return Err(ActionFailure::NotAllowed(
                 "only an issue at ready_for_human can be merged",
             ));
@@ -402,10 +298,7 @@ impl PassHub {
                 json!({"issue": issue.key, "status": "done", "prs": prs}),
             )
         } else {
-            (
-                207,
-                json!({"issue": issue.key, "status": live.status, "prs": prs}),
-            )
+            (207, json!({"issue": issue.key, "status": live, "prs": prs}))
         };
         if let Some(idempotency) = idempotency {
             self.writes.remember(scope, idempotency, payload, &answer);

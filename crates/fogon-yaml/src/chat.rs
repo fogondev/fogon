@@ -123,40 +123,6 @@ mod tests {
 
     use super::{MAX_BLOCK_BYTES, Unreadable, read_header};
 
-    /// The Chief of Staff copies its card examples: each one must be a card the app shows.
-    #[test]
-    fn every_card_example_in_the_chief_of_staff_role_is_a_valid_card() {
-        let role = include_str!("../../../roles/chief-of-staff/ROLE.md");
-        let blocks: Vec<&str> = role
-            .split("```yaml\n")
-            .skip(1)
-            .filter_map(|rest| rest.split_once("```").map(|(block, _)| block))
-            .filter(|block| block.contains("\ncard:"))
-            .collect();
-        let mut types = Vec::new();
-        for block in &blocks {
-            let Ok(Raw::Map(map)) = read_header(block) else {
-                panic!("unreadable example:\n{block}");
-            };
-            let card = map
-                .iter()
-                .find(|(key, _)| key == "card")
-                .map(|(_, card)| card)
-                .unwrap();
-            let card = fogon_core::chat::domain::Card::parse(card)
-                .unwrap_or_else(|error| panic!("{error} in example:\n{block}"));
-            types.push(
-                format!("{card:?}")
-                    .split([' ', '{'])
-                    .next()
-                    .unwrap()
-                    .to_owned(),
-            );
-        }
-        assert!(types.contains(&"Question".to_owned()), "{types:?}");
-        assert!(types.contains(&"Plan".to_owned()), "{types:?}");
-    }
-
     fn pairs(raw: Raw) -> Vec<(String, Raw)> {
         match raw {
             Raw::Map(pairs) => pairs,
@@ -166,7 +132,7 @@ mod tests {
 
     #[test]
     fn reads_scalars_lists_and_nested_maps() {
-        let block = "fogon: note\nfrom: chief-of-staff\ncard:\n  type: question\n  free_text: true\n  options:\n    - id: a\n      label: A\n    - {id: b, label: B}\n";
+        let block = "fogon: note\nfrom: agent\ncard:\n  type: question\n  free_text: true\n  options:\n    - id: a\n      label: A\n    - {id: b, label: B}\n";
         let top = pairs(read_header(block).expect("readable"));
         assert_eq!(top[0], ("fogon".to_owned(), Raw::Str("note".to_owned())));
         let card = pairs(top[2].1.clone());

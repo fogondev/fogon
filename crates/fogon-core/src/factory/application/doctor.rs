@@ -148,16 +148,7 @@ async fn runtime_checks(
         _ => &[],
     };
     for runtime in factory.runtimes() {
-        let mut providers: Vec<Provider> = Vec::new();
-        for agent in factory
-            .agents()
-            .iter()
-            .filter(|a| a.runtime == runtime.name)
-        {
-            if !providers.contains(&agent.provider) {
-                providers.push(agent.provider);
-            }
-        }
+        let providers = factory.providers_on(&runtime.name);
         if providers.is_empty() {
             checks.push(Check {
                 name: format!("runtime {}", runtime.name),
@@ -515,7 +506,7 @@ mod tests {
     async fn a_factory_without_runtimes_asks_for_no_runtimes() {
         let mut draft = crate::factory::application::plan_tests::draft();
         draft.runtimes.clear();
-        draft.agents.clear();
+        draft.agent_profiles.clear();
         draft.projects.clear();
         draft.memory_repo = None;
         let Ok(factory) = crate::factory::application::load_factory(

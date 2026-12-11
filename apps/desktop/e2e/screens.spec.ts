@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureWidths } from "./captures.ts";
-import { Daemon, type GithubWorld, guardRefusal, Kitchen } from "./harness.ts";
+import { Daemon, type GithubWorld, Kitchen } from "./harness.ts";
 
 // The screens harness of the design loop (odd/tasks/desktop-design-system.md, T1): every route of the app with
 // realistic content from the real `fogond` and the Multica emulator, captured in both themes at three window widths
@@ -11,9 +11,9 @@ const THEMES = ["dark", "light"] as const;
 const WIDTHS = [2560, 1440, 1100, 820] as const;
 const HEIGHT = 900;
 
-const CHIEF = "00000000-0000-4000-8000-00000000000a";
-const DEVELOPER = "00000000-0000-4000-8000-00000000000c";
-const DEVOPS = "00000000-0000-4000-8000-00000000000d";
+const AGENT_ID = "00000000-0000-4000-8000-00000000000a";
+const API_AGENT = "00000000-0000-4000-8000-00000000000c";
+const INFRA = "00000000-0000-4000-8000-00000000000d";
 const QA = "00000000-0000-4000-8000-00000000000f";
 const PROJECT = "00000000-0000-4000-8000-00000000001e";
 const MINUTE = 60_000;
@@ -44,7 +44,7 @@ async function capture(
 }
 
 /**
- * The handmade brigade with a kitchen in service: every date moved to the last days (so Activity and Stats have
+ * The handmade project with a kitchen in service: every date moved to the last days (so Activity and Stats have
  * them), titled issues in the rail, on the burners, at the pass and done, two stations cooking with their last
  * actions, and linked pull requests on the issues at the pass.
  */
@@ -129,7 +129,7 @@ function serviceSeed(seed: Record<string, unknown>): void {
     {
       id: devRun,
       issue_id: id(0x102),
-      agent_id: DEVELOPER,
+      agent_id: API_AGENT,
       status: "running",
       created_at: iso(now - 40 * 60_000),
       started_at: iso(now - 40 * 60_000),
@@ -155,7 +155,7 @@ function serviceSeed(seed: Record<string, unknown>): void {
     {
       id: id(0x212),
       issue_id: id(0x108),
-      agent_id: DEVOPS,
+      agent_id: INFRA,
       status: "completed",
       created_at: iso(now - 3 * HOUR),
       started_at: iso(now - 3 * HOUR),
@@ -167,7 +167,7 @@ function serviceSeed(seed: Record<string, unknown>): void {
     {
       id: id(0x213),
       issue_id: id(0x109),
-      agent_id: DEVOPS,
+      agent_id: INFRA,
       status: "failed",
       created_at: iso(now - 50 * HOUR),
       started_at: iso(now - 50 * HOUR),
@@ -216,38 +216,6 @@ function serviceSeed(seed: Record<string, unknown>): void {
   };
 }
 
-/** A note of the Chief of Staff on FOGO-2 with a question card, so the chat shows a card among the messages. */
-function noteOnFogo2(): Record<string, unknown[]> {
-  const note = [
-    "```yaml",
-    "fogon: note",
-    "from: chief-of-staff",
-    "to: [human]",
-    "card:",
-    "  type: question",
-    "  id: copy",
-    "  prompt: Which pricing tiers go on the landing page?",
-    "  options:",
-    "    - { id: two, label: Free and Pro }",
-    '    - { id: three, label: "Free, Pro and Team" }',
-    "  free_text: true",
-    "```",
-    "The hero is done. Before the developer writes the pricing section I need one answer from you.",
-  ].join("\n");
-  return {
-    [id(0x102)]: [
-      {
-        id: "00000000-0000-4000-8000-00000000c001",
-        issue_id: id(0x102),
-        author_type: "agent",
-        author_id: CHIEF,
-        content: note,
-        created_at: iso(Date.now() - 20 * 60_000),
-      },
-    ],
-  };
-}
-
 /**
  * The states a capture at rest misses (critique round 2, T11): hover, keyboard focus, loading, an open picker or
  * dialog. Each is one still in `e2e/screenshots/states/<name>-<theme>-<width>.png` (gitignored).
@@ -265,7 +233,7 @@ async function tabTo(page: Page, target: Locator): Promise<void> {
 }
 
 /** fogond's answers for the lists held back, so every screen shows its loading shape. */
-const SLOW_READS = /\/v1\/(service|activity|stats|brigade|line)(\?|$)/;
+const SLOW_READS = /\/v1\/(service|activity|stats)(\?|$)/;
 
 async function captureStates(page: Page): Promise<void> {
   for (const theme of THEMES) {
@@ -281,13 +249,6 @@ async function captureStates(page: Page): Promise<void> {
     await page.mouse.move(1439, HEIGHT - 1);
     await tabTo(page, rail.getByRole("button").first());
     await still(page, "service-focus", theme, 1440);
-
-    await page.goto("/brigade");
-    const stations = page.getByRole("list", { name: "Stations" });
-    await expect(stations.getByRole("listitem")).toHaveCount(4);
-    await stations.getByText("Developer", { exact: true }).hover();
-    await still(page, "brigade-hover", theme, 1440);
-    await page.mouse.move(1439, HEIGHT - 1);
 
     await page.goto("/activity");
     await expect(page.getByRole("table", { name: "Runs" })).toBeVisible({ timeout: 30_000 });
@@ -322,9 +283,7 @@ async function captureStates(page: Page): Promise<void> {
     });
     for (const [screen, path] of [
       ["service", "/service"],
-      ["line", "/line"],
       ["activity", "/activity"],
-      ["brigade", "/brigade"],
     ] as const) {
       for (const width of captureWidths([1440, 820] as const)) {
         await page.setViewportSize({ width, height: HEIGHT });
@@ -336,41 +295,21 @@ async function captureStates(page: Page): Promise<void> {
     }
     await page.unrouteAll({ behavior: "ignoreErrors" });
 
-    // On the line, watching another station from its card: the board stays, the aside follows (T6 round 1).
-    await page.setViewportSize({ width: 1440, height: HEIGHT });
-    await page.goto("/line");
-    const qa = page.getByRole("listitem", { name: "qa station" });
-    await qa.getByRole("link", { name: "QA", exact: true }).click();
-    await expect(
-      page
-        .getByRole("complementary", { name: "Watching" })
-        .getByRole("link", { name: "QA", exact: true }),
-    ).toBeVisible({
-      timeout: 30_000,
-    });
-    await page.mouse.move(1439, HEIGHT - 1);
-    await still(page, "line-watch-qa", theme, 1440);
-
-    // fogond answers, but the orchestrator behind it does not: each screen's error, worded, with its retry.
-    await page.route(/\/v1\/(service|line)(\?|$)/, (route) =>
+    // fogond answers, but the orchestrator behind it does not: the service board's error, worded, with its retry.
+    await page.route(/\/v1\/service(\?|$)/, (route) =>
       route.fulfill({
         status: 502,
         json: { error: { code: "orchestrator_unavailable", message: "Multica did not answer" } },
       }),
     );
-    for (const [screen, path] of [
-      ["service", "/service"],
-      ["line", "/line"],
-    ] as const) {
-      for (const width of captureWidths([1440, 820] as const)) {
-        await page.setViewportSize({ width, height: HEIGHT });
-        await page.goto(path);
-        await expect(page.getByText("Multica did not answer").first()).toBeVisible({
-          timeout: 30_000,
-        });
-        await page.mouse.move(width - 1, HEIGHT - 1);
-        await still(page, `${screen}-error`, theme, width);
-      }
+    for (const width of captureWidths([1440, 820] as const)) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.goto("/service");
+      await expect(page.getByText("Multica did not answer").first()).toBeVisible({
+        timeout: 30_000,
+      });
+      await page.mouse.move(width - 1, HEIGHT - 1);
+      await still(page, "service-error", theme, width);
     }
     await page.unrouteAll({ behavior: "ignoreErrors" });
 
@@ -449,19 +388,17 @@ test("captures the chat home with no projects", async ({ page }) => {
 test("captures every screen of a kitchen in service", async ({ page }) => {
   test.setTimeout(300_000);
   const replies = [
-    "Hola Andrew. FOGO-2 is on the developer's burner: the hero is done and the pricing section is next.",
+    "Hola Andrew. FOGO-2 is on the agent's burner: the hero is done and the pricing section is next.",
     "Done: FOGO-8 is at the pass with its pull request. The checks are green; it is yours to merge or send back.",
   ];
-  const kitchen = new Kitchen(replies, noteOnFogo2(), serviceSeed);
+  const kitchen = new Kitchen(replies, {}, serviceSeed);
   try {
     await kitchen.start();
     await kitchen.daemon.provideTo(page);
-    await kitchen.waitForNote();
     await page.setViewportSize({ width: 1440, height: HEIGHT });
 
-    // Chat: two exchanges with the Chief of Staff after its note with a card.
+    // Chat: two exchanges with the agent after its note with a card.
     await page.goto("/chat/fogon");
-    await page.getByRole("button", { name: "Start the conversation" }).click();
     const thread = page.getByRole("list", { name: "Conversation" });
     await kitchen.waitForFirstPoll();
     for (const [at, text] of ["How is the landing going?", "And the badge?"].entries()) {
@@ -472,7 +409,7 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       await expect(thread.getByText(replies[at] ?? "")).toBeVisible({ timeout: 30_000 });
     }
     await capture(page, "chat", async () => {
-      await expect(thread.getByRole("button", { name: "Free and Pro" })).toBeVisible();
+      await expect(thread.getByText(replies[1] ?? "")).toBeVisible();
     });
 
     await page.goto("/service");
@@ -485,28 +422,6 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
     await page.goto("/service?issue=FOGO-2");
     await capture(page, "service-issue", async () => {
       await expect(page.getByRole("region", { name: "FOGO-2" })).toBeVisible({ timeout: 30_000 });
-    });
-
-    await page.goto("/line");
-    await capture(page, "line", async () => {
-      await expect(
-        page
-          .getByRole("listitem", { name: "developer station" })
-          .getByText("FOGO-2", { exact: true }),
-      ).toBeVisible({ timeout: 30_000 });
-    });
-
-    // From the board, as a human gets there (the Watching title opens the whole log): the header shows the state
-    // and the issue's title the board holds. The full capture matrix ends at 820, where there is no Watching panel.
-    await page.setViewportSize({ width: 1440, height: HEIGHT });
-    await page
-      .getByRole("complementary", { name: "Watching" })
-      .getByRole("link", { name: "Developer", exact: true })
-      .click();
-    await capture(page, "line-developer", async () => {
-      await expect(page.getByRole("region", { name: "Station developer" })).toBeVisible({
-        timeout: 30_000,
-      });
     });
 
     // This kitchen's `gh` is signed out: the pass says GitHub is not available (the pass with pull requests has its
@@ -522,22 +437,6 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       await expect(page.getByRole("region", { name: "Stats" })).toBeVisible();
     });
 
-    await page.goto("/brigade");
-    await capture(page, "brigade", async () => {
-      await expect(page.getByRole("list", { name: "Stations" }).getByRole("listitem")).toHaveCount(
-        4,
-      );
-    });
-
-    // The profile of a station, one capture per tab (the tab is in the address). From a 1500 px pane (2560) the
-    // recipe stays open beside the other tabs, so `?tab=recipe` shows the permissions there.
-    for (const tab of ["recipe", "permissions", "personality", "skills", "memory"] as const) {
-      await page.goto(`/brigade/developer?tab=${tab}`);
-      await capture(page, `brigade-developer-${tab}`, async () => {
-        await expect(page.getByRole("tabpanel")).toBeVisible({ timeout: 30_000 });
-      });
-    }
-
     await captureStates(page);
   } finally {
     kitchen.stop();
@@ -548,6 +447,9 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
 const CHECKED = "9c41e0b7d2f86a35c1e4b09d7a62f38e15c0d4a2";
 const MOVED = "e73b5a90c18d42f6b3a07e5d91c26f84ab03d7e1";
 const EARLIER = "2b7d90e4c15a3f68d0b1e7c49a25f36d81e0c7b5";
+
+/** A pull request description with the `criteria` block the final check reads (D102). */
+const criteria = (block: string) => `Done.\n\n\`\`\`criteria\n${block}\n\`\`\`\n`;
 
 /** GitHub as the `gh` stand-in serves it: FOGO-1's two pull requests, one approved and green, one still running CI. */
 const FOGO1_GITHUB: GithubWorld = {
@@ -562,6 +464,8 @@ const FOGO1_GITHUB: GithubWorld = {
         { name: "lint", status: "completed", conclusion: "success" },
       ],
       reviews: ["APPROVED"],
+      mergeable: true,
+      description: criteria("- ac: AC1\n  check: test\n- ac: AC2\n  check: lint"),
     },
     {
       repo: "fogondev/fogon",
@@ -572,6 +476,10 @@ const FOGO1_GITHUB: GithubWorld = {
         { name: "test", status: "in_progress", conclusion: null },
         { name: "lint", status: "completed", conclusion: "success" },
       ],
+      mergeable: true,
+      description: criteria(
+        "- ac: AC1\n  check: test\n- ac: AC2\n  not_run: the copy is read by a person",
+      ),
     },
   ],
   comparisons: [
@@ -614,62 +522,17 @@ function verdict(
   };
 }
 
-/**
- * The kitchen in service, plus what the pass of FOGO-1 shows: the verdicts of CI and QA (QA's second pass), and the
- * developer back on the issue after the checks, refused `pnpm add zod` by its guard (an approval card).
- */
-function passSeed(seed: Record<string, unknown>): void {
-  serviceSeed(seed);
-  const now = Date.now();
-  const run = id(0x214);
-  const runs = seed.task_runs as Record<string, Array<Record<string, unknown>>>;
-  runs[id(0x101)] = [
-    ...(runs[id(0x101)] ?? []),
-    {
-      id: run,
-      issue_id: id(0x101),
-      agent_id: DEVELOPER,
-      status: "running",
-      created_at: iso(now - 15 * 60_000),
-      started_at: iso(now - 15 * 60_000),
-      completed_at: null,
-      work_dir: "/work/fogon/FOGO-1",
-    },
-  ];
-  const messages = seed.task_messages as Record<string, unknown[]>;
-  messages[run] = [
-    {
-      task_id: run,
-      seq: 1,
-      type: "tool_use",
-      call_id: "c1",
-      tool: "Bash",
-      input: { command: "pnpm add zod" },
-      content: "",
-    },
-    {
-      task_id: run,
-      seq: 2,
-      type: "tool_result",
-      call_id: "c1",
-      tool: "Bash",
-      output: guardRefusal("developer", "command not allowed for this role: pnpm"),
-    },
-  ];
-}
-
-test("captures the pass with pull requests, checks and an approval card", async ({ page }) => {
+test("captures the pass with pull requests and checks", async ({ page }) => {
   test.setTimeout(180_000);
   const comments = {
     [id(0x101)]: [
-      verdict(1, DEVOPS, "integration", "approved", CHECKED, 190),
+      verdict(1, INFRA, "integration", "approved", CHECKED, 190),
       verdict(2, QA, "qa_review", "rejected", EARLIER, 300),
       verdict(3, QA, "qa_review", "approved", CHECKED, 120),
     ],
   };
-  const kitchen = new Kitchen([], comments, passSeed, {
+  const kitchen = new Kitchen([], comments, serviceSeed, {
     github: FOGO1_GITHUB,
-    approvals: true,
   });
   try {
     await kitchen.start();
@@ -681,22 +544,27 @@ test("captures the pass with pull requests, checks and an approval card", async 
       timeout: 30_000,
     });
     await expect(prs.getByText("Confirmation email template and copy")).toBeVisible();
-    await expect(page.getByRole("region", { name: "Approvals" })).toBeVisible({ timeout: 30_000 });
     expect(kitchen.ghCalls()).toContain("auth status --hostname github.com");
+    // The final check (D102): one verdict per open pull request, read through the same `gh`.
+    const green = page.getByRole("listitem", { name: "Final check of fogondev/fogon #41" });
+    const running = page.getByRole("listitem", { name: "Final check of fogondev/fogon #42" });
+    await expect(green.getByText("Check passed")).toBeVisible({ timeout: 30_000 });
+    await expect(green.getByRole("link", { name: /Merge on GitHub/ })).toBeVisible();
+    await expect(running.getByText("Check running")).toBeVisible();
+    await expect(running.getByText("check test is running")).toBeVisible();
+    await expect(running.getByText("You confirm")).toBeVisible();
     await capture(page, "pass", async () => {
-      await expect(page.getByRole("region", { name: "Approvals" })).toBeVisible();
+      await expect(prs.getByText("Waitlist API: double opt-in endpoint")).toBeVisible();
+      await expect(green.getByText("Check passed")).toBeVisible();
     });
 
-    // The two decisions' dialogs, open: only opened and closed, nothing is sent.
+    // The decision's dialog, open: only opened and closed, nothing is sent.
     for (const theme of THEMES) {
       await page.emulateMedia({ colorScheme: theme });
       // Both widths always: at 820 the buttons are the pinned bar's, a different path from the aside's.
       for (const width of [1440, 820] as const) {
         await page.setViewportSize({ width, height: HEIGHT });
-        for (const [name, button] of [
-          ["pass-merge", "Merge"],
-          ["pass-send-back", "Send back"],
-        ] as const) {
+        for (const [name, button] of [["pass-merge", "Merge"]] as const) {
           await page
             .getByRole("region", { name: "Decision" })
             .getByRole("button", { name: button })
@@ -709,6 +577,41 @@ test("captures the pass with pull requests, checks and an approval card", async 
         }
       }
     }
+  } finally {
+    kitchen.stop();
+  }
+});
+
+test("shows the problems the agents reported on Service and resolves one", async ({ page }) => {
+  test.setTimeout(180_000);
+  const kitchen = new Kitchen([], {}, serviceSeed);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await page.goto("/service");
+    await expect(page.getByRole("list", { name: "The rail" }).getByText("FOGO-4")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.getByRole("list", { name: "Problems" })).toHaveCount(0);
+
+    kitchen.reportProblem("credential", "GitHub token rejected by gh", 3);
+    kitchen.reportProblem("missing_file", "The .env the tests read is missing");
+    const problems = page.getByRole("list", { name: "Problems" });
+    await expect(problems.getByText("GitHub token rejected by gh")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(problems.getByText("reported 3 times")).toBeVisible();
+    await expect(
+      page.getByRole("navigation", { name: "Kitchen" }).getByText(/2 open problems/),
+    ).toBeAttached();
+    await capture(page, "service-problems", async () => {
+      await expect(problems.getByText("The .env the tests read is missing")).toBeVisible();
+    });
+
+    await page.getByRole("button", { name: /Resolve: GitHub token rejected/ }).click();
+    await expect(problems.getByText("GitHub token rejected by gh")).toHaveCount(0);
+    await expect(problems.getByText("The .env the tests read is missing")).toBeVisible();
   } finally {
     kitchen.stop();
   }

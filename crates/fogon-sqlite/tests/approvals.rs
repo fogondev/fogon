@@ -20,7 +20,6 @@ fn scope(value: &str) -> StateScope {
 fn refusal(station: &str, subject: Option<&str>, at: i64) -> NewRefusal {
     NewRefusal {
         station: station.to_owned(),
-        role: "developer".to_owned(),
         issue: Some("FOGO-1".to_owned()),
         run: "run-1".to_owned(),
         kind: if subject.is_some() {
@@ -242,7 +241,6 @@ async fn nothing_of_the_command_is_stored() {
             "id",
             "scope",
             "station",
-            "role",
             "issue",
             "run",
             "kind",

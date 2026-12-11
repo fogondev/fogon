@@ -10,6 +10,12 @@ import { FogondProvider } from "../../app/connection.tsx";
 import { EventStreamProvider } from "../../app/events.tsx";
 import { appRoutes } from "../../app/routes.tsx";
 
+// The themed select (Radix) asks the DOM for what jsdom lacks.
+Element.prototype.hasPointerCapture ??= () => false;
+Element.prototype.setPointerCapture ??= () => {};
+Element.prototype.releasePointerCapture ??= () => {};
+Element.prototype.scrollIntoView ??= () => {};
+
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
 afterEach(() => {
@@ -77,7 +83,7 @@ async function pickDays(
 
 /** The seeded document of the CLI's golden test, plus a stage with missing values. */
 const STATS: Obj = {
-  schema: "fogon.stats/v1",
+  schema: "fogon.stats/v2",
   period: { since: "2026-12-01T00:00:00Z", until: "2026-12-07T00:00:00Z" },
   collection: { skipped: true },
   total: {
@@ -88,9 +94,9 @@ const STATS: Obj = {
     cost_usd_micros: 1291,
     cost_complete: false,
   },
-  by_role: [
-    { role: "developer", runs: 2, total_tokens: 418, cost_usd_micros: 861, cost_complete: true },
-    { role: "architect", runs: 1, total_tokens: 59, cost_usd_micros: null, cost_complete: false },
+  by_project: [
+    { project: "fogon", runs: 2, total_tokens: 418, cost_usd_micros: 861, cost_complete: true },
+    { project: "web", runs: 1, total_tokens: 59, cost_usd_micros: null, cost_complete: false },
   ],
   by_model: [
     {
@@ -113,32 +119,14 @@ const STATS: Obj = {
     },
   ],
   by_issue: [],
-  by_stage: [
-    {
-      stage: "in_dev",
-      issues: 1,
-      runs: 1,
-      seconds: 82800,
-      median_seconds: 41400,
-      rejections: null,
-    },
-    { stage: "qa_review", issues: 1, runs: 0, seconds: 7200, median_seconds: 7200, rejections: 1 },
-  ],
-  human_wait: {
-    issues: 1,
-    median_seconds: 14400,
-    open: 0,
-    seconds: 14400,
-    stage: "ready_for_human",
-  },
   unpriced_models: ["mystery-model"],
   subscription_providers: [],
-  incomplete_timelines: ["FOGO-2"],
 };
 
 interface Setup {
   activity?: (url: URL) => Response;
   stats?: (url: URL) => Response;
+  problems?: () => Response;
 }
 
 function mount(setup: Setup = {}) {
@@ -148,7 +136,7 @@ function mount(setup: Setup = {}) {
     const url = new URL(String(input));
     calls.push(url.pathname + url.search);
     if (url.pathname === "/v1/health") {
-      return Response.json({ contract_version: "1.4.0", setup_mode: false });
+      return Response.json({ contract_version: "2.0.0", setup_mode: false });
     }
     if (url.pathname === "/v1/events") {
       return new Response(
@@ -159,6 +147,22 @@ function mount(setup: Setup = {}) {
         }),
         { status: 200 },
       );
+    }
+    if (url.pathname === "/v1/projects") {
+      return Response.json({
+        projects: ["fogon", "web"].map((name) => ({
+          name,
+          path: `/Users/me/${name}`,
+          source: "folder",
+          repos: [{ url: `https://github.com/acme/${name}`, home: true }],
+          base_branch: "develop",
+          synced: true,
+          chat: true,
+        })),
+      });
+    }
+    if (url.pathname === "/v1/problems") {
+      return setup.problems?.() ?? Response.json({ open: 0, problems: [] });
     }
     if (url.pathname === "/v1/activity") {
       return setup.activity?.(url) ?? Response.json({ runs: [], next_cursor: null });
@@ -243,13 +247,10 @@ describe("Activity: runs", () => {
     const rows = await runRows();
     expect(rows).toHaveLength(3);
     expect(within(rows[0] as HTMLElement).getByText("FOGO-9")).toBeTruthy();
-    expect(within(rows[0] as HTMLElement).getByText("Developer")).toBeTruthy();
     expect(within(rows[0] as HTMLElement).getByText("Cooking")).toBeTruthy();
     expect(within(rows[0] as HTMLElement).getByText("1m 5s")).toBeTruthy();
     expect(within(rows[1] as HTMLElement).getByText("Waiting on you")).toBeTruthy();
-    expect(within(rows[1] as HTMLElement).getByText("QA")).toBeTruthy();
     expect(within(rows[2] as HTMLElement).getByText("Failed")).toBeTruthy();
-    expect(within(rows[2] as HTMLElement).getByText("No station")).toBeTruthy();
     expect(within(rows[2] as HTMLElement).getByText("—")).toBeTruthy();
   });
 
@@ -310,7 +311,8 @@ describe("Activity: runs", () => {
         name: "Failed",
       }),
     );
-    await user.type(screen.getByLabelText("Station"), "developer");
+    await user.click(screen.getByRole("combobox", { name: "Project" }));
+    await user.click(await screen.findByRole("option", { name: "web" }));
     await user.type(screen.getByLabelText("Issue"), "FOGO-12");
     // The picker's range includes its last day; the daemon's `until` excludes it: Dec 1 to Dec 4 is until Dec 5.
     await pickDays(user, "Dates", "December 1, 2026", "December 4, 2026");
@@ -318,7 +320,7 @@ describe("Activity: runs", () => {
       const last = new URL(`http://x${m.activityCalls().at(-1)}`);
       expect(Object.fromEntries(last.searchParams)).toMatchObject({
         status: "failed",
-        agent: "developer",
+        project: "web",
         issue: "FOGO-12",
         since: "2026-12-01T00:00:00Z",
         until: "2026-12-05T00:00:00Z",
@@ -384,26 +386,22 @@ describe("Activity: runs", () => {
     await waitFor(() => expect(m.activityCalls().at(-1)).toBe("/v1/activity"));
   });
 
-  it("names the station and issue filters in their placeholders, without one project's key", async () => {
+  it("names the issue filter in its placeholder, without one project's key", async () => {
     mount();
     await screen.findByText("No runs yet");
-    expect(screen.getByLabelText("Station").getAttribute("placeholder")).toBe("Station");
     // A key prefix ("FOGO-…") belongs to one project and reads as a cut-off value.
     expect(screen.getByLabelText("Issue").getAttribute("placeholder")).toBe("Issue");
   });
 
-  it("does not send an invalid issue key or station", async () => {
+  it("does not send an invalid issue key", async () => {
     const m = mount();
     await screen.findByText("No runs yet");
     const user = userEvent.setup();
     await user.type(screen.getByLabelText("Issue"), "not a key");
     expect(await screen.findByText("An issue key looks like FOGO-12.")).toBeTruthy();
-    await user.type(screen.getByLabelText("Station"), "Not A Name");
-    expect(await screen.findByText("A station name looks like developer.")).toBeTruthy();
     expect(screen.getByLabelText("Issue").getAttribute("aria-invalid")).toBe("true");
     for (const call of m.activityCalls()) {
       expect(call).not.toContain("issue=");
-      expect(call).not.toContain("agent=");
     }
   });
 
@@ -451,10 +449,7 @@ describe("Activity: stats", () => {
     await within(stats).findByText("686");
     // `until` is excluded: the period ends on Dec 6.
     expect(within(stats).getByText("Dec 1 – Dec 6")).toBeTruthy();
-    const gates = within(stats).getByRole("table", { name: "Time per gate" });
-    expect(within(gates).getByText("In development")).toBeTruthy();
-    expect(within(gates).getByText("23h 0m")).toBeTruthy();
-    expect(within(stats).getByRole("table", { name: "Tokens and cost per role" })).toBeTruthy();
+    expect(within(stats).getByRole("table", { name: "Tokens and cost per project" })).toBeTruthy();
     expect(within(stats).getByRole("table", { name: "Tokens and cost per model" })).toBeTruthy();
     const card = (label: string) =>
       within(stats)
@@ -464,26 +459,22 @@ describe("Activity: stats", () => {
     const cost = card("Cost");
     expect(within(cost).getByText("<$0.01")).toBeTruthy();
     expect(within(cost).getByText("Some runs have no price")).toBeTruthy();
-    const waited = card("Waited on you");
-    expect(within(waited).getByText("4h 0m")).toBeTruthy();
   });
 
-  it("shows missing values as a dash and flags what is incomplete", async () => {
+  it("shows missing values as a dash and flags what is unpriced", async () => {
     mount();
     const stats = await screen.findByRole("region", { name: "Stats" });
-    const roles = await within(stats).findByRole("table", { name: "Tokens and cost per role" });
-    const architect = within(roles).getByText("Architect").closest("tr") as HTMLElement;
-    expect(within(architect).getAllByText("—").length).toBeGreaterThan(0);
-    const gates = within(stats).getByRole("table", { name: "Time per gate" });
-    const inDev = within(gates).getByText("In development").closest("tr") as HTMLElement;
-    expect(within(inDev).getByText("—")).toBeTruthy();
+    const projects = await within(stats).findByRole("table", {
+      name: "Tokens and cost per project",
+    });
+    const projectRow = within(projects).getByText("web").closest("tr") as HTMLElement;
+    expect(within(projectRow).getAllByText("—").length).toBeGreaterThan(0);
     expect(within(stats).getByText(/No price for: mystery-model/)).toBeTruthy();
-    expect(within(stats).getByText(/Timelines cut short for: FOGO-2/)).toBeTruthy();
   });
 
   it("survives a document with missing sections", async () => {
     mount({
-      stats: () => Response.json({ schema: "fogon.stats/v1", period: { since: "a", until: "b" } }),
+      stats: () => Response.json({ schema: "fogon.stats/v2", period: { since: "a", until: "b" } }),
     });
     const stats = await screen.findByRole("region", { name: "Stats" });
     expect(await within(stats).findByText("No data for this period")).toBeTruthy();
@@ -515,5 +506,48 @@ describe("Activity: stats", () => {
     });
     await screen.findByText("FOGO-7");
     expect(await screen.findByText("The stats failed")).toBeTruthy();
+  });
+});
+
+describe("Activity: per project", () => {
+  it("asks the runs and the stats of the project picked, and shows its open problems", async () => {
+    const problem = (project: string, summary: string) => ({
+      type: "problem",
+      id: `00000000-0000-4000-8000-00000000000${summary.length % 9}`,
+      project,
+      kind: "tool_failure",
+      summary,
+      details: null,
+      run: null,
+      count: 1,
+      first_seen_at: "2026-12-09T10:00:00Z",
+      last_seen_at: "2026-12-09T10:00:00Z",
+      status: "open",
+      resolved_at: null,
+    });
+    const m = mount({
+      problems: () =>
+        Response.json({
+          open: 2,
+          problems: [problem("fogon", "fogon build broke"), problem("web", "web token expired")],
+        }),
+    });
+    await screen.findByText("No runs yet");
+    expect(await screen.findByText("web token expired")).toBeTruthy();
+    expect(screen.getByText("fogon build broke")).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: "Project" }));
+    await user.click(await screen.findByRole("option", { name: "web" }));
+    await waitFor(() => {
+      expect(m.activityCalls().at(-1)).toContain("project=web");
+      expect(m.statsCalls().at(-1)).toContain("project=web");
+    });
+    expect(screen.queryByText("fogon build broke")).toBeNull();
+    expect(screen.getByText("web token expired")).toBeTruthy();
+    // Back to every project: the unfiltered requests are the ones of the first load, and every problem shows.
+    await user.click(screen.getByRole("combobox", { name: "Project" }));
+    await user.click(await screen.findByRole("option", { name: "All projects" }));
+    expect(await screen.findByText("fogon build broke")).toBeTruthy();
+    expect(m.activityCalls()[0]).toBe("/v1/activity");
   });
 });

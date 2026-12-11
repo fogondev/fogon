@@ -1,4 +1,4 @@
-//! A role never writes Claude Code's project settings (CISO J1 on FOGO-116): hooks, MCP servers,
+//! An agent never writes Claude Code's project settings (security review J1 on FOGO-116): hooks, MCP servers,
 //! the status line and credential helpers in `.claude/` or `.mcp.json` run outside the OS sandbox
 //! in the next session, so a planted one would escape it.
 
@@ -9,19 +9,12 @@ mod common;
 use common::Harness;
 use serde_json::json;
 
-const ROLES: [&str; 6] = [
-    "developer",
-    "devops",
-    "ciso",
-    "architect",
-    "qa",
-    "chief-of-staff",
-];
+const STATIONS: [&str; 2] = ["fogon", "web"];
 
 #[test]
-fn no_role_writes_claude_code_settings_in_its_workdir() {
+fn no_agent_writes_claude_code_settings_in_its_workdir() {
     let h = Harness::new();
-    for role in ROLES {
+    for station in STATIONS {
         for path in [
             h.workdir.join(".claude/settings.local.json"),
             h.workdir.join("repo/.claude/settings.json"),
@@ -36,12 +29,12 @@ fn no_role_writes_claude_code_settings_in_its_workdir() {
                     json!({"file_path": path, "old_string": "a", "new_string": "b"}),
                 ),
             ] {
-                h.blocked(role, tool, &input, "writing Claude Code settings");
+                h.blocked(station, tool, &input, "writing Claude Code settings");
             }
         }
     }
     h.bash_blocked(
-        "developer",
+        "fogon",
         "echo x > repo/.claude/settings.json",
         "writing Claude Code settings",
     );
@@ -56,7 +49,7 @@ fn files_that_only_look_alike_are_still_written() {
         "repo/.claudeignore",
     ] {
         h.allowed(
-            "developer",
+            "fogon",
             "Write",
             &json!({"file_path": h.workdir.join(path), "content": "x"}),
         );

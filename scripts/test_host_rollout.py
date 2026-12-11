@@ -41,22 +41,13 @@ class EnvPairs(unittest.TestCase):
         self.assertTrue(got[1].startswith("MULTICA_API_TOKEN=mul_$(touch "), got[1])
         self.assertEqual(got[2], "MULTICA_WORKSPACE=fogondev")
 
-    def test_permissions_install_can_find_gh(self) -> None:
-        # The ci-gate role (D76) refuses to install when gh is not on PATH.
+    def test_permissions_install_runs_as_the_fogon_user_with_a_clean_environment(self) -> None:
         text = HELPER.read_text(encoding="utf-8")
-        self.assertIn("GH_DIR=/opt/homebrew/bin\n", text)
         call = text.index("/usr/local/bin/fogon permissions install")
         install = text[call - 200 : call]
-        self.assertIn('PATH="/usr/bin:/bin:/usr/sbin:/sbin:$GH_DIR"', install)
-
-    def test_permissions_install_reads_the_callers_sync_state(self) -> None:
-        # The ids the ci-gate role needs come from the invoking user's sync state, copied with
-        # its WAL files (a lone state.db is a malformed image) and passed to fogon.
-        text = HELPER.read_text(encoding="utf-8")
-        self.assertIn('for file in state.db state.db-wal state.db-shm; do', text)
-        self.assertIn('set -- "FOGON_STATE_PATH=$state/state.db"', text)
-        self.assertIn('trap \'rm -rf "$work" "$state"\' EXIT', text)
-        # The env pairs are appended after it, so `set --` must not reset them later.
+        self.assertIn('env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@"', install)
+        # The agents' state database is the fogon user's own: nothing of the caller's is copied.
+        self.assertNotIn("state.db", text)
         self.assertEqual(text.count("    set --\n"), 1)
 
     def test_sourcing_the_helper_as_a_library_runs_nothing(self) -> None:

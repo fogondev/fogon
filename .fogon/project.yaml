@@ -4,8 +4,7 @@ name: fogon
 repos:
   - url: https://github.com/fogondev/fogon
     home: true
-team:
-  - chief-of-staff
-  - developer
-  - qa
-  - ci-gate
+done_criteria:
+  - CI is green
+  - the change is covered by tests
+base_branch: develop

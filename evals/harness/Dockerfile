@@ -1,4 +1,4 @@
-# The brigade eval container (FOGO-59 Part E, ADR 0014 decision 1A). Built on the user's machine by
+# The eval container (FOGO-59 Part E, ADR 0014 decision 1A). Built on the user's machine by
 # `fogon eval setup` and never pushed to a registry: Claude Code's license does not allow redistributing it.
 # Build context: the repository root, filtered by the root `.dockerignore` (an allow-list). It must
 # also build with the legacy builder, so it uses no BuildKit-only variable.
@@ -8,7 +8,6 @@ FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
-COPY roles ./roles
 COPY templates ./templates
 RUN cargo build --release --locked -p fogon-cli -p fogon-agent-cli-emulator
 

@@ -48,7 +48,7 @@ Start it, read the URL from the first line, and call it with any HTTP client. Ev
 the process ends:
 
 ```sh
-cargo run -p fogon-multica-emulator -- --seed crates/fogon-multica-emulator/examples/handmade-brigade.json
+cargo run -p fogon-multica-emulator -- --seed crates/fogon-multica-emulator/examples/handmade-project.json
 ```
 
 - `--seed <PATH>` (required): the seed file. An invalid seed exits with code 2, one line per problem.

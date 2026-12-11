@@ -33,14 +33,14 @@
       "tint": "#C2570C1A",
       "highlight": "#8A5300"
     },
-    "role": {
-      "chief-of-staff": "#0B6E78",
-      "architect": "#3050BD",
-      "developer": "#A64B00",
-      "devops": "#44526F",
-      "ciso": "#0B6F4D",
-      "qa": "#0B6F4D",
-      "ci-gate": "#44526F"
+    "perspective": {
+      "agent": "#0B6E78",
+      "security": "#0B6F4D",
+      "architecture": "#3050BD",
+      "infra": "#44526F",
+      "frontend": "#A64B00",
+      "backend": "#A64B00",
+      "qa": "#0B6F4D"
     },
     "status": {
       "success": "#0B6F4D",

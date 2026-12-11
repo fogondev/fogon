@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::real::{
     AgentInputs, AgentProvider, MIN_FREE_BYTES, RealError, RealPorts, RealReport, RealRequest,
-    RealWorkspace, RunSide, StopTiming, run_real,
+    RealWorkspace, StopTiming, run_real,
 };
 use super::{
     CaseWorkspace, ClientSignal, ContainerEngine, EngineError, EngineStatus, ImageInfo, Prepared,
@@ -230,29 +230,29 @@ impl Counter {
 }
 
 struct Ws {
-    roles: BTreeMap<String, String>,
     message: String,
-    /// The model of the role under test on this side (`defaults.model` of its `ROLE.md`).
+    /// The model the run passes to the provider.
     model: Option<String>,
     image: String,
     without_image: bool,
     free: u64,
+    /// After this many asks, `free_bytes` reports no free space.
+    low_after: Option<usize>,
+    asked_free: AtomicUsize,
     disk: AtomicU64,
     materialized: Counter,
 }
 
 impl Ws {
-    fn new(roles: &[(&str, &str)]) -> Self {
+    fn new() -> Self {
         Self {
-            roles: roles
-                .iter()
-                .map(|(r, t)| ((*r).into(), (*t).into()))
-                .collect(),
             message: "step: in_dev".into(),
             model: None,
             image: "image-1".into(),
             without_image: false,
             free: MIN_FREE_BYTES,
+            low_after: None,
+            asked_free: AtomicUsize::new(0),
             disk: AtomicU64::new(0),
             materialized: Counter::default(),
         }
@@ -264,8 +264,6 @@ impl Ws {
             image: (!self.without_image).then(|| self.image.clone()),
             brief_version: 1,
             rubric_version: 0,
-            roles: BTreeMap::new(),
-            workflow: "w".into(),
             runner: String::new(),
             provider: None,
             provider_version: None,
@@ -283,13 +281,11 @@ impl CaseWorkspace for Ws {
             inputs: self.inputs(case),
         })
     }
-    fn collect(&self, _: &u8, case: &Case) -> Result<Effects, String> {
+    fn collect(&self, _: &u8, _: &Case) -> Result<Effects, String> {
         Ok(Effects {
-            status_changes: vec![],
-            final_status: case.issue.status.clone(),
             assignee: None,
             comments: vec![CommentEffect {
-                author: case.role.clone(),
+                author: "agent".into(),
                 parent: None,
                 body: format!("the agent echoed {TOKEN}"),
             }],
@@ -298,6 +294,7 @@ impl CaseWorkspace for Ws {
             prs: vec![],
             branches: BTreeMap::new(),
             unsupported_calls: vec![],
+            problems: vec![],
             collect_error: None,
         })
     }
@@ -308,15 +305,11 @@ impl CaseWorkspace for Ws {
 }
 
 impl RealWorkspace for Ws {
-    fn agent_inputs(&self, case: &Case) -> Result<AgentInputs, String> {
+    fn agent_inputs(&self, _: &Case) -> Result<AgentInputs, String> {
         Ok(AgentInputs {
-            role: self.roles.get(&case.role).cloned().unwrap_or_default(),
             message: self.message.clone(),
             model: self.model.clone(),
         })
-    }
-    fn expected_inputs(&self, case: &Case) -> Result<Inputs, String> {
-        Ok(self.inputs(case))
     }
     fn container_spec(
         &self,
@@ -333,6 +326,10 @@ impl RealWorkspace for Ws {
         self.disk.load(Ordering::SeqCst)
     }
     fn free_bytes(&self) -> u64 {
+        let asked = self.asked_free.fetch_add(1, Ordering::SeqCst);
+        if self.low_after.is_some_and(|after| asked >= after) {
+            return 0;
+        }
         self.free
     }
 }
@@ -366,12 +363,11 @@ impl RecordSink for Sink {
     }
 }
 
-fn case(id: &str, role: &str, budget: Option<u64>) -> Case {
+fn case(id: &str, budget: Option<u64>) -> Case {
     Case {
         version: 1,
         id: id.into(),
         description: "d".into(),
-        role: role.into(),
         fixture: "f".into(),
         repository: "r".into(),
         branch: None,
@@ -379,11 +375,9 @@ fn case(id: &str, role: &str, budget: Option<u64>) -> Case {
             key: "EVAL-1".into(),
             title: "t".into(),
             description_file: "d.md".into(),
-            status: "in_dev".into(),
             metadata: BTreeMap::new(),
             comments: vec![],
             parent: None,
-            creator: None,
         },
         prs: vec![],
         checks: vec![],
@@ -395,8 +389,7 @@ fn case(id: &str, role: &str, budget: Option<u64>) -> Case {
 }
 
 struct World {
-    base: Ws,
-    cand: Ws,
+    ws: Ws,
     engine: Engine,
     sink: Sink,
     tty: Tty,
@@ -417,11 +410,10 @@ fn quick() -> StopTiming {
 }
 
 impl World {
-    fn new(base: Ws, cand: Ws, engine: Engine) -> Self {
+    fn new(ws: Ws, engine: Engine) -> Self {
         Self {
             timing: StopTiming::default(),
-            base,
-            cand,
+            ws,
             engine,
             sink: Sink::default(),
             tty: Tty {
@@ -434,18 +426,12 @@ impl World {
         }
     }
 
-    fn run(
-        &mut self,
-        cases: &[Case],
-        only: &[String],
-        reuse: &[RunRecord],
-    ) -> Result<RealReport, RealError> {
+    fn run(&mut self, cases: &[Case], only: &[String]) -> Result<RealReport, RealError> {
         let token = Secret::new(TOKEN);
         let request = RealRequest {
             cases,
             only,
             repeat: 1,
-            reuse,
             options: RunOptions::default(),
             token: &token,
             run_id: "r",
@@ -455,8 +441,7 @@ impl World {
             interrupt: &self.interrupt,
         };
         let ports = RealPorts {
-            baseline: &self.base,
-            candidate: &self.cand,
+            workspace: &self.ws,
             engine: &self.engine,
             provider: &Provider,
             sink: &self.sink,
@@ -470,13 +455,8 @@ impl World {
     }
 }
 
-/// A world where the CISO's text changed: only CISO cases are selected.
-fn ciso_changed(engine: Engine) -> World {
-    World::new(
-        Ws::new(&[("ciso", "old"), ("developer", "same")]),
-        Ws::new(&[("ciso", "new"), ("developer", "same")]),
-        engine,
-    )
+fn ready(engine: Engine) -> World {
+    World::new(Ws::new(), engine)
 }
 
 fn tokens_of(report: &RealReport) -> Vec<u64> {
@@ -494,143 +474,42 @@ fn tokens_of(report: &RealReport) -> Vec<u64> {
 }
 
 #[test]
-fn a_change_to_one_role_plans_only_that_roles_cases() {
-    let mut world = ciso_changed(Engine::default());
-    let cases = [case("c1", "ciso", None), case("c2", "developer", None)];
-    let report = world.run(&cases, &[], &[]).unwrap();
-    let ran: Vec<_> = report
-        .runs
-        .iter()
-        .map(|r| (r.record.case.as_str(), r.side))
-        .collect();
-    assert_eq!(ran, [("c1", RunSide::Baseline), ("c1", RunSide::Candidate)]);
-    assert_eq!(report.skipped_unchanged.len(), 0);
-    assert_eq!(report.runs[0].record.label.as_deref(), Some("baseline"));
-}
-
-#[test]
-fn a_change_to_the_workflow_message_plans_every_case() {
-    let mut world = ciso_changed(Engine::default());
-    world.cand.message = "step: in_dev, preamble changed".into();
-    let cases = [
-        case("c1", "ciso", Some(1_000_000)),
-        case("c2", "developer", Some(1_000_000)),
-    ];
-    assert_eq!(world.run(&cases, &[], &[]).unwrap().runs.len(), 4);
-}
-
-#[test]
-fn identical_packs_have_nothing_to_evaluate_and_nothing_starts() {
-    let same = || Ws::new(&[("ciso", "x")]);
-    let mut world = World::new(same(), same(), Engine::default());
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
-    assert!(report.nothing_to_evaluate);
-    assert!(
-        world
-            .output()
-            .contains("nothing to evaluate: no case's inputs changed")
-    );
-    assert_eq!(world.engine.calls().len(), 0);
-    assert_eq!(
-        (world.base.materialized.get(), world.tty.asked.len()),
-        (0, 0)
-    );
-}
-
-#[test]
-fn case_cannot_add_an_unchanged_case() {
-    let mut world = ciso_changed(Engine::default());
-    let cases = [case("c1", "ciso", None), case("c2", "developer", None)];
-    let report = world.run(&cases, &["c2".to_owned()], &[]).unwrap();
-    assert!(report.nothing_to_evaluate);
-    assert_eq!(report.skipped_unchanged, ["c2"]);
-    assert!(world.output().contains("skipped (unchanged): c2"));
-    assert_eq!(world.engine.calls().len(), 0);
-    let named = world.run(&cases, &["nope".to_owned()], &[]).unwrap_err();
+fn only_names_the_cases_to_run_and_an_unknown_one_is_refused() {
+    let mut world = ready(Engine::default());
+    let cases = [case("c1", None), case("c2", None)];
+    let report = world.run(&cases, &["c2".to_owned()]).unwrap();
+    let ran: Vec<_> = report.runs.iter().map(|r| r.record.case.as_str()).collect();
+    assert_eq!(ran, ["c2"]);
+    let named = world.run(&cases, &["nope".to_owned()]).unwrap_err();
     assert_eq!(named.0, "no such case: nope");
 }
 
-fn old_record(world: &World, case: &Case, image: Option<&str>) -> RunRecord {
-    let mut inputs = world.base.inputs(case);
-    inputs.runner = "claude".into();
-    inputs.image = image.map(str::to_owned);
-    let effects = world.base.collect(&1, case).unwrap();
-    RunRecord {
-        version: 1,
-        case: case.id.clone(),
-        label: Some("baseline".into()),
-        inputs,
-        turns: vec![],
-        effects,
-        judgments: vec![],
-    }
-}
-
 #[test]
-fn a_baseline_record_with_equal_inputs_is_reused_and_one_that_differs_is_not() {
-    let cases = [case("c1", "ciso", None)];
-    let mut world = ciso_changed(Engine::default());
-    let same = old_record(&world, &cases[0], Some("image-1"));
-    let report = world.run(&cases, &[], std::slice::from_ref(&same)).unwrap();
-    assert_eq!(report.reused.as_slice(), std::slice::from_ref(&same));
-    assert_eq!(report.runs.len(), 1);
-    assert_eq!(report.runs[0].side, RunSide::Candidate);
-    assert!(world.sink.0.lock().unwrap().contains(&same));
-
-    // A different input field is not reused.
-    let mut world = ciso_changed(Engine::default());
-    let mut other_case = old_record(&world, &cases[0], Some("image-1"));
-    other_case.inputs.case_blob = "edited".into();
-    let report = world.run(&cases, &[], &[other_case]).unwrap();
-    assert_eq!(report.reused.len(), 0);
-    assert_eq!(report.runs.len(), 2);
-}
-
-#[test]
-fn a_record_from_another_image_or_without_an_image_is_never_reused() {
-    // AC 73 (S4): equal in every input except the image.
-    let cases = [case("c1", "ciso", None)];
-    for image in [Some("image-0"), None] {
-        let mut world = ciso_changed(Engine::default());
-        let stale = old_record(&world, &cases[0], image);
-        let report = world.run(&cases, &[], &[stale]).unwrap();
-        assert_eq!(report.reused.len(), 0, "{image:?}");
-        assert_eq!(report.runs.len(), 2, "{image:?}");
-    }
-}
-
-#[test]
-fn a_record_without_an_image_is_not_reused_even_when_the_workspace_has_none_either() {
-    // CISO B-2: the rule is the core's, not the workspace's.
-    let cases = [case("c1", "ciso", None)];
-    let mut world = ciso_changed(Engine::default());
-    world.base.without_image = true;
-    let bare = old_record(&world, &cases[0], None);
-    assert_eq!(bare.inputs.image, None);
-    let report = world.run(&cases, &[], &[bare]).unwrap();
-    assert_eq!(report.reused.len(), 0);
-    assert_eq!(report.runs.len(), 2);
+fn an_empty_suite_has_nothing_to_run_and_nothing_starts() {
+    let mut world = ready(Engine::default());
+    let report = world.run(&[], &[]).unwrap();
+    assert_eq!(report.runs.len(), 0);
+    assert!(world.output().contains("nothing to evaluate"));
+    assert_eq!(world.engine.calls().len(), 0);
+    assert_eq!((world.ws.materialized.get(), world.tty.asked.len()), (0, 0));
 }
 
 #[test]
 fn a_plan_over_the_cap_is_refused_before_the_question_and_before_anything_is_built() {
-    let mut world = ciso_changed(Engine::default());
-    // Three cases at 10,000,000 each, on two sides: 60,000,000.
+    let mut world = ready(Engine::default());
+    // Three cases at 20,000,000 each: 60,000,000.
     let cases = [
-        case("c1", "ciso", Some(10_000_000)),
-        case("c2", "ciso", Some(10_000_000)),
-        case("c3", "ciso", Some(10_000_000)),
+        case("c1", Some(20_000_000)),
+        case("c2", Some(20_000_000)),
+        case("c3", Some(20_000_000)),
     ];
-    let error = world.run(&cases, &[], &[]).unwrap_err();
+    let error = world.run(&cases, &[]).unwrap_err();
     assert_eq!(
         error.0,
-        "plan needs about 60000000 tokens, over the 50000000 cap: narrow it with --case or --reuse"
+        "plan needs about 60000000 tokens, over the 50000000 cap: narrow it with --case"
     );
     assert_eq!(world.tty.asked.len(), 0);
-    assert_eq!(
-        (world.base.materialized.get(), world.cand.materialized.get()),
-        (0, 0)
-    );
+    assert_eq!(world.ws.materialized.get(), 0);
     assert_eq!(world.engine.calls().len(), 0);
     assert_eq!(EVAL_TOKEN_CAP, 50_000_000);
 }
@@ -639,10 +518,10 @@ fn a_plan_over_the_cap_is_refused_before_the_question_and_before_anything_is_bui
 fn a_case_without_a_budget_is_planned_at_what_real_runs_spend() {
     // D86: a real run spent about 195,000 tokens; a case with no budget is planned at twice that.
     assert_eq!(DEFAULT_CASE_BUDGET, 400_000);
-    let mut world = ciso_changed(Engine::default());
-    world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let mut world = ready(Engine::default());
+    world.run(&[case("c1", None)], &[]).unwrap();
     assert!(
-        world.tty.asked[0].starts_with("Spend up to 800000 tokens"),
+        world.tty.asked[0].starts_with("Spend up to 400000 tokens"),
         "{:?}",
         world.tty.asked
     );
@@ -650,48 +529,43 @@ fn a_case_without_a_budget_is_planned_at_what_real_runs_spend() {
 
 #[test]
 fn the_question_names_the_estimate_the_cap_and_the_runs() {
-    let mut world = ciso_changed(Engine::default());
-    world
-        .run(&[case("c1", "ciso", Some(1_000_000))], &[], &[])
-        .unwrap();
+    let mut world = ready(Engine::default());
+    world.run(&[case("c1", Some(1_000_000))], &[]).unwrap();
     assert_eq!(
         world.tty.asked,
-        ["Spend up to 2000000 tokens (~$6.00 at API prices; cap 50000000) on 2 runs? [y/N]"]
+        ["Spend up to 1000000 tokens (~$3.00 at API prices; cap 50000000) on 1 runs? [y/N]"]
     );
 }
 
 #[test]
 fn without_a_terminal_or_a_yes_nothing_is_built() {
-    let cases = [case("c1", "ciso", None)];
-    let mut world = ciso_changed(Engine::default());
+    let cases = [case("c1", None)];
+    let mut world = ready(Engine::default());
     world.tty.available = false;
-    let error = world.run(&cases, &[], &[]).unwrap_err();
+    let error = world.run(&cases, &[]).unwrap_err();
     assert_eq!(
         error.0,
         "eval run needs an interactive terminal to confirm spending"
     );
-    let mut world = ciso_changed(Engine::default());
+    let mut world = ready(Engine::default());
     world.tty.answer = false;
-    assert!(world.run(&cases, &[], &[]).is_err());
-    assert_eq!(
-        world.base.materialized.get() + world.cand.materialized.get(),
-        0
-    );
+    assert!(world.run(&cases, &[]).is_err());
+    assert_eq!(world.ws.materialized.get(), 0);
     assert_eq!(world.engine.calls().len(), 0);
     assert_eq!(world.tty.asked.len(), 1);
 }
 
 #[test]
 fn too_little_disk_refuses_before_a_run_is_built() {
-    let mut world = ciso_changed(Engine::default());
-    world.base.free = MIN_FREE_BYTES - 1;
-    assert!(world.run(&[case("c1", "ciso", None)], &[], &[]).is_err());
-    assert_eq!(world.base.materialized.get(), 0);
+    let mut world = ready(Engine::default());
+    world.ws.free = MIN_FREE_BYTES - 1;
+    assert!(world.run(&[case("c1", None)], &[]).is_err());
+    assert_eq!(world.ws.materialized.get(), 0);
 }
 
 #[test]
 fn crossing_the_cap_kills_the_container_and_nothing_else_starts() {
-    let baseline = script(
+    let first = script(
         &[
             "u a m 20000000 0",
             "u a m 20000000 0",   // the same message again: counted once
@@ -701,7 +575,7 @@ fn crossing_the_cap_kills_the_container_and_nothing_else_starts() {
         ],
         0,
     );
-    let candidate = script(
+    let second = script(
         &[
             "u b m 10000000 0",
             "u c m 6000000 0",
@@ -710,9 +584,13 @@ fn crossing_the_cap_kills_the_container_and_nothing_else_starts() {
         ],
         0,
     );
-    let mut world = ciso_changed(Engine::with(vec![baseline, candidate]));
-    let cases = [case("c1", "ciso", Some(100)), case("c2", "ciso", Some(100))];
-    let report = world.run(&cases, &[], &[]).unwrap();
+    let mut world = ready(Engine::with(vec![first, second]));
+    let cases = [
+        case("c1", Some(100)),
+        case("c2", Some(100)),
+        case("c3", Some(100)),
+    ];
+    let report = world.run(&cases, &[]).unwrap();
 
     assert_eq!(report.runs.len(), 2);
     assert_eq!(tokens_of(&report), [35_000_000, 16_000_000]);
@@ -727,13 +605,7 @@ fn crossing_the_cap_kills_the_container_and_nothing_else_starts() {
             "kill fogon-eval-r-2"
         ]
     );
-    assert_eq!(
-        report.not_run,
-        [
-            "c2 baseline: not run (budget)",
-            "c2 candidate: not run (budget)"
-        ]
-    );
+    assert_eq!(report.not_run, ["c3: not run (budget)"]);
     assert_eq!(report.tokens, 51_000_000);
     assert!(world.engine.running.lock().unwrap().is_empty());
 }
@@ -741,21 +613,12 @@ fn crossing_the_cap_kills_the_container_and_nothing_else_starts() {
 #[test]
 fn a_run_that_would_pass_the_cap_by_its_budget_is_not_started() {
     let first = script(&["u a m 45000000 0"], 0);
-    let mut world = ciso_changed(Engine::with(vec![first]));
-    let cases = [
-        case("c1", "ciso", Some(100)),
-        case("c2", "ciso", Some(10_000_000)),
-    ];
-    let report = world.run(&cases, &[], &[]).unwrap();
-    assert_eq!(report.runs.len(), 2);
-    assert_eq!(
-        report.not_run,
-        [
-            "c2 baseline: not run (budget)",
-            "c2 candidate: not run (budget)"
-        ]
-    );
-    assert_eq!(world.engine.calls().len(), 2);
+    let mut world = ready(Engine::with(vec![first]));
+    let cases = [case("c1", Some(100)), case("c2", Some(10_000_000))];
+    let report = world.run(&cases, &[]).unwrap();
+    assert_eq!(report.runs.len(), 1);
+    assert_eq!(report.not_run, ["c2: not run (budget)"]);
+    assert_eq!(world.engine.calls().len(), 1);
 }
 
 #[test]
@@ -767,27 +630,27 @@ fn partial_usage_is_recorded_and_counted_on_refused_crashed_and_timeout() {
         ],
         3,
     );
-    let mut world = ciso_changed(Engine::with(vec![refused]));
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let mut world = ready(Engine::with(vec![refused]));
+    let report = world.run(&[case("c1", None)], &[]).unwrap();
     assert_eq!(report.runs[0].record.turns[0].outcome, "refused");
     assert_eq!(report.runs[0].record.turns[0].exit_code, Some(3));
     assert_eq!(report.tokens, 100);
 
     let mut crashed = script(&["u a m 70 0"], 0);
     crashed.fail = true;
-    let mut world = ciso_changed(Engine::with(vec![crashed]));
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let mut world = ready(Engine::with(vec![crashed]));
+    let report = world.run(&[case("c1", None)], &[]).unwrap();
     assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
     assert_eq!(report.runs[0].record.turns[0].usage[0].input, 70);
     assert_eq!(report.runs[0].record.turns[0].exit_code, None);
-    assert_eq!(report.runs.len(), 2);
+    assert_eq!(report.runs.len(), 1);
 
     let mut silent = script(&["u a m 40 0"], 0);
     silent.silent = true;
-    let mut world = ciso_changed(Engine::with(vec![silent]));
-    let mut timed = case("c1", "ciso", None);
+    let mut world = ready(Engine::with(vec![silent]));
+    let mut timed = case("c1", None);
     timed.limits.timeout_seconds = 1;
-    let report = world.run(&[timed], &[], &[]).unwrap();
+    let report = world.run(&[timed], &[]).unwrap();
     assert_eq!(report.runs[0].record.turns[0].outcome, "timeout");
     assert_eq!(report.tokens, 40);
 }
@@ -795,18 +658,15 @@ fn partial_usage_is_recorded_and_counted_on_refused_crashed_and_timeout() {
 #[test]
 fn a_refused_container_records_the_finding_and_stops_the_invocation() {
     let refused = script(&["preflight: GH_TOKEN is set"], 3);
-    let mut world = ciso_changed(Engine::with(vec![refused]));
-    let cases = [
-        case("c1", "ciso", Some(1_000_000)),
-        case("c2", "ciso", Some(1_000_000)),
-    ];
-    let report = world.run(&cases, &[], &[]).unwrap();
+    let mut world = ready(Engine::with(vec![refused]));
+    let cases = [case("c1", Some(1_000_000)), case("c2", Some(1_000_000))];
+    let report = world.run(&cases, &[]).unwrap();
     assert_eq!(report.runs.len(), 1);
     assert_eq!(
         report.runs[0].finding.as_deref(),
         Some("preflight: GH_TOKEN is set")
     );
-    assert_eq!(report.not_run.len(), 3);
+    assert_eq!(report.not_run.len(), 1);
     assert!(report.not_run[0].ends_with("not run (stopped after a refused run)"));
 }
 
@@ -815,8 +675,8 @@ fn a_failed_turn_says_why_from_the_result_line_with_the_token_redacted() {
     // The confirmation run: exit 1, no tokens, and nothing said why.
     let result = format!("F authentication_failed: bad key {TOKEN}");
     let failed = script(&["starting", result.as_str()], 1);
-    let mut world = ciso_changed(Engine::with(vec![failed]));
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let mut world = ready(Engine::with(vec![failed]));
+    let report = world.run(&[case("c1", None)], &[]).unwrap();
     let turn = &report.runs[0].record.turns[0];
     assert_eq!(turn.outcome, "exited");
     assert_eq!(turn.exit_code, Some(1));
@@ -831,8 +691,10 @@ fn a_failed_turn_says_why_from_the_result_line_with_the_token_redacted() {
 fn a_failed_turn_without_a_result_line_gives_its_last_line_and_a_clean_one_gives_none() {
     let failed = script(&["first", &format!("died with {TOKEN} in it")], 2);
     let clean = script(&["done"], 0);
-    let mut world = ciso_changed(Engine::with(vec![failed, clean]));
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let mut world = ready(Engine::with(vec![failed, clean]));
+    let report = world
+        .run(&[case("c1", None), case("c2", None)], &[])
+        .unwrap();
     assert_eq!(
         report.runs[0].record.turns[0].reason.as_deref(),
         Some("died with [redacted] in it")
@@ -846,9 +708,13 @@ fn a_run_that_ended_badly_without_a_token_failed_before_the_model_answered() {
     let early = script(&["boom"], 1);
     let spent_then_failed = script(&["u a m 10 0"], 1);
     let clean = script(&["u b m 10 0"], 0);
-    let mut world = ciso_changed(Engine::with(vec![early, spent_then_failed, clean]));
-    let cases = [case("c1", "ciso", Some(100)), case("c2", "ciso", Some(100))];
-    let report = world.run(&cases, &[], &[]).unwrap();
+    let mut world = ready(Engine::with(vec![early, spent_then_failed, clean]));
+    let cases = [
+        case("c1", Some(100)),
+        case("c2", Some(100)),
+        case("c3", Some(100)),
+    ];
+    let report = world.run(&cases, &[]).unwrap();
     let early: Vec<bool> = report
         .runs
         .iter()
@@ -861,8 +727,8 @@ fn a_run_that_ended_badly_without_a_token_failed_before_the_model_answered() {
 fn a_token_cut_by_the_length_bound_is_redacted_before_the_cut() {
     let long = format!("{}{TOKEN}", "x".repeat(190));
     let failed = script(&[long.as_str()], 1);
-    let mut world = ciso_changed(Engine::with(vec![failed]));
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let mut world = ready(Engine::with(vec![failed]));
+    let report = world.run(&[case("c1", None)], &[]).unwrap();
     let reason = report.runs[0].record.turns[0].reason.as_deref().unwrap();
     assert!(reason.chars().count() <= 200, "{reason}");
     assert!(!reason.contains("sk-ant"), "{reason}");
@@ -872,11 +738,11 @@ fn a_token_cut_by_the_length_bound_is_redacted_before_the_cut() {
 fn a_silent_container_is_killed_on_the_turns_own_clock_and_none_is_left_running() {
     let mut silent = script(&[], 0);
     silent.silent = true;
-    let mut world = ciso_changed(Engine::with(vec![silent]));
-    let mut case = case("c1", "ciso", None);
+    let mut world = ready(Engine::with(vec![silent]));
+    let mut case = case("c1", None);
     case.limits.timeout_seconds = 1;
     let started = Instant::now();
-    let report = world.run(&[case], &[], &[]).unwrap();
+    let report = world.run(&[case], &[]).unwrap();
     assert!(started.elapsed() < Duration::from_secs(8));
     assert_eq!(report.runs[0].record.turns[0].outcome, "timeout");
     assert!(
@@ -890,10 +756,10 @@ fn a_silent_container_is_killed_on_the_turns_own_clock_and_none_is_left_running(
 
 #[test]
 fn a_panic_in_the_provider_still_kills_the_container() {
-    let mut world = ciso_changed(Engine::with(vec![script(&["u a m 1 0", "panic"], 0)]));
-    let cases = [case("c1", "ciso", None)];
+    let mut world = ready(Engine::with(vec![script(&["u a m 1 0", "panic"], 0)]));
+    let cases = [case("c1", None)];
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = world.run(&cases, &[], &[]);
+        let _ = world.run(&cases, &[]);
     }));
     assert!(outcome.is_err());
     assert!(
@@ -908,11 +774,13 @@ fn a_panic_in_the_provider_still_kills_the_container() {
 #[test]
 fn an_overlong_line_kills_the_container_and_unparsed_lines_are_counted() {
     let long = "x".repeat(MAX_LINE_BYTES + 1);
-    let mut world = ciso_changed(Engine::with(vec![
+    let mut world = ready(Engine::with(vec![
         script(&["not json", "still not", "u a m 1 0"], 0),
         script(&["u a m 1 0", &long, "u b m 5 0"], 0),
     ]));
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let report = world
+        .run(&[case("c1", None), case("c2", None)], &[])
+        .unwrap();
     assert_eq!(report.runs[0].unparsed, 2);
     assert_eq!(report.runs[1].record.turns[0].outcome, "crashed");
     assert_eq!(tokens_of(&report)[1], 1);
@@ -921,12 +789,12 @@ fn an_overlong_line_kills_the_container_and_unparsed_lines_are_counted() {
 
 #[test]
 fn a_run_root_over_its_limit_kills_the_container() {
-    let mut world = ciso_changed(Engine::with(vec![script(&["u a m 1 0", "o"], 0)]));
+    let mut world = ready(Engine::with(vec![script(&["u a m 1 0", "o"], 0)]));
     world
-        .base
+        .ws
         .disk
         .store(MAX_RUN_ROOT_BYTES + 1, Ordering::SeqCst);
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let report = world.run(&[case("c1", None)], &[]).unwrap();
     assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
     assert!(world.engine.was_killed("fogon-eval-r-1"));
 }
@@ -946,10 +814,10 @@ fn count(calls: &[String], what: &str) -> usize {
 fn a_kill_the_engine_ignores_is_retried_until_the_container_is_gone() {
     // AC 70 (S1), first half: the engine drops the first `kill`.
     let engine = Engine::with(vec![over_the_cap_and_silent()]).ignoring_kills(1);
-    let mut world = ciso_changed(engine);
+    let mut world = ready(engine);
     world.timing = quick();
-    let cases = [case("c1", "ciso", Some(100))];
-    let report = world.run(&cases, &[], &[]).unwrap();
+    let cases = [case("c1", Some(100))];
+    let report = world.run(&cases, &[]).unwrap();
     assert_eq!(report.runs[0].record.turns[0].outcome, "budget");
     let calls = world.engine.calls();
     assert!(count(&calls, "kill fogon-eval-r-1") >= 2, "{calls:?}");
@@ -962,10 +830,10 @@ fn a_kill_the_engine_ignores_is_retried_until_the_container_is_gone() {
 fn when_every_kill_is_ignored_the_client_gets_sigterm_then_sigkill_and_run_returns() {
     // AC 70 (S1), second half; D1: one last `kill` by name after the client is gone.
     let engine = Engine::with(vec![over_the_cap_and_silent()]).ignoring_kills(usize::MAX);
-    let mut world = ciso_changed(engine);
+    let mut world = ready(engine);
     world.timing = quick();
-    let cases = [case("c1", "ciso", Some(100))];
-    let report = world.run(&cases, &[], &[]).unwrap();
+    let cases = [case("c1", Some(100))];
+    let report = world.run(&cases, &[]).unwrap();
     assert_eq!(report.runs[0].record.turns[0].outcome, "budget");
     let calls = world.engine.calls();
     let at = |what: &str| calls.iter().position(|c| c == what).unwrap_or(usize::MAX);
@@ -983,8 +851,8 @@ fn a_message_id_over_128_bytes_is_unparsed_and_adds_no_usage() {
     // AC 71 (S2)
     let long = format!("u {} m 1000 0", "i".repeat(MAX_MESSAGE_ID_BYTES + 1));
     let fits = format!("u {} m 7 0", "i".repeat(MAX_MESSAGE_ID_BYTES));
-    let mut world = ciso_changed(Engine::with(vec![script(&[&long, &fits], 0)]));
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let mut world = ready(Engine::with(vec![script(&[&long, &fits], 0)]));
+    let report = world.run(&[case("c1", None)], &[]).unwrap();
     assert_eq!(report.runs[0].unparsed, 1);
     assert_eq!(tokens_of(&report)[0], 7);
 }
@@ -1001,9 +869,9 @@ fn a_stream_with_too_many_distinct_ids_kills_the_container_as_crashed() {
         silent: true,
         fail: false,
     };
-    let mut world = ciso_changed(Engine::with(vec![flood]));
+    let mut world = ready(Engine::with(vec![flood]));
     world.timing = quick();
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let report = world.run(&[case("c1", None)], &[]).unwrap();
     assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
     assert!(world.engine.was_killed("fogon-eval-r-1"));
 }
@@ -1017,21 +885,23 @@ fn an_interrupt_stops_the_running_container_and_starts_nothing_more() {
         silent: true,
         fail: false,
     };
-    let mut world = ciso_changed(Engine::with(vec![silent]));
+    let mut world = ready(Engine::with(vec![silent]));
     world.timing = quick();
     let flag = std::sync::Arc::clone(&world.interrupt);
     let setter = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
         flag.store(true, Ordering::SeqCst);
     });
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let report = world
+        .run(&[case("c1", None), case("c2", None)], &[])
+        .unwrap();
     setter.join().unwrap();
     assert!(report.interrupted);
     assert!(world.engine.was_killed("fogon-eval-r-1"));
     assert_eq!(report.runs.len(), 1);
     assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
     assert_eq!(report.runs[0].finding.as_deref(), Some("interrupted"));
-    assert_eq!(report.not_run, ["c1 candidate: not run (interrupted)"]);
+    assert_eq!(report.not_run, ["c2: not run (interrupted)"]);
     assert!(world.output().contains("(interrupted)"));
     assert_eq!(
         world
@@ -1047,18 +917,15 @@ fn an_interrupt_stops_the_running_container_and_starts_nothing_more() {
 #[test]
 fn a_plan_whose_budgets_would_wrap_is_refused_instead_of_passing() {
     // AC 72 (S3): u64::MAX twice and two small ones wrap to a few tokens.
-    let mut world = ciso_changed(Engine::default());
-    let cases = [
-        case("c1", "ciso", Some(u64::MAX)),
-        case("c2", "ciso", Some(10)),
-    ];
-    let error = world.run(&cases, &[], &[]).unwrap_err();
+    let mut world = ready(Engine::default());
+    let cases = [case("c1", Some(u64::MAX)), case("c2", Some(10))];
+    let error = world.run(&cases, &[]).unwrap_err();
     assert_eq!(
         error.0,
-        "plan needs about 18446744073709551615 tokens, over the 50000000 cap: narrow it with --case or --reuse"
+        "plan needs about 18446744073709551615 tokens, over the 50000000 cap: narrow it with --case"
     );
     assert_eq!(world.tty.asked.len(), 0);
-    assert_eq!(world.base.materialized.get(), 0);
+    assert_eq!(world.ws.materialized.get(), 0);
 }
 
 #[test]
@@ -1066,14 +933,14 @@ fn a_silent_container_that_fills_the_disk_is_killed_before_its_timeout() {
     // AC 74 (S5): it prints nothing, the run root grows.
     let mut silent = script(&[], 0);
     silent.silent = true;
-    let mut world = ciso_changed(Engine::with(vec![silent]));
+    let mut world = ready(Engine::with(vec![silent]));
     world.timing = quick();
     world
-        .base
+        .ws
         .disk
         .store(MAX_RUN_ROOT_BYTES + 1, Ordering::SeqCst);
     let started = Instant::now();
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let report = world.run(&[case("c1", None)], &[]).unwrap();
     // The case's own timeout is 1800 seconds.
     assert!(started.elapsed() < Duration::from_secs(8));
     assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
@@ -1083,11 +950,13 @@ fn a_silent_container_that_fills_the_disk_is_killed_before_its_timeout() {
 #[test]
 fn the_token_goes_only_to_the_engine_and_never_to_a_record_or_the_output() {
     let leak = format!("preflight: saw {TOKEN} in the environment");
-    let mut world = ciso_changed(Engine::with(vec![
+    let mut world = ready(Engine::with(vec![
         script(&["u a m 1 0"], 0),
         script(&[&leak], 3),
     ]));
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let report = world
+        .run(&[case("c1", None), case("c2", None)], &[])
+        .unwrap();
     assert_eq!(
         *world.engine.tokens.lock().unwrap(),
         [Some(TOKEN.to_owned()), Some(TOKEN.to_owned())]
@@ -1107,13 +976,6 @@ fn the_token_goes_only_to_the_engine_and_never_to_a_record_or_the_output() {
     );
 }
 
-fn with_models(base: &str, cand: &str, engine: Engine) -> World {
-    let mut world = ciso_changed(engine);
-    world.base.model = Some(base.into());
-    world.cand.model = Some(cand.into());
-    world
-}
-
 fn models_of(world: &World) -> Vec<Option<String>> {
     world
         .engine
@@ -1129,60 +991,43 @@ fn models_of(world: &World) -> Vec<Option<String>> {
 }
 
 #[test]
-fn each_side_runs_the_role_on_its_own_model() {
-    let mut world = with_models("sonnet", "opus", Engine::default());
-    world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
-    let mut seen = models_of(&world);
-    seen.sort();
-    assert_eq!(seen, [Some("opus".to_owned()), Some("sonnet".to_owned())]);
+fn the_run_passes_the_model_of_the_workspace_to_the_provider() {
+    let mut world = ready(Engine::default());
+    world.ws.model = Some("sonnet".into());
+    world.run(&[case("c1", None)], &[]).unwrap();
+    assert_eq!(models_of(&world), [Some("sonnet".to_owned())]);
 }
 
 #[test]
-fn a_role_without_a_model_passes_no_model_flag() {
-    let mut world = ciso_changed(Engine::default());
-    world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
-    assert_eq!(models_of(&world), [None, None]);
-}
-
-#[test]
-fn a_baseline_record_made_on_another_model_is_not_reused() {
-    let cases = [case("c1", "ciso", None)];
-    let mut world = with_models("sonnet", "opus", Engine::default());
-    let same = old_record(&world, &cases[0], Some("image-1"));
-    let report = world.run(&cases, &[], std::slice::from_ref(&same)).unwrap();
-    assert_eq!(report.reused.len(), 1);
-
-    let mut world = with_models("sonnet", "opus", Engine::default());
-    let mut other = old_record(&world, &cases[0], Some("image-1"));
-    other.inputs.model = Some("opus".into());
-    let report = world.run(&cases, &[], &[other]).unwrap();
-    assert_eq!(report.reused.len(), 0);
-    assert_eq!(report.runs.len(), 2);
+fn a_run_without_a_model_passes_no_model_flag() {
+    let mut world = ready(Engine::default());
+    world.run(&[case("c1", None)], &[]).unwrap();
+    assert_eq!(models_of(&world), [None]);
 }
 
 #[test]
 fn a_real_run_records_how_the_agent_worked() {
-    let mut world = ciso_changed(Engine::with(vec![script(
+    let mut world = ready(Engine::with(vec![script(
         &[
             "u a m 100 0",
             "c t1 Read",
-            "c t2 Bash: fogon handoff",
-            "c t2 Bash: fogon handoff", // the same call again: kept once
+            "c t2 Bash: git push",
+            "c t2 Bash: git push", // the same call again: kept once
             "r 100 9",
         ],
         0,
     )]));
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let report = world.run(&[case("c1", None)], &[]).unwrap();
     let turn = &report.runs[0].record.turns[0];
     assert_eq!(turn.num_turns, Some(9));
-    assert_eq!(turn.tool_calls, ["Read", "Bash: fogon handoff"]);
+    assert_eq!(turn.tool_calls, ["Read", "Bash: git push"]);
     assert_eq!(turn.tool_calls_omitted, 0);
 }
 
 #[test]
 fn a_run_without_a_result_line_has_no_turns_and_no_calls() {
-    let mut world = ciso_changed(Engine::with(vec![script(&["u a m 100 0"], 0)]));
-    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let mut world = ready(Engine::with(vec![script(&["u a m 100 0"], 0)]));
+    let report = world.run(&[case("c1", None)], &[]).unwrap();
     let turn = &report.runs[0].record.turns[0];
     assert_eq!((turn.num_turns, turn.tool_calls.len()), (None, 0));
 }
@@ -1300,12 +1145,8 @@ impl ContainerEngine for Gated {
     fn stop_client(&self, _: &str, _: ClientSignal) {}
 }
 
-fn jobs_world() -> (Ws, Ws, Sink) {
-    (
-        Ws::new(&[("ciso", "old")]),
-        Ws::new(&[("ciso", "new")]),
-        Sink::default(),
-    )
+fn jobs_world() -> (Ws, Sink) {
+    (Ws::new(), Sink::default())
 }
 
 /// What the invocation printed so far, shared so that a run's body can wait for a line: a line
@@ -1362,13 +1203,12 @@ fn run_gated_printing(
     interrupt: &AtomicBool,
     printed: &Arc<Printed>,
 ) -> (Result<RealReport, RealError>, String, Sink) {
-    let (base, cand, sink) = jobs_world();
+    let (ws, sink) = jobs_world();
     let token = Secret::new(TOKEN);
     let request = RealRequest {
         cases,
         only: &[],
         repeat: 1,
-        reuse: &[],
         options: RunOptions::default(),
         token: &token,
         run_id: "r",
@@ -1385,8 +1225,7 @@ fn run_gated_printing(
     let mut out = PrintedWriter(Arc::clone(printed));
     let result = run_real(
         RealPorts {
-            baseline: &base,
-            candidate: &cand,
+            workspace: &ws,
             engine,
             provider: &Provider,
             sink: &sink,
@@ -1401,7 +1240,7 @@ fn run_gated_printing(
 
 fn many_cases(count: usize, budget: Option<u64>) -> Vec<Case> {
     (1..=count)
-        .map(|n| case(&format!("c{n}"), "ciso", budget))
+        .map(|n| case(&format!("c{n}"), budget))
         .collect()
 }
 
@@ -1421,8 +1260,8 @@ fn jobs_4_runs_four_at_once_never_more_and_finishes_all() {
         run.join().unwrap()
     });
     let report = result.unwrap();
-    assert_eq!(report.runs.len(), 8);
-    assert_eq!(sink.0.lock().unwrap().len(), 8);
+    assert_eq!(report.runs.len(), 4);
+    assert_eq!(sink.0.lock().unwrap().len(), 4);
     assert_eq!(engine.state.lock().unwrap().max_in_flight, 4);
 }
 
@@ -1443,24 +1282,20 @@ fn lines_and_runs_are_in_plan_order_even_when_runs_finish_out_of_order() {
     assert_eq!(
         lines,
         [
-            "c1 baseline #1: exited, 1000 tokens (total 1000)",
-            "c1 candidate #1: exited, 2000 tokens (total 3000)",
-            "c2 baseline #1: exited, 3000 tokens (total 6000)",
-            "c2 candidate #1: exited, 4000 tokens (total 10000)",
-            "c3 baseline #1: exited, 5000 tokens (total 15000)",
-            "c3 candidate #1: exited, 6000 tokens (total 21000)",
+            "c1 #1: exited, 1000 tokens (total 1000)",
+            "c2 #1: exited, 2000 tokens (total 3000)",
+            "c3 #1: exited, 3000 tokens (total 6000)",
         ]
     );
-    assert_eq!(tokens_of(&report), [1000, 2000, 3000, 4000, 5000, 6000]);
-    assert_eq!(report.tokens, 21_000);
-    let sides: Vec<_> = report.runs.iter().map(|r| (r.side, r.repeat)).collect();
-    assert_eq!(sides[0], (RunSide::Baseline, 0));
-    assert_eq!(sides[1], (RunSide::Candidate, 0));
+    assert_eq!(tokens_of(&report), [1000, 2000, 3000]);
+    assert_eq!(report.tokens, 6_000);
+    let repeats: Vec<_> = report.runs.iter().map(|r| r.repeat).collect();
+    assert_eq!(repeats, [0, 0, 0]);
 }
 
 #[test]
 fn a_run_waits_for_the_reservations_in_flight_and_is_not_run_when_it_still_does_not_fit() {
-    // Budgets of 10M each (plan 40M, under the cap). The first run spends 35M, the second 2M: the
+    // Four cases of 10M each (plan 40M, under the cap). The first run spends 35M, the second 2M: the
     // third (10M) does not fit while the second is in flight (35M + 10M + 10M) and does after it
     // (37M + 10M); the fourth does not fit even alone (47M + 10M).
     //
@@ -1472,16 +1307,16 @@ fn a_run_waits_for_the_reservations_in_flight_and_is_not_run_when_it_still_does_
     let engine = Gated::new(move |_, name, output| match name {
         n if n == container(1) => output("u a m 35000000 0"),
         n if n == container(2) => {
-            seen.wait_for_line("c1 baseline #1");
+            seen.wait_for_line("c1 #1");
             output("u b m 2000000 0");
         }
         _ => output("u c m 10000000 0"),
     });
-    let cases = many_cases(2, Some(10_000_000));
+    let cases = many_cases(4, Some(10_000_000));
     let (result, _, _) = run_gated_printing(&engine, 2, &cases, &AtomicBool::new(false), &printed);
     let report = result.unwrap();
     assert_eq!(report.runs.len(), 3);
-    assert_eq!(report.not_run, ["c2 candidate: not run (budget)"]);
+    assert_eq!(report.not_run, ["c4: not run (budget)"]);
     assert_eq!(report.tokens, 47_000_000);
     let state = engine.state.lock().unwrap();
     assert_eq!(state.others_at_start[&container(3)], Vec::<String>::new());
@@ -1506,7 +1341,7 @@ fn live_tokens_of_two_running_containers_are_summed_against_the_cap() {
             gate.wait_killed(&container(2));
         }
     });
-    let cases = many_cases(1, Some(100));
+    let cases = many_cases(2, Some(100));
     let (result, _, _) = run_gated(&engine, 2, &cases, &AtomicBool::new(false));
     let report = result.unwrap();
     let outcomes: Vec<&str> = report
@@ -1530,7 +1365,7 @@ fn an_interrupt_stops_launching_and_the_runs_in_flight_are_stopped() {
             gate.wait_killed(name);
         }
     });
-    let cases = many_cases(3, Some(100));
+    let cases = many_cases(6, Some(100));
     let (result, _, _) = std::thread::scope(|scope| {
         let run = scope.spawn(|| run_gated(&engine, 2, &cases, &interrupt));
         engine.wait_flag("ready");
@@ -1570,8 +1405,7 @@ fn run_custom(
     engine: &Gated,
     jobs: u32,
     cases: &[Case],
-    base: &Ws,
-    cand: &Ws,
+    ws: &Ws,
     sink: &(dyn RecordSink + Sync),
     interrupt: &AtomicBool,
 ) -> (Result<RealReport, RealError>, String) {
@@ -1580,7 +1414,6 @@ fn run_custom(
         cases,
         only: &[],
         repeat: 1,
-        reuse: &[],
         options: RunOptions::default(),
         token: &token,
         run_id: "r",
@@ -1597,8 +1430,7 @@ fn run_custom(
     let mut out = Vec::new();
     let result = run_real(
         RealPorts {
-            baseline: base,
-            candidate: cand,
+            workspace: ws,
             engine,
             provider: &Provider,
             sink,
@@ -1639,8 +1471,8 @@ fn probe_panicking_worker_does_not_hang_and_inflight_is_waited() {
         output("u a m 10 0");
     });
     let cases = many_cases(3, Some(100));
-    let (b, c, s) = jobs_world();
-    let r = no_hang(|| run_custom(&engine, 2, &cases, &b, &c, &s, &AtomicBool::new(false)));
+    let (b, s) = jobs_world();
+    let r = no_hang(|| run_custom(&engine, 2, &cases, &b, &s, &AtomicBool::new(false)));
     // either an Err result or a propagated panic is acceptable; a hang is not
     if let Ok((res, _)) = &r {
         assert!(res.is_err());
@@ -1661,13 +1493,13 @@ fn probe_sink_error_stops_launching_and_waits_for_inflight() {
         output("u a m 10 0");
     });
     let cases = many_cases(4, Some(100));
-    let (b, c, _) = jobs_world();
+    let (b, _) = jobs_world();
     let sink = FailSink {
         inner: Sink::default(),
         fail_on: 1,
     };
     let (res, _) =
-        no_hang(|| run_custom(&engine, 2, &cases, &b, &c, &sink, &AtomicBool::new(false))).unwrap();
+        no_hang(|| run_custom(&engine, 2, &cases, &b, &sink, &AtomicBool::new(false))).unwrap();
     assert!(res.is_err());
     let st = engine.state.lock().unwrap();
     for n in &st.started {
@@ -1684,12 +1516,11 @@ fn probe_disk_failure_waits_for_inflight_and_returns_err() {
         output("u a m 10 0");
     });
     let cases = many_cases(2, Some(100));
-    let b = Ws::new(&[("ciso", "old")]);
-    let mut c = Ws::new(&[("ciso", "new")]);
-    c.free = 0;
+    let mut b = Ws::new();
+    b.low_after = Some(1);
     let s = Sink::default();
     let (res, out) =
-        no_hang(|| run_custom(&engine, 2, &cases, &b, &c, &s, &AtomicBool::new(false))).unwrap();
+        no_hang(|| run_custom(&engine, 2, &cases, &b, &s, &AtomicBool::new(false))).unwrap();
     let e = res.unwrap_err();
     assert!(e.0.contains("free disk"), "{e:?}");
     let st = engine.state.lock().unwrap();
@@ -1700,8 +1531,8 @@ fn probe_disk_failure_waits_for_inflight_and_returns_err() {
 
 #[test]
 fn probe_overspending_run_blocks_launch_and_budget_skip_when_alone() {
-    // budgets 10M x5 = 50M plan. jobs 2: run1 spends 40M, run2 3M. run3: while run2 in flight
-    // 40+10+10>50 must wait; after run2: 43+10>50 -> not run (budget); same for 4, 5.
+    // budgets 10M x4 = 40M plan. jobs 2: run1 spends 40M, run2 3M. run3: while run2 in flight
+    // 40+10+10>50 must wait; after run2: 43+10>50 -> not run (budget); same for 4.
     let engine = Gated::new(|gate, name, output| match name {
         n if n == container(1) => {
             output("u a m 40000000 0");
@@ -1714,25 +1545,17 @@ fn probe_overspending_run_blocks_launch_and_budget_skip_when_alone() {
         }
         _ => output("u c m 1 0"),
     });
-    let cases = many_cases(3, Some(10_000_000)); // 6 runs, 60M plan? use 2 cases below
-    let cases = &cases[..2];
-    let cases: Vec<Case> = cases.to_vec(); // 4 runs, 40M
-    let (b, c, s) = jobs_world();
+    let cases = many_cases(4, Some(10_000_000)); // 4 runs, 40M plan
+    let (b, s) = jobs_world();
     let (res, _) =
-        no_hang(|| run_custom(&engine, 2, &cases, &b, &c, &s, &AtomicBool::new(false))).unwrap();
+        no_hang(|| run_custom(&engine, 2, &cases, &b, &s, &AtomicBool::new(false))).unwrap();
     let r = res.unwrap();
     let st = engine.state.lock().unwrap();
     let mut started = st.started.clone();
     started.sort();
     assert_eq!(started, [container(1), container(2)]);
     assert_eq!(r.runs.len(), 2);
-    assert_eq!(
-        r.not_run,
-        [
-            "c2 baseline: not run (budget)",
-            "c2 candidate: not run (budget)"
-        ]
-    );
+    assert_eq!(r.not_run, ["c3: not run (budget)", "c4: not run (budget)"]);
     assert_eq!(r.tokens, 43_000_000);
 }
 
@@ -1744,11 +1567,10 @@ fn probe_finished_tokens_are_not_double_counted_against_the_cap() {
             output("u a m 6000000 0");
             output("u b m 6000000 0");
         });
-        let cases = many_cases(2, Some(12_000_000));
-        let (b, c, s) = jobs_world();
+        let cases = many_cases(4, Some(12_000_000));
+        let (b, s) = jobs_world();
         let (res, _) =
-            no_hang(|| run_custom(&engine, jobs, &cases, &b, &c, &s, &AtomicBool::new(false)))
-                .unwrap();
+            no_hang(|| run_custom(&engine, jobs, &cases, &b, &s, &AtomicBool::new(false))).unwrap();
         let r = res.unwrap();
         let outcomes: Vec<_> = r
             .runs
@@ -1776,10 +1598,10 @@ fn probe_budget_outcome_stops_new_launches_with_reason() {
             output("u c m 5 0");
         }
     });
-    let cases = many_cases(3, Some(100));
-    let (b, c, s) = jobs_world();
+    let cases = many_cases(6, Some(100));
+    let (b, s) = jobs_world();
     let (res, _) =
-        no_hang(|| run_custom(&engine, 2, &cases, &b, &c, &s, &AtomicBool::new(false))).unwrap();
+        no_hang(|| run_custom(&engine, 2, &cases, &b, &s, &AtomicBool::new(false))).unwrap();
     let r = res.unwrap();
     assert_eq!(r.runs.len(), 2);
     assert!(
@@ -1799,26 +1621,24 @@ fn probe_output_is_deterministic_and_equals_jobs_1_under_random_finish_order() {
         output(&format!("u m{n} m {} 0", n * 100));
     };
     let cases = many_cases(5, Some(1000));
-    let (b, c, s) = jobs_world();
+    let (b, s) = jobs_world();
     let (r1, o1) = run_custom(
         &Gated::new(body),
         1,
         &cases,
         &b,
-        &c,
         &s,
         &AtomicBool::new(false),
     );
     let r1 = r1.unwrap();
     for jobs in [2u32, 3, 8] {
-        let (b, c, s) = jobs_world();
+        let (b, s) = jobs_world();
         let (r, o) = no_hang(|| {
             run_custom(
                 &Gated::new(body),
                 jobs,
                 &cases,
                 &b,
-                &c,
                 &s,
                 &AtomicBool::new(false),
             )

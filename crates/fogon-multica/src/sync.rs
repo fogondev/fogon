@@ -568,7 +568,7 @@ impl OrchestratorSync for MulticaOrchestrator {
             "visibility": "workspace",
             "max_concurrent_tasks": 1,
         });
-        // The model is sent only when the role sets one.
+        // The model is sent only when the agent profile sets one.
         if let Some(model) = &agent.model {
             body["model"] = json!(model);
         }
@@ -598,7 +598,7 @@ impl OrchestratorSync for MulticaOrchestrator {
         if known.as_ref().map(|k| &k.runtime_id) != Some(&agent.runtime_id) {
             body.insert("runtime_id".into(), json!(uuid(&agent.runtime_id)?));
         }
-        // Only a model the role sets is sent, and only when it differs: a role without one never
+        // Only a model the profile sets is sent, and only when it differs: a profile without one never
         // clears the model somebody set by hand.
         if let Some(model) = &agent.model
             && known.as_ref().and_then(|k| k.model.as_ref()) != Some(model)

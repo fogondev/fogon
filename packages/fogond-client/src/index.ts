@@ -25,5 +25,5 @@ export {
 export type { components, paths as FogondPaths } from "./generated/fogond.ts";
 export { type Filters, keys, type QueryKey } from "./keys.ts";
 export { buildPath, InvalidPathError, isIssueKey, isName, type QueryValue } from "./paths.ts";
-export { type CacheEffect, cacheEffects, MAX_ACTION_LINES, SHAPE_MISMATCH } from "./rules.ts";
+export { type CacheEffect, cacheEffects, SHAPE_MISMATCH } from "./rules.ts";
 export { createSseParser, MAX_EVENT_BYTES, type SseEvent, SseTooLargeError } from "./sse.ts";

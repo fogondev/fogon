@@ -74,13 +74,11 @@ fn refusal(error: &SyncError) -> Response {
             "not_allowed",
             &format!("the plan deletes or archives {count} things: send confirm_deletes true"),
         ),
-        SyncError::State(_) | SyncError::Config(_) | SyncError::Pack(_) | SyncError::Adopt(_) => {
-            failure(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal",
-                "the sync could not be planned",
-            )
-        }
+        SyncError::State(_) | SyncError::Config(_) | SyncError::Adopt(_) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the sync could not be planned",
+        ),
         SyncError::FingerprintMismatch { .. } => failure(
             StatusCode::CONFLICT,
             "conflict",

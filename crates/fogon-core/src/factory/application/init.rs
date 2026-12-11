@@ -5,14 +5,14 @@ use super::ports::Environment;
 use super::runtime_resolution::multica_provider;
 use super::sync_port::LiveRuntime;
 use crate::factory::domain::{
-    AgentDraft, FactoryDraft, OrchestratorDraft, ProjectDraft, Provider, RepoDraft, Role,
+    AgentProfileDraft, FactoryDraft, OrchestratorDraft, ProjectDraft, Provider, RepoDraft,
     RuntimeDraft,
 };
 
 /// The question about anonymous usage data (D50), word for word.
 pub const TELEMETRY_QUESTION: &str = "Share anonymous usage data to help improve Fogón? Nothing is sent in this version; your answer is only stored.
 When it is sent, it will be: the Fogón version, the operating system, the providers and models in use, token
-counts and brigade totals (runs, rejections, time per gate), with a random id for this installation.
+counts and usage totals (runs and time per project), with a random id for this installation.
 Never: code, prompts, diffs, repository names or URLs, or anything that identifies you.
 Change it later in factory.yaml (telemetry: false), or with FOGON_TELEMETRY=0 or DO_NOT_TRACK=1.
 Share usage data? [Y/n] ";
@@ -32,36 +32,19 @@ pub struct InitAnswers {
     pub machine: Option<String>,
     /// Repository of the factory memory, when given.
     pub memory_repo: Option<String>,
-    /// Projects already registered: `(name, url)`; each has the whole brigade as its team.
+    /// Projects already registered: `(name, url)`; each gets its own agent.
     pub projects: Vec<(String, String)>,
     /// The usage-data answer.
     pub telemetry: bool,
 }
 
-/// The `factory.yaml` of the default brigade for these answers. It has no `orchestrator.token`: the
-/// token lives in the system keychain.
+/// The name of the one agent profile `fogon init` writes (D104).
+pub const DEFAULT_PROFILE: &str = "default";
+
+/// The `factory.yaml` for these answers: one agent profile and the projects, each with its own
+/// agent (D105). It has no `orchestrator.token`: the token lives in the system keychain.
 #[must_use]
 pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
-    let agent = |role: &str| AgentDraft {
-        name: role.to_owned(),
-        role: role.to_owned(),
-        provider: answers.provider.clone(),
-        runtime: answers.runtime.clone(),
-        strictness: (role == "qa").then(|| "high".to_owned()),
-        ..AgentDraft::default()
-    };
-    let ci_gate = answers.provider == "claude-code";
-    // The v1 brigade (D91): the Architect and the CISO are out of the default factory, and DevOps
-    // stays only where the CI gate's hook cannot run.
-    let roles: Vec<Role> = Role::ALL
-        .into_iter()
-        .filter(|role| match role {
-            Role::ChiefOfStaff | Role::Developer | Role::Qa => true,
-            Role::CiGate => ci_gate,
-            Role::DevOps => !ci_gate,
-            _ => false,
-        })
-        .collect();
     FactoryDraft {
         orchestrator: OrchestratorDraft {
             kind: "multica".to_owned(),
@@ -76,7 +59,12 @@ pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
             kind: Some("host".to_owned()),
             machine: answers.machine.clone(),
         }],
-        agents: roles.iter().map(|role| agent(role.id())).collect(),
+        agent_profiles: vec![AgentProfileDraft {
+            name: DEFAULT_PROFILE.to_owned(),
+            provider: answers.provider.clone(),
+            runtime: answers.runtime.clone(),
+            ..AgentProfileDraft::default()
+        }],
         projects: answers
             .projects
             .iter()
@@ -86,15 +74,12 @@ pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
                     url: url.clone(),
                     home: Some(true),
                 }],
-                team: roles.iter().map(|role| role.id().to_owned()).collect(),
-                // The CI gate's hook is a Claude Code hook: other providers keep DevOps's gate.
-                integration_gate: (!ci_gate).then(|| "devops".to_owned()),
-                base_branch: None,
+                agent_profile: Some(DEFAULT_PROFILE.to_owned()),
+                ..ProjectDraft::default()
             })
             .collect(),
         memory_repo: answers.memory_repo.clone(),
         telemetry: Some(answers.telemetry),
-        routing: None,
         ..FactoryDraft::default()
     }
 }
@@ -269,49 +254,27 @@ mod tests {
     }
 
     #[test]
-    fn the_default_brigade_validates_and_has_no_token() {
+    fn the_default_factory_validates_and_has_no_token() {
         let draft = default_draft(&answers());
         assert_eq!(draft.orchestrator.token, None);
         let factory = load_factory(&Draft(draft), &Vars(HashMap::new())).expect("valid");
-        assert_eq!(factory.agents().len(), 4);
-        assert_eq!(factory.agents()[3].role, Role::CiGate);
+        assert_eq!(factory.agent_profiles().len(), 1);
         assert_eq!(factory.projects().len(), 1);
+        assert_eq!(
+            factory.projects()[0].agent_profile.as_str(),
+            DEFAULT_PROFILE
+        );
         assert_eq!(factory.telemetry(), Some(false));
     }
 
     #[test]
-    fn the_default_brigade_is_the_three_roles_of_v1_and_the_ci_gate() {
-        let names = |draft: &FactoryDraft| -> Vec<String> {
-            draft.agents.iter().map(|a| a.role.clone()).collect()
-        };
-        let draft = default_draft(&answers());
-        assert_eq!(
-            names(&draft),
-            ["chief-of-staff", "developer", "qa", "ci-gate"]
-        );
-        assert_eq!(draft.projects[0].team, names(&draft));
-        assert_eq!(draft.projects[0].integration_gate, None);
-        let qa = draft.agents.iter().find(|a| a.role == "qa").unwrap();
-        assert_eq!(qa.strictness.as_deref(), Some("high"));
-        assert!(
-            draft
-                .agents
-                .iter()
-                .all(|a| a.role == "qa" || a.strictness.is_none())
-        );
-    }
-
-    #[test]
-    fn another_provider_keeps_devops_as_the_integration_gate() {
-        let mut other = answers();
-        other.provider = "codex".to_owned();
-        let draft = default_draft(&other);
-        let roles: Vec<&str> = draft.agents.iter().map(|a| a.role.as_str()).collect();
-        assert_eq!(roles, ["chief-of-staff", "developer", "devops", "qa"]);
-        assert_eq!(
-            draft.projects[0].integration_gate.as_deref(),
-            Some("devops")
-        );
+    fn every_provider_gets_the_same_one_profile() {
+        for provider in ["claude-code", "codex"] {
+            let mut other = answers();
+            other.provider = provider.to_owned();
+            let draft = default_draft(&other);
+            assert_eq!(draft.agent_profiles[0].provider, provider);
+        }
     }
 
     #[test]

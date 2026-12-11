@@ -18,16 +18,14 @@ import {
   List,
   ListColumns,
   ListRow,
-  MasterDetail,
   OutsideLink,
   Page,
   PageHeader,
   PathText,
-  ProfileHeader,
+  PerspectiveAvatar,
   Section,
   SidePanel,
   Skeleton,
-  StationAvatar,
   StatusBadge,
   StatusPill,
   Step,
@@ -35,10 +33,6 @@ import {
   stationName,
   stationStateLabel,
   stationStatus,
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  Tag,
   Textarea,
 } from "@fogon/ui";
 import { GitPullRequest } from "lucide-react";
@@ -54,7 +48,6 @@ import {
   PassLampFixture,
   QuickReplyFixture,
   RailFixture,
-  TerminalTailFixture,
   TicketJourneyFixture,
   TicketLogFixture,
   TicketPaperFixture,
@@ -112,8 +105,8 @@ function RowChanged() {
       <Card padding="list" className="w-full">
         <List label="Burners">
           <ListRow
-            leading={<StationAvatar station="developer" />}
-            title="Developer"
+            leading={<PerspectiveAvatar perspective="frontend" />}
+            title="Frontend"
             trailing={
               <StatusBadge
                 status={stationStatus(state)}
@@ -124,7 +117,7 @@ function RowChanged() {
             highlightKey={state}
           />
           <ListRow
-            leading={<StationAvatar station="qa" />}
+            leading={<PerspectiveAvatar perspective="qa" />}
             title="QA"
             trailing={<StatusBadge status="idle" label="Idle" size="sm" />}
             highlightKey="idle"
@@ -137,42 +130,6 @@ function RowChanged() {
 
 export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
   "row-changed": () => <RowChanged />,
-  "master-detail": () => (
-    <div className="h-80 overflow-hidden rounded-card border border-line-divider">
-      <MasterDetail
-        title="Brigade"
-        description="4 stations"
-        label="Roster"
-        master={
-          <List label="Stations">
-            <ListRow title="Developer" description="claude-code" selected />
-            <ListRow title="QA" description="claude-code" />
-          </List>
-        }
-      >
-        <p className="p-6 text-body-sm text-ink-muted">The picked station's profile.</p>
-      </MasterDetail>
-    </div>
-  ),
-  "profile-header": () => (
-    <Tabs defaultValue="recipe">
-      <ProfileHeader
-        title="Developer"
-        titleAs="h2"
-        station="developer"
-        media={<StationAvatar station="developer" agent="developer" size="hero" />}
-        status={<StatusBadge status="cooking" />}
-        description="Implements a spec against its contract, with tests, on its own branch."
-        meta={<Tag>claude-code</Tag>}
-        tabs={
-          <TabsList variant="header" aria-label="Profile">
-            <TabsTrigger value="recipe">Recipe</TabsTrigger>
-            <TabsTrigger value="permissions">Permissions</TabsTrigger>
-          </TabsList>
-        }
-      />
-    </Tabs>
-  ),
   "page-footer": () => (
     <div className="grid grid-cols-2 gap-4">
       <div className="h-72 overflow-hidden rounded-card border border-surface-border bg-surface-background">
@@ -181,10 +138,8 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           width="reading"
           fill
           footerEdge="fade"
-          footer={
-            <Textarea aria-label="Message" placeholder="Message the Chief of Staff" rows={2} />
-          }
-          header={<PageHeader title="Chief of Staff" />}
+          footer={<Textarea aria-label="Message" placeholder="Message the agent" rows={2} />}
+          header={<PageHeader title="Agent" />}
         >
           <div className="flex flex-col gap-3">
             {[0, 1, 2, 3].map((line) => (
@@ -223,7 +178,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           <PageHeader
             title="Service"
             status={<StatusPill status="cooking">Kitchen is hot · 2 burners on</StatusPill>}
-            actions={<Button size="lg">Talk to the Chief of Staff</Button>}
+            actions={<Button size="lg">Talk to the agent</Button>}
           />
         }
         aside={
@@ -391,13 +346,13 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
         chevron
       />
       <List label="Stations" className="p-1">
-        {(["developer", "ciso"] as const).map((station) => (
+        {(["frontend", "security"] as const).map((station) => (
           <ListRow
             key={station}
             href={`#${station}`}
-            leading={<StationAvatar station={station} size="lg" />}
+            leading={<PerspectiveAvatar perspective={station} size="lg" />}
             title={stationName(station)}
-            description={station === "developer" ? "Writes the code" : "Guards the kitchen"}
+            description={station === "frontend" ? "Writes the code" : "Guards the kitchen"}
             trailing={
               <>
                 <span className="flex w-28">
@@ -531,7 +486,6 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
   "pass-lamp": () => <PassLampFixture />,
   "order-up": () => <OrderUpFixture />,
   "ticket-journey": () => <TicketJourneyFixture />,
-  "terminal-tail": () => <TerminalTailFixture />,
   bubble: () => <BubbleFixture />,
   "answer-option": () => <AnswerOptionFixture />,
   "quick-reply": () => <QuickReplyFixture />,

@@ -1,7 +1,7 @@
 import type { EmberFace } from "./assets/faces.tsx";
-import { isBrigadeStation, STATION_RESTING_FACE } from "./assets/gear.tsx";
+import { isGearPerspective, PERSPECTIVE_RESTING_FACE } from "./assets/gear.tsx";
 
-/** The six states of Ember's state machine (`design/brigade.md`). */
+/** The six states of Ember's state machine. */
 export const EMBER_STATES = [
   "idle",
   "working",
@@ -51,7 +51,7 @@ export function kitchenEmberState(
 /** A station's state as `fogond` reports it. */
 export type StationState = "cooking" | "listening" | "waiting_on_you" | "handed_off" | "idle";
 
-/** A station's Ember (burners, the line, the brigade): `handed_off` rests, like `idle`. */
+/** A station's Ember (burners, the service): `handed_off` rests, like `idle`. */
 export function stationEmberState(state: StationState): EmberState {
   switch (state) {
     case "cooking":
@@ -78,12 +78,12 @@ export function faceForState(state: EmberState): EmberFace {
 }
 
 /**
- * The face of a station's Ember: a station that handed off wears its resting face (`design/brigade.md`), the
- * others the face of their state. A custom station such as `qa` rests with the neutral face.
+ * The face of a station's Ember: a station that handed off wears its resting face, the
+ * others the face of their state. A perspective with no gear such as `qa` rests with the neutral face.
  */
 export function stationEmberFace(state: StationState, station: string): EmberFace {
   if (state === "handed_off") {
-    return isBrigadeStation(station) ? STATION_RESTING_FACE[station] : "neutral";
+    return isGearPerspective(station) ? PERSPECTIVE_RESTING_FACE[station] : "neutral";
   }
   return faceForState(stationEmberState(state));
 }

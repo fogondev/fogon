@@ -3,9 +3,6 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-
-use fogon_core::workflow::application::MoveReader;
 
 use super::policy::Policy;
 use super::protected::Protected;
@@ -15,8 +12,6 @@ use super::{Blocked, Check};
 pub(super) struct Context {
     pub(super) cwd: PathBuf,
     pub(super) home: Option<String>,
-    /// What the workflow rule reads an issue with. Absent: that rule refuses (it cannot decide).
-    pub(super) reader: Option<Arc<dyn MoveReader>>,
 }
 
 enum Expanded {
@@ -253,7 +248,7 @@ pub(super) fn check_write(path: &str, policy: &Policy, ctx: &Context) -> Check {
     if rel.split('/').any(|part| part.eq_ignore_ascii_case(".git")) {
         return Err(Blocked::new("writing git internals"));
     }
-    // W2 (CISO J1 on FOGO-116): Claude Code's project settings and MCP servers. Their hooks,
+    // W2 (security review J1 on FOGO-116): Claude Code's project settings and MCP servers. Their hooks,
     // servers, status line and helpers run outside the OS sandbox in the next session.
     let parts: Vec<&str> = rel.split('/').collect();
     let settings = parts
@@ -271,17 +266,17 @@ pub(super) fn check_write(path: &str, policy: &Policy, ctx: &Context) -> Check {
         return Err(Blocked::new(format!("write not allowed: {rel}")));
     }
     if candidates.iter().any(|c| matches(c, &policy.deny_write)) {
-        return Err(Blocked::new(format!("write denied for this role: {rel}")));
+        return Err(Blocked::new(format!("write denied for this agent: {rel}")));
     }
     Ok(())
 }
 
 /// D83: blocks a write an opened command could make by name: git internals, Claude Code's
-/// settings, the role's `deny_write`, and a directory that holds a denied path or the
+/// settings, the agent's `deny_write`, and a directory that holds a denied path or the
 /// workspace itself (a recursive `rm`, `mv` or a copy into it reaches what it holds). The rules
 /// are read from the repository the path is in, or from the working directory. Unlike
 /// [`check_write`], a path no rule names is allowed, inside the workspace or not: inside its
-/// microVM the role may write anywhere else. Without `reach`, only the path itself is checked,
+/// microVM the agent may write anywhere else. Without `reach`, only the path itself is checked,
 /// not the directories it holds (for a quoted word that may be text).
 pub(super) fn check_denied(path: &str, policy: &Policy, ctx: &Context, reach: bool) -> Check {
     let Expanded::Path(expanded) = expand(path, ctx.home.as_deref()) else {
@@ -291,7 +286,7 @@ pub(super) fn check_denied(path: &str, policy: &Policy, ctx: &Context, reach: bo
     let root = realpath(&ctx.cwd);
     if reach && root.starts_with(&full) && root != full {
         return Err(Blocked::new(format!(
-            "write denied for this role: {path} holds the workspace"
+            "write denied for this agent: {path} holds the workspace"
         )));
     }
     let parts: Vec<String> = full
@@ -330,12 +325,12 @@ pub(super) fn check_denied(path: &str, policy: &Policy, ctx: &Context, reach: bo
         .collect();
     for rel in &candidates {
         if matches(rel, &policy.deny_write) {
-            return Err(Blocked::new(format!("write denied for this role: {rel}")));
+            return Err(Blocked::new(format!("write denied for this agent: {rel}")));
         }
         let held = policy.deny_write.iter().find(|p| reach && holds(rel, p));
         if let Some(pattern) = held {
             return Err(Blocked::new(format!(
-                "write denied for this role: {rel} holds {pattern}"
+                "write denied for this agent: {rel} holds {pattern}"
             )));
         }
     }

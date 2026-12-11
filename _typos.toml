@@ -1,5 +1,3 @@
 [files]
 # Spanish documents: typos only knows English.
-extend-exclude = ["docs/DESIGN.md", "design/ux-guide.md", "KICKOFF_PROMPT.md", ".atl/", "target/",
-                  # experiment evidence: recorded agent output, kept verbatim (D88)
-                  "docs/experiments/*/runs/"]
+extend-exclude = ["docs/DESIGN.md", "design/ux-guide.md", "KICKOFF_PROMPT.md", ".atl/", "target/"]

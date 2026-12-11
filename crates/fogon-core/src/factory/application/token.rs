@@ -25,7 +25,7 @@ impl CredentialKey {
         }
     }
 
-    /// The entry of the Claude Code token the brigade evals run with (FOGO-59 E13).
+    /// The entry of the Claude Code token the evals run with (FOGO-59 E13).
     #[must_use]
     pub fn eval_provider() -> Self {
         Self {

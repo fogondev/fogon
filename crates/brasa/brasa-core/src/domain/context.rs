@@ -17,7 +17,7 @@ pub struct ContextRequest {
     pub query: String,
     /// Tokens the pack may use.
     pub budget_tokens: usize,
-    /// Items newer than this rank above older ones (for example, the last handoff).
+    /// Items newer than this rank above older ones (for example, the last decision).
     pub since: Option<Timestamp>,
 }
 
@@ -38,7 +38,7 @@ pub struct ContextItem {
     pub kind: ItemKind,
     /// The memory entry it shows, if it is memory.
     pub entry: Option<EntryId>,
-    /// Provenance, shown before the text: `[semantic · ciso · FOGO-80 · ...]`.
+    /// Provenance, shown before the text: `[semantic · alpha · FOGO-80 · ...]`.
     pub label: String,
     /// The text.
     pub text: String,

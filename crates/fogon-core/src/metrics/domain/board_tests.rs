@@ -27,7 +27,6 @@ fn run(
 ) -> BoardRun {
     BoardRun {
         id: remote(&format!("run-{agent}-{created}")),
-        role: None,
         tokens: RunTokens::default(),
         agent: Some(remote(agent)),
         status: RunStatus::new(state).expect("run status"),
@@ -72,16 +71,15 @@ fn project() -> ProjectState {
         id: fogon_id(1),
         name: Name::from_str("fogon").expect("name"),
         home_repo: "https://github.com/fogondev/fogon".into(),
-        team: Vec::new(),
         remote_id: remote("p1"),
     }
 }
 
-fn agent(name: &str, role: Role) -> AgentState {
+fn agent(name: &str, project: &str) -> AgentState {
     AgentState {
         id: fogon_id(2),
         name: Name::from_str(name).expect("name"),
-        role,
+        project: Some(Name::from_str(project).expect("name")),
         provider: Provider::ClaudeCode,
         runtime: fogon_id(3),
         remote_id: remote(name),
@@ -160,7 +158,6 @@ fn titles_are_escaped_one_line_and_cut_by_characters() {
 struct World {
     issues: Vec<BoardIssue>,
     timelines: Vec<IssueTimeline>,
-    gates: [Gate; 1],
     projects: [ProjectState; 1],
     agents: [AgentState; 2],
     day: (Timestamp, Timestamp),
@@ -173,7 +170,6 @@ impl World {
             agents: &self.agents,
             issues: &self.issues,
             timelines: &self.timelines,
-            gates: &self.gates,
             now: NOW,
             day: self.day,
             project,
@@ -212,15 +208,8 @@ fn world() -> World {
     World {
         issues,
         timelines,
-        gates: [Gate {
-            status: "integration".into(),
-            back: "in_dev".into(),
-        }],
         projects: [project()],
-        agents: [
-            agent("dev", Role::Developer),
-            agent("arch", Role::Architect),
-        ],
+        agents: [agent("dev", "fogon"), agent("arch", "web")],
         day,
     }
 }
@@ -256,7 +245,6 @@ fn the_board_matches_the_timeline() {
         board.today,
         Today {
             served: 1,
-            sent_back: 1,
             burned: 1
         }
     );

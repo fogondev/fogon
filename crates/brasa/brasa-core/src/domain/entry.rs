@@ -214,7 +214,7 @@ mod tests {
             EntryId::new(id("e1")).unwrap_or_else(|e| panic!("{e}")),
             NewEntry {
                 space: SpaceId::new("s").unwrap_or_else(|e| panic!("{e}")),
-                profile: ProfileId::new("ciso").unwrap_or_else(|e| panic!("{e}")),
+                profile: ProfileId::new("alpha").unwrap_or_else(|e| panic!("{e}")),
                 tier: Tier::Episodic,
                 text: "Check fork PRs for token use.".into(),
                 provenance: Provenance {

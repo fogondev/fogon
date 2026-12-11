@@ -19,9 +19,28 @@ pub fn is_hidden(c: char) -> bool {
     c.is_control() || is_cf(c)
 }
 
+/// A relative path with only normal segments.
+#[must_use]
+pub fn relative_inside(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && path
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != "..")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::printable;
+    use super::{printable, relative_inside};
+
+    #[test]
+    fn a_relative_path_has_only_normal_segments() {
+        assert!(relative_inside("a/b.txt"));
+        for bad in ["", "/a", "a//b", "./a", "a/../b", "a\\b"] {
+            assert!(!relative_inside(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn hides_control_and_format_characters() {

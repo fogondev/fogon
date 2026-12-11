@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 use support::{Answer, TOKEN, exchange, request, seed};
 
 const WS_ID: &str = "00000000-0000-4000-8000-000000000001";
-const CISO: &str = "00000000-0000-4000-8000-00000000000e";
-const DEVOPS: &str = "00000000-0000-4000-8000-00000000000d";
-/// FOGO-2, `in_dev`, with one running CISO run.
+const AUDIT: &str = "00000000-0000-4000-8000-00000000000e";
+const INFRA: &str = "00000000-0000-4000-8000-00000000000d";
+/// FOGO-2, `in_dev`, with one running AUDIT run.
 const ISSUE: &str = "00000000-0000-4000-8000-000000000102";
 /// FOGO-3, `done`.
 const DONE: &str = "00000000-0000-4000-8000-000000000103";
@@ -56,7 +56,7 @@ fn a_run_finds_its_issue_and_status_with_the_workspace_id() {
     let tasks = run_call(
         addr,
         "GET",
-        &format!("/api/agents/{CISO}/tasks?limit=20"),
+        &format!("/api/agents/{AUDIT}/tasks?limit=20"),
         "",
     );
     assert_eq!(tasks.status, 200);
@@ -87,7 +87,7 @@ fn a_run_finds_its_issue_and_status_with_the_workspace_id() {
     let query = run_call(
         addr,
         "GET",
-        &format!("/api/agents/{CISO}/tasks?limit=5"),
+        &format!("/api/agents/{AUDIT}/tasks?limit=5"),
         "",
     );
     assert_eq!(query.status, 400);
@@ -114,19 +114,19 @@ fn wakeups_are_never_deduplicated_and_are_listed_in_creation_order() {
     assert_eq!(run_call(addr, "GET", &path, "").body, json!([]));
     for _ in 0..2 {
         assert_eq!(
-            run_call(addr, "POST", &path, &wake(CISO, "done")).status,
+            run_call(addr, "POST", &path, &wake(AUDIT, "done")).status,
             201
         );
     }
     let listed = run_call(addr, "GET", &path, "").body;
     let rows = listed.as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|w| w["agent_id"] == CISO
+    assert!(rows.iter().all(|w| w["agent_id"] == AUDIT
         && w["enabled"] == true
         && w["fire_count"] == 0
         && w["condition"]["value"] == "done"));
     // A body outside the contract, an agent that does not exist.
-    let mut extra: Value = serde_json::from_str(&wake(CISO, "done")).unwrap();
+    let mut extra: Value = serde_json::from_str(&wake(AUDIT, "done")).unwrap();
     extra["mode"] = json!("recurring");
     assert_eq!(
         run_call(addr, "POST", &path, &extra.to_string()).status,
@@ -141,9 +141,9 @@ fn moving_the_issue_fires_its_wakeups_once_and_queues_a_run_of_each_agent() {
     let emulator = start();
     let addr = emulator.local_addr();
     let path = format!("/api/issues/{ISSUE}/wakeups");
-    run_call(addr, "POST", &path, &wake(CISO, "ready_for_human"));
-    run_call(addr, "POST", &path, &wake(DEVOPS, "ready_for_human"));
-    run_call(addr, "POST", &path, &wake(DEVOPS, "qa"));
+    run_call(addr, "POST", &path, &wake(AUDIT, "ready_for_human"));
+    run_call(addr, "POST", &path, &wake(INFRA, "ready_for_human"));
+    run_call(addr, "POST", &path, &wake(INFRA, "qa"));
     assert_eq!(
         move_issue(addr, ISSUE, "security_review").body["fired"],
         json!([])
@@ -152,7 +152,7 @@ fn moving_the_issue_fires_its_wakeups_once_and_queues_a_run_of_each_agent() {
     assert_eq!(done.status, 200);
     let fired = done.body["fired"].as_array().unwrap().clone();
     let agents: Vec<&Value> = fired.iter().map(|run| &run["agent_id"]).collect();
-    assert_eq!(agents, [&json!(CISO), &json!(DEVOPS)]);
+    assert_eq!(agents, [&json!(AUDIT), &json!(INFRA)]);
     for run in &fired {
         assert_eq!(
             (&run["status"], &run["trigger"], &run["instruction"]),
@@ -163,7 +163,7 @@ fn moving_the_issue_fires_its_wakeups_once_and_queues_a_run_of_each_agent() {
     let tasks = run_call(
         addr,
         "GET",
-        &format!("/api/agents/{CISO}/tasks?limit=20"),
+        &format!("/api/agents/{AUDIT}/tasks?limit=20"),
         "",
     );
     let woken = tasks
@@ -206,7 +206,7 @@ fn a_wakeup_whose_condition_already_holds_fires_at_once() {
     let addr = emulator.local_addr();
     let path = format!("/api/issues/{ISSUE}/wakeups");
     assert_eq!(
-        run_call(addr, "POST", &path, &wake(CISO, "in_dev")).status,
+        run_call(addr, "POST", &path, &wake(AUDIT, "in_dev")).status,
         201
     );
     let runs = &emulator.state()["task_runs"][ISSUE];
@@ -217,7 +217,7 @@ fn a_wakeup_whose_condition_already_holds_fires_at_once() {
         .filter(|run| run["trigger"] == "wakeup")
         .collect();
     assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0]["agent_id"], CISO);
+    assert_eq!(queued[0]["agent_id"], AUDIT);
 }
 
 /// FOGO-127 and FOGO-128, live: closing an issue disables its wakeups before any fires, even
@@ -227,8 +227,8 @@ fn closing_an_issue_disables_its_wakeups_without_firing_them() {
     let emulator = start();
     let addr = emulator.local_addr();
     let path = format!("/api/issues/{ISSUE}/wakeups");
-    run_call(addr, "POST", &path, &wake(CISO, "done"));
-    run_call(addr, "POST", &path, &wake(DEVOPS, "qa"));
+    run_call(addr, "POST", &path, &wake(AUDIT, "done"));
+    run_call(addr, "POST", &path, &wake(INFRA, "qa"));
     assert_eq!(move_issue(addr, ISSUE, "done").body["fired"], json!([]));
     let rows = run_call(addr, "GET", &path, "").body;
     for wakeup in rows.as_array().unwrap() {
@@ -238,7 +238,7 @@ fn closing_an_issue_disables_its_wakeups_without_firing_them() {
         );
     }
     let closed = format!("/api/issues/{DONE}/wakeups");
-    let created = run_call(addr, "POST", &closed, &wake(CISO, "done"));
+    let created = run_call(addr, "POST", &closed, &wake(AUDIT, "done"));
     assert_eq!(created.body["enabled"], false);
     assert_eq!(
         emulator.state()["task_runs"][DONE]
@@ -255,7 +255,7 @@ fn the_seed_carries_wakeups_and_refuses_bad_ones() {
         serde_json::from_str(&std::fs::read_to_string(support::seed_path()).unwrap()).unwrap();
     doc["wakeups"] = json!({ISSUE: [{
         "id": "00000000-0000-4000-8000-000000000201",
-        "agent_id": CISO,
+        "agent_id": AUDIT,
         "condition": {"type": "issue_field", "field": "status", "value": "qa"},
         "enabled": true,
         "mode": "once"

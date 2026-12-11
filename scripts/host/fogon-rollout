@@ -13,7 +13,6 @@ set -eu
 
 REPO=/Users/andrewortiz/developments/fogon.dev/fogon
 STACK=node,npm,npx,pnpm,cargo
-GH_DIR=/opt/homebrew/bin
 # The variables `factory.yaml` interpolates; nothing else of the `.env` reaches the install.
 ALLOWED="MULTICA_URL MULTICA_API_TOKEN MULTICA_WORKSPACE"
 
@@ -41,8 +40,7 @@ main() {
     fi
     # Never under the caller's TMPDIR, which they could swap (CISO W1).
     work=$(mktemp -d /private/tmp/fogon-rollout.XXXXXX)
-    state=$(mktemp -d /private/tmp/fogon-rollout-state.XXXXXX)
-    trap 'rm -rf "$work" "$state"' EXIT
+    trap 'rm -rf "$work"' EXIT
     # Read with the invoking user's rights into root's private directory.
     as_user() { sudo -u "$SUDO_USER" /bin/cat -- "$1"; }
     for bin in fogon fogon-mcp; do
@@ -62,28 +60,12 @@ main() {
         echo "installed /usr/local/bin/$bin $(shasum -a 256 "/usr/local/bin/$bin" | cut -c1-12)"
     done
     home=$(dscl . -read /Users/fogon NFSHomeDirectory | awk '{print $2}')
-    # The invoking user's `fogon sync` manages the orchestrator's entities, so the ids that
-    # permissions install needs (the ci-gate role, D76) live in that user's state database.
-    # fogon reads a private copy, with its WAL files, which is removed on exit.
-    caller_home=$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory | awk '{print $2}')
     set --
-    if [ -f "$caller_home/.fogon/state.db" ]; then
-        for file in state.db state.db-wal state.db-shm; do
-            if [ -f "$caller_home/.fogon/$file" ]; then
-                as_user "$caller_home/.fogon/$file" > "$state/$file"
-            fi
-        done
-        chown -R fogon "$state"
-        chmod 700 "$state"
-        chmod 600 "$state"/*
-        set -- "FOGON_STATE_PATH=$state/state.db"
-    fi
     while IFS= read -r pair; do
         set -- "$@" "$pair"
     done < "$work/env"
     cd /
-    # The ci-gate role (D76) records the absolute path of gh, which Homebrew installs.
-    sudo -u fogon env -i HOME="$home" PATH="/usr/bin:/bin:/usr/sbin:/sbin:$GH_DIR" "$@" \
+    sudo -u fogon env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@" \
         /usr/local/bin/fogon permissions install --stack-commands "$STACK"
     sudo -u fogon env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@" \
         /usr/local/bin/fogon permissions check

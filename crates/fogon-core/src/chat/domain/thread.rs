@@ -47,8 +47,8 @@ pub struct RemoteMessage {
 pub enum Author {
     /// The human.
     Human,
-    /// The project's Chief of Staff.
-    ChiefOfStaff,
+    /// The project's agent.
+    Agent,
     /// Fogón itself (notices).
     Fogond,
     /// Anyone else.
@@ -70,32 +70,19 @@ pub struct Answer {
 pub enum Source {
     /// The project's chat session.
     Chat,
-    /// A Chief of Staff comment on an issue (part CH4).
-    Issue,
     /// A notice fogond generates.
     Fogond,
-}
-
-/// The issue a note of the thread is on (part CH4).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct IssueNote {
-    /// The issue key.
-    pub key: String,
-    /// The escaped and cut title.
-    pub title: Option<String>,
 }
 
 /// A message of the thread, in the contract's `ChatMessage` shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChatMessage {
-    /// `chat:<id>`, `issue:<id>` or `fogond:<n>`.
+    /// `chat:<id>` or `fogond:<n>`.
     pub id: String,
     /// Epoch milliseconds.
     pub at: i64,
     /// Where it comes from.
     pub source: Source,
-    /// For `source: issue`, the issue key and title; otherwise `None`.
-    pub issue: Option<IssueNote>,
     /// Who wrote it.
     pub author: Author,
     /// The text without the header, escaped and cut.
@@ -104,7 +91,7 @@ pub struct ChatMessage {
     pub card: Option<Card>,
     /// Why the card was not valid.
     pub card_error: Option<String>,
-    /// The chips (only on the newest Chief of Staff message).
+    /// The chips (only on the newest agent message).
     pub quick_actions: Vec<String>,
     /// The scrubbed failure line.
     pub failure: Option<String>,
@@ -140,10 +127,10 @@ pub struct Key {
 /// What the thread needs to know about the session.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
-    /// Whether the session's agent is the project's current Chief of Staff.
-    pub agent_is_cos: bool,
+    /// Whether the session's agent is the project's agent.
+    pub agent_is_project_agent: bool,
     /// The newest assistant message of the whole session, which carries the chips.
-    pub newest_cos: Option<&'a str>,
+    pub newest_agent: Option<&'a str>,
 }
 
 /// A message plus what answers need from its header.
@@ -205,7 +192,7 @@ fn entry(
 ) -> Entry {
     let author = match remote.role {
         RemoteRole::User => Author::Human,
-        RemoteRole::Assistant if context.agent_is_cos => Author::ChiefOfStaff,
+        RemoteRole::Assistant if context.agent_is_project_agent => Author::Agent,
         _ => Author::Other,
     };
     let mut entry = make_entry(
@@ -213,14 +200,13 @@ fn entry(
             id: format!("chat:{}", remote.id),
             at: remote.created_at,
             source: Source::Chat,
-            issue: None,
             author,
             content: &remote.content,
         },
         read,
     );
-    if author == Author::ChiefOfStaff {
-        if context.newest_cos == Some(remote.id.as_str()) {
+    if author == Author::Agent {
+        if context.newest_agent == Some(remote.id.as_str()) {
             entry.message.quick_actions = chips(&remote.quick_actions);
         }
         entry.message.failure = remote
@@ -237,12 +223,11 @@ pub(super) struct Parts<'a> {
     pub(super) id: String,
     pub(super) at: i64,
     pub(super) source: Source,
-    pub(super) issue: Option<IssueNote>,
     pub(super) author: Author,
     pub(super) content: &'a str,
 }
 
-/// The message of `parts`: its text without the header, the card of a Chief of Staff header, and
+/// The message of `parts`: its text without the header, the card of an agent header, and
 /// the `reply_to` and `choice` of a human one.
 pub(super) fn make_entry(parts: Parts<'_>, read: &dyn Fn(&str) -> Result<Raw, ()>) -> Entry {
     let (block, rest) = split_header(parts.content);
@@ -251,7 +236,6 @@ pub(super) fn make_entry(parts: Parts<'_>, read: &dyn Fn(&str) -> Result<Raw, ()
         id: parts.id,
         at: parts.at,
         source: parts.source,
-        issue: parts.issue,
         author,
         text: multi_line(rest, MAX_TEXT),
         card: None,
@@ -263,7 +247,7 @@ pub(super) fn make_entry(parts: Parts<'_>, read: &dyn Fn(&str) -> Result<Raw, ()
     };
     let (mut reply_to, mut choice) = (None, None);
     match (author, block) {
-        (Author::ChiefOfStaff, Some(block)) => match read(block) {
+        (Author::Agent, Some(block)) => match read(block) {
             Ok(Raw::Map(map)) => {
                 if let Some((_, card)) = map.iter().find(|(key, _)| key == "card") {
                     match Card::parse(card) {
@@ -403,10 +387,10 @@ mod tests {
         }
     }
 
-    fn run(messages: &[RemoteMessage], cos: bool, newest: Option<&str>) -> Vec<ChatMessage> {
+    fn run(messages: &[RemoteMessage], own: bool, newest: Option<&str>) -> Vec<ChatMessage> {
         let context = Context {
-            agent_is_cos: cos,
-            newest_cos: newest,
+            agent_is_project_agent: own,
+            newest_agent: newest,
         };
         build(messages, &context, &read)
     }
@@ -425,7 +409,7 @@ mod tests {
         ];
         let thread = run(&messages, true, None);
         assert_eq!(thread[0].author, Author::Human);
-        assert_eq!(thread[1].author, Author::ChiefOfStaff);
+        assert_eq!(thread[1].author, Author::Agent);
         assert_eq!(thread[1].text, "hello");
         assert_eq!(thread[2].author, Author::Other);
         assert_eq!(run(&messages, false, None)[1].author, Author::Other);
@@ -496,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_cos_message_carries_chips_and_failure_is_scrubbed() {
+    fn only_the_newest_agent_message_carries_chips_and_failure_is_scrubbed() {
         let mut older = remote("a", RemoteRole::Assistant, "one", 1);
         older.quick_actions = vec!["Old".to_owned()];
         let mut newest = remote("b", RemoteRole::Assistant, "two", 2);

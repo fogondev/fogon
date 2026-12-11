@@ -1,9 +1,9 @@
 use super::*;
 
-const HOOK: &str = "<fogon> guard --policy <agents-home>/.fogon/roles/developer/policy.json";
+const HOOK: &str = "<fogon> guard --policy <agents-home>/.fogon/stations/fogon/policy.json";
 
 fn line(reason: &str) -> String {
-    format!("PreToolUse:Bash hook error: [{HOOK}]: fogon policy (developer): {reason}")
+    format!("PreToolUse:Bash hook error: [{HOOK}]: fogon policy (fogon): {reason}")
 }
 
 fn parse(reason: &str) -> (Kind, Option<String>, bool) {
@@ -14,25 +14,25 @@ fn parse(reason: &str) -> (Kind, Option<String>, bool) {
 #[test]
 fn the_reason_gives_the_kind_and_the_subject() {
     assert_eq!(
-        parse("command not allowed for this role: pnpm"),
+        parse("command not allowed for this agent: pnpm"),
         (Kind::Command, Some("pnpm".to_owned()), true)
     );
     assert_eq!(
-        parse("multica subcommand not allowed for this role: issue comment add"),
+        parse("multica subcommand not allowed for this agent: issue comment add"),
         (Kind::Multica, Some("issue comment add".to_owned()), true)
     );
     for structural in [
         "variable expansion: $FOO",
         "redirection after a directory change",
-        "multica subcommand not allowed for this role: (none)",
+        "multica subcommand not allowed for this agent: (none)",
         "command path not allowed: ./x",
         "inline interpreter",
         "reading credentials",
         // Not a plain program name: nothing the agent wrote is carried.
-        "command not allowed for this role: Pnpm;rm",
-        "command not allowed for this role: ",
-        "multica subcommand not allowed for this role: issue/comment",
-        "multica subcommand not allowed for this role: a b c d",
+        "command not allowed for this agent: Pnpm;rm",
+        "command not allowed for this agent: ",
+        "multica subcommand not allowed for this agent: issue/comment",
+        "multica subcommand not allowed for this agent: a b c d",
     ] {
         assert_eq!(
             parse(structural),
@@ -55,7 +55,7 @@ fn what_cannot_be_allowed_is_not_allowable_and_the_warnings_follow_the_lists() {
         "docker",
         "sudo",
     ] {
-        let refusal = Refusal::parse(&format!("command not allowed for this role: {program}"));
+        let refusal = Refusal::parse(&format!("command not allowed for this agent: {program}"));
         assert!(!refusal.allowable, "{program}");
         assert_eq!(refusal.rule(), None, "{program}");
         assert_eq!(refusal.subject.as_deref(), Some(program), "kept as refused");
@@ -68,19 +68,19 @@ fn what_cannot_be_allowed_is_not_allowable_and_the_warnings_follow_the_lists() {
         "repo checkout",
     ] {
         let refusal = Refusal::parse(&format!(
-            "multica subcommand not allowed for this role: {words}"
+            "multica subcommand not allowed for this agent: {words}"
         ));
         assert!(!refusal.allowable, "{words}");
     }
-    let cargo = Refusal::parse("command not allowed for this role: cargo");
+    let cargo = Refusal::parse("command not allowed for this agent: cargo");
     assert_eq!(cargo.runs_code, Some(RunsCodeReason::ProjectRunner));
-    let cat = Refusal::parse("command not allowed for this role: cat");
+    let cat = Refusal::parse("command not allowed for this agent: cat");
     assert_eq!((cat.allowable, cat.runs_code), (true, None));
-    let git = Refusal::parse("command not allowed for this role: git");
+    let git = Refusal::parse("command not allowed for this agent: git");
     assert_eq!(git.runs_code, Some(RunsCodeReason::UnknownProgram));
     assert_eq!(git.rule(), Some(AllowRule::Command("git".to_owned())));
     for name in ["terraform", "cp", "tee"] {
-        let refusal = Refusal::parse(&format!("command not allowed for this role: {name}"));
+        let refusal = Refusal::parse(&format!("command not allowed for this agent: {name}"));
         assert!(!refusal.allowable, "{name}");
         assert_eq!(refusal.rule(), None, "{name}");
     }
@@ -93,7 +93,7 @@ fn what_cannot_be_allowed_is_not_allowable_and_the_warnings_follow_the_lists() {
         ("issue get", false),
     ] {
         let refusal = Refusal::parse(&format!(
-            "multica subcommand not allowed for this role: {words}"
+            "multica subcommand not allowed for this agent: {words}"
         ));
         assert_eq!(
             (refusal.allowable, refusal.affects_workflow),
@@ -106,39 +106,35 @@ fn what_cannot_be_allowed_is_not_allowable_and_the_warnings_follow_the_lists() {
 
 #[test]
 fn only_the_whole_exact_line_of_the_stations_guard_counts() {
-    let good = line("command not allowed for this role: pnpm");
-    let reason = |text: &str, role: &str| guard_reason(text, HOOK, role).map(str::to_owned);
+    let good = line("command not allowed for this agent: pnpm");
+    let reason = |text: &str, station: &str| guard_reason(text, HOOK, station).map(str::to_owned);
     assert_eq!(
-        reason(&good, "developer").as_deref(),
-        Some("command not allowed for this role: pnpm")
+        reason(&good, "fogon").as_deref(),
+        Some("command not allowed for this agent: pnpm")
     );
     assert!(
-        reason(&format!("{good}\n"), "developer").is_some(),
+        reason(&format!("{good}\n"), "fogon").is_some(),
         "one trailing newline"
     );
-    assert_eq!(reason(&format!("{good}\n\n"), "developer"), None);
-    assert_eq!(reason(&format!("before\n{good}"), "developer"), None);
-    assert_eq!(reason(&format!("{good}\nafter"), "developer"), None);
-    assert_eq!(reason(&format!("x{good}"), "developer"), None);
-    assert_eq!(reason(&good, "ciso"), None, "another role");
+    assert_eq!(reason(&format!("{good}\n\n"), "fogon"), None);
+    assert_eq!(reason(&format!("before\n{good}"), "fogon"), None);
+    assert_eq!(reason(&format!("{good}\nafter"), "fogon"), None);
+    assert_eq!(reason(&format!("x{good}"), "fogon"), None);
+    assert_eq!(reason(&good, "web"), None, "another station");
     let other_hook = good.replace("<fogon> guard", "/bin/sh guard");
-    assert_eq!(reason(&other_hook, "developer"), None, "another guard");
-    let other_policy = good.replace("roles/developer", "roles/ciso");
+    assert_eq!(reason(&other_hook, "fogon"), None, "another guard");
+    let other_policy = good.replace("stations/fogon", "stations/web");
+    assert_eq!(reason(&other_policy, "fogon"), None, "another policy path");
+    assert_eq!(reason(&line(""), "fogon"), None);
     assert_eq!(
-        reason(&other_policy, "developer"),
-        None,
-        "another policy path"
-    );
-    assert_eq!(reason(&line(""), "developer"), None);
-    assert_eq!(
-        guard_reason(&good.replace("pnpm", "p\u{7}npm"), HOOK, "developer"),
+        guard_reason(&good.replace("pnpm", "p\u{7}npm"), HOOK, "fogon"),
         None
     );
 }
 
 #[test]
 fn the_subject_must_be_a_command_word_of_the_same_call() {
-    let pnpm = Refusal::parse("command not allowed for this role: pnpm");
+    let pnpm = Refusal::parse("command not allowed for this agent: pnpm");
     for yes in [
         "pnpm add zod",
         "cd x && pnpm add zod",
@@ -161,7 +157,7 @@ fn the_subject_must_be_a_command_word_of_the_same_call() {
     ] {
         assert!(!names_subject(&pnpm, no), "{no}");
     }
-    let words = Refusal::parse("multica subcommand not allowed for this role: issue comment add");
+    let words = Refusal::parse("multica subcommand not allowed for this agent: issue comment add");
     for yes in [
         "multica issue comment add FOGO-1 --body x",
         "cd . && multica issue comment add FOGO-1",
@@ -182,7 +178,7 @@ fn the_subject_must_be_a_command_word_of_the_same_call() {
 
 #[test]
 fn only_the_first_16_kib_of_the_command_are_read() {
-    let pnpm = Refusal::parse("command not allowed for this role: pnpm");
+    let pnpm = Refusal::parse("command not allowed for this agent: pnpm");
     let far = format!("{} ; pnpm i", "x ".repeat(MAX_COMMAND_BYTES));
     assert!(!names_subject(&pnpm, &far));
     let near = format!("{}; pnpm i", " ".repeat(MAX_COMMAND_BYTES - 20));

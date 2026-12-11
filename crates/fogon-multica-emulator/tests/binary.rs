@@ -92,7 +92,7 @@ fn ac2_the_binary_has_no_option_to_change_the_address() {
         assert!(!help.contains(option), "{help}");
     }
     assert!(
-        help.contains("handmade-brigade.json") && help.contains("multica-emulator.yaml"),
+        help.contains("handmade-project.json") && help.contains("multica-emulator.yaml"),
         "{help}"
     );
 }

@@ -116,11 +116,11 @@ fn environment_keys_outside_the_allowlist_are_refused() {
 
 #[test]
 fn destinations_values_and_unknowns_are_refused() {
-    let to = "version: 1\nname: bad\nfiles:\n  - { to: ../../.fogon/roles/qa/policy.json, from: seed.json }\nsteps:\n  - { name: s, run: [fogon] }\n";
+    let to = "version: 1\nname: bad\nfiles:\n  - { to: ../../.fogon/stations/qa/policy.json, from: seed.json }\nsteps:\n  - { name: s, run: [fogon] }\n";
     refused(to, "files[0].to");
     for dest in ["/abs", "~/x"] {
         refused(
-            &to.replace("../../.fogon/roles/qa/policy.json", dest),
+            &to.replace("../../.fogon/stations/qa/policy.json", dest),
             "files[0].to",
         );
     }

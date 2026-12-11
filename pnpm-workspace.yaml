@@ -1,10 +1,10 @@
-# Gate file (FOGO-171, ADR 0018, spec FOGO-151 "Gate ownership"): owned by DevOps. App parts never edit it.
+# Gate file (D102): the project agent's policy denies writes here; a change goes through the approval card to a human.
 # scripts/desktop/gate_checks.py asserts every setting below on every pull request; loosening one fails CI.
 packages:
   - 'apps/*'
   - 'packages/*'
 
-# Dependency lifecycle scripts stay blocked. Adding a package here needs the CISO.
+# Dependency lifecycle scripts stay blocked. Adding a package here needs a human approval.
 onlyBuiltDependencies: []
 strictDepBuilds: true
 

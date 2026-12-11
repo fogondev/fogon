@@ -1,7 +1,7 @@
 //! Host runtime adapter: looks at the machine the agents run on.
 //!
 //! Driven adapter of the `RuntimeProvider` port (D7, D29). It probes the provider CLI with short
-//! child processes: `claude --version` and, per role, `claude auth status` with that role's
+//! child processes: `claude --version` and, per agent, `claude auth status` with that agent's
 //! `CLAUDE_CONFIG_DIR`. No shell, null stdin, a deadline with kill, capped output, and the raw
 //! output of `auth status` is never returned: only two validated fields are read. Fogón never
 //! reads, stores or prints a credential, and never sends a prompt. Design:
@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use fogon_core::factory::application::{
-    ForeignOwner, LoginSource, LoginState, LoginStatus, ProviderState, ProviderStatus, RoleLogin,
+    AgentLogin, ForeignOwner, LoginSource, LoginState, LoginStatus, ProviderState, ProviderStatus,
     RuntimeProvider,
 };
 use fogon_core::factory::domain::Provider;
@@ -61,9 +61,17 @@ pub struct HostRuntime {
     current_uid: OnceLock<Option<u32>>,
 }
 
+/// A name a project can have: lowercase letters, digits and dashes, starting with a letter.
+fn is_station_name(text: &str) -> bool {
+    text.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 impl HostRuntime {
     /// `search_path` is where the CLI is looked up (the process `PATH`), `dir` the Fogón directory
-    /// whose `roles/<role>/claude` are the role config dirs, `timeout` the limit of each probe.
+    /// whose `stations/<station>/claude` are the agents' config dirs, `timeout` the limit of each probe.
     #[must_use]
     pub fn new(search_path: OsString, dir: PathBuf, timeout: Duration) -> Self {
         Self {
@@ -103,13 +111,13 @@ impl HostRuntime {
         })
     }
 
-    /// Set when the role config dir exists, is a directory, and belongs to another user than the
+    /// Set when the station config dir exists, is a directory, and belongs to another user than the
     /// one running this process.
     #[cfg(unix)]
-    fn foreign_owner(&self, role_dir: &Path) -> Option<ForeignOwner> {
+    fn foreign_owner(&self, station_dir: &Path) -> Option<ForeignOwner> {
         use std::os::unix::fs::MetadataExt;
 
-        let metadata = std::fs::symlink_metadata(role_dir)
+        let metadata = std::fs::symlink_metadata(station_dir)
             .ok()
             .filter(std::fs::Metadata::is_dir)?;
         let owner = metadata.uid();
@@ -153,8 +161,8 @@ impl HostRuntime {
         }
     }
 
-    fn login(&self, binary: &Path, role_dir: &Path) -> LoginState {
-        match std::fs::symlink_metadata(role_dir) {
+    fn login(&self, binary: &Path, station_dir: &Path) -> LoginState {
+        match std::fs::symlink_metadata(station_dir) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return LoginState::NoConfigDir("is a symlink".to_owned());
             }
@@ -171,7 +179,7 @@ impl HostRuntime {
         }
         // Probe 1, the agents' environment: it alone decides pass or fail.
         let agents = ChildEnv::Inherited {
-            config_dir: Some(role_dir.to_path_buf()),
+            config_dir: Some(station_dir.to_path_buf()),
         };
         let method = match self.auth_status(binary, &agents) {
             Answer::NotLoggedIn(method) => return LoginState::NotLoggedIn { method },
@@ -182,7 +190,7 @@ impl HostRuntime {
         let alone = ChildEnv::Cleared {
             home: std::env::var_os("HOME"),
             path: self.search_path.clone(),
-            config_dir: role_dir.to_path_buf(),
+            config_dir: station_dir.to_path_buf(),
         };
         let source = match self.auth_status(binary, &alone) {
             Answer::LoggedIn(_) => LoginSource::ConfigDir,
@@ -228,16 +236,30 @@ impl RuntimeProvider for HostRuntime {
             .collect()
     }
 
-    fn check_logins(&self, logins: &[RoleLogin]) -> Vec<LoginStatus> {
+    fn check_logins(&self, logins: &[AgentLogin]) -> Vec<LoginStatus> {
         let binary = self.claude();
         logins
             .iter()
             .map(|login| {
-                let role_dir = self.dir.join("roles").join(login.role.id()).join("claude");
+                // A station is a project's name; anything that is not one never reaches a path.
+                if !is_station_name(&login.station) {
+                    return LoginStatus {
+                        station: login.station.clone(),
+                        provider: login.provider,
+                        state: LoginState::Failed("not a station name".to_owned()),
+                        foreign_owner: None,
+                    };
+                }
+                let station_dir = self
+                    .dir
+                    .join("stations")
+                    .join(&login.station)
+                    .join("claude");
                 let (state, foreign_owner) = match (login.provider, &binary) {
-                    (Provider::ClaudeCode, Some(binary)) => {
-                        (self.login(binary, &role_dir), self.foreign_owner(&role_dir))
-                    }
+                    (Provider::ClaudeCode, Some(binary)) => (
+                        self.login(binary, &station_dir),
+                        self.foreign_owner(&station_dir),
+                    ),
                     (Provider::ClaudeCode, None) => (
                         LoginState::Failed("claude not found in PATH".to_owned()),
                         None,
@@ -245,7 +267,7 @@ impl RuntimeProvider for HostRuntime {
                     _ => (LoginState::Unsupported, None),
                 };
                 LoginStatus {
-                    role: login.role,
+                    station: login.station.clone(),
                     provider: login.provider,
                     state,
                     foreign_owner,

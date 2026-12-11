@@ -14,8 +14,8 @@ use super::{
     ClientSignal, ContainerEngine, EngineError, EngineStatus, ImageInfo, StopTiming, Terminal,
 };
 use crate::evals::domain::{
-    AppliesTo, Check, CommentEffect, ContainerSpec, Criterion, CriterionKind, EVAL_TOKEN_CAP,
-    Effects, Grader, Inputs, JudgmentGrader, Rubric, RunRecord, StreamEvent, Verdict,
+    Check, CommentEffect, ContainerSpec, Criterion, CriterionKind, EVAL_TOKEN_CAP, Effects, Grader,
+    Inputs, JudgmentGrader, Rubric, RunRecord, StreamEvent, Verdict,
 };
 use crate::metrics::domain::TokenCounts;
 use crate::shared::domain::Secret;
@@ -227,26 +227,10 @@ fn rubric() -> Rubric {
         criteria: vec![
             Criterion {
                 id: "len".into(),
-                applies_to: AppliesTo::default(),
                 kind: CriterionKind::Check(Check::NoLocalPaths),
             },
-            Criterion::judge(
-                "clear".into(),
-                AppliesTo {
-                    kinds: Some(vec!["handoff".into()]),
-                    addressed_to_human: None,
-                },
-                "Clear?".into(),
-                Some("Yes.".into()),
-            )
-            .unwrap(),
-            Criterion::judge(
-                "reasoned".into(),
-                AppliesTo::default(),
-                "Why?".into(),
-                Some("Because.".into()),
-            )
-            .unwrap(),
+            Criterion::judge("clear".into(), "Clear?".into(), Some("Yes.".into())).unwrap(),
+            Criterion::judge("reasoned".into(), "Why?".into(), Some("Because.".into())).unwrap(),
         ],
     }
 }
@@ -261,8 +245,6 @@ fn record(bodies: &[&str]) -> RunRecord {
             fixture_tree: "t".into(),
             brief_version: 1,
             rubric_version: 2,
-            roles: BTreeMap::new(),
-            workflow: "w".into(),
             runner: "claude".into(),
             provider: None,
             provider_version: None,
@@ -271,8 +253,6 @@ fn record(bodies: &[&str]) -> RunRecord {
         },
         turns: vec![],
         effects: Effects {
-            status_changes: vec![],
-            final_status: "s".into(),
             assignee: None,
             comments: bodies
                 .iter()
@@ -287,13 +267,14 @@ fn record(bodies: &[&str]) -> RunRecord {
             prs: vec![],
             branches: BTreeMap::new(),
             unsupported_calls: vec![],
+            problems: vec![],
             collect_error: None,
         },
         judgments: vec![],
     }
 }
 
-const HANDOFF: &str = "```yaml\nfogon: handoff\nto: [x]\n```\nbody";
+const REPORT: &str = "Done, the change is on the branch.";
 
 struct World {
     engine: Engine,
@@ -363,7 +344,7 @@ fn one(bodies: &[&str]) -> Vec<(String, RunRecord)> {
 #[test]
 fn a_valid_answer_stores_verdicts_with_provenance_and_redacts_the_reason() {
     let mut world = World::new(Engine::with(vec![(vec!["u m1 100 50", "A p,f"], 0)]));
-    let report = world.run(&one(&[HANDOFF])).unwrap();
+    let report = world.run(&one(&[REPORT])).unwrap();
     let judgments = &report.judged[0].1.judgments;
     assert_eq!(judgments.len(), 2);
     assert_eq!(
@@ -404,7 +385,7 @@ fn a_valid_answer_stores_verdicts_with_provenance_and_redacts_the_reason() {
 }
 
 #[test]
-fn a_message_no_criterion_applies_to_is_not_called() {
+fn a_record_without_comments_is_not_called() {
     let mut world = World::new(Engine::default());
     let report = world.run(&one(&[])).unwrap();
     assert_eq!(report.calls, 0);
@@ -420,7 +401,7 @@ fn a_tool_use_a_bad_answer_and_a_failed_exit_are_ungraded() {
         (vec![], 0, "no result"),
     ] {
         let mut world = World::new(Engine::with(vec![(lines, code)]));
-        let report = world.run(&one(&[HANDOFF])).unwrap();
+        let report = world.run(&one(&[REPORT])).unwrap();
         let judgments = &report.judged[0].1.judgments;
         assert!(
             judgments
@@ -468,7 +449,7 @@ fn nothing_runs_without_a_terminal_or_a_yes() {
     world.tty.available = false;
     assert!(
         world
-            .run(&one(&[HANDOFF]))
+            .run(&one(&[REPORT]))
             .unwrap_err()
             .0
             .contains("interactive terminal")
@@ -476,7 +457,7 @@ fn nothing_runs_without_a_terminal_or_a_yes() {
     let mut world = World::new(Engine::default());
     world.tty.answer = false;
     assert_eq!(
-        world.run(&one(&[HANDOFF])).unwrap_err().0,
+        world.run(&one(&[REPORT])).unwrap_err().0,
         "not confirmed: nothing was run"
     );
     assert!(world.engine.calls().is_empty() && world.ws.made.load(Ordering::SeqCst) == 0);
@@ -486,7 +467,7 @@ fn nothing_runs_without_a_terminal_or_a_yes() {
 fn a_plan_over_the_cap_is_refused_before_the_question() {
     let mut world = World::new(Engine::default());
     let many: Vec<(String, RunRecord)> = (0..13_000)
-        .map(|i| (format!("r{i}"), record(&[HANDOFF])))
+        .map(|i| (format!("r{i}"), record(&[REPORT])))
         .collect();
     let error = world.run(&many).unwrap_err();
     assert!(
@@ -501,7 +482,7 @@ fn a_plan_over_the_cap_is_refused_before_the_question() {
 fn crossing_the_cap_kills_the_call_and_the_rest_are_not_run() {
     let big = format!("u m1 {EVAL_TOKEN_CAP} 0");
     let mut world = World::new(Engine::with(vec![(vec![&big, "A p,p"], 0)]));
-    let report = world.run(&one(&[HANDOFF, HANDOFF])).unwrap();
+    let report = world.run(&one(&[REPORT, REPORT])).unwrap();
     assert!(
         world
             .engine
@@ -521,7 +502,7 @@ fn crossing_the_cap_kills_the_call_and_the_rest_are_not_run() {
 #[test]
 fn a_refused_container_stops_the_remaining_calls() {
     let mut world = World::new(Engine::with(vec![(vec![], 3)]));
-    let report = world.run(&one(&[HANDOFF, HANDOFF])).unwrap();
+    let report = world.run(&one(&[REPORT, REPORT])).unwrap();
     let judgments = &report.judged[0].1.judgments;
     assert_eq!(judgments[0].reason, "container refused");
     assert!(
@@ -536,7 +517,7 @@ fn a_refused_container_stops_the_remaining_calls() {
 fn an_interrupt_before_a_call_runs_nothing_more() {
     let mut world = World::new(Engine::default());
     world.interrupt.store(true, Ordering::SeqCst);
-    let report = world.run(&one(&[HANDOFF])).unwrap();
+    let report = world.run(&one(&[REPORT])).unwrap();
     assert!(report.interrupted);
     assert_eq!(world.engine.calls(), Vec::<String>::new());
     assert!(

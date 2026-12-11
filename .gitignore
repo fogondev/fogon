@@ -9,10 +9,10 @@ target/
 lcov.info
 mutants.out*/
 
-# Brigade scratch files
+# Agent scratch files
 .fogon/tmp/
 
-# Brigade eval replay records (fogon eval replay --out)
+# Eval replay records (fogon eval replay --out)
 evals/runs/
 
 # Desktop app (apps/desktop, packages/*): dependencies, build output and generated Tauri files

@@ -1,6 +1,6 @@
 # fogon-agent-cli-emulator
 
-Hermetic stand-ins for the agent-facing `multica` and `gh` CLIs (D48), so brigade evals never reach the real Multica
+Hermetic stand-ins for the agent-facing `multica` and `gh` CLIs (D48), so evals never reach the real Multica
 or GitHub and every call is recorded. Dev and test tool: never a normal dependency of another crate, never published.
 Design: `.fogon/specs/FOGO-59.md` (decision 2, "Agent CLI emulator").
 

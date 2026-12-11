@@ -9,17 +9,17 @@ use fogon_core::factory::application::StateError;
 use fogon_core::shared::domain::quote;
 use sea_query::{
     ColumnDef, ForeignKey, ForeignKeyAction, Index, IndexCreateStatement, InsertStatement, Order,
-    Query, SchemaBuilder, SelectStatement, SqliteQueryBuilder, Table, TableAlterStatement,
-    TableCreateStatement,
+    Query, QueryBuilder, SchemaBuilder, SelectStatement, SqliteQueryBuilder, Table,
+    TableAlterStatement, TableCreateStatement, TableDropStatement,
 };
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
-    Agents, ApprovalCards, ChatSessions, MetricComments, MetricGuardRefusals, MetricIssues,
-    MetricRunMessages, MetricRuns, MetricStatusChanges, MetricUsage, ProjectMembers, Projects,
-    RegistryRepos, Routing, RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark,
-    Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
+    Agents, ApprovalCards, ChatSessions, ChatTasks, Chats, MetricComments, MetricGuardRefusals,
+    MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges, MetricUsage, Problems,
+    ProjectMembers, Projects, RegistryRepos, Routing, RoutingEscalation, RoutingMove, RoutingQueue,
+    RoutingWatermark, Runtimes, SchemaMigrations, SkillLoads, SyncChanges, SyncRuns, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -28,8 +28,12 @@ pub(crate) enum SchemaStatement {
     Table(Box<TableCreateStatement>),
     /// `CREATE INDEX`.
     Index(Box<IndexCreateStatement>),
-    /// `ALTER TABLE` that adds a column.
+    /// `ALTER TABLE` that adds or drops a column.
     Alter(Box<TableAlterStatement>),
+    /// `DROP TABLE`.
+    DropTable(Box<TableDropStatement>),
+    /// `INSERT … SELECT`: rows a migration carries from one table to another.
+    Copy(Box<InsertStatement>),
 }
 
 /// Wraps a `CREATE INDEX` (boxed, like tables, to keep the enum small).
@@ -44,11 +48,13 @@ pub(crate) fn create_table(statement: TableCreateStatement) -> SchemaStatement {
 
 impl SchemaStatement {
     /// Renders the statement for a dialect.
-    pub(crate) fn render(&self, builder: impl SchemaBuilder) -> String {
+    pub(crate) fn render(&self, builder: impl SchemaBuilder + QueryBuilder) -> String {
         match self {
             Self::Table(statement) => statement.to_string(builder),
             Self::Index(statement) => statement.to_string(builder),
             Self::Alter(statement) => statement.to_string(builder),
+            Self::DropTable(statement) => statement.to_string(builder),
+            Self::Copy(statement) => statement.to_string(builder),
         }
     }
 }
@@ -64,7 +70,7 @@ impl SchemaStatement {
                 .get_index_spec()
                 .get_name()
                 .map(ToString::to_string),
-            Self::Alter(_) => None,
+            Self::Alter(_) | Self::DropTable(_) | Self::Copy(_) => None,
         }
     }
 }
@@ -165,7 +171,236 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_run_message_tables(),
         add_run_recipe_columns(),
         add_approval_cards(),
+        add_agent_project(),
+        drop_role_model(),
+        add_problems(),
+        add_project_chats(),
     ]
+}
+
+/// `ALTER TABLE <table> DROP COLUMN <column>`; one per statement, as `SQLite` takes one change each.
+fn drop_from(
+    table: impl sea_query::IntoTableRef,
+    column: impl sea_query::IntoIden,
+) -> SchemaStatement {
+    SchemaStatement::Alter(Box::new(
+        Table::alter().table(table).drop_column(column).take(),
+    ))
+}
+
+fn drop_table(table: impl sea_query::IntoTableRef) -> SchemaStatement {
+    SchemaStatement::DropTable(Box::new(Table::drop().table(table).if_exists().take()))
+}
+
+/// Migration 19: a project has several chats (harness v2, E7, D105): one row per orchestrator chat
+/// session in `chats` (the old table held one per project, and its primary key cannot change), the
+/// tasks of each chat, and the skills the agents load, by task. Additive: the old table stays
+/// where it is, its rows are copied, no pre-migration backup, and the previous build keeps
+/// working on the file (it reads the old table). A load names its project and task and nothing
+/// else the host knows; the task is tied to its chat by fogond when the orchestrator names it.
+fn add_project_chats() -> Migration {
+    Migration {
+        version: 19,
+        name: "add_project_chats",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(Chats::Table)
+                    .col(text_col(Chats::Scope))
+                    .col(text_col(Chats::Project))
+                    .col(text_col(Chats::RemoteSessionId))
+                    .col(text_col(Chats::AgentId))
+                    .col(big_col(Chats::CreatedAt))
+                    .primary_key(
+                        Index::create()
+                            .col(Chats::Scope)
+                            .col(Chats::RemoteSessionId),
+                    )
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_chats_project")
+                    .table(Chats::Table)
+                    .col(Chats::Scope)
+                    .col(Chats::Project)
+                    .col(Chats::CreatedAt)
+                    .take(),
+            ),
+            copy_chat_sessions(),
+            create_table(
+                Table::create()
+                    .table(ChatTasks::Table)
+                    .col(text_col(ChatTasks::Scope))
+                    .col(text_col(ChatTasks::RemoteSessionId))
+                    .col(text_col(ChatTasks::TaskId))
+                    .primary_key(Index::create().col(ChatTasks::Scope).col(ChatTasks::TaskId))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_chat_tasks_session")
+                    .table(ChatTasks::Table)
+                    .col(ChatTasks::Scope)
+                    .col(ChatTasks::RemoteSessionId)
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(SkillLoads::Table)
+                    .col(text_col(SkillLoads::Project))
+                    .col(text_col(SkillLoads::Task))
+                    .col(text_col(SkillLoads::Skill))
+                    .col(big_col(SkillLoads::LoadedAt))
+                    .primary_key(
+                        Index::create()
+                            .col(SkillLoads::Project)
+                            .col(SkillLoads::Task)
+                            .col(SkillLoads::Skill),
+                    )
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_skill_loads_task")
+                    .table(SkillLoads::Table)
+                    .col(SkillLoads::Task)
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// `INSERT INTO chats SELECT … FROM chat_sessions`: what each project had before migration 19.
+fn copy_chat_sessions() -> SchemaStatement {
+    let mut copy = Query::insert();
+    copy.into_table(Chats::Table).columns([
+        Chats::Scope,
+        Chats::Project,
+        Chats::RemoteSessionId,
+        Chats::AgentId,
+        Chats::CreatedAt,
+    ]);
+    let select = Query::select()
+        .columns([
+            ChatSessions::Scope,
+            ChatSessions::Project,
+            ChatSessions::RemoteSessionId,
+            ChatSessions::CosAgentId,
+            ChatSessions::CreatedAt,
+        ])
+        .from(ChatSessions::Table)
+        .take();
+    // Fails only when the two column lists differ in length; the migration test copies a row.
+    let built = copy.select_from(select).map(|_| ());
+    debug_assert!(built.is_ok(), "five columns in, five columns out");
+    SchemaStatement::Copy(Box::new(copy))
+}
+
+/// Migration 18: the problems the agents report in unattended runs (harness v2, D103): one row per
+/// open problem (project, kind and normalized summary) with how many reports it holds. Additive: no
+/// pre-migration backup, and a state database written by the previous build keeps working. No
+/// scope: a report names its project and nothing else the host knows.
+fn add_problems() -> Migration {
+    Migration {
+        version: 18,
+        name: "add_problems",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(Problems::Table)
+                    .col(text_col(Problems::Id).primary_key())
+                    .col(text_col(Problems::Project))
+                    .col(text_col(Problems::Kind))
+                    .col(text_col(Problems::Summary))
+                    .col(text_col(Problems::Key))
+                    .col(null_text_col(Problems::Details))
+                    .col(null_text_col(Problems::Run))
+                    .col(big_col(Problems::Count))
+                    .col(big_col(Problems::FirstSeenAt))
+                    .col(big_col(Problems::LastSeenAt))
+                    .col(text_col(Problems::Status))
+                    .col(null_big_col(Problems::ResolvedAt))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_problems_group")
+                    .table(Problems::Table)
+                    .col(Problems::Project)
+                    .col(Problems::Kind)
+                    .col(Problems::Key)
+                    .col(Problems::Status)
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_problems_status")
+                    .table(Problems::Table)
+                    .col(Problems::Status)
+                    .col(Problems::LastSeenAt)
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// Migration 17: the role model leaves the state (harness v2, E4b). The role of an agent, of a run
+/// and of an approval card go; so do the team of a project, the routing tables, the comments, the
+/// run messages and the recipe columns, which only the brigade read. A run keeps the project it
+/// ran for (nullable: runs stored before have none). Rows of the old brigade stay readable: an
+/// agent left over from it has no project and `fogon sync` still proposes to archive it.
+fn drop_role_model() -> Migration {
+    let mut statements = vec![
+        drop_from(Agents::Table, Agents::Role),
+        drop_from(ApprovalCards::Table, ApprovalCards::Role),
+        drop_from(MetricRuns::Table, MetricRuns::Role),
+    ];
+    statements.extend(
+        [
+            MetricRuns::RecipeRole,
+            MetricRuns::RecipeCommit,
+            MetricRuns::RecipeRoleMdSha256,
+            MetricRuns::RecipePolicySha256,
+            MetricRuns::RecipeModel,
+            MetricRuns::RecipeToggles,
+            MetricRuns::RoleRecipe,
+            MetricRuns::BrigadeRecipe,
+        ]
+        .into_iter()
+        .map(|column| drop_from(MetricRuns::Table, column)),
+    );
+    statements.extend([
+        drop_from(MetricStatusChanges::Table, MetricStatusChanges::ActorType),
+        drop_from(MetricStatusChanges::Table, MetricStatusChanges::ActorId),
+        drop_from(MetricIssues::Table, MetricIssues::ConversationCollectedAt),
+        add_to(MetricRuns::Table, null_text_col(MetricRuns::Project)),
+        drop_table(ProjectMembers::Table),
+        drop_table(MetricComments::Table),
+        drop_table(MetricGuardRefusals::Table),
+        drop_table(MetricRunMessages::Table),
+        drop_table(RoutingWatermark::Table),
+        drop_table(RoutingMove::Table),
+        drop_table(RoutingQueue::Table),
+        drop_table(RoutingEscalation::Table),
+        drop_table(Routing::Table),
+    ]);
+    Migration {
+        version: 17,
+        name: "drop_role_model",
+        statements,
+    }
+}
+
+/// Migration 16: the project an agent works on (D105), nullable: the agents of the old brigade
+/// have none. Additive, so a state database written by an older build keeps working; `fogon sync`
+/// rebuilds the rest.
+fn add_agent_project() -> Migration {
+    Migration {
+        version: 16,
+        name: "add_agent_project",
+        statements: vec![add_to(Agents::Table, null_text_col(Agents::Project))],
+    }
 }
 
 /// Migration 15: the approval cards (D59, part AP1), so a card survives a restart of `fogond`: one
@@ -959,8 +1194,69 @@ pub(crate) async fn migrate(
         }
     }
 
-    for migration in known.iter().skip(applied.len()) {
+    let pending = known.iter().skip(applied.len());
+    // A database that already holds a schema is copied before a migration drops from it; a new
+    // one has nothing to lose.
+    if !applied.is_empty()
+        && let Some(dropping) = pending.clone().find(|m| m.drops())
+    {
+        backup_before(conn, dropping.version).await?;
+    }
+    for migration in pending {
         apply(conn, migration).await?;
+    }
+    Ok(())
+}
+
+impl Migration {
+    /// Whether the migration drops a table or a column: what no later migration can rebuild.
+    fn drops(&self) -> bool {
+        self.statements.iter().any(|statement| match statement {
+            SchemaStatement::DropTable(_) => true,
+            SchemaStatement::Alter(_) => {
+                statement.render(SqliteQueryBuilder).contains("DROP COLUMN")
+            }
+            _ => false,
+        })
+    }
+}
+
+/// Copies the database file to `<file>.before-v<version>.bak` once: an existing copy is never
+/// overwritten. The WAL is folded into the file first, so the copy alone is the database. The copy
+/// is private to the user (`0600`). When it cannot be made, the migration does not run.
+async fn backup_before(conn: &mut SqliteConnection, version: i64) -> Result<(), StateError> {
+    let failed = |what: String| {
+        StateError::Unavailable(format!(
+            "no backup before migration {version}: {}",
+            quote(&what)
+        ))
+    };
+    let row = sqlx::query("PRAGMA database_list")
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| failed(e.to_string()))?
+        .into_iter()
+        .find(|row| sqlx::Row::get::<String, _>(row, "name") == "main");
+    let file: String = row.map_or_else(String::new, |row| sqlx::Row::get(&row, "file"));
+    if file.is_empty() {
+        return Ok(()); // an in-memory database has no file to copy
+    }
+    let mut target = std::ffi::OsString::from(&file);
+    target.push(format!(".before-v{version}.bak"));
+    let target = std::path::PathBuf::from(target);
+    if target.exists() {
+        return Ok(());
+    }
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    std::fs::copy(&file, &target).map_err(|e| failed(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| failed(e.to_string()))?;
     }
     Ok(())
 }

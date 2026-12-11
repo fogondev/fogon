@@ -30,11 +30,11 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::approvals::{Approvals, Failure as ApprovalFailure};
-use crate::brigade::{Brigade, StationError};
 use crate::chat::{Chat, ChatFailure, SendInvalid, SendRequest, idempotency_key};
-use crate::engine::{Engine, LineFailure, ServiceError};
+use crate::engine::{Engine, ServiceError};
 use crate::events::EventLog;
-use crate::pass::{ActionFailure, MergeRequest, PassFailure, SendBackRequest};
+use crate::pass::{ActionFailure, MergeRequest, PassFailure};
+use crate::problems::Failure as ProblemFailure;
 use crate::projects::{self, Loaded};
 use crate::query::{self, Pairs};
 use crate::setup;
@@ -43,7 +43,7 @@ use crate::swap::Swap;
 use crate::sync;
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "1.5.0";
+pub(crate) const CONTRACT_VERSION: &str = "2.0.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [
@@ -65,8 +65,6 @@ pub(crate) struct App {
     pub(crate) origins: Vec<String>,
     /// `GET /v1/health` body, but for the collector's last result (the engine's).
     pub(crate) health: Value,
-    /// The brigade view; `None` in setup mode.
-    pub(crate) brigade: Option<Brigade>,
     /// The collector and the board; `None` in setup mode.
     pub(crate) engine: Option<Arc<Engine>>,
     /// The event log, in every mode.
@@ -108,14 +106,10 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/kitchen", get(kitchen))
         .route("/v1/service", get(service))
         .route("/v1/kitchen/state", get(kitchen_state))
-        .route("/v1/line", get(line))
-        .route("/v1/line/{agent}/actions", get(line_actions))
         .route("/v1/issues/{key}/pass", get(pass))
-        .route("/v1/issues/{key}/send-back", post(send_back))
+        .route("/v1/issues/{key}/check", get(issue_check))
         .route("/v1/issues/{key}/merge", post(merge))
         .route("/v1/events", get(events))
-        .route("/v1/brigade", get(stations))
-        .route("/v1/brigade/{agent}", get(station))
         .route("/v1/doctor", get(setup::doctor))
         .route("/v1/setup/check", get(setup::setup_check))
         .route("/v1/setup/orchestrator", get(setup::setup_orchestrator))
@@ -128,11 +122,14 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/activity", get(activity))
         .route("/v1/stats", get(stats))
         .route("/v1/chat/{project}", get(chat_get))
-        .route("/v1/chat/{project}/session", post(chat_create))
+        .route("/v1/chat/{project}/chats", post(chat_create))
+        .route("/v1/chat/{project}/chats/{chat}", get(chat_one))
         .route(
-            "/v1/chat/{project}/messages",
+            "/v1/chat/{project}/chats/{chat}/messages",
             get(chat_messages).post(chat_send),
         )
+        .route("/v1/problems", get(problems_list))
+        .route("/v1/problems/{id}/resolve", post(problems_resolve))
         .route("/v1/approvals", get(approvals_list))
         .route("/v1/approvals/{card}/allow", post(approvals_allow))
         .route("/v1/approvals/{card}/dismiss", post(approvals_dismiss))
@@ -209,58 +206,27 @@ async fn kitchen_state(State(app): State<Arc<App>>) -> Response {
 /// other bad value, and answers in the contract's error shape, not the extractor's plain text.
 type Params = Result<Query<Pairs>, QueryRejection>;
 
-/// `GET /v1/line`: one card per station with its last action lines.
-async fn line(State(app): State<Arc<App>>) -> Response {
-    let Some(engine) = &app.engine else {
-        return setup_required();
-    };
-    line_response(engine.line().await)
-}
-
-/// The query of `GET /v1/line/{agent}/actions`.
-#[derive(Deserialize)]
-struct ActionsQuery {
-    run: Option<String>,
-}
-
-/// `GET /v1/line/{agent}/actions?run=<id>`: the summarized action log of one run.
-async fn line_actions(
-    State(app): State<Arc<App>>,
-    Path(agent): Path<String>,
-    Query(query): Query<ActionsQuery>,
-) -> Response {
-    let Some(engine) = &app.engine else {
-        return setup_required();
-    };
-    line_response(engine.actions(&agent, query.run.as_deref()).await)
-}
-
-fn line_response(result: Result<Value, LineFailure>) -> Response {
-    match result {
-        Ok(body) => Json(body).into_response(),
-        Err(LineFailure::NotFound) => failure(StatusCode::NOT_FOUND, "not_found", "no such run"),
-        Err(LineFailure::InvalidQuery) => failure(
-            StatusCode::BAD_REQUEST,
-            "invalid_query",
-            "run must be a UUID",
-        ),
-        Err(LineFailure::Upstream(message)) => {
-            failure(StatusCode::BAD_GATEWAY, "orchestrator_unavailable", message)
-        }
-        Err(LineFailure::State) => failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "the state could not be read",
-        ),
-    }
-}
-
 /// `GET /v1/issues/{key}/pass`: the pull requests of one issue and what each station checked.
 async fn pass(State(app): State<Arc<App>>, Path(key): Path<String>) -> Response {
     let Some(engine) = &app.engine else {
         return setup_required();
     };
     match engine.pass(&key).await {
+        Ok(body) => Json(body).into_response(),
+        Err(PassFailure::NotFound) => failure(StatusCode::NOT_FOUND, "not_found", "no such issue"),
+        Err(PassFailure::Upstream(message)) => {
+            failure(StatusCode::BAD_GATEWAY, "orchestrator_unavailable", message)
+        }
+        Err(PassFailure::State) => unreadable(),
+    }
+}
+
+/// `GET /v1/issues/{key}/check`: the final check (D102) of each open pull request of one issue.
+async fn issue_check(State(app): State<Arc<App>>, Path(key): Path<String>) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    match engine.check(&key).await {
         Ok(body) => Json(body).into_response(),
         Err(PassFailure::NotFound) => failure(StatusCode::NOT_FOUND, "not_found", "no such issue"),
         Err(PassFailure::Upstream(message)) => {
@@ -297,11 +263,6 @@ fn action_answer(result: Result<(u16, Value), ActionFailure>) -> Response {
         Err(ActionFailure::InvalidBody(why)) => {
             failure(StatusCode::BAD_REQUEST, "invalid_body", why)
         }
-        Err(ActionFailure::InvalidComment) => failure(
-            StatusCode::BAD_REQUEST,
-            "invalid_comment",
-            "the comment must be 1 to 4,000 characters",
-        ),
         Err(ActionFailure::Conflict { message, status }) => {
             let details = status.map(|status| json!({"status": status}));
             let body =
@@ -316,26 +277,6 @@ fn action_answer(result: Result<(u16, Value), ActionFailure>) -> Response {
             failure(StatusCode::BAD_GATEWAY, "github_unavailable", why)
         }
         Err(ActionFailure::State) => unreadable(),
-    }
-}
-
-/// `POST /v1/issues/{key}/send-back`: the human's comment, and the issue back one step.
-async fn send_back(
-    State(app): State<Arc<App>>,
-    Path(key): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let Some(engine) = &app.engine else {
-        return setup_required();
-    };
-    let idempotency = match write_key(&headers) {
-        Ok(key) => key,
-        Err(response) => return response,
-    };
-    match SendBackRequest::parse(&body) {
-        Ok(request) => action_answer(engine.send_back(&key, request, idempotency).await),
-        Err(error) => action_answer(Err(error)),
     }
 }
 
@@ -368,40 +309,6 @@ pub(crate) fn setup_required() -> Response {
     )
 }
 
-/// `GET /v1/brigade`: the stations, read-only.
-async fn stations(State(app): State<Arc<App>>) -> Response {
-    let Some(brigade) = &app.brigade else {
-        return setup_required();
-    };
-    match brigade.stations() {
-        Ok(body) => Json(body).into_response(),
-        Err(error) => station_failure(error),
-    }
-}
-
-/// `GET /v1/brigade/{agent}`: one station in detail, read-only.
-async fn station(State(app): State<Arc<App>>, Path(agent): Path<String>) -> Response {
-    let Some(brigade) = &app.brigade else {
-        return setup_required();
-    };
-    match brigade.detail(&agent).await {
-        Ok(body) => Json(body).into_response(),
-        Err(error) => station_failure(error),
-    }
-}
-
-fn station_failure(error: StationError) -> Response {
-    match error {
-        StationError::NotFound => failure(StatusCode::NOT_FOUND, "not_found", "no such agent"),
-        StationError::Refused(message) => failure(StatusCode::CONFLICT, "refused", &message),
-        StationError::Internal => failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "the station could not be built",
-        ),
-    }
-}
-
 fn unreadable() -> Response {
     failure(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -428,18 +335,25 @@ async fn activity(State(app): State<Arc<App>>, params: Params) -> Response {
     }
 }
 
-/// `GET /v1/stats`: the `fogon.stats/v1` document of a period.
+/// `GET /v1/stats`: the `fogon.stats/v2` document of a period, of one project when `project` is given.
 async fn stats(State(app): State<Arc<App>>, params: Params) -> Response {
     let Some(engine) = &app.engine else {
         return setup_required();
     };
-    let period = match params {
-        Ok(Query(pairs)) => query::period(&pairs, Engine::now()),
-        Err(_) => Err("the period is not valid"),
+    let Ok(Query(pairs)) = params else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_period",
+            "the period is not valid",
+        );
     };
-    match period {
+    let project = match query::project(&pairs) {
+        Ok(project) => project,
+        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid_query", message),
+    };
+    match query::period(&pairs, Engine::now()) {
         Err(message) => failure(StatusCode::BAD_REQUEST, "invalid_period", message),
-        Ok((since, until)) => match engine.stats(since, until).await {
+        Ok((since, until)) => match engine.stats(since, until, project.as_ref()).await {
             Ok(document) => Json(document).into_response(),
             Err(_) => unreadable(),
         },
@@ -688,10 +602,11 @@ fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
             "invalid_query",
             "the cursor or the limit is not valid",
         ),
+        Err(ChatFailure::NoChat) => failure(StatusCode::NOT_FOUND, "not_found", "no such chat"),
         Err(ChatFailure::SessionMissing) => failure(
             StatusCode::CONFLICT,
             "session_missing",
-            "the project has no chat session: create one first",
+            "the chat's session is gone in the orchestrator: open a new chat",
         ),
         Err(ChatFailure::Conflict(text)) => failure(StatusCode::CONFLICT, "conflict", &text),
         Err(ChatFailure::NotFound(why)) => failure(StatusCode::NOT_FOUND, "not_found", why),
@@ -699,7 +614,7 @@ fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
     }
 }
 
-/// `GET /v1/chat/{project}`.
+/// `GET /v1/chat/{project}`: the project's agent and its chats.
 async fn chat_get(State(app): State<Arc<App>>, Path(project): Path<String>) -> Response {
     match chat_of(&app) {
         Ok(chat) => chat_answer(chat.get(&project).await),
@@ -707,7 +622,18 @@ async fn chat_get(State(app): State<Arc<App>>, Path(project): Path<String>) -> R
     }
 }
 
-/// `POST /v1/chat/{project}/session`: the body must be exactly `{}`.
+/// `GET /v1/chat/{project}/chats/{chat}`.
+async fn chat_one(
+    State(app): State<Arc<App>>,
+    Path((project, chat)): Path<(String, String)>,
+) -> Response {
+    match chat_of(&app) {
+        Ok(engine) => chat_answer(engine.chat(&project, &chat).await),
+        Err(response) => response,
+    }
+}
+
+/// `POST /v1/chat/{project}/chats`: opens a chat; the body must be exactly `{}`.
 async fn chat_create(
     State(app): State<Arc<App>>,
     Path(project): Path<String>,
@@ -728,13 +654,16 @@ async fn chat_create(
             "the body must be an empty JSON object",
         );
     }
-    chat_answer(chat.create_session(&project).await)
+    match chat.create_chat(&project).await {
+        Ok(body) => (StatusCode::CREATED, Json(body)).into_response(),
+        Err(error) => chat_answer(Err(error)),
+    }
 }
 
-/// `GET /v1/chat/{project}/messages?cursor=&limit=`.
+/// `GET /v1/chat/{project}/chats/{chat}/messages?cursor=&limit=`.
 async fn chat_messages(
     State(app): State<Arc<App>>,
-    Path(project): Path<String>,
+    Path((project, chat_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let chat = match chat_of(&app) {
@@ -752,15 +681,20 @@ async fn chat_messages(
         return chat_answer(Err(ChatFailure::InvalidQuery));
     };
     chat_answer(
-        chat.messages(&project, query.get("cursor").map(String::as_str), limit)
-            .await,
+        chat.messages(
+            &project,
+            &chat_id,
+            query.get("cursor").map(String::as_str),
+            limit,
+        )
+        .await,
     )
 }
 
-/// `POST /v1/chat/{project}/messages`: one human message to the Chief of Staff.
+/// `POST /v1/chat/{project}/chats/{chat}/messages`: one human message to the chat's agent.
 async fn chat_send(
     State(app): State<Arc<App>>,
-    Path(project): Path<String>,
+    Path((project, chat_id)): Path<(String, String)>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -792,7 +726,7 @@ async fn chat_send(
             );
         }
     };
-    match chat.send(&project, request, key).await {
+    match chat.send(&project, &chat_id, request, key).await {
         Ok(body) => (StatusCode::CREATED, Json(body)).into_response(),
         Err(error) => chat_answer(Err(error)),
     }
@@ -856,6 +790,91 @@ fn object_body(body: &Bytes) -> Result<serde_json::Map<String, Value>, Response>
             "invalid_body",
             "the body must be a JSON object",
         )),
+    }
+}
+
+fn problems_of(app: &App) -> Result<&crate::problems::Problems, Response> {
+    app.engine
+        .as_ref()
+        .map(|engine| engine.problems())
+        .ok_or_else(|| {
+            failure(
+                StatusCode::CONFLICT,
+                "setup_required",
+                "there is no factory.yaml yet: finish the setup first",
+            )
+        })
+}
+
+fn problem_failure(error: &ProblemFailure) -> Response {
+    match error {
+        ProblemFailure::NotFound => failure(StatusCode::NOT_FOUND, "not_found", "no such problem"),
+        ProblemFailure::NotOpen => {
+            failure(StatusCode::CONFLICT, "not_open", "the problem is not open")
+        }
+        ProblemFailure::State => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the state could not be read",
+        ),
+    }
+}
+
+/// `GET /v1/problems?project=&status=open|resolved`: what the agents reported, open first.
+async fn problems_list(
+    State(app): State<Arc<App>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let problems = match problems_of(&app) {
+        Ok(problems) => problems,
+        Err(response) => return response,
+    };
+    let status = match query.get("status").map(String::as_str) {
+        None => None,
+        Some(text) => match fogon_core::problem::domain::Status::parse(text) {
+            Some(status) => Some(status),
+            None => {
+                return failure(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_query",
+                    "the status must be open or resolved",
+                );
+            }
+        },
+    };
+    match problems
+        .list(query.get("project").map(String::as_str), status)
+        .await
+    {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => problem_failure(&error),
+    }
+}
+
+/// `POST /v1/problems/{id}/resolve`: the body must be exactly `{}`.
+async fn problems_resolve(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let problems = match problems_of(&app) {
+        Ok(problems) => problems,
+        Err(response) => return response,
+    };
+    match object_body(&body) {
+        Ok(map) if map.is_empty() => {}
+        Ok(_) => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid_body",
+                "the body must be an empty JSON object",
+            );
+        }
+        Err(response) => return response,
+    }
+    match problems.resolve(&id, now_millis()).await {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => problem_failure(&error),
     }
 }
 

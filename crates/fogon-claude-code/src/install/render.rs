@@ -1,18 +1,15 @@
 //! The files an install writes: `policy.json`, `settings.json` and the manifest `permissions.json`.
 
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
-
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
-use fogon_core::factory::application::{CiGateSettings, InstallOptions, McpSettings, RolePolicy};
+use fogon_core::factory::application::{AgentPolicy, InstallOptions, McpSettings};
 use fogon_core::factory::domain::GitScope;
-use fogon_core::workflow::domain::transitions::WorkflowPolicy;
 
 /// Version of the manifest format.
-pub(super) const MANIFEST_FORMAT: u32 = 1;
+pub(super) const MANIFEST_FORMAT: u32 = 2;
 
-/// Deny rules every role gets.
+/// Deny rules every agent gets.
 const ALWAYS_DENIED: [&str; 3] = [
     "Bash(sudo:*)",
     "Bash(gh pr merge:*)",
@@ -27,13 +24,13 @@ fn pretty<T: Serialize>(value: &T) -> String {
 
 #[derive(Serialize)]
 struct PolicyFile<'a> {
-    role: &'a str,
+    station: &'a str,
     write: &'a [String],
     deny_write: &'a [String],
     commands: &'a [String],
     multica: &'a [String],
     network: bool,
-    /// Written only for a role that has the key, so the other policies do not change (FOGO-74).
+    /// Written only for an agent that has the key, so the other policies do not change (FOGO-74).
     #[serde(skip_serializing_if = "Option::is_none")]
     git_scope: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41,19 +38,12 @@ struct PolicyFile<'a> {
     /// D83: written only when on, so the policies of other installs do not change.
     #[serde(skip_serializing_if = "is_off")]
     open_commands: bool,
-    /// FOGO-178: written only when the install has the project tables, so other policies stay as are.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    workflow: Option<&'a WorkflowPolicy>,
 }
 
-/// `policy.json`: what the guard enforces for the role.
-pub(super) fn policy_json(
-    policy: &RolePolicy,
-    open_commands: bool,
-    workflow: Option<&WorkflowPolicy>,
-) -> String {
+/// `policy.json`: what the guard enforces for the agent.
+pub(super) fn policy_json(policy: &AgentPolicy, open_commands: bool) -> String {
     pretty(&PolicyFile {
-        role: &policy.role,
+        station: &policy.station,
         write: &policy.write,
         deny_write: &policy.deny_write,
         commands: &policy.commands,
@@ -62,7 +52,6 @@ pub(super) fn policy_json(
         git_scope: policy.git_scope.map(GitScope::as_str),
         gh: policy.gh.as_deref(),
         open_commands,
-        workflow,
     })
 }
 
@@ -105,15 +94,15 @@ const FOGON_ATTRIBUTION: Attribution = Attribution {
     pr: "Built with [Fogón](https://fogon.dev) · 🤖 Generated with [Claude Code](https://claude.com/claude-code)",
 };
 
-/// D68 (CISO G1 and H1-H3 on FOGO-116): Claude Code's OS sandbox around every Bash command and
+/// D68 (security review G1 and H1-H3 on FOGO-116): Claude Code's OS sandbox around every Bash command and
 /// the processes it starts, `multica` included. The guard sees tool calls; the sandbox confines
-/// the code a role runs (`make test`, a pull request's build), which shares the OS user that owns
+/// the code an agent runs (`make test`, a pull request's build), which shares the OS user that owns
 /// Brasa's database and Multica's task file. MCP servers and hooks run outside it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Sandbox {
     enabled: bool,
-    /// Never start a role without it.
+    /// Never start an agent without it.
     fail_if_unavailable: bool,
     /// A blocked command is never retried outside the sandbox.
     allow_unsandboxed_commands: bool,
@@ -142,13 +131,13 @@ struct SandboxNetwork {
     allow_unix_sockets: Vec<&'static str>,
 }
 
-/// Hosts every role's tools need: GitHub, crates.io and npm.
+/// Hosts every agent's tools need: GitHub, crates.io and npm.
 const ALLOWED_DOMAINS: [&str; 9] = [
     "github.com",
     "api.github.com",
     "codeload.github.com",
     "objects.githubusercontent.com",
-    // Where `gh run view --log` reads CI logs from; without it no role can see why CI failed.
+    // Where `gh run view --log` reads CI logs from; without it no agent can see why CI failed.
     "results-receiver.actions.githubusercontent.com",
     "index.crates.io",
     "static.crates.io",
@@ -159,10 +148,6 @@ const ALLOWED_DOMAINS: [&str; 9] = [
 const SCCACHE_SOCKET: &str = "~/.fogon/run/sccache.sock";
 /// The agent user's Docker engine (colima, sharing only the workspaces).
 const DOCKER_SOCKET: &str = "~/.colima/default/docker.sock";
-/// The role that runs pull-request code and starts the emulators.
-pub(super) const QA_ROLE: &str = "qa";
-/// The mechanical integration gate (D76).
-pub(super) const CI_GATE_ROLE: &str = "ci-gate";
 /// Where QA's emulators listen (FOGO-140, ADR 0016, D74): the only place QA's sandbox may bind or
 /// connect Unix sockets besides the two above, and write there. No TCP, loopback or LAN opening.
 const QA_SOCKETS: &str = "~/.fogon/run/qa-sockets";
@@ -170,27 +155,27 @@ const QA_SOCKETS: &str = "~/.fogon/run/qa-sockets";
 /// `os_sandbox` is false only for the eval container (D75): Claude Code's OS sandbox needs user
 /// namespaces, which that container forbids on purpose, and the container itself is the boundary.
 /// Only `enabled` and `failIfUnavailable` change; every other field stays as D68 renders it.
-fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>, os_sandbox: bool) -> Sandbox {
+fn sandbox(policy: &AgentPolicy, options: &InstallOptions, os_sandbox: bool) -> Sandbox {
+    let orchestrator_host = options.orchestrator_host.as_deref();
     let mut allowed_domains: Vec<String> = ALLOWED_DOMAINS.map(str::to_owned).into();
     allowed_domains.extend(orchestrator_host.map(str::to_owned));
     let mut allow_unix_sockets = vec![SCCACHE_SOCKET];
-    // CISO H2: the engine reaches any network and every checkout, so only roles that run docker.
+    // security review H2: the engine reaches any network and every checkout, so only agents that run docker.
     if policy.commands.iter().any(|command| command == "docker") {
         allow_unix_sockets.push(DOCKER_SOCKET);
     }
     let mut allow_write = vec!["~/.cargo/registry", "~/.cargo/git", "~/.npm"];
-    if policy.role == QA_ROLE {
-        allow_unix_sockets.push(QA_SOCKETS);
-        allow_write.push(QA_SOCKETS);
-    }
+    // The project agent runs the QA tests of its project, so it gets the same sockets.
+    allow_unix_sockets.push(QA_SOCKETS);
+    allow_write.push(QA_SOCKETS);
     Sandbox {
         enabled: os_sandbox,
         fail_if_unavailable: os_sandbox,
         allow_unsandboxed_commands: false,
         filesystem: SandboxFilesystem {
             allow_write,
-            // CISO B2 (FOGO-138) and N3 (FOGO-139): fogond's bearer token, and the directory
-            // where it is staged, stay out of every role's reach.
+            // security review B2 (FOGO-138) and N3 (FOGO-139): fogond's bearer token, and the directory
+            // where it is staged, stay out of every agent's reach.
             deny_read: [
                 "~/.fogon/brasa",
                 "~/.fogon/fogond",
@@ -217,7 +202,7 @@ struct Permissions {
 struct Hooks {
     #[serde(rename = "PreToolUse")]
     pre_tool_use: Vec<Matcher>,
-    /// E-002: the turn meter, only for a role whose document turns the toggle on.
+    /// E-002: the turn meter, only for an agent whose policy turns the toggle on.
     #[serde(rename = "PostToolUse", skip_serializing_if = "Vec::is_empty")]
     post_tool_use: Vec<Matcher>,
     #[serde(rename = "UserPromptSubmit", skip_serializing_if = "Vec::is_empty")]
@@ -249,7 +234,7 @@ const CLONE_TIMEOUT_SECONDS: u32 = 300;
 /// A memory hook reads the run's issue, its wakeups and the local database: seconds at most.
 const PACK_TIMEOUT_SECONDS: u32 = 60;
 
-/// The command Claude Code runs before every turn of the role (D70), outside its sandbox: it
+/// The command Claude Code runs before every turn of the agent (D70), outside its sandbox: it
 /// clones each project repository the run directory lacks. `repos` are plain `https://` URLs.
 pub(super) fn prepare_run_command(guard: &str, repos: &[String]) -> String {
     repos
@@ -289,28 +274,57 @@ fn turn_hooks(guard: &str, repos: &[String], pack: Option<String>) -> Vec<Matche
 /// The turn meter hook (E-002): after every tool call Claude Code runs `fogon turn-meter`, which
 /// adds one line of context. A few files and no network: seconds at most, and it never fails.
 const TURN_METER_TIMEOUT_SECONDS: u32 = 30;
+/// The skill hook opens the state database and writes one row.
+const SKILL_LOADED_TIMEOUT_SECONDS: u32 = 10;
 
-/// The `PostToolUse` hooks of a role: the turn meter when its toggle is on, else none.
-fn post_tool_use_hooks(policy: &RolePolicy, guard: &str) -> Vec<Matcher> {
-    if !policy.turn_meter {
-        return Vec::new();
+/// The `PostToolUse` hooks of an agent: the turn meter when its toggle is on, else none. The
+/// limits of the agent's profile travel in the command, so the hook needs no file to read them.
+fn post_tool_use_hooks(
+    policy: &AgentPolicy,
+    guard: &str,
+    memory: Option<&MemoryHooks>,
+) -> Vec<Matcher> {
+    let mut matchers = Vec::new();
+    // D99: after a `Skill` call or a read of a `SKILL.md`, the skill is noted for the run.
+    if let Some(command) = memory.and_then(|m| m.skill_loaded.clone()) {
+        matchers.push(Matcher {
+            matcher: Some("Skill|Read"),
+            hooks: vec![Hook {
+                kind: "command",
+                command,
+                timeout: Some(SKILL_LOADED_TIMEOUT_SECONDS),
+            }],
+        });
     }
-    vec![Matcher {
+    if !policy.turn_meter {
+        return matchers;
+    }
+    let mut command = format!("{guard} turn-meter");
+    if let Some(limits) = policy.limits {
+        if let Some(tokens) = limits.tokens {
+            command = format!("{command} --tokens {tokens}");
+        }
+        if let Some(minutes) = limits.minutes {
+            command = format!("{command} --minutes {minutes}");
+        }
+    }
+    matchers.push(Matcher {
         matcher: Some("*"),
         hooks: vec![Hook {
             kind: "command",
-            command: format!("{guard} turn-meter"),
+            command,
             timeout: Some(TURN_METER_TIMEOUT_SECONDS),
         }],
-    }]
+    });
+    matchers
 }
 
-/// The command Claude Code runs before every tool call of the role.
-pub(super) fn hook_command(guard: &str, dir: &str, role: &str) -> String {
-    format!("{guard} guard --policy {dir}/roles/{role}/policy.json")
+/// The command Claude Code runs before every tool call of the agent of `station`.
+pub(super) fn hook_command(guard: &str, dir: &str, station: &str) -> String {
+    format!("{guard} guard --policy {dir}/stations/{station}/policy.json")
 }
 
-/// Claude Code deny rules for a role's `deny_write` globs (FOGO-176, `.fogon/specs/FOGO-176.md`).
+/// Claude Code deny rules for an agent's `deny_write` globs (FOGO-176, `.fogon/specs/FOGO-176.md`).
 ///
 /// A `deny_write` glob is relative to the repository root. Claude Code reads a rule without a `/`
 /// gitignore-style, at any depth, so `Edit(package.json)` would also refuse
@@ -326,21 +340,18 @@ fn deny_write_rules(globs: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// `settings.json` of the role's `CLAUDE_CONFIG_DIR`: deny rules, the guard, the turn hooks
-/// (clone, and the context pack when the role has an agent) and the sandbox. Of `options` it
+/// `settings.json` of the agent's `CLAUDE_CONFIG_DIR`: deny rules, the guard, the turn hooks
+/// (clone, and the context pack when the install has memory) and the sandbox. Of `options` it
 /// reads the attribution, the orchestrator host and the repositories. `os_sandbox` is false only
 /// for the eval container (see [`sandbox`]).
 pub(super) fn settings_json(
-    policy: &RolePolicy,
+    policy: &AgentPolicy,
     guard: &str,
     (dir, os_sandbox): (&str, bool),
     options: &InstallOptions,
     memory: Option<&MemoryHooks>,
 ) -> String {
-    if policy.role == CI_GATE_ROLE {
-        return ci_gate_settings_json(policy, guard, (dir, os_sandbox), options);
-    }
-    let repos = options.repos.as_slice();
+    let repos = options.repos_of(&policy.station);
     let mut deny: Vec<String> = ALWAYS_DENIED
         .iter()
         .map(|rule| (*rule).to_owned())
@@ -361,11 +372,11 @@ pub(super) fn settings_json(
                 matcher: Some("*"),
                 hooks: vec![Hook {
                     kind: "command",
-                    command: hook_command(guard, dir, &policy.role),
+                    command: hook_command(guard, dir, &policy.station),
                     timeout: None,
                 }],
             }],
-            post_tool_use: post_tool_use_hooks(policy, guard),
+            post_tool_use: post_tool_use_hooks(policy, guard, memory),
             user_prompt_submit: turn_hooks(guard, repos, memory.map(|m| m.pack.clone())),
             stop: memory.map_or_else(Vec::new, |m| {
                 vec![Matcher {
@@ -378,130 +389,44 @@ pub(super) fn settings_json(
                 }]
             }),
         },
-        sandbox: sandbox(policy, options.orchestrator_host.as_deref(), os_sandbox),
+        sandbox: sandbox(policy, options, os_sandbox),
         env: GIT_ENV.into_iter().collect(),
         attribution: options.attribution.then_some(FOGON_ATTRIBUTION),
     })
 }
 
-/// The mechanical gate (D76): no tool at all for its model, even when the hook is missing (CISO
-/// N3). Every built-in tool, `Skill`, `Agent` and every MCP tool are denied; no MCP server is
-/// declared; the only hooks are the guard (which refuses every command of the role) and, when the
-/// install has the inputs, the one `UserPromptSubmit` hook that decides.
-const CI_GATE_DENY: [&str; 15] = [
-    "Bash",
-    "Read",
-    "Edit",
-    "Write",
-    "MultiEdit",
-    "NotebookEdit",
-    "Glob",
-    "Grep",
-    "WebFetch",
-    "WebSearch",
-    "Task",
-    "TodoWrite",
-    "Skill",
-    "Agent",
-    "mcp__*",
-];
+/// Tokens of an agent's context pack (D64).
+const PACK_BUDGET: u32 = 8_000;
 
-/// The bounded wait of the gate (1800 s) plus 300 s for the writes before and after it.
-const CI_GATE_TIMEOUT_SECONDS: u32 = 2100;
-
-/// The command of the `ci-gate` hook (`fogon gate integration`).
-pub(super) fn ci_gate_command(guard: &str, gate: &CiGateSettings) -> String {
-    let mut command = format!(
-        "{guard} gate integration --gh {} --chief-of-staff {}",
-        gate.gh.display(),
-        gate.chief_of_staff
-    );
-    for project in &gate.projects {
-        let _ = write!(
-            command,
-            " --project {}={}@{}",
-            project.id, project.url, project.base
-        );
-    }
-    command
-}
-
-fn ci_gate_settings_json(
-    policy: &RolePolicy,
-    guard: &str,
-    (dir, os_sandbox): (&str, bool),
-    options: &InstallOptions,
-) -> String {
-    let user_prompt_submit = options.ci_gate.as_ref().map_or_else(Vec::new, |gate| {
-        vec![Matcher {
-            matcher: None,
-            hooks: vec![Hook {
-                kind: "command",
-                command: ci_gate_command(guard, gate),
-                timeout: Some(CI_GATE_TIMEOUT_SECONDS),
-            }],
-        }]
-    });
-    pretty(&Settings {
-        permissions: Permissions {
-            deny: CI_GATE_DENY.map(str::to_owned).into(),
-        },
-        hooks: Hooks {
-            pre_tool_use: vec![Matcher {
-                matcher: Some("*"),
-                hooks: vec![Hook {
-                    kind: "command",
-                    command: hook_command(guard, dir, &policy.role),
-                    timeout: None,
-                }],
-            }],
-            post_tool_use: Vec::new(),
-            user_prompt_submit,
-            stop: Vec::new(),
-        },
-        sandbox: sandbox(policy, options.orchestrator_host.as_deref(), os_sandbox),
-        env: GIT_ENV.into_iter().collect(),
-        attribution: None,
-    })
-}
-
-/// Tokens of a role's context pack (D64; ADR-001: from 4 k for the Chief of Staff and DevOps
-/// to 12 k for the Architect, who reads the most).
-pub(super) fn pack_budget(role: &str) -> u32 {
-    match role {
-        "chief-of-staff" | "devops" => 4_000,
-        "architect" => 12_000,
-        "developer" | "ciso" => 8_000,
-        _ => 6_000,
-    }
-}
-
-/// The flags of `fogon-mcp` for a role: the role, agent, memory path and budget the agent
-/// cannot choose (ADR 0010), and the roles whose agents read outside text (D67).
-fn memory_args(role: &str, agent: &str, mcp: &McpSettings, outside: &[&str]) -> Vec<String> {
+/// The flags of `fogon-mcp` for the agent of `station`: the project (the memory's space), the
+/// agent, memory path and budget the agent cannot choose (ADR 0010), and `--network` when its
+/// policy lets it read outside text (D67): that decides the taint, per project agent.
+fn memory_args(station: &str, project: &str, mcp: &McpSettings, network: bool) -> Vec<String> {
     let mut args = vec![
-        "--role".to_owned(),
-        role.to_owned(),
+        "--project".to_owned(),
+        project.to_owned(),
         "--agent".to_owned(),
-        agent.to_owned(),
+        station.to_owned(),
         "--db".to_owned(),
         mcp.memory.display().to_string(),
         "--budget".to_owned(),
-        pack_budget(role).to_string(),
+        PACK_BUDGET.to_string(),
     ];
-    // D67 and CISO E1: the roles whose agents read outside text, from the installed policies.
-    for role in outside {
-        args.push("--outside-role".to_owned());
-        args.push((*role).to_owned());
+    if network {
+        args.push("--network".to_owned());
     }
     args
 }
 
-/// `mcp.json` of a role: starts `fogon-mcp serve` with [`memory_args`]. Passed to the provider
+/// `mcp.json` of an agent: starts `fogon-mcp serve` with [`memory_args`]. Passed to the provider
 /// CLI with `--mcp-config`.
-pub(super) fn mcp_json(role: &str, agent: &str, mcp: &McpSettings, outside: &[&str]) -> String {
+pub(super) fn mcp_json(station: &str, project: &str, mcp: &McpSettings, network: bool) -> String {
     let mut args = vec!["serve".to_owned()];
-    args.extend(memory_args(role, agent, mcp, outside));
+    args.extend(memory_args(station, project, mcp, network));
+    // Only the server writes problem reports (D103); the pack and reflection hooks do not take it.
+    if !mcp.state.as_os_str().is_empty() {
+        args.extend(["--state-db".to_owned(), mcp.state.display().to_string()]);
+    }
     pretty(&serde_json::json!({
         "mcpServers": { "fogon-memory": {
             "command": mcp.server.display().to_string(),
@@ -510,21 +435,30 @@ pub(super) fn mcp_json(role: &str, agent: &str, mcp: &McpSettings, outside: &[&s
     }))
 }
 
-/// The memory hooks of a role with an agent, run outside its sandbox: before every turn the
+/// The memory hooks of an agent with a project, run outside its sandbox: before every turn the
 /// context pack and the reflection wakeup (D64, D71), and when a turn would end the reflection
 /// check (D71). The paths were refused if they need quoting.
 pub(super) struct MemoryHooks {
     pack: String,
     reflected: String,
+    /// The `PostToolUse` hook that notes the skills the agent loads (D99); only when the install
+    /// gives a state database.
+    skill_loaded: Option<String>,
 }
 
 impl MemoryHooks {
-    pub(super) fn new(role: &str, agent: &str, mcp: &McpSettings, outside: &[&str]) -> Self {
-        let args = memory_args(role, agent, mcp, outside).join(" ");
+    pub(super) fn new(station: &str, project: &str, mcp: &McpSettings, network: bool) -> Self {
+        let args = memory_args(station, project, mcp, network).join(" ");
         let server = mcp.server.display();
         Self {
             pack: format!("{server} pack {args}"),
             reflected: format!("{server} reflected {args}"),
+            skill_loaded: (!mcp.state.as_os_str().is_empty()).then(|| {
+                format!(
+                    "{server} skill-loaded --project {project} --state-db {}",
+                    mcp.state.display()
+                )
+            }),
         }
     }
 }
@@ -535,7 +469,34 @@ impl MemoryHooks {
 pub(super) struct McpRecord {
     pub(super) server: String,
     pub(super) memory: String,
-    pub(super) agents: BTreeMap<String, String>,
+    /// The state database of the problem reports (D103). Absent in manifests written before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) state: Option<String>,
+    /// The project of each station (D105).
+    pub(super) projects: BTreeMap<String, String>,
+}
+
+/// One project's agent as the manifest records it (D105): its station and the repositories its
+/// hook clones.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProjectAgentRecord {
+    pub(super) station: String,
+    #[serde(default)]
+    pub(super) repos: Vec<String>,
+    /// The limits of a run the turn meter shows against (D103).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) limits: Option<LimitsRecord>,
+}
+
+/// The `limits` of a project's agent in the manifest.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LimitsRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) minutes: Option<u64>,
 }
 
 /// `permissions.json`: the inputs of an install, so `check` can regenerate the same files.
@@ -555,31 +516,24 @@ pub(super) struct Manifest {
     /// Absent in manifests written before attribution existed: those installs had none.
     #[serde(default)]
     pub(super) attribution: bool,
-    pub(super) roles: Vec<String>,
+    pub(super) stations: Vec<String>,
     /// Absent in manifests written before the memory server: those installs had no `mcp.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) mcp: Option<McpRecord>,
     /// Absent in manifests written before the sandbox let `multica` reach its server (D68).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) orchestrator_host: Option<String>,
-    /// Absent in manifests written before the clone hook (D70): those installs had none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) repos: Vec<String>,
-    /// Absent in manifests written before the CI gate (D76): those installs had no hook for it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) ci_gate: Option<CiGateRecord>,
-    /// Written only when off (D82, a microVM per role); absent means on, as every install before.
+    /// Written only when off (D82, a microVM per agent); absent means on, as every install before.
     #[serde(default = "os_sandbox_on", skip_serializing_if = "is_on")]
     pub(super) os_sandbox: bool,
-    /// Written only when on (D83, a microVM per role); absent means the allow-lists apply.
+    /// Written only when on (D83, a microVM per agent); absent means the allow-lists apply.
     #[serde(default, skip_serializing_if = "is_off")]
     pub(super) open_commands: bool,
-    /// Written only when the install rendered the project tables (FOGO-178).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) workflow: Option<WorkflowPolicy>,
-    /// Written only when some agent was allowed something from an approval card (D59), by role.
+    /// Written only when some agent was allowed something from an approval card (D59), by station.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) allow: BTreeMap<String, Vec<AllowRecord>>,
+    /// The project agents of the install (D105): station and the repositories its hook clones.
+    pub(super) project_agents: Vec<ProjectAgentRecord>,
 }
 
 /// One allowed rule as the manifest records it: exactly one of the two keys.
@@ -612,16 +566,6 @@ const fn is_on(value: &bool) -> bool {
     *value
 }
 
-/// The CI gate's inputs of an install, as recorded in the manifest.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct CiGateRecord {
-    pub(super) gh: String,
-    pub(super) chief_of_staff: String,
-    /// `<id>=<url>@<base>` per project.
-    pub(super) projects: Vec<(String, String, String)>,
-}
-
 impl Manifest {
     pub(super) fn to_json(&self) -> String {
         pretty(self)
@@ -631,10 +575,11 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fogon_core::factory::domain::Limits;
 
-    fn policy(git_scope: Option<GitScope>, gh: Option<Vec<String>>) -> RolePolicy {
-        RolePolicy {
-            role: "qa".to_owned(),
+    fn policy(git_scope: Option<GitScope>, gh: Option<Vec<String>>) -> AgentPolicy {
+        AgentPolicy {
+            station: "fogon".to_owned(),
             write: Vec::new(),
             deny_write: Vec::new(),
             commands: Vec::new(),
@@ -643,6 +588,7 @@ mod tests {
             git_scope,
             gh,
             turn_meter: false,
+            limits: None,
         }
     }
 
@@ -662,14 +608,14 @@ mod tests {
         );
     }
 
-    /// FOGO-74, AC 34: both keys are written when the role has them and only then.
+    /// FOGO-74, AC 34: both keys are written when the agent has them and only then.
     #[test]
-    fn policy_json_writes_git_scope_and_gh_only_for_a_role_that_has_them() {
+    fn policy_json_writes_git_scope_and_gh_only_for_an_agent_that_has_them() {
         let with = policy(Some(GitScope::Workdir), Some(vec!["pr view".to_owned()]));
-        let text = policy_json(&with, false, None);
+        let text = policy_json(&with, false);
         assert!(text.contains("\"git_scope\": \"workdir\""), "{text}");
         assert!(text.contains("\"pr view\""), "{text}");
-        let without = policy_json(&policy(None, None), false, None);
+        let without = policy_json(&policy(None, None), false);
         assert!(!without.contains("git_scope") && !without.contains("\"gh\""));
         assert!(!without.contains("open_commands"));
     }
@@ -678,6 +624,7 @@ mod tests {
         let mut policy = policy(None, None);
         policy.turn_meter = turn_meter;
         let options = InstallOptions {
+            project_agents: Vec::new(),
             os_sandbox: true,
             open_commands: false,
             dir: "/home/x/.fogon".into(),
@@ -687,9 +634,6 @@ mod tests {
             attribution: false,
             mcp: None,
             orchestrator_host: None,
-            repos: Vec::new(),
-            ci_gate: None,
-            workflow: None,
             allow: std::collections::BTreeMap::new(),
         };
         settings_json(
@@ -727,10 +671,85 @@ mod tests {
         assert_eq!(on, serde_json::from_str::<serde_json::Value>(&off).unwrap());
     }
 
+    /// D103: the limits of the profile travel in the hook's command.
+    #[test]
+    fn the_hook_command_carries_the_limits_of_the_profile() {
+        let mut policy = policy(None, None);
+        policy.turn_meter = true;
+        let command = |policy: &AgentPolicy| {
+            post_tool_use_hooks(policy, "/opt/fogon/bin/fogon", None)[0].hooks[0]
+                .command
+                .clone()
+        };
+        assert_eq!(command(&policy), "/opt/fogon/bin/fogon turn-meter");
+        policy.limits = Some(Limits {
+            tokens: Some(400_000),
+            minutes: Some(60),
+        });
+        assert_eq!(
+            command(&policy),
+            "/opt/fogon/bin/fogon turn-meter --tokens 400000 --minutes 60"
+        );
+        policy.limits = Some(Limits {
+            tokens: None,
+            minutes: Some(45),
+        });
+        assert_eq!(
+            command(&policy),
+            "/opt/fogon/bin/fogon turn-meter --minutes 45"
+        );
+    }
+
     /// D83: `open_commands` is written only when on.
     #[test]
     fn policy_json_writes_open_commands_only_when_on() {
-        let text = policy_json(&policy(None, None), true, None);
+        let text = policy_json(&policy(None, None), true);
         assert!(text.contains("\"open_commands\": true"), "{text}");
+    }
+
+    #[test]
+    fn the_memory_server_gets_network_only_when_the_policy_has_it() {
+        let mcp = McpSettings {
+            server: "/bin/fogon-mcp".into(),
+            memory: "/h/memory.db".into(),
+            state: "/h/state.db".into(),
+            projects: std::collections::BTreeMap::from([("shop".to_owned(), "shop".to_owned())]),
+        };
+        let with = mcp_json("shop", "shop", &mcp, true);
+        let without = mcp_json("shop", "shop", &mcp, false);
+        assert!(with.contains("--network"), "{with}");
+        assert!(!without.contains("--network"), "{without}");
+        assert!(without.contains("--agent") && without.contains("shop"));
+        assert!(!with.contains("--role") && !with.contains("--outside-role"));
+    }
+
+    /// D99: with a state database the agent's settings note the skills it loads, after a `Skill`
+    /// call or a read; without one there is no such hook, and the turn meter stays as it was.
+    #[test]
+    fn the_skills_an_agent_loads_are_noted_after_a_skill_call_or_a_read() {
+        let mut mcp = McpSettings {
+            server: "/bin/fogon-mcp".into(),
+            memory: "/h/memory.db".into(),
+            state: "/h/state.db".into(),
+            projects: std::collections::BTreeMap::from([("shop".to_owned(), "shop".to_owned())]),
+        };
+        let hooks = MemoryHooks::new("shop", "shop", &mcp, false);
+        let mut policy = policy(None, None);
+        policy.turn_meter = true;
+        let matchers = post_tool_use_hooks(&policy, "/opt/fogon/bin/fogon", Some(&hooks));
+        assert_eq!(matchers.len(), 2, "the skill hook and the turn meter");
+        assert_eq!(matchers[0].matcher, Some("Skill|Read"));
+        assert_eq!(
+            matchers[0].hooks[0].command,
+            "/bin/fogon-mcp skill-loaded --project shop --state-db /h/state.db"
+        );
+        assert_eq!(matchers[1].matcher, Some("*"));
+        policy.turn_meter = false;
+        let only = post_tool_use_hooks(&policy, "/opt/fogon/bin/fogon", Some(&hooks));
+        assert_eq!(only.len(), 1);
+        // No state database: no hook.
+        mcp.state = std::path::PathBuf::new();
+        let hooks = MemoryHooks::new("shop", "shop", &mcp, false);
+        assert!(post_tool_use_hooks(&policy, "/opt/fogon/bin/fogon", Some(&hooks)).is_empty());
     }
 }

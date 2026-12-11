@@ -5,7 +5,7 @@
 # orchestrator.workspace, and NAME must start with MULTICA_ or FOGON_.
 # Unknown keys are errors. `fogon doctor --config <path>` validates the file.
 
-# The orchestrator that runs the brigade. `multica` is the only one today.
+# The orchestrator that runs the agents. `multica` is the only one today.
 orchestrator:
   type: multica
   # Base URL of your Multica server: https, or http only for localhost.
@@ -24,7 +24,7 @@ providers:
 
 # Places where agents run. `host` (this machine) is the only type today. `fogon doctor` checks the
 # mapping to Multica; `fogon doctor --host <name>`, run on that machine as the agents' user, also
-# checks the provider CLI and the login of every role.
+# checks the provider CLI and the login of the agents.
 runtimes:
   - name: local
     type: host
@@ -33,10 +33,9 @@ runtimes:
     # to find the Multica runtime of every agent that uses this one.
     # machine: fogon-mac-mini
 
-# Repository that holds the factory memory. `fogon sync` renders it into every workflow step and
-# needs it as soon as there are projects.
+# Repository that holds the factory memory (the agents' memory MCP reads it).
 # memory:
-#   repo: https://github.com/example/brigade-memory
+#   repo: https://github.com/example/project-memory
 
 # Fogón attribution (on by default): the commits of the agents end with a `Co-authored-by:
 # fogondev-agent` trailer and a Claude trailer, and their pull requests with a "Built with Fogón"
@@ -45,72 +44,54 @@ runtimes:
 # off. It is read by `fogon permissions install`, so reinstall after changing it.
 # attribution: false
 
-# The project's toolchain commands, added to the roles that ask for them (Developer, DevOps). Read
-# by `fogon permissions install` (unless `--stack-commands` is given) and by the brigade view.
+# The project's toolchain commands, added to the commands the project's agent may run. Read by
+# `fogon permissions install` (unless `--stack-commands` is given).
 # stack_commands: [cargo, make]
 
-# The brigade. Roles of the default pack: chief-of-staff, architect, developer, devops, ciso, qa, ci-gate.
-# `provider` must be listed in `providers`; `runtime` must be a name in `runtimes`.
-# Optional per agent: personality (free text, up to 1000 characters) and the low/medium/high
-# knobs autonomy, verbosity and strictness (default medium).
-agents:
-  - name: chief-of-staff
-    role: chief-of-staff
+# Agent profiles (D105): how a project's agent runs. Each project has ONE agent, built from the
+# profile it picks; it loads skills when the task touches their area and delegates to sub-agents
+# when the work splits by context. Several profiles can be declared (for example one with a larger
+# model for hard projects). `provider` must be listed in `providers`; `runtime` must be a name in
+# `runtimes`. With a single profile, every project uses it unless it names another.
+agent_profiles:
+  - name: default
     provider: claude-code
     runtime: local
-    # Name of the agent in Multica; default: `name`.
-    # display_name: Chief of Staff
-    personality: Calm and direct; explains trade-offs in plain words.
-  - name: architect
-    role: architect
-    provider: claude-code
-    runtime: local
-    strictness: high
-  - name: developer
-    role: developer
-    provider: claude-code
-    runtime: local
-  - name: devops
-    role: devops
-    provider: claude-code
-    runtime: local
-  - name: ciso
-    role: ciso
-    provider: claude-code
-    runtime: local
-    strictness: high
-  - name: qa
-    role: qa
-    provider: claude-code
-    runtime: local
-  # The mechanical integration gate (D76): a hook decides, no model runs. Needs claude-code.
-  - name: ci-gate
-    role: ci-gate
-    provider: claude-code
-    runtime: local
+    # Optional. Without it the agent uses the provider's own default model.
+    # model: opus
+    # Optional: low, medium or high.
+    # effort: high
+    # Optional: `lean` (goal, reasons and done criteria; for frontier models) or `guided` (the same plus a
+    # working loop, the skills listed and a fixed final report; for small models; D104). Without it:
+    # `lean` when the model is a frontier model of the provider (or `model` is not set), `guided` for a
+    # local or unknown model (D111). A value set here always wins.
+    # harness: lean
+    # Optional. The real limits of one task run, shown to the agent by the turn meter (D103). Both are
+    # advisory (the agent's prompt and the meter's lines) except that, on Claude Code, the meter stops
+    # the run at 120 % of either number. Budgets under 100000 tokens or 5 minutes are refused.
+    # limits:
+    #   tokens: 400000
+    #   minutes: 60
+    # Optional: `use_budget` (the default: spend what the task needs, on checking) or `finish_fast`.
+    # pace: use_budget
 
-# Projects the brigade works on. Projects can also live in their own repository: `fogon project add <folder>`
-# opens a folder with a `.fogon/project.yaml` (the fields of one entry below plus `schema: 1`; D93, D94).
-# The opened folders are listed in `~/.fogon/folders.yaml`, beside this file when it lives in `~/.fogon/`.
+# Projects the factory works on, each with its own agent (named like the project). Projects can
+# also live in their own repository: `fogon project add <folder>` opens a folder with a
+# `.fogon/project.yaml` (the fields of one entry below plus `schema: 1`; D93, D94). The opened
+# folders are listed in `~/.fogon/folders.yaml`, beside this file when it lives in `~/.fogon/`.
 projects:
   - name: my-project
-    # At least one repo, exactly one with `home: true` (the repo that holds the factory memory).
+    # At least one repo, exactly one with `home: true` (the repo that holds the project's memory).
     repos:
       - url: https://github.com/example/my-project
         home: true
-    # Agents on the team; each one must be defined in `agents`.
-    team:
-      - chief-of-staff
-      - architect
-      - developer
-      - devops
-      - ciso
-      - qa
-      - ci-gate
-    # Who decides the `integration` step (D76): `ci` (the default; the team needs a ci-gate agent)
-    # or `devops` (the team needs a devops agent; for projects with services of their own).
-    # integration_gate: ci
-    # The branch pull requests must target and the CI gate pins; default `develop`.
+    # The profile of the project's agent; optional when only one profile is declared.
+    agent_profile: default
+    # What "done" means here, in the agent's prompt (up to 20 short lines). Optional.
+    done_criteria:
+      - CI is green
+      - the change is covered by tests
+    # The branch pull requests must target; default `develop`.
     # base_branch: develop
 
 # Preferences of the human who runs the factory.

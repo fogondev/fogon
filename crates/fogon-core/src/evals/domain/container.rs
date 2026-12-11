@@ -79,7 +79,7 @@ const AGENT_MARKERS: [&str; 8] = [
     "MULTICA_DAEMON_ID",
     "FOGON_AGENT_CLI_STATE",
 ];
-/// The OS account the brigade's agents run as (D32).
+/// The OS account the eval agent runs as (D32).
 const AGENT_ACCOUNT: &str = "fogon";
 
 /// The image tag: 12 hex digits of a hash of every file of the build context, so a stale image is

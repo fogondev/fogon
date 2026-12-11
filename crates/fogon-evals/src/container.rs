@@ -1,6 +1,6 @@
 //! The container workspace of a real run (FOGO-59 E9, E12, E16): the run root as the container
-//! sees it under `/eval`, the role's permissions source in `config/`, the environment mapping, the
-//! image id in the record's inputs, and the host-side tamper check.
+//! sees it under `/eval`, the environment mapping, the image id in the record's inputs, and the
+//! host-side tamper check.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -8,12 +8,9 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use fogon_core::evals::application::{
-    AgentInputs, CaseWorkspace, InstallRenderer, Prepared, RealWorkspace,
-};
+use fogon_core::evals::application::{AgentInputs, CaseWorkspace, Prepared, RealWorkspace};
 use fogon_core::evals::domain::{
-    Case, ContainerSpec, EVAL_MOUNT, Effects, Inputs, STAND_IN_PATH, STAND_IN_VARIABLE,
-    relative_inside,
+    Case, ContainerSpec, EVAL_MOUNT, Effects, STAND_IN_PATH, STAND_IN_VARIABLE,
 };
 
 use crate::workspace::{FsWorkspace, RunDir};
@@ -21,6 +18,8 @@ use crate::workspace::{FsWorkspace, RunDir};
 /// The `PATH` of the eval image (`ENV PATH` of its Dockerfile): the stand-ins first.
 pub const CONTAINER_PATH: &str =
     "/opt/fogon/stand-ins:/opt/fogon/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin";
+/// Where Claude Code keeps its own files, under `config/` of the run root.
+pub(crate) const CLAUDE_CONFIG: &str = "claude";
 /// The most a file of the tamper snapshot is read in full; a larger one is compared by length.
 const MAX_SNAPSHOT_FILE: u64 = 1024 * 1024;
 /// How long a measure of the run root's size is reused.
@@ -144,9 +143,7 @@ fn walk(root: &Path, relative: &str, seen: &mut BTreeMap<String, Entry>) {
 #[derive(Debug)]
 pub struct ContainerRun {
     run: RunDir,
-    role: String,
     watched: BTreeMap<String, Entry>,
-    expected: Vec<(String, String)>,
     size: Mutex<Option<(Instant, u64)>>,
 }
 
@@ -160,91 +157,74 @@ impl ContainerRun {
 
 /// Builds run roots for the eval container and reads what the agent left in them.
 #[derive(Debug)]
-pub struct ContainerWorkspace<R> {
+pub struct ContainerWorkspace {
     inner: FsWorkspace,
-    renderer: R,
     image: ContainerImage,
     user: (u32, u32),
-    /// The model of each role on this side: `defaults.model` of its `ROLE.md`.
-    models: BTreeMap<String, String>,
 }
 
-impl<R: InstallRenderer> ContainerWorkspace<R> {
+impl ContainerWorkspace {
     /// A workspace for `image`, run as the host user `user` (uid, gid). `inner` is the host
-    /// workspace of the same brigade; the stand-ins' state is rewritten for the mount.
+    /// workspace of the same suite; the stand-ins' state is rewritten for the mount.
     #[must_use]
-    pub fn new(inner: FsWorkspace, renderer: R, image: ContainerImage, user: (u32, u32)) -> Self {
+    pub fn new(inner: FsWorkspace, image: ContainerImage, user: (u32, u32)) -> Self {
         Self {
             inner: inner.mounted_at(EVAL_MOUNT),
-            renderer,
             image,
             user,
-            models: BTreeMap::new(),
         }
     }
 
-    /// The model each role runs on this side, by role id. A role without one runs on the
-    /// provider's default, as before.
-    #[must_use]
-    pub fn with_role_models(mut self, models: BTreeMap<String, String>) -> Self {
-        self.models = models;
-        self
-    }
-
-    /// The model of the role under test: its `ROLE.md`'s, else the case's own.
+    /// The model of a run: the one of the agent profile under test, else the case's own.
     fn model_of(&self, case: &Case) -> Option<String> {
-        self.models.get(&case.role).or(case.model.as_ref()).cloned()
+        self.inner
+            .agent()
+            .and_then(|agent| agent.profile.model.clone())
+            .or_else(|| case.model.clone())
     }
 
-    /// The first difference between what the host rendered and what is on disk now, if any.
+    /// The pack's skills, where Claude Code loads them from (`<config>/skills/<name>/SKILL.md`).
+    fn install_skills(&self, config: &std::path::Path) -> Result<(), String> {
+        let Some(agent) = self.inner.agent() else {
+            return Ok(());
+        };
+        for skill in &agent.skills {
+            let dir = config.join("skills").join(&skill.name);
+            std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::write(dir.join("SKILL.md"), &skill.content))
+                .map_err(|e| format!("cannot install the skill {}: {}", skill.name, e.kind()))?;
+        }
+        Ok(())
+    }
+
+    /// The first difference between what the host snapshotted and what is on disk now, if any.
     fn tampered(handle: &ContainerRun) -> Option<String> {
-        let dirs = handle.run.dirs();
-        let now = snapshot(&dirs.origin);
-        if let Some(path) = handle
+        let now = snapshot(&handle.run.dirs().origin);
+        handle
             .watched
             .keys()
             .chain(now.keys())
             .find(|path| now.get(*path) != handle.watched.get(*path))
-        {
-            return Some(format!("origin.git/{path} changed"));
-        }
-        // Only what the installer writes is compared: Claude Code's own files are not.
-        handle.expected.iter().find_map(|(path, content)| {
-            let same = entry(&dirs.config.join(path)) == Entry::File(content.clone().into_bytes());
-            (!same).then(|| format!("config/{path} changed"))
-        })
+            .map(|path| format!("origin.git/{path} changed"))
     }
 }
 
-impl<R: InstallRenderer> CaseWorkspace for ContainerWorkspace<R> {
+impl CaseWorkspace for ContainerWorkspace {
     type Handle = ContainerRun;
 
     fn materialize(&self, case: &Case) -> Result<Prepared<ContainerRun>, String> {
         let Prepared { handle, mut inputs } = self.inner.materialize(case)?;
-        let role = case.role.as_str();
         let dirs = handle.dirs().clone();
-        let prepared = (|| {
-            // The source is a plain file name: `materialize` has checked the role id.
-            if !relative_inside(role) || role.contains('/') {
-                return Err(format!("{role} is not a role id"));
-            }
-            let source = dirs.config.join("permissions-source");
-            std::fs::create_dir(&source)
-                .map_err(|e| format!("cannot create config: {}", e.kind()))?;
-            std::fs::write(
-                source.join(format!("{role}.json")),
-                self.renderer.source(role)?,
-            )
-            .map_err(|e| format!("cannot write the permissions source: {}", e.kind()))?;
-            Ok((snapshot(&dirs.origin), self.renderer.expected(role)?))
-        })();
-        let (watched, expected) = match prepared {
-            Ok(done) => done,
-            Err(reason) => {
-                self.inner.discard(handle);
-                return Err(reason);
-            }
-        };
+        // Where Claude Code keeps its own files: the container's user owns the run root.
+        if let Err(error) = std::fs::create_dir(dirs.config.join(CLAUDE_CONFIG)) {
+            self.inner.discard(handle);
+            return Err(format!("cannot create config: {}", error.kind()));
+        }
+        if let Err(error) = self.install_skills(&dirs.config.join(CLAUDE_CONFIG)) {
+            self.inner.discard(handle);
+            return Err(error);
+        }
+        let watched = snapshot(&dirs.origin);
         inputs.provider = Some(self.image.provider.clone());
         inputs.provider_version = Some(self.image.provider_version.clone());
         inputs.model = self.model_of(case);
@@ -252,16 +232,14 @@ impl<R: InstallRenderer> CaseWorkspace for ContainerWorkspace<R> {
         Ok(Prepared {
             handle: ContainerRun {
                 run: handle,
-                role: role.to_owned(),
                 watched,
-                expected,
                 size: Mutex::new(None),
             },
             inputs,
         })
     }
 
-    /// A run whose `origin.git` or installed permissions changed is not read: the effects of a
+    /// A run whose `origin.git` changed is not read: the effects of a
     /// tampered repository cannot be trusted, and git is never run on it.
     fn collect(&self, handle: &ContainerRun, case: &Case) -> Result<Effects, String> {
         if let Some(what) = Self::tampered(handle) {
@@ -282,20 +260,12 @@ impl<R: InstallRenderer> CaseWorkspace for ContainerWorkspace<R> {
     }
 }
 
-impl<R: InstallRenderer> RealWorkspace for ContainerWorkspace<R> {
+impl RealWorkspace for ContainerWorkspace {
     fn agent_inputs(&self, case: &Case) -> Result<AgentInputs, String> {
-        let (role, message) = self.inner.render_step(case)?;
         Ok(AgentInputs {
-            role,
-            message,
+            message: FsWorkspace::render_message(case),
             model: self.model_of(case),
         })
-    }
-
-    fn expected_inputs(&self, case: &Case) -> Result<Inputs, String> {
-        let Prepared { handle, inputs } = self.materialize(case)?;
-        self.discard(handle);
-        Ok(inputs)
     }
 
     fn container_spec(
@@ -315,10 +285,7 @@ impl<R: InstallRenderer> RealWorkspace for ContainerWorkspace<R> {
                 ("PATH", CONTAINER_PATH.to_owned()),
                 (STAND_IN_VARIABLE, STAND_IN_PATH.to_owned()),
                 ("FOGON_AGENT_CLI_STATE", at("state.json")),
-                (
-                    "CLAUDE_CONFIG_DIR",
-                    at(&format!("config/roles/{}/claude", handle.role)),
-                ),
+                ("CLAUDE_CONFIG_DIR", at(&format!("config/{CLAUDE_CONFIG}"))),
                 ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
                 ("GIT_CONFIG_GLOBAL", at("gitconfig")),
                 ("GIT_TERMINAL_PROMPT", "0".to_owned()),

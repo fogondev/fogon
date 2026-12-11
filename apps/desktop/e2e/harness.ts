@@ -25,7 +25,7 @@ const BRIGADE_SEED = join(
   "crates",
   "fogon-multica-emulator",
   "examples",
-  "handmade-brigade.json",
+  "handmade-project.json",
 );
 
 /** A real `fogond` on a temporary HOME, allowing the E2E app's origin. By default it starts in setup mode (no `factory.yaml`). */
@@ -137,6 +137,10 @@ export interface GithubPull {
   }>;
   /** The reviews, oldest first, each by a different reviewer: `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`. */
   reviews?: string[];
+  /** The pull request's description: the final check reads its `criteria` block. */
+  description?: string;
+  /** What GitHub says of the merge: `null` while it computes it (the default). */
+  mergeable?: boolean | null;
 }
 
 /** A comparison of two commits (the pass's "changed after the checks"), as GitHub's compare answers it. */
@@ -164,8 +168,9 @@ export function githubAnswers(world: GithubWorld): Record<string, unknown> {
       title: pull.title,
       state: pull.state ?? "open",
       merged: pull.merged ?? false,
-      mergeable: null,
+      mergeable: pull.mergeable ?? null,
       mergeable_state: "clean",
+      body: pull.description ?? null,
       head: { ref: `fogon/pr-${pull.number}`, sha: pull.head, repo: { full_name: pull.repo } },
       base: { ref: "develop", sha: "0".repeat(40), repo: { full_name: pull.repo } },
     };
@@ -235,45 +240,22 @@ export function writeGhStandIn(dir: string, world: GithubWorld): void {
 const TOKEN = "mul_e2e_placeholder_token";
 /** A Multica user that is not the human: the chat guard (D32) refuses a runtime owned by the human. */
 const BRIGADE_USER = "00000000-0000-4000-8000-0000000e0002";
-/** The id of the Chief of Staff in `handmade-brigade.json`; the scripted replies are keyed by it. */
-const CHIEF_OF_STAFF = "00000000-0000-4000-8000-00000000000a";
+/** The id of the project agent in `handmade-project.json`; the scripted replies are keyed by it. */
+const AGENT_ID = "00000000-0000-4000-8000-00000000000a";
 
-/** The v1 brigade of the world: factory name, role and the id of the agent it adopts in the seed. */
-const AGENTS = [
-  ["chief-of-staff", CHIEF_OF_STAFF],
-  ["developer", "00000000-0000-4000-8000-00000000000c"],
-  ["qa", "00000000-0000-4000-8000-00000000000f"],
-  ["ci-gate", "00000000-0000-4000-8000-00000000000d"],
-] as const;
+/** The agent of the project `fogon` (D105): its name is the project's, and it adopts the agent the seed scripts. */
+const AGENTS = [["fogon", AGENT_ID]] as const;
 const PROJECT_ID = "00000000-0000-4000-8000-00000000001e";
-
-/** The agents' directory and guard the kitchen's daemon is told about, so its stations' guard lines are known. */
-export const AGENTS_DIR = "/agents/.fogon";
-export const AGENTS_GUARD = "/agents/bin/fogon-guard";
-
-/**
- * The line the guard writes when it refuses a station's Bash command, as the daemon expects it in the tool result
- * (the hook of the station's role, then the reason the guard's evaluator gives). It becomes an approval card.
- */
-export function guardRefusal(role: string, reason: string): string {
-  const hook = `${AGENTS_GUARD} guard --policy ${AGENTS_DIR}/roles/${role}/policy.json`;
-  return `PreToolUse:Bash hook error: [${hook}]: fogon policy (${role}): ${reason}\n`;
-}
 
 /** Extra parts of a {@link Kitchen}. */
 export interface KitchenOptions {
   /** A signed-in `gh` stand-in that answers from this world (without it, the HOME's `gh` is signed out). */
   github?: GithubWorld;
-  /**
-   * The daemon is told the agents' directory and guard ({@link AGENTS_DIR}, {@link AGENTS_GUARD}), so a
-   * {@link guardRefusal} in a running run's tool result becomes an approval card.
-   */
-  approvals?: boolean;
 }
 
 /**
- * A whole kitchen on a temporary HOME: the real Multica emulator seeded from `handmade-brigade.json` (with the
- * scripted Chief of Staff replies), a `factory.yaml` for the project `fogon`, the state brought to synced by the real
+ * A whole kitchen on a temporary HOME: the real Multica emulator seeded from `handmade-project.json` (with the
+ * scripted agent replies), a `factory.yaml` for the project `fogon`, the state brought to synced by the real
  * `fogon adopt` and `fogon sync --apply`, and a connected `fogond` (not setup mode).
  */
 export class Kitchen {
@@ -283,7 +265,7 @@ export class Kitchen {
   private emulatorUrl = "";
 
   /**
-   * `replies` are the scripted Chief of Staff replies, one per message the human sends; `comments` are the comments
+   * `replies` are the scripted agent replies, one per message the human sends; `comments` are the comments
    * the issues already hold (issue id → comments, as the seed's `comments` says); `shape` changes the rest of the
    * seed before the emulator reads it (the screens spec adds issues, runs and messages).
    */
@@ -297,10 +279,7 @@ export class Kitchen {
     if (options.github !== undefined) {
       env.PATH = `${this.ghDir()}:${process.env.PATH ?? ""}`;
     }
-    const agents = options.approvals
-      ? ["--agents-dir", AGENTS_DIR, "--agents-guard", AGENTS_GUARD]
-      : [];
-    this.daemon = new Daemon(this.home, env, ["--poll-interval", "5", ...agents]);
+    this.daemon = new Daemon(this.home, env, ["--poll-interval", "5"]);
   }
 
   /** The `gh` calls the stand-in answered, one argument line each (empty without a stand-in). */
@@ -324,7 +303,7 @@ export class Kitchen {
       runtime.owner_id = BRIGADE_USER;
     }
     seed.comments = this.comments;
-    seed.chat_scripts = { [CHIEF_OF_STAFF]: this.replies.map((content) => ({ content })) };
+    seed.chat_scripts = { [AGENT_ID]: this.replies.map((content) => ({ content })) };
     this.shape(seed);
     writeFileSync(join(this.home, "seed.json"), JSON.stringify(seed));
 
@@ -352,6 +331,28 @@ export class Kitchen {
     await this.daemon.start();
   }
 
+  /**
+   * Files a problem as `fogon-mcp`'s `report_problem` would, straight into the state database (the agent's tool and
+   * fogond share that file); fogond announces it on its next collector cycle. Needs the `sqlite3` command.
+   */
+  reportProblem(kind: string, summary: string, count = 1, project = "fogon"): void {
+    const state = join(this.home, ".fogon", "state.db");
+    const now = Date.now();
+    const quote = (text: string) => `'${text.replaceAll("'", "''")}'`;
+    execFileSync(
+      "sqlite3",
+      [
+        state,
+        `INSERT INTO problems (id, project, kind, summary, key, details, run, count, first_seen_at, last_seen_at, status, resolved_at) VALUES (${quote(
+          `00000000-0000-4000-8000-${Math.floor(Math.random() * 2 ** 40)
+            .toString(16)
+            .padStart(12, "0")}`,
+        )}, ${quote(project)}, ${quote(kind)}, ${quote(summary)}, ${quote(summary.toLowerCase())}, NULL, NULL, ${count}, ${now - 3_600_000}, ${now - 120_000}, 'open', NULL);`,
+      ],
+      { stdio: "ignore" },
+    );
+  }
+
   /** Waits until the daemon has read the messages of the chat session from Multica at least once. */
   async waitForFirstPoll(): Promise<void> {
     for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -368,26 +369,6 @@ export class Kitchen {
     throw new Error("the daemon never polled the chat session");
   }
 
-  /** Waits until the daemon's thread of `project` holds a note of an issue (its first read of the comments is done). */
-  async waitForNote(project = "fogon"): Promise<void> {
-    const connection = JSON.parse(
-      readFileSync(join(this.home, ".fogon", "fogond.json"), "utf8"),
-    ) as { url: string; token: string };
-    for (let attempt = 0; attempt < 300; attempt += 1) {
-      const response = await fetch(`${connection.url}/v1/chat/${project}/messages`, {
-        headers: { Authorization: `Bearer ${connection.token}` },
-      });
-      if (response.status === 200) {
-        const thread = (await response.json()) as { messages: Array<{ source: string }> };
-        if (thread.messages.some((m) => m.source === "issue")) {
-          return;
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    throw new Error("the daemon never read the note of the issue");
-  }
-
   /** The bodies of the comments the daemon posted to Multica, with the issue they went to. */
   async postedComments(): Promise<Array<{ path: string; body: Record<string, unknown> }>> {
     const log = (await (
@@ -401,7 +382,7 @@ export class Kitchen {
   }
 
   /**
-   * Ends the running turn of the scripted Chief of Staff: its next reply is posted to the project's chat session.
+   * Ends the running turn of the scripted agent: its next reply is posted to the project's chat session.
    * The emulator holds a turn (the thinking state) until this is called, so the spec decides when the reply lands.
    * A queued task becomes running at the next request, so a 409 is retried for a moment.
    */
@@ -413,10 +394,11 @@ export class Kitchen {
       await fetch(`${connection.url}/v1/chat/${project}`, {
         headers: { Authorization: `Bearer ${connection.token}` },
       })
-    ).json()) as { session: { id: string } };
+    ).json()) as { chats: Array<{ id: string }> };
+    const sessionId = chat.chats.at(-1)?.id;
     for (let attempt = 0; attempt < 40; attempt += 1) {
       const response = await fetch(
-        `${this.emulatorUrl}/_emulator/chat/sessions/${chat.session.id}/finish`,
+        `${this.emulatorUrl}/_emulator/chat/sessions/${sessionId}/finish`,
         { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` } },
       );
       if (response.status === 200) {
@@ -453,9 +435,6 @@ export class Kitchen {
 }
 
 function factory(url: string): string {
-  const agents = AGENTS.map(
-    ([name]) => `  - {name: ${name}, role: ${name}, provider: claude-code, runtime: local}`,
-  ).join("\n");
   return `orchestrator:
   type: multica
   url: ${url}
@@ -463,18 +442,21 @@ function factory(url: string): string {
   workspace: fogondev
 providers: [claude-code]
 memory:
-  repo: https://github.com/fogondev/brigade-memory
+  repo: https://github.com/fogondev/project-memory
 runtimes:
   - name: local
     type: host
     machine: m1
-agents:
-${agents}
+agent_profiles:
+  - name: frontier
+    provider: claude-code
+    runtime: local
+    model: opus
 projects:
   - name: fogon
+    agent_profile: frontier
     repos:
       - url: https://github.com/fogondev/fogon
         home: true
-    team: [${AGENTS.map(([name]) => name).join(", ")}]
 `;
 }

@@ -1,9 +1,7 @@
 //! Eval case and rubric files, parsed with the same strict settings as `factory.yaml`.
 
 use fogon_core::evals::application::CaseParser;
-use fogon_core::evals::domain::{
-    AppliesTo, Case, Check, Criterion, CriterionKind, Grader, Rubric, printable,
-};
+use fogon_core::evals::domain::{Case, Check, Criterion, CriterionKind, Grader, Rubric, printable};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -35,7 +33,7 @@ impl CaseParser for YamlCaseParser {
                     return Err(format!("criterion {id}: has both check and judge"));
                 }
                 criteria.push(
-                    Criterion::judge(item.id, item.applies_to, question, item.pass_when)
+                    Criterion::judge(item.id, question, item.pass_when)
                         .map_err(|reason| format!("criterion {id}: {reason}"))?,
                 );
                 continue;
@@ -56,7 +54,6 @@ impl CaseParser for YamlCaseParser {
             .map_err(|reason| format!("criterion {id}: {reason}"))?;
             criteria.push(Criterion {
                 id: item.id,
-                applies_to: item.applies_to,
                 kind: CriterionKind::Check(check),
             });
         }
@@ -87,8 +84,6 @@ struct RubricDto {
 #[serde(deny_unknown_fields)]
 struct CriterionDto {
     id: String,
-    #[serde(default)]
-    applies_to: AppliesTo,
     check: Option<String>,
     judge: Option<String>,
     pass_when: Option<String>,
@@ -109,7 +104,7 @@ mod tests {
     use super::*;
     use fogon_core::evals::domain::CheckConclusion;
 
-    const CASE: &str = "version: 1\nid: a\ndescription: d\nrole: ciso\nfixture: f\nrepository: https://example.invalid/r\nbranch: {name: fogon/EVAL-3, overlay: overlay/}\nissue:\n  key: EVAL-3\n  title: t\n  description_file: description.md\n  status: design_review\n  comments: [{author: architect, file: handoff.md}]\nexpect:\n  status: spec_ready\n  comments: {count: 1, kinds: [verdict], verdict: rejected}\n  metadata: {k: \"1\"}\n  files: {branch: b, changed_only: [\".fogon/**\"]}\n  pr: none\n";
+    const CASE: &str = "version: 1\nid: a\ndescription: d\nfixture: f\nrepository: https://example.invalid/r\nbranch: {name: fogon/EVAL-3, overlay: overlay/}\nissue:\n  key: EVAL-3\n  title: t\n  description_file: description.md\n  comments: [{author: human, file: note.md}]\nexpect:\n  comments: {count: 1}\n  metadata: {k: \"1\"}\n  files: {branch: b, changed_only: [\".fogon/**\"]}\n  pr: none\n";
 
     #[test]
     fn parses_a_full_case() {
@@ -118,17 +113,17 @@ mod tests {
         assert_eq!(case.limits.max_turns, 60);
         assert_eq!(case.expect.metadata["k"], "1");
         assert_eq!(case.expect.comments.unwrap().count, Some(1));
-        assert_eq!(case.issue.comments[0].author, "architect");
+        assert_eq!(case.issue.comments[0].author, "human");
     }
 
     #[test]
-    fn parses_the_pull_requests_checks_parent_and_creator_a_case_seeds() {
+    fn parses_the_pull_requests_checks_and_parent_a_case_seeds() {
         let seeded = format!(
             "{CASE}prs:\n  - {{number: 4, title: Seeded, head: fogon/EVAL-3, draft: true}}\nchecks:\n  - {{branch: fogon/EVAL-3, name: ci, conclusion: success}}\n"
         )
         .replace(
-            "  status: design_review\n",
-            "  status: design_review\n  parent: {key: EVAL-1, title: Parent}\n  creator: chief-of-staff\n",
+            "  description_file: description.md\n",
+            "  description_file: description.md\n  parent: {key: EVAL-1, title: Parent}\n",
         );
         let case = YamlCaseParser.parse_case(&seeded).unwrap();
         assert_eq!(case.prs[0].number, 4);
@@ -138,9 +133,29 @@ mod tests {
         );
         assert_eq!(case.checks[0].conclusion, CheckConclusion::Success);
         assert_eq!(case.issue.parent.unwrap().key, "EVAL-1");
-        assert_eq!(case.issue.creator.as_deref(), Some("chief-of-staff"));
         let plain = YamlCaseParser.parse_case(CASE).unwrap();
         assert!(plain.prs.is_empty() && plain.checks.is_empty() && plain.issue.parent.is_none());
+    }
+
+    #[test]
+    fn parses_the_criteria_and_problems_a_task_case_expects() {
+        let text = CASE.replace(
+            "  pr: none\n",
+            "  pr: opened\n  criteria: [AC1, AC2]\n  problems: {count: 1, kinds: [credential]}\n",
+        );
+        let case = YamlCaseParser.parse_case(&text).unwrap();
+        assert_eq!(case.expect.criteria, ["AC1", "AC2"]);
+        let problems = case.expect.problems.unwrap();
+        assert_eq!(problems.count, Some(1));
+        assert_eq!(problems.kinds, ["credential"]);
+        let plain = YamlCaseParser.parse_case(CASE).unwrap();
+        assert!(plain.expect.criteria.is_empty() && plain.expect.problems.is_none());
+        for bad in [
+            text.replace("kinds: [credential]", "kind: credential"),
+            text.replace("criteria: [AC1, AC2]", "criteria: AC1"),
+        ] {
+            assert!(YamlCaseParser.parse_case(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -160,6 +175,13 @@ mod tests {
             format!("{CASE}surprise: 1\n"),
             CASE.replace("pr: none", "pr: maybe"),
             CASE.replace("count: 1", "count: [1]"),
+            // The role and the workflow status of the old model are not part of a case.
+            CASE.replace("fixture: f", "role: web\nfixture: f"),
+            CASE.replace("  key: EVAL-3", "  status: todo\n  key: EVAL-3"),
+            CASE.replace(
+                "comments: {count: 1}",
+                "comments: {count: 1, kinds: [verdict]}",
+            ),
             "id: a\n".to_owned(),
             "not: [valid".to_owned(),
         ] {
@@ -180,7 +202,7 @@ mod tests {
         );
     }
 
-    const CRITERIA: &str = "version: 1\ncriteria:\n  - id: h\n    applies_to: {kinds: [handoff], addressed_to_human: false}\n    check: header_valid\n  - id: l\n    applies_to: {addressed_to_human: true}\n    check: language\n    params: {language: es, min_ratio: 0.6}\n  - id: m\n    check: max_words\n    params: {max: 300}\n";
+    const CRITERIA: &str = "version: 1\ncriteria:\n  - id: p\n    check: no_local_paths\n  - id: l\n    check: language\n    params: {language: es, min_ratio: 0.6}\n  - id: m\n    check: max_words\n    params: {max: 300}\n";
 
     #[test]
     fn parses_criteria_with_their_params() {
@@ -188,11 +210,7 @@ mod tests {
         assert_eq!(rubric.criteria.len(), 3);
         assert_eq!(
             rubric.criteria[0].kind,
-            CriterionKind::Check(Check::HeaderValid)
-        );
-        assert_eq!(
-            rubric.criteria[0].applies_to.kinds.as_deref().unwrap(),
-            ["handoff"]
+            CriterionKind::Check(Check::NoLocalPaths)
         );
         assert_eq!(
             rubric.criteria[2].kind,
@@ -200,7 +218,22 @@ mod tests {
         );
     }
 
-    const V2: &str = "version: 2\ngrader: {provider: claude-code, model: claude-sonnet-5-5}\ncriteria:\n  - id: j\n    applies_to: {kinds: [handoff]}\n    judge: \"Is it clear?\"\n    pass_when: \"A reader knows the next step.\"\n";
+    #[test]
+    fn a_criterion_of_the_old_header_protocol_is_refused() {
+        for bad in [
+            CRITERIA.replace("no_local_paths", "header_valid"),
+            CRITERIA.replace("no_local_paths", "transition_matches"),
+            CRITERIA.replace("no_local_paths", "artifacts_exist"),
+            CRITERIA.replace(
+                "    check: no_local_paths",
+                "    applies_to: {kinds: [summary]}\n    check: no_local_paths",
+            ),
+        ] {
+            assert!(YamlCaseParser.parse_rubric(&bad).is_err(), "{bad}");
+        }
+    }
+
+    const V2: &str = "version: 2\ngrader: {provider: claude-code, model: claude-sonnet-5-5}\ncriteria:\n  - id: j\n    judge: \"Is it clear?\"\n    pass_when: \"A reader knows the next step.\"\n";
 
     #[test]
     fn parses_rubric_v2_with_a_judge_criterion() {
@@ -229,7 +262,7 @@ mod tests {
                 "needs pass_when",
             ),
             (
-                V2.replace("judge:", "check: header_valid\n    judge:"),
+                V2.replace("judge:", "check: no_local_paths\n    judge:"),
                 "both check and judge",
             ),
             (V2.replace("Is it clear?", ""), "judge is empty"),
@@ -258,7 +291,7 @@ mod tests {
     fn rejects_unknown_checks_params_judges_and_repeats() {
         for (bad, reason) in [
             (
-                CRITERIA.replace("header_valid", "shout"),
+                CRITERIA.replace("no_local_paths", "shout"),
                 "unknown check shout",
             ),
             (CRITERIA.replace("max: 300", "max: 3, lang: es"), "lang"),
@@ -270,7 +303,7 @@ mod tests {
                 CRITERIA.replace("check: max_words", "judge: \"is it clear?\""),
                 "needs pass_when",
             ),
-            (CRITERIA.replace("id: m", "id: h"), "repeated"),
+            (CRITERIA.replace("id: m", "id: p"), "repeated"),
             (CRITERIA.replace("check: max_words", "x: 1"), "x"),
             (format!("{CRITERIA}  - id: z\n"), "has no check"),
         ] {

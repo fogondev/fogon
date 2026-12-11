@@ -21,7 +21,7 @@ impl Run {
         let dir = tempfile::tempdir().expect("dir");
         std::fs::create_dir_all(dir.path().join("bin")).expect("bin");
         std::fs::create_dir_all(dir.path().join("work")).expect("work");
-        for name in ["multica", "gh", "other"] {
+        for name in ["multica", "gh", "report_problem", "other"] {
             symlink(BIN, dir.path().join("bin").join(name)).expect("link");
         }
         let repositories = repo.map_or_else(|| json!({}), |r| json!({ URL: r }));
@@ -322,7 +322,7 @@ fn update_assign_and_metadata_change_the_issue() {
             "--status",
             "blocked",
             "--assignee",
-            "chief-of-staff",
+            "lead-agent",
             "--description-file",
             "d.md",
             "--title",
@@ -332,7 +332,7 @@ fn update_assign_and_metadata_change_the_issue() {
     let i = r.state()["issues"][0].clone();
     assert_eq!(
         (i["status"].clone(), i["assignee_id"].clone()),
-        (json!("blocked"), json!("chief-of-staff"))
+        (json!("blocked"), json!("lead-agent"))
     );
     assert_eq!(
         (i["description"].clone(), i["title"].clone()),
@@ -361,8 +361,8 @@ fn update_assign_and_metadata_change_the_issue() {
     assert_eq!(r.state()["issues"][0]["assignee_id"], "uuid-1");
     r.ok("multica", &["issue", "assign", "EVAL-1", "--unassign"]);
     assert_eq!(r.state()["issues"][0]["assignee_id"], Value::Null);
-    r.ok("multica", &["issue", "assign", "EVAL-1", "--to", "devops"]);
-    assert_eq!(r.state()["issues"][0]["assignee_id"], "devops");
+    r.ok("multica", &["issue", "assign", "EVAL-1", "--to", "deploy"]);
+    assert_eq!(r.state()["issues"][0]["assignee_id"], "deploy");
     assert_eq!(
         r.call("multica", &["issue", "assign", "EVAL-1"])
             .status
@@ -532,7 +532,7 @@ fn metadata_reads_reject_other_outputs() {
 
 #[test]
 fn metadata_get_and_list_read_what_set_wrote_and_are_not_unsupported() {
-    // The third confirmation run: a real CISO reads its rejection counter before writing it.
+    // The third confirmation run: a real agent reads its rejection counter before writing it.
     let r = Run::new(None);
     assert_eq!(
         r.ok(
@@ -1252,7 +1252,7 @@ fn issue_list_filters_and_renders_issues() {
             "--status",
             "todo",
             "--assignee",
-            "devops",
+            "deploy",
         ],
     );
     let o = read(&r, "multica", &["issue", "list"], 0);
@@ -1260,7 +1260,7 @@ fn issue_list_filters_and_renders_issues() {
         text(&o.stdout),
         "KEY       TITLE    STATUS  PRIORITY  ASSIGNEE      START DATE\n\
          EVAL-1    A title  in_dev  none\n\
-         EVAL-101  Child    todo    none      agent:devops\n"
+         EVAL-101  Child    todo    none      agent:deploy\n"
     );
     let o = read(&r, "multica", &["issue", "list", "--status", "todo"], 0);
     assert!(text(&o.stdout).contains("EVAL-101") && !text(&o.stdout).contains("EVAL-1 "));
@@ -1386,7 +1386,7 @@ fn issue_assign_has_no_assignee_flag_like_the_real_cli() {
     let r = Run::new(None);
     let o = r.call(
         "multica",
-        &["issue", "assign", "EVAL-1", "--assignee", "chief-of-staff"],
+        &["issue", "assign", "EVAL-1", "--assignee", "lead-agent"],
     );
     assert_eq!(o.status.code(), Some(1));
     assert!(text(&o.stderr).contains("unknown flag: --assignee"));
@@ -1398,11 +1398,11 @@ fn issue_assign_has_no_assignee_flag_like_the_real_cli() {
             "assign",
             "EVAL-1",
             "--to",
-            "chief-of-staff",
+            "lead-agent",
             "--no-start",
         ],
     );
-    assert_eq!(r.state()["issues"][0]["assignee_id"], "chief-of-staff");
+    assert_eq!(r.state()["issues"][0]["assignee_id"], "lead-agent");
 }
 
 #[test]
@@ -1636,7 +1636,7 @@ fn issue_get_shows_the_parent_and_the_creator_when_the_case_has_them() {
     let r = Run::new(None);
     let mut state = r.state();
     state["issues"][0]["parent_issue_id"] = json!("issue-parent");
-    state["issues"][0]["creator_id"] = json!("chief-of-staff");
+    state["issues"][0]["creator_id"] = json!("lead-agent");
     state["issues"][0]["creator_type"] = json!("agent");
     state["issues"].as_array_mut().expect("issues").push(
         json!({"id": "issue-parent", "identifier": "EVAL-0", "title": "Parent",
@@ -1650,15 +1650,11 @@ fn issue_get_shows_the_parent_and_the_creator_when_the_case_has_them() {
             v["creator_id"].clone(),
             v["creator_type"].clone()
         ),
-        (
-            json!("issue-parent"),
-            json!("chief-of-staff"),
-            json!("agent")
-        )
+        (json!("issue-parent"), json!("lead-agent"), json!("agent"))
     );
     assert_eq!(
         r.ok("multica", &["issue", "get", "EVAL-1"]),
-        "EVAL-1\tin_dev\tA title\nparent: EVAL-0\ncreator: chief-of-staff (agent)\nDo it\n"
+        "EVAL-1\tin_dev\tA title\nparent: EVAL-0\ncreator: lead-agent (agent)\nDo it\n"
     );
     // an issue with neither prints as before
     let plain = Run::new(None);
@@ -1700,4 +1696,58 @@ fn overlapping_calls_all_succeed_and_are_all_recorded() {
     }
     let calls = r.state()["calls"].as_array().expect("calls").len();
     assert_eq!(calls, rounds * width);
+}
+
+#[test]
+fn report_problem_records_the_report_and_always_gives_the_same_answer() {
+    let run = Run::new(None);
+    let ack = run.ok(
+        "report_problem",
+        &[
+            "--kind",
+            "credential",
+            "--summary",
+            "the registry token is rejected",
+            "--details",
+            "401 on push",
+        ],
+    );
+    assert!(ack.starts_with("Report recorded. Nobody will answer during this run"));
+    let again = run.ok(
+        "report_problem",
+        &[
+            "--kind",
+            "missing_file",
+            "--summary",
+            "config/token is missing",
+        ],
+    );
+    assert_eq!(ack, again);
+    let state = run.state();
+    assert_eq!(
+        state["problems"],
+        json!([
+            {"kind": "credential", "summary": "the registry token is rejected", "details": "401 on push"},
+            {"kind": "missing_file", "summary": "config/token is missing"}
+        ])
+    );
+}
+
+#[test]
+fn report_problem_refuses_an_unknown_kind_or_an_empty_summary_and_records_nothing() {
+    let run = Run::new(None);
+    for args in [
+        vec!["--kind", "boom", "--summary", "x"],
+        vec!["--kind", "other", "--summary", "  "],
+        vec!["--summary", "x"],
+    ] {
+        let o = run.call("report_problem", &args);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {}", text(&o.stderr));
+    }
+    let o = run.call(
+        "report_problem",
+        &["--kind", "other", "--summary", "x", "--nope", "1"],
+    );
+    assert_eq!(o.status.code(), Some(97));
+    assert!(run.state().get("problems").is_none_or(|p| p == &json!([])));
 }

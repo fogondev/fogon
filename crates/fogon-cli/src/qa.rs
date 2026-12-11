@@ -231,7 +231,7 @@ mod tests {
 
     fn factory(url: &str) -> String {
         format!(
-            "orchestrator:\n  type: multica\n  url: https://m.example.com\n  workspace: w\nagents: []\nprojects:\n  - name: app\n    repos:\n      - url: {url}\n        home: true\n    team: []\n"
+            "orchestrator:\n  type: multica\n  url: https://m.example.com\n  workspace: w\nprojects:\n  - name: app\n    repos:\n      - url: {url}\n        home: true\n"
         )
     }
 

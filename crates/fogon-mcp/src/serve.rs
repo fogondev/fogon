@@ -1,19 +1,20 @@
 //! Start-up of `fogon-mcp serve`: validate the flags, compose Brasa, then speak MCP on stdio.
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use brasa_core::Brasa;
-use brasa_core::application::ports::SystemClock;
-use brasa_core::domain::{Policy, ProfileId};
+use brasa_core::application::ports::{NoEvidence, SystemClock};
+use brasa_core::domain::Policy;
 use brasa_mcp::{BrasaServer, Identity, Settings as ServerSettings};
 use brasa_sqlite::SqliteStore;
-use fogon_brasa::{Connect, EnvRun, FogonHost, GateEvidence, RunAccess, RunPorts, Runs};
+use fogon_brasa::{Connect, EnvRun, FogonHost, RunAccess, RunPorts, Runs, project_identity};
 use fogon_multica::{MulticaOrchestrator, Timeouts};
 use rmcp::ServiceExt;
 
 use crate::ServeArgs;
+use crate::problems::Reporter;
+use crate::server::FogonServer;
 
 /// The name agents and their MCP configuration know the server by.
 const SERVER_NAME: &str = "fogon-memory";
@@ -45,23 +46,21 @@ impl Failure {
 /// The validated command line.
 #[derive(Debug)]
 pub(crate) struct Settings {
-    /// Space, profile (the role, so the CISO's E3 check sees it) and agent.
+    /// Space (the project), the shared project profile and agent.
     pub(crate) identity: Identity,
+    /// Whether the agent reads text from outside the workspace (D67): decided by its policy.
+    pub(crate) network: bool,
     pub(crate) db: PathBuf,
-    pub(crate) outside: BTreeSet<String>,
+    /// The project's name (the space), for the problem reports.
+    pub(crate) project: String,
+    pub(crate) state_db: Option<PathBuf>,
     pub(crate) budget: usize,
 }
 
 /// Checks every flag; nothing is read from the environment here.
 pub(crate) fn validate(args: &ServeArgs) -> Result<Settings, Failure> {
-    let identity = Identity::new(&args.space, &args.role, &args.agent)
-        .map_err(|e| Failure::Usage(format!("--role, --agent or --space: {e}")))?;
-    let mut outside = BTreeSet::new();
-    for role in &args.outside_roles {
-        let role = ProfileId::new(role.as_str())
-            .map_err(|e| Failure::Usage(format!("--outside-role {role}: {e}")))?;
-        outside.insert(role.as_str().to_owned());
-    }
+    let identity = project_identity(&args.project, &args.agent)
+        .map_err(|e| Failure::Usage(format!("--project or --agent: {e}")))?;
     let parent = args
         .db
         .parent()
@@ -75,8 +74,10 @@ pub(crate) fn validate(args: &ServeArgs) -> Result<Settings, Failure> {
     }
     Ok(Settings {
         identity,
+        network: args.network,
         db: args.db.clone(),
-        outside,
+        project: args.project.clone(),
+        state_db: args.state_db.clone(),
         budget: usize::try_from(args.budget).unwrap_or(usize::MAX),
     })
 }
@@ -96,21 +97,16 @@ fn connect() -> Connect {
 }
 
 /// Brasa as Fogón composes it for one agent.
-pub(crate) type Memory = Brasa<SqliteStore, GateEvidence, SystemClock>;
+pub(crate) type Memory = Brasa<SqliteStore, NoEvidence, SystemClock>;
 
-/// Brasa over the database, with gate verdicts as evidence, and the host of the agent's runs.
+/// Brasa over the database, with no evidence of outcomes yet, and the host of the agent's runs.
 pub(crate) async fn compose(settings: Settings) -> Result<(Memory, FogonHost), Failure> {
     let store = SqliteStore::open(&settings.db)
         .await
         .map_err(|e| Failure::Runtime(format!("{}: {e}", settings.db.display())))?;
     let runs = Runs::new(Arc::new(EnvRun), connect());
-    let memory = Brasa::new(
-        store,
-        GateEvidence::new(runs.clone()),
-        SystemClock,
-        Policy::default(),
-    );
-    let host = FogonHost::new(settings.identity, runs).reading_outside(settings.outside);
+    let memory = Brasa::new(store, NoEvidence, SystemClock, Policy::default());
+    let host = FogonHost::new(settings.identity, runs).reading_outside(settings.network);
     Ok((memory, host))
 }
 
@@ -125,6 +121,7 @@ pub(crate) fn run(args: &ServeArgs) -> Result<(), Failure> {
         .map_err(|e| Failure::Runtime(format!("runtime: {e}")))?;
     runtime.block_on(async {
         let budget_tokens = settings.budget;
+        let reporter = Reporter::new(&settings.project, settings.state_db.clone());
         let (memory, host) = compose(settings).await?;
         let server = BrasaServer::new(
             Arc::new(memory),
@@ -134,6 +131,7 @@ pub(crate) fn run(args: &ServeArgs) -> Result<(), Failure> {
                 budget_tokens,
             },
         );
+        let server = FogonServer::new(server, reporter);
         let running = server
             .serve(rmcp::transport::stdio())
             .await
@@ -149,28 +147,41 @@ pub(crate) fn run(args: &ServeArgs) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fogon_brasa::PROJECT_PROFILE;
 
-    fn args(role: &str, outside: &[&str]) -> ServeArgs {
+    fn args(project: &str, agent: &str, network: bool) -> ServeArgs {
         ServeArgs {
-            role: role.to_owned(),
-            agent: "arch-1".to_owned(),
+            project: project.to_owned(),
+            agent: agent.to_owned(),
             db: std::env::temp_dir().join("memory.db"),
-            space: "default".to_owned(),
-            outside_roles: outside.iter().map(|r| (*r).to_owned()).collect(),
+            state_db: None,
+            network,
             budget: 6_000,
         }
     }
 
     #[test]
-    fn the_profile_is_the_role_and_outside_roles_are_kept() {
-        let settings = validate(&args("ciso", &["qa", "qa"])).unwrap();
-        assert_eq!(settings.identity.profile.as_str(), "ciso");
-        assert_eq!(settings.outside, BTreeSet::from(["qa".to_owned()]));
+    fn the_space_is_the_project_and_the_network_flag_comes_from_the_policy() {
+        let off = validate(&args("fogon", "fogon", false)).unwrap();
+        assert_eq!(off.identity.space.as_str(), "fogon");
+        assert_eq!(off.identity.profile.as_str(), PROJECT_PROFILE);
+        assert!(!off.network);
+        // D67: a project agent whose policy has network is the one that reads outside text.
+        let on = validate(&args("fogon", "fogon", true)).unwrap();
+        assert!(on.network);
+        assert_eq!(on.identity.space, off.identity.space);
+        // Another project does not share the memory key.
+        let third = validate(&args("other", "other", false)).unwrap();
+        assert_ne!(third.identity.space, off.identity.space);
     }
 
     #[test]
-    fn a_bad_role_is_a_usage_failure() {
-        let failure = validate(&args("Bad Role", &[])).unwrap_err();
-        assert_eq!(failure.exit_code(), 2);
+    fn a_bad_project_or_agent_is_a_usage_failure() {
+        for bad in [
+            args("Bad Project", "fogon", false),
+            args("fogon", "Bad Agent", false),
+        ] {
+            assert_eq!(validate(&bad).unwrap_err().exit_code(), 2);
+        }
     }
 }

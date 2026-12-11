@@ -50,7 +50,6 @@ mod tests {
             id: id.to_owned(),
             at,
             source,
-            issue: None,
             author: Author::Other,
             text: String::new(),
             card: None,

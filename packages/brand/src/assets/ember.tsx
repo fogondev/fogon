@@ -3,18 +3,18 @@ import { useReducedMotion } from "../motion.ts";
 import { type EmberState, faceForState } from "../state.ts";
 import { BODY } from "./character-parts.tsx";
 import { type EmberFace, Face, paletteFor } from "./faces.tsx";
-import { CUSTOM_STATION_COLOR, Gear, isBrigadeStation } from "./gear.tsx";
+import { Gear, isGearPerspective, NEUTRAL_PERSPECTIVE_COLOR } from "./gear.tsx";
 
 export interface EmberProps {
   /** The expression. Defaults to the face of `state`. */
   face?: EmberFace;
-  /** One of the five stations; anything else (such as `qa`) is a custom station: neutral, no accessory. */
-  station?: string;
+  /** A perspective with gear (`agent`, `security`…); anything else (such as `qa`) has no accessory and a neutral colour. */
+  perspective?: string;
   /** The motion. Defaults to `idle`. */
   state?: EmberState;
   /** The width in px; the height keeps the kit's proportions. */
   size?: number;
-  /** An accessible name. Defaults to a description of station, face and state. */
+  /** An accessible name. Defaults to a description of perspective, face and state. */
   label?: string;
 }
 
@@ -26,17 +26,17 @@ const SPARKS = [
   { cx: 88, cy: 40, r: 1.8, delay: "1.5s" },
 ] as const;
 
-/** Ember, the mascot: a face, a station's gear and a state's motion (`design/brigade.md`). */
-export function Ember({ face, station, state = "idle", size = 64, label }: EmberProps) {
+/** Ember, the mascot: a face, a perspective's gear and a state's motion. */
+export function Ember({ face, perspective, state = "idle", size = 64, label }: EmberProps) {
   const reduced = useReducedMotion();
   const shownFace = face ?? faceForState(state);
   const palette = paletteFor(shownFace);
-  const brigade = isBrigadeStation(station) ? station : undefined;
-  const custom = station !== undefined && brigade === undefined;
+  const geared = isGearPerspective(perspective) ? perspective : undefined;
+  const plain = perspective !== undefined && geared === undefined;
   // Under reduced motion every loop is stopped here as well as in brand.css, so it holds without the stylesheet.
   const still: CSSProperties | undefined = reduced ? { animationName: "none" } : undefined;
   const delayed = (delay: string): CSSProperties => ({ ...still, animationDelay: delay });
-  const name = label ?? `Ember, ${station ?? "no station"}, ${shownFace}, ${state}`;
+  const name = label ?? `Ember, ${perspective ?? "no perspective"}, ${shownFace}, ${state}`;
 
   return (
     <svg
@@ -49,7 +49,7 @@ export function Ember({ face, station, state = "idle", size = 64, label }: Ember
       aria-label={name}
       data-ember=""
       data-face={shownFace}
-      data-station={station ?? ""}
+      data-perspective={perspective ?? ""}
       data-state={state}
       data-motion={reduced ? "reduced" : "full"}
       style={still}
@@ -72,7 +72,7 @@ export function Ember({ face, station, state = "idle", size = 64, label }: Ember
         cx="12"
         cy="96"
         r="6.5"
-        fill={custom ? CUSTOM_STATION_COLOR : palette.hands}
+        fill={plain ? NEUTRAL_PERSPECTIVE_COLOR : palette.hands}
       />
       <circle
         className="fe-h fe-h2"
@@ -80,7 +80,7 @@ export function Ember({ face, station, state = "idle", size = 64, label }: Ember
         cx="108"
         cy="96"
         r="6.5"
-        fill={custom ? CUSTOM_STATION_COLOR : palette.hands}
+        fill={plain ? NEUTRAL_PERSPECTIVE_COLOR : palette.hands}
       />
       <g className="fe-bd" style={still}>
         <path d={BODY.outer} fill={palette.outer} />
@@ -94,7 +94,7 @@ export function Ember({ face, station, state = "idle", size = 64, label }: Ember
       <ellipse cx="38" cy="93" rx="5.5" ry="3.2" fill="#FF4D4D" opacity="0.35" />
       <ellipse cx="82" cy="93" rx="5.5" ry="3.2" fill="#FF4D4D" opacity="0.35" />
       <Face face={shownFace} still={reduced} />
-      <Gear station={brigade} />
+      <Gear perspective={geared} />
     </svg>
   );
 }

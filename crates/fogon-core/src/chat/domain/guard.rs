@@ -55,7 +55,7 @@ pub fn refusal(verdict: &Verdict) -> Option<String> {
                 .as_deref()
                 .map_or_else(|| "unknown".to_owned(), |name| one_line(name, 64));
             Some(format!(
-                "chat refused: agent {name} runs on a runtime owned by your own Multica user, so its runs could write as you in the chat; run the brigade under a separate Multica account (D32)"
+                "chat refused: agent {name} runs on a runtime owned by your own Multica user, so its runs could write as you in the chat; run the agents under a separate Multica account (D32)"
             ))
         }
     }
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn any_agent_on_the_users_runtime_is_unsafe_not_only_the_cos() {
-        let agents = [agent("cos", Some("bot")), agent("dev", Some("me"))];
+        let agents = [agent("agent-one", Some("bot")), agent("dev", Some("me"))];
         assert_eq!(
             judge("me", &owners(&[Some("bot"), Some("me")]), &agents),
             Verdict::Unsafe {
@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn a_hidden_agent_on_a_runtime_of_the_user_is_unsafe() {
         // No listed agent is bad, but a runtime of the workspace belongs to the user (G1).
-        let agents = [agent("cos", Some("bot"))];
+        let agents = [agent("agent-one", Some("bot"))];
         assert_eq!(
             judge("me", &owners(&[Some("bot"), Some("me")]), &agents),
             Verdict::Unsafe { agent: None }
@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn an_unknown_owner_fails_closed() {
-        let agents = [agent("cos", None)];
+        let agents = [agent("agent-one", None)];
         assert!(matches!(
             judge("me", &owners(&[Some("bot")]), &agents),
             Verdict::Unsafe { .. }

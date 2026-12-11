@@ -83,10 +83,10 @@ describe("List and ListRow", () => {
     const user = userEvent.setup();
     const onValueChange = vi.fn();
     render(
-      <List label="Stations" value="developer" onValueChange={onValueChange}>
-        <ListRow value="architect" title="Architect" />
-        <ListRow value="developer" title="Developer" />
-        <ListRow value="ciso" title="CISO" disabled />
+      <List label="Stations" value="web" onValueChange={onValueChange}>
+        <ListRow value="api" title="Api" />
+        <ListRow value="web" title="Web" />
+        <ListRow value="docs" title="Docs" disabled />
       </List>,
     );
     const listbox = screen.getByRole("listbox", { name: "Stations" });
@@ -101,14 +101,14 @@ describe("List and ListRow", () => {
     await user.keyboard("{ArrowUp}");
     expect(document.activeElement).toBe(options[0]);
     await user.keyboard("{Enter}");
-    expect(onValueChange).toHaveBeenLastCalledWith("architect");
+    expect(onValueChange).toHaveBeenLastCalledWith("api");
     await user.keyboard("{ArrowDown}{ArrowDown}");
     // The disabled row is skipped.
     expect(document.activeElement).toBe(options[1]);
     await user.keyboard(" ");
-    expect(onValueChange).toHaveBeenLastCalledWith("developer");
+    expect(onValueChange).toHaveBeenLastCalledWith("web");
     await user.click(options[2] as HTMLElement);
-    expect(onValueChange).not.toHaveBeenCalledWith("ciso");
+    expect(onValueChange).not.toHaveBeenCalledWith("docs");
     expect(options[2]?.getAttribute("aria-disabled")).toBe("true");
   });
 

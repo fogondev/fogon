@@ -10,15 +10,15 @@ use crate::shared::domain::{
 /// How much of a tool call's `command` is read to check that it names the refused subject.
 pub const MAX_COMMAND_BYTES: usize = 16 * 1024;
 
-const COMMAND_PREFIX: &str = "command not allowed for this role: ";
-const MULTICA_PREFIX: &str = "multica subcommand not allowed for this role: ";
+const COMMAND_PREFIX: &str = "command not allowed for this agent: ";
+const MULTICA_PREFIX: &str = "multica subcommand not allowed for this agent: ";
 
 /// What a refusal is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// A program the role's policy does not list.
+    /// A program the agent's policy does not list.
     Command,
-    /// `multica` words the role's policy does not list.
+    /// `multica` words the agent's policy does not list.
     Multica,
     /// Anything else: globs, substitutions, redirections, paths, credentials, interpreters.
     Structural,
@@ -164,12 +164,13 @@ impl Refusal {
 
 /// The `<reason>` of a guard line, when `output` is exactly that line (rule 1 of the detection):
 /// the whole text, minus one trailing newline, on one line, is
-/// `PreToolUse:Bash hook error: [<hook>]: fogon policy (<role>): <reason>`, with the hook command
-/// and the role the station's own. Text that merely contains the line is not it.
+/// `PreToolUse:Bash hook error: [<hook>]: fogon policy (<station>): <reason>`, with the hook command
+/// and the station the hook belongs to. Text that merely contains the line is not it.
 #[must_use]
-pub fn guard_reason<'a>(output: &'a str, hook_command: &str, role: &str) -> Option<&'a str> {
+pub fn guard_reason<'a>(output: &'a str, hook_command: &str, station: &str) -> Option<&'a str> {
     let whole = output.strip_suffix('\n').unwrap_or(output);
-    let prefix = format!("PreToolUse:Bash hook error: [{hook_command}]: fogon policy ({role}): ");
+    let prefix =
+        format!("PreToolUse:Bash hook error: [{hook_command}]: fogon policy ({station}): ");
     let reason = whole.strip_prefix(&prefix)?;
     (!reason.is_empty() && !reason.chars().any(char::is_control)).then_some(reason)
 }

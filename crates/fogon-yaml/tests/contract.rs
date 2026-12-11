@@ -73,24 +73,16 @@ fn the_documented_example_loads_into_the_expected_factory() {
     assert_eq!(factory.orchestrator().workspace(), "fogondev");
     assert_eq!(factory.providers().len(), 1);
     assert_eq!(factory.runtimes().len(), 1);
-    let roles: Vec<&str> = factory.agents().iter().map(|a| a.role.id()).collect();
-    assert_eq!(
-        roles,
-        [
-            "chief-of-staff",
-            "architect",
-            "developer",
-            "devops",
-            "ciso",
-            "qa",
-            "ci-gate"
-        ]
-    );
+    assert_eq!(factory.agent_profiles().len(), 1);
+    let profile = &factory.agent_profiles()[0];
+    assert_eq!(profile.name.as_str(), "default");
+    assert_eq!(profile.runtime.as_str(), "local");
     let project = &factory.projects()[0];
     assert_eq!(project.name.as_str(), "my-project");
     assert_eq!(project.repos.len(), 1);
     assert!(project.repos[0].home);
-    assert_eq!(project.team.len(), 7);
+    assert_eq!(project.agent_profile.as_str(), "default");
+    assert_eq!(project.done_criteria.len(), 2);
     assert_eq!(project.base_branch, "develop");
     assert_eq!(factory.human().language.as_str(), "en");
     assert!(!format!("{factory:?}").contains(TOKEN));
@@ -99,7 +91,6 @@ fn the_documented_example_loads_into_the_expected_factory() {
 #[test]
 fn a_minimal_file_loads_with_defaults() {
     let factory = load_all(HEADER).unwrap();
-    assert_eq!(factory.agents().len(), 0);
     assert_eq!(factory.human().language.as_str(), "en");
 }
 
@@ -131,13 +122,17 @@ fn an_unknown_field_is_named_at_every_level() {
         ),
         (
             format!(
-                "{HEADER}agents:\n  - name: a\n    role: r\n    provider: p\n    runtime: l\n    runtme: x\n"
+                "{HEADER}allow:
+  a:
+    - command: git
+      colour: x
+"
             ),
-            "runtme",
+            "colour",
         ),
         (
-            format!("{HEADER}projects:\n  - name: a\n    repos: []\n    teem: []\n"),
-            "teem",
+            format!("{HEADER}projects:\n  - name: a\n    repos: []\n    team: []\n"),
+            "team",
         ),
         (
             format!(
@@ -170,7 +165,6 @@ fn the_token_is_optional_in_the_file() {
 
 #[test]
 fn a_missing_required_field_is_named() {
-    let agent = "name: a\n    role: r\n    provider: p\n    runtime: l\n";
     let cases = [
         ("providers: []\n".to_owned(), "orchestrator"),
         (HEADER.replace("  url: ${MULTICA_URL}\n", ""), "url"),
@@ -179,34 +173,6 @@ fn a_missing_required_field_is_named() {
             "workspace",
         ),
         (HEADER.replace("  type: multica\n", ""), "type"),
-        (
-            format!(
-                "{HEADER}agents:\n  - {}",
-                agent.replace("name: a\n    ", "")
-            ),
-            "name",
-        ),
-        (
-            format!(
-                "{HEADER}agents:\n  - {}",
-                agent.replace("    role: r\n", "")
-            ),
-            "role",
-        ),
-        (
-            format!(
-                "{HEADER}agents:\n  - {}",
-                agent.replace("    provider: p\n", "")
-            ),
-            "provider",
-        ),
-        (
-            format!(
-                "{HEADER}agents:\n  - {}",
-                agent.replace("    runtime: l\n", "")
-            ),
-            "runtime",
-        ),
         (format!("{HEADER}projects:\n  - repos: []\n"), "name"),
         (format!("{HEADER}projects:\n  - name: a\n"), "repos"),
         (
@@ -226,7 +192,7 @@ fn a_missing_required_field_is_named() {
 #[test]
 fn values_of_the_wrong_type_name_the_expected_type_only() {
     for text in [
-        format!("{HEADER}agents: distinctive-scalar\n"),
+        format!("{HEADER}allow: distinctive-scalar\n"),
         format!("{HEADER}providers:\n  k: distinctive-map\n"),
         format!(
             "{HEADER}projects:\n  - name: a\n    repos:\n      - url: u\n        home: distinctive-bool\n"
@@ -434,21 +400,50 @@ fn a_billion_laughs_file_fails_fast() {
 #[test]
 fn the_sync_keys_load_from_a_file() {
     let text = format!(
-        "{HEADER}memory:\n  repo: https://github.com/fogondev/brigade-memory\nproviders: [claude-code]\nruntimes:\n  - name: local\n    machine: fogon-mac-mini\nagents:\n  - name: chief\n    display_name: Chief of Staff\n    role: chief-of-staff\n    provider: claude-code\n    runtime: local\n"
+        "{HEADER}memory:
+  repo: https://github.com/fogondev/project-memory
+providers: [claude-code]
+runtimes:
+  - name: local
+    machine: fogon-mac-mini
+"
     );
     let factory = load_all(&text).unwrap();
     assert_eq!(
         factory.memory_repo(),
-        Some("https://github.com/fogondev/brigade-memory")
+        Some("https://github.com/fogondev/project-memory")
     );
     assert_eq!(
         factory.runtimes()[0].machine.as_deref(),
         Some("fogon-mac-mini")
     );
-    assert_eq!(
-        factory.agents()[0].display_name.as_deref(),
-        Some("Chief of Staff")
+}
+
+#[test]
+fn the_allow_map_of_a_project_loads_and_a_bad_entry_is_rejected() {
+    let ok = format!(
+        "{}allow:
+  shop:
+    - command: pnpm
+    - multica: issue comment add
+",
+        project_with(
+            "    agent_profile: frontier
+"
+        )
     );
+    let factory = load_all(&ok).unwrap();
+    let shop = "shop".parse::<fogon_core::shared::domain::Name>().unwrap();
+    assert_eq!(factory.allow_of(&shop).len(), 2);
+    let draft = parse(&ok).unwrap();
+    assert_eq!(draft.allow[0].project, "shop");
+    assert_eq!(draft.allow[0].rules[0].command.as_deref(), Some("pnpm"));
+    assert_eq!(
+        draft.allow[0].rules[1].multica.as_deref(),
+        Some("issue comment add")
+    );
+    let bad = ok.replace("command: pnpm", "command: not a program");
+    assert!(load_all(&bad).is_err());
 }
 
 #[test]
@@ -544,4 +539,129 @@ fn ac21_bad_billing_and_prices_fail_with_the_field_path() {
     }
     let extra = "pricing:\n  m: { input: 1, output: 1, cache_read: 1, cache_write: 1, other: 1 }\n";
     assert!(load_all(&format!("{HEADER}{extra}")).is_err());
+}
+
+// ---- agent profiles (D105) ---------------------------------------------------------------------
+
+const PROFILES: &str = "providers:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n    model: opus\n    effort: high\n    harness: guided\n  - name: small\n    provider: claude-code\n    runtime: local\n";
+
+fn project_with(extra: &str) -> String {
+    format!(
+        "{HEADER}{PROFILES}projects:\n  - name: shop\n    repos:\n      - url: https://github.com/acme/shop\n        home: true\n{extra}"
+    )
+}
+
+#[test]
+fn agent_profiles_parse_and_a_project_picks_one_with_its_done_criteria() {
+    let factory = load_all(&project_with(
+        "    agent_profile: frontier\n    done_criteria:\n      - CI is green\n",
+    ))
+    .unwrap();
+    let profile = factory.profile_of(&factory.projects()[0]).unwrap();
+    assert_eq!(profile.name.as_str(), "frontier");
+    assert_eq!(profile.model.as_deref(), Some("opus"));
+    assert_eq!(
+        profile.effort.map(fogon_core::factory::domain::Level::id),
+        Some("high")
+    );
+    assert_eq!(profile.harness.id(), "guided");
+    assert_eq!(factory.projects()[0].done_criteria, ["CI is green"]);
+    assert_eq!(factory.agent_profiles().len(), 2);
+}
+
+#[test]
+fn a_profile_reads_its_limits_and_pace_and_refuses_an_undersized_budget() {
+    let with = |limits: &str| {
+        format!(
+            "{HEADER}providers:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n{limits}projects:\n  - name: shop\n    repos:\n      - url: https://github.com/acme/shop\n        home: true\n"
+        )
+    };
+    let factory = load_all(&with(
+        "    limits:\n      tokens: 400000\n      minutes: 60\n    pace: finish_fast\n",
+    ))
+    .unwrap();
+    let profile = factory.profile_of(&factory.projects()[0]).unwrap();
+    let limits = profile.limits.unwrap();
+    assert_eq!((limits.tokens, limits.minutes), (Some(400_000), Some(60)));
+    assert_eq!(profile.pace.id(), "finish_fast");
+    let Err(LoadFactoryError::Invalid(issues)) =
+        load_all(&with("    limits:\n      tokens: 1000\n"))
+    else {
+        panic!("a tiny budget must not load");
+    };
+    let text = format!("{issues:?}");
+    assert!(text.contains("agent_profiles[0].limits.tokens"), "{text}");
+    assert!(text.contains("too small"), "{text}");
+    // An unknown key under `limits` is a typo, not a silent no-op.
+    assert!(load_all(&with("    limits:\n      token: 400000\n")).is_err());
+}
+
+#[test]
+fn several_projects_share_a_factory_and_each_picks_its_profile() {
+    let text = format!(
+        "{}  - name: api\n    agent_profile: small\n    repos:\n      - url: https://github.com/acme/api\n        home: true\n",
+        project_with("    agent_profile: frontier\n")
+    );
+    let factory = load_all(&text).unwrap();
+    let names: Vec<&str> = factory
+        .projects()
+        .iter()
+        .map(|p| factory.profile_of(p).unwrap().name.as_str())
+        .collect();
+    assert_eq!(names, ["frontier", "small"]);
+}
+
+#[test]
+fn a_project_whose_profile_does_not_exist_is_rejected_naming_the_declared_ones() {
+    let Err(LoadFactoryError::Invalid(issues)) =
+        load_all(&project_with("    agent_profile: missing\n"))
+    else {
+        panic!("a project with an unknown profile must not load");
+    };
+    let text = format!("{issues:?}");
+    assert!(text.contains("projects[0].agent_profile"), "{text}");
+    assert!(text.contains("unknown agent profile"), "{text}");
+    assert!(text.contains("frontier, small"), "{text}");
+}
+
+#[test]
+fn a_project_without_a_profile_is_rejected_when_there_are_several() {
+    // With two profiles and no choice, the load does not guess.
+    assert!(load_all(&project_with("")).is_err());
+}
+
+#[test]
+fn a_profile_with_a_bad_model_or_effort_or_harness_is_rejected() {
+    for (field, bad) in [
+        ("model", "opus; rm -rf"),
+        ("effort", "extreme"),
+        ("harness", "wild"),
+    ] {
+        let bad_text = project_with("    agent_profile: frontier\n")
+            .replacen(
+                "model: opus",
+                &format!("model: {}", if field == "model" { bad } else { "opus" }),
+                1,
+            )
+            .replacen(
+                "effort: high",
+                &format!("effort: {}", if field == "effort" { bad } else { "high" }),
+                1,
+            )
+            .replacen(
+                "harness: guided",
+                &format!(
+                    "harness: {}",
+                    if field == "harness" { bad } else { "guided" }
+                ),
+                1,
+            );
+        assert!(load_all(&bad_text).is_err(), "{field}: {bad}");
+    }
+}
+
+#[test]
+fn a_team_is_an_unknown_field_now() {
+    let text = project_with("    agent_profile: frontier\n    team: [dev]\n");
+    assert!(load_all(&text).is_err());
 }

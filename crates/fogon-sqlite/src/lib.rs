@@ -9,7 +9,7 @@ mod inspect;
 mod location;
 mod metrics;
 mod migrations;
-mod routing;
+mod problems;
 mod schema;
 mod store;
 
@@ -17,8 +17,6 @@ mod store;
 mod hardening_tests;
 #[cfg(test)]
 mod migrations_tests;
-#[cfg(test)]
-mod routing_tests;
 
 pub use location::{StateLocationError, resolve_state_path};
 pub use store::SqliteStateStore;

@@ -222,7 +222,7 @@ describe("Page focus", () => {
         width="reading"
         align="center"
         fill
-        header={<PageHeader title="Chief of Staff" />}
+        header={<PageHeader title="Agent" />}
         footer={<p>composer</p>}
         aside="live"
         asideLabel="Live from the line"
@@ -254,7 +254,7 @@ describe("Page focus", () => {
 
   it("lines the bar up with a centred reading column", () => {
     render(
-      <Page width="reading" align="center" header={<PageHeader title="Chief of Staff" />}>
+      <Page width="reading" align="center" header={<PageHeader title="Agent" />}>
         thread
       </Page>,
     );
@@ -387,12 +387,12 @@ describe("PageHeader", () => {
       <PageHeader
         title="Service"
         status={<StatusPill status="cooking">Kitchen is hot · 4 burners on</StatusPill>}
-        actions={<Button>Talk to the Chief of Staff</Button>}
+        actions={<Button>Talk to the Agent</Button>}
       />,
     );
     const heading = screen.getByRole("heading", { level: 1, name: "Service" });
     const pill = screen.getByRole("status");
-    const action = screen.getByRole("button", { name: "Talk to the Chief of Staff" });
+    const action = screen.getByRole("button", { name: "Talk to the Agent" });
     expect(heading.parentElement?.contains(pill)).toBe(true);
     expect(heading.compareDocumentPosition(pill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(pill.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -458,7 +458,7 @@ describe("Breadcrumb", () => {
   it("draws links with the app's router through renderLink", () => {
     render(
       <Breadcrumb
-        items={[{ label: "The brigade", href: "/brigade" }, { label: "Developer" }]}
+        items={[{ label: "The service", href: "/service" }, { label: "Web" }]}
         renderLink={({ href, className, children }) => (
           <a href={`#${href}`} className={className} data-router-link>
             {children}
@@ -466,8 +466,8 @@ describe("Breadcrumb", () => {
         )}
       />,
     );
-    const link = screen.getByRole("link", { name: "The brigade" });
-    expect(link.getAttribute("href")).toBe("#/brigade");
+    const link = screen.getByRole("link", { name: "The service" });
+    expect(link.getAttribute("href")).toBe("#/service");
     expect(link.hasAttribute("data-router-link")).toBe(true);
   });
 });

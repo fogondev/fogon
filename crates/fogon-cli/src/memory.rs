@@ -1,5 +1,5 @@
 //! `fogon memory`: Brasa's commands for people (D62, ADR-001) on Fogón's memory database. People
-//! see what the brigade learned and take it back; they never approve it (D63).
+//! see what the agents learned and take it back; they never approve it (D63).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

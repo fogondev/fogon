@@ -50,15 +50,15 @@ async fn seeded(dir: &Path) -> std::path::PathBuf {
     let path = dir.join("memory.db");
     let store = SqliteStore::open(&path).await.unwrap();
     store
-        .insert(entry("architect", Tier::Semantic, "old\nsecond line", 100))
+        .insert(entry("beta", Tier::Semantic, "old\nsecond line", 100))
         .await
         .unwrap();
     store
-        .insert(entry("architect", Tier::Semantic, "new", 200))
+        .insert(entry("beta", Tier::Semantic, "new", 200))
         .await
         .unwrap();
     store
-        .insert(entry("architect", Tier::Working, "note", 300))
+        .insert(entry("beta", Tier::Working, "note", 300))
         .await
         .unwrap();
     store
@@ -72,7 +72,7 @@ async fn seeded(dir: &Path) -> std::path::PathBuf {
 fn scope() -> (SpaceId, ProfileId) {
     (
         SpaceId::new("default").unwrap(),
-        ProfileId::new("architect").unwrap(),
+        ProfileId::new("beta").unwrap(),
     )
 }
 
@@ -107,7 +107,7 @@ async fn an_open_writer_with_wal_files_leaves_them_as_they_are() {
     let path = tmp.path().join("memory.db");
     let writer = SqliteStore::open(&path).await.unwrap();
     writer
-        .insert(entry("architect", Tier::Semantic, "kept", 1))
+        .insert(entry("beta", Tier::Semantic, "kept", 1))
         .await
         .unwrap();
     assert!(tmp.path().join("memory.db-wal").exists());

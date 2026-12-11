@@ -1,15 +1,6 @@
 import type { components } from "@fogon/fogond-client";
-import {
-  Bubble,
-  HOVER_GROUP,
-  HoverTime,
-  IssueLink,
-  roleInk,
-  StationAvatar,
-  Timestamp,
-} from "@fogon/ui";
+import { Bubble, HOVER_GROUP, HoverTime, PerspectiveAvatar, Timestamp } from "@fogon/ui";
 import { CircleAlert } from "lucide-react";
-import { routerLink } from "../../app/links.tsx";
 import { AgentText } from "./AgentText.tsx";
 import { type AnswerHandler, CardView } from "./CardView.tsx";
 import { SafeText } from "./SafeText.tsx";
@@ -18,17 +9,17 @@ export type ChatMessage = components["schemas"]["ChatMessage"];
 
 const AUTHORS: Record<ChatMessage["author"], string> = {
   human: "You",
-  chief_of_staff: "Chief of Staff",
+  agent: "Agent",
   fogond: "Fogón",
   other: "Someone else",
 };
 
 /**
- * The avatar of an author: the Chief of Staff in its role color, Fogón as the kitchen (the neutral gear), anyone
+ * The avatar of an author: the agent in its character's color, Fogón as the kitchen (the neutral gear), anyone
  * else by initials. The human has none: their messages are the filled ones on the right.
  */
 const AVATARS: Record<Exclude<ChatMessage["author"], "human">, string> = {
-  chief_of_staff: "chief-of-staff",
+  agent: "agent",
   fogond: "fogond",
   other: "someone-else",
 };
@@ -72,8 +63,8 @@ function Body({
 /**
  * One message of the thread. The first message of a run names its author once (avatar, name, the issue of a note,
  * the time); the rest of the run sits under it and shows its time on hover. The human's messages are bubbles on the
- * right (Andrew's 16 16 4 16 shape); everyone else's are plain text beside the avatar, the Chief of Staff named in
- * its role's colour.
+ * right (Andrew's 16 16 4 16 shape); everyone else's are plain text beside the avatar, the agent named in
+ * its character's colour.
  */
 export function MessageView({
   message,
@@ -104,34 +95,18 @@ export function MessageView({
       </li>
     );
   }
-  const note = message.source === "issue" ? message.issue : null;
   return (
     <li
       data-author={author}
       className={`${HOVER_GROUP} grid min-w-0 grid-cols-[2.5rem_minmax(0,1fr)_auto] gap-x-3 ${first ? RUN_GAP : "mt-1"}`}
     >
       <div className="flex justify-center">
-        {first ? <StationAvatar station={AVATARS[author]} size="xl" /> : null}
+        {first ? <PerspectiveAvatar perspective={AVATARS[author]} size="xl" /> : null}
       </div>
       <div className="flex min-w-0 flex-col gap-2">
         {first ? (
           <p className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-body">
-            <span
-              className={`font-semibold ${author === "chief_of_staff" ? roleInk(AVATARS[author], AVATARS[author]) : "text-ink-foreground"}`}
-            >
-              {AUTHORS[author]}
-            </span>
-            {note === null ? null : (
-              <span className="flex min-w-0 items-baseline gap-1 text-ink-muted">
-                on
-                <IssueLink
-                  issueKey={note.key}
-                  title={note.title}
-                  href={`/pass/${note.key}`}
-                  renderLink={routerLink}
-                />
-              </span>
-            )}
+            <span className={`font-semibold text-ink-foreground`}>{AUTHORS[author]}</span>
             <Timestamp at={message.at} format="time" className="text-label text-ink-faint" />
           </p>
         ) : null}

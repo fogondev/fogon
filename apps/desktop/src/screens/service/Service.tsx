@@ -34,6 +34,7 @@ import { useKitchenState } from "../../app/KitchenEmber.tsx";
 import { useNarrowWindow } from "../../app/sidebar-layout.ts";
 import { IssueDetail, type IssuePlace } from "./IssueDetail.tsx";
 import { kitchenPill, useWindowAtMost } from "./kitchen-pill.ts";
+import { Problems } from "./Problems.tsx";
 
 type ServiceBoard = components["schemas"]["Service"];
 type IssueRef = components["schemas"]["IssueRef"];
@@ -86,7 +87,7 @@ function placeOf(
     return {
       kind: "burner",
       agent: burner.agent,
-      role: burner.role,
+      project: burner.project,
       state: burner.state,
       since: secondsBefore(base, burner.on_burner_seconds),
     };
@@ -285,7 +286,7 @@ export function Service() {
           {/* The head chef takes the orders: the project's chat (every project's home without a filter). */}
           <Button asChild variant="secondary" size="lg">
             <Link to={project === null ? "/chat" : `/chat/${encodeURIComponent(project)}`}>
-              Talk to the Chief of Staff
+              Talk to the agent
             </Link>
           </Button>
         </>
@@ -312,7 +313,7 @@ export function Service() {
     <Section
       title="The rail"
       count={data?.rail.length}
-      description="Waiting for a burner. The Chief of Staff fires them oldest first."
+      description="Waiting for a burner. They fire oldest first."
     >
       {loading ? (
         <div aria-busy="true" className="flex gap-3 overflow-hidden px-2 pt-4">
@@ -372,14 +373,14 @@ export function Service() {
         <Card variant="panel">
           <EmptyState
             title="No stations yet"
-            description="The brigade shows up here once the kitchen is set up."
+            description="The agents show up here once the kitchen is set up."
           />
         </Card>
       ) : (
         <ul
           aria-label="Burners"
           // As many columns as fit, and the row filled: on an ultrawide four stations take the whole board, their
-          // stoves and characters growing with their cards. A burner never grows past 480 px, so a brigade of one
+          // stoves and characters growing with their cards. A burner never grows past 480 px, so a project of one
           // or two is not stretched into banners.
           className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,184px),1fr))] gap-3"
           style={{
@@ -392,7 +393,7 @@ export function Service() {
             return (
               <BurnerCard
                 key={burner.agent}
-                station={burner.role}
+                station={burner.agent}
                 agent={burner.agent}
                 name={stationName(burner.agent)}
                 state={stationCharacterState(burner.state)}
@@ -511,7 +512,6 @@ export function Service() {
             // biome-ignore lint/a11y/noInteractiveElementToNoninteractiveRole: a dl is not interactive.
             <dl role="group" aria-label="Today" className="flex flex-col gap-2.5">
               <TodayRow label="Served" hint="done today" value={data.today.served} />
-              <TodayRow label="Sent back" hint="by a gate today" value={data.today.sent_back} />
               <TodayRow label="Burned" hint="blocked now" value={data.today.burned} />
             </dl>
           )}
@@ -542,6 +542,7 @@ export function Service() {
           ? { aside, asideLabel: "The pass under the lamps", asideBelow: "before" as const }
           : {})}
       >
+        <Problems project={project} />
         {railSection}
         {burnerSection}
       </Page>

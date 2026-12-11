@@ -18,9 +18,9 @@ Exit 97: no rule matched. Exit 98: no script, or the script is missing or invali
 
 Examples, with the answers of the real Claude Code 2.1.337 (`claude auth status` prints JSON; exit 0 logged in, 1 not):
 
-- `examples/claude-brigade.json`: every role logs in with `CLAUDE_CODE_OAUTH_TOKEN` (the Mac mini today); without the
-  token no role is logged in.
-- `examples/claude-mixed.json`: `developer` has a login of its own, `ciso` is not logged in even with the token, the
+- `examples/claude-project.json`: every project agent logs in with `CLAUDE_CODE_OAUTH_TOKEN` (the Mac mini today); without the
+  token none is logged in.
+- `examples/claude-mixed.json`: `fogon` has a login of its own, `web` is not logged in even with the token, the
   others log in with the token.
 
 `examples/demo.sh` runs `fogon doctor --host local` against the Multica emulator and these scripts:

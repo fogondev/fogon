@@ -11,9 +11,9 @@ import {
   List,
   ListRow,
   Notice,
+  PerspectiveAvatar,
   refusalReasonLabel,
   Section,
-  StationAvatar,
   StatusBadge,
   stationName,
 } from "@fogon/ui";
@@ -138,7 +138,7 @@ function CardRow({
 
   return (
     <ListRow
-      leading={<StationAvatar station={card.role} size="lg" />}
+      leading={<PerspectiveAvatar perspective={card.station} size="lg" />}
       title={
         <span className="font-medium">
           {`${station} was refused `}
@@ -266,7 +266,7 @@ export function Approvals({ issue, ready }: { issue: string; ready: boolean }) {
       description="Commands a station's guard refused on this issue."
     >
       {/* The first of the pass's two columns: Deny and Allow always stay near the refusal they answer, and the
-          card ends on the pull requests' and the checks' first edge. */}
+          card ends on the pull requests' first edge. */}
       <Card padding="list" className="@5xl:max-w-[calc(50%-0.375rem)]">
         <List label="Approval cards">
           {[...shown.values()].map((card) => (

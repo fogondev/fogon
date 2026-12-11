@@ -89,9 +89,7 @@ fn project_file_of(folder: &Path) -> String {
 }
 
 /// Loads `source` and adds the project of every opened folder: `projects[]` of `factory.yaml`,
-/// then one per folder in list order. The rules are the ones of a listed project, with one
-/// default: a folder project without a `team` has every agent of the factory on it (the team is
-/// the machine's brigade, which the repository cannot know).
+/// then one per folder in list order. The rules are the ones of a listed project.
 ///
 /// A folder that is gone, or has no project file, is skipped with a warning; a project file that
 /// is not valid, or a name used twice, is an error that names the file.
@@ -116,11 +114,6 @@ pub fn load_factory_with_folders(
         .iter()
         .map(|project| (project.name.clone(), "factory.yaml".to_owned()))
         .collect();
-    let brigade: Vec<String> = draft
-        .agents
-        .iter()
-        .map(|agent| agent.name.clone())
-        .collect();
     let mut added: Vec<(PathBuf, ProjectDraft)> = Vec::new();
     for folder in list {
         let file = project_file_of(&folder);
@@ -133,7 +126,7 @@ pub fn load_factory_with_folders(
                 path: file,
                 message: why,
             }),
-            FolderProject::Found(mut project) => {
+            FolderProject::Found(project) => {
                 if let Some((_, first)) = origins.iter().find(|(name, _)| *name == project.name) {
                     issues.push(ConfigIssue {
                         path: "projects".to_owned(),
@@ -145,9 +138,6 @@ pub fn load_factory_with_folders(
                     continue;
                 }
                 origins.push((project.name.clone(), file));
-                if project.team.is_empty() {
-                    project.team.clone_from(&brigade);
-                }
                 added.push((folder, project));
             }
         }
@@ -465,8 +455,8 @@ fn create_project(
             url: origin.to_owned(),
             home: Some(true),
         }],
-        team: Vec::new(),
-        integration_gate: None,
+        agent_profile: None,
+        done_criteria: Vec::new(),
         base_branch: Some(base_branch(ctx.probe, folder)),
     };
     ctx.folders

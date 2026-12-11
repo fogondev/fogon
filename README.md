@@ -1,10 +1,31 @@
 # Fogón
 
-Fogón is an open source software kitchen: a desktop app and CLI where a developer runs a brigade of AI agents
-(Chief of Staff, Architect, Developer, DevOps, CISO) that turn product definitions into reviewed pull requests.
+Fogón is an open source software kitchen: a desktop app and CLI where a developer runs one AI agent per project
+(loading skills such as security, architecture or QA when the task needs them) that turns product definitions into reviewed pull requests.
 
 **Status:** early development (Phase 2, MVP). Nothing is usable yet. The design lives in
 [`docs/DESIGN.md`](docs/DESIGN.md) (in Spanish) and the progress in [`docs/PROGRESS.md`](docs/PROGRESS.md).
+
+## How it works
+
+- **The project is the unit.** Opening a chat in Fogón means picking a project, and that chat uses the project's
+  memory. A project is one or more repos, a base branch, done criteria and an agent profile
+  (`.fogon/project.yaml`, or an entry of `factory.yaml`).
+- **One agent per chat.** Each chat is a session of one main agent that talks to you directly and decides when to
+  delegate to sub-agents. There are no roles, handoffs or gates between agents.
+- **Skills on demand.** Security, architecture, infra, frontend, backend and QA are plain-text skills
+  (`skills/<name>/SKILL.md`) the agent loads when the task needs them; the app shows them as perspectives.
+- **Project memory.** Brasa keeps what the sessions of a project learn, backed by verifiable evidence and your
+  approval, and serves it to the agent over MCP.
+- **Checked at the end.** Done criteria go in the pull request, and `fogon check` verifies them against CI at the
+  head of the PR. The turn meter shows the real token and time limits, and `report_problem` lets an unattended run
+  say what failed.
+- **Lean or guided.** The harness profile (`lean` for frontier models, `guided` for small ones) is chosen per agent
+  profile, and `fogon eval run --profile` measures which one a model needs.
+- **Multi-provider.** Claude Code, Codex and Gemini sit behind ports, as do the orchestrator (Multica today), the
+  runtime and the memory.
+
+The design, and why it changed from a brigade of roles, is in [`docs/DESIGN.md`](docs/DESIGN.md) (in Spanish).
 
 ## Architecture
 
@@ -15,18 +36,18 @@ rules (`scripts/check_architecture.py`).
 
 | Crate | Kind | What it does |
 | --- | --- | --- |
-| `fogon-core` | core | Domain and use cases: `factory` (config as code, sync, doctor), `workflow`, `evals`, `metrics`, `qa`, `shared` |
+| `fogon-core` | core | Domain and use cases: `factory` (config as code, sync, doctor), `chat`, `check`, `problem`, `pass`, `perspective`, `evals`, `metrics`, `qa`, `shared` |
 | `fogon-multica` | driven adapter | `Orchestrator` port against the Multica REST API |
 | `fogon-yaml` | driven adapter | Reads and parses `factory.yaml` (`FactorySource` port) |
 | `fogon-sqlite` | driven adapter | State: mapping between Fogón entities and orchestrator IDs |
 | `fogon-host-runtime` | driven adapter | Runs agents on the user's machine |
-| `fogon-claude-code` | driven adapter | Role permissions as Claude Code settings and guard hook |
+| `fogon-claude-code` | driven adapter | Project-agent permissions as Claude Code settings and guard hook |
 | `fogon-brasa` | driven adapter | Connects Brasa, the memory module in `crates/brasa/` (D62), to Fogón: evidence and taint from the orchestrator |
 | `fogon-cli` | entry point | `fogon` command line |
 | `fogon-daemon` | entry point | `fogond` local API |
 | `fogon-mcp` | entry point | Serves Brasa to the agents as the `fogon-memory` MCP server |
 
-Role packs live in `roles/`, project templates in `templates/`.
+Skills live in `skills/`, project templates in `templates/`.
 
 ## Configuration: `factory.yaml`
 
@@ -64,37 +85,37 @@ Doctor cannot tell by itself whether it runs on a runtime's machine, so you say 
 agents' user** (a login shell, so the user's environment is the one the agents get):
 
 ```sh
-sudo -u fogon -i fogon doctor --host local          # the roles' config dirs are in ~fogon/.fogon
+sudo -u fogon -i fogon doctor --host local          # the agents' config dirs are in ~fogon/.fogon
 fogon doctor --host local --dir /path/to/.fogon      # another Fogón directory (default $HOME/.fogon)
 ```
 
 `--host` must name a runtime of `factory.yaml` of type `host` (otherwise exit 2, before any request or process). For
-the agents on that runtime it checks that the provider CLI is installed and prints its version, and, for each role
-of `claude-code`, whether it is logged in, probed with that role's `CLAUDE_CONFIG_DIR` (`<dir>/roles/<role>/claude`):
+the agents on that runtime it checks that the provider CLI is installed and prints its version, and, for each project agent
+of `claude-code`, whether it is logged in, probed with that agent's `CLAUDE_CONFIG_DIR` (`<dir>/stations/<project>/claude`):
 
 ```text
 ok   host claude-code CLI: 2.1.337 (Claude Code)
-ok   host login developer (claude-code): logged in (oauth_token), from the environment; its config dir alone is not logged in
-FAIL host login ciso (claude-code): not logged in (none)
-FAIL host login devops (claude-code): no config dir /home/fogon/.fogon/roles/devops/claude: missing
-ok   host logins (claude-code): all 5 roles log in with the same credential from this user's environment (...)
+ok   host login fogon (claude-code): logged in (oauth_token), from the environment; its config dir alone is not logged in
+FAIL host login web (claude-code): not logged in (none)
+FAIL host login api (claude-code): no config dir /home/fogon/.fogon/stations/api/claude: missing
+ok   host logins (claude-code): all 3 agents log in with the same credential from this user's environment (...)
 ```
 
 What the lines mean:
 
 - A login is checked twice with `claude auth status`: first in your environment (this decides pass or fail: it is what
-  the agents see), then, only for a role that is logged in, again with an empty environment (just `HOME`, `PATH` and
-  the role's config dir). **From the environment** means the role is logged in only because of a variable such as
-  `CLAUDE_CODE_OAUTH_TOKEN`; **its config dir alone is logged in too** means the role has a login of its own. The second
+  the agents see), then, only for an agent that is logged in, again with an empty environment (just `HOME`, `PATH` and
+  the agent's config dir). **From the environment** means the agent is logged in only because of a variable such as
+  `CLAUDE_CODE_OAUTH_TOKEN`; **its config dir alone is logged in too** means the agent has a login of its own. The second
   probe is informational and never fails the check.
-- When every role logs in from the environment, doctor says so in one line: they all share one credential, and if it
-  is revoked or unset every role is logged out.
+- When every agent logs in from the environment, doctor says so in one line: they all share one credential, and if it
+  is revoked or unset every agent is logged out.
 - The CLI is looked up in the absolute entries of `PATH` and run without a shell, with no stdin, a 10 s limit per
   probe and a 64 KiB limit on its output. Fogón never sends a prompt, never reads or prints a token, and prints only
   the validated login method; account data (e-mail, organization) from `claude auth status` is never read. Fogón's own
   `MULTICA_*` and `FOGON_*` variables are not passed to the CLI.
-- Role dirs are checked without following symlinks: a missing dir, a file or a symlink is reported and not probed.
-  When a role dir belongs to another user than the one running doctor, a `hint:` line after the checks says which
+- Agent dirs are checked without following symlinks: a missing dir, a file or a symlink is reported and not probed.
+  When an agent dir belongs to another user than the one running doctor, a `hint:` line after the checks says which
   user ID owns it and suggests running doctor as the agents' user; it never changes the exit code.
 - The agents' user usually has neither the `MULTICA_*` variables nor the Multica token. With `--host`, doctor does not
   need them: when a variable of the `orchestrator` section is not set, or the file has no `token:` line and the keychain
@@ -143,10 +164,10 @@ after changing the key.
 
 ### Stack commands
 
-The project's toolchain commands (`cargo`, `make`, ...) that the Developer and DevOps roles may run come from the
+The project's toolchain commands (`cargo`, `make`, ...) that the project agents may run come from the
 optional top-level `stack_commands` list of `factory.yaml`; `--stack-commands a,b` still overrides it for one install.
 Install the permissions with `fogon --config <absolute path to factory.yaml> permissions install`, with no
-`--stack-commands`, so that what the desktop app's brigade screen shows (`fogond` computes it from the same file with the
+`--stack-commands`, so that what the desktop app shows (`fogond` computes it from the same file with the
 same code) is what gets installed. The install prints the factory file it used and where the stack list came from.
 
 ## Making Multica match `factory.yaml`: `fogon sync`
@@ -173,15 +194,7 @@ then `~/.fogon/state.db`).
 - If apply stops halfway, the state holds exactly what was applied; run `fogon sync` again to see what is left.
 - `adopt` and `forget` change the local state only and never write to Multica.
 
-## Posting a handoff: `fogon handoff`
-
-An agent posts a handoff, verdict, question or note with `fogon handoff`, which writes and checks the header
-(experiment E-001, toggle `handoff_tool`, off by default). See [docs/usage/fogon-handoff.md](docs/usage/fogon-handoff.md).
-
-## What the brigade uses: `fogon stats`
-
-One issue's sheet (`fogon stats --issue FOGO-190`) and the per-event rates of a period (`fogon stats --rates`), used to
-watch real use of every brigade change (D85), are in [docs/usage/stats-sheet-and-rates.md](docs/usage/stats-sheet-and-rates.md).
+## What the agents use: `fogon stats`
 
 ```sh
 fogon stats                                      # last 7 days
@@ -190,23 +203,24 @@ fogon stats --since 24h --full                   # fetch every issue again, not 
 ```
 
 It reads the runs of every issue of the projects in the state (`fogon sync --apply` or `fogon adopt` first) with
-their token usage, stores them in the state file, and prints the collection summary and the grand token total of the
-period. `<when>` is an RFC 3339 timestamp, a date (00:00 UTC) or `<n>d` / `<n>h` back from now (1 hour to 3650 days).
+their token usage, stores them in the state file, and prints the collection summary and the token usage of the
+period by project, model and issue (schema `fogon.stats/v2`). `<when>` is an RFC 3339 timestamp, a date (00:00 UTC)
+or `<n>d` / `<n>h` back from now (1 hour to 3650 days).
 Only fields the metrics need are read and stored: never titles, comments, agent output or e-mails. Runs count in the
 period by their start (else creation). Exit code 0 when printed, 1 when collection or the state failed, 2 on a usage
-error. Tables by role, model and issue, and costs, come in later parts of FOGO-41.
+error.
 
 Costs are estimates from a price table. Claude Haiku 5.5 bills prompts over 100K tokens at a higher rate. Fogón stores
 token usage per run, not per request, so it cannot tell which requests crossed that line and uses the base rate: the
 estimated cost of Haiku 5.5 runs with prompts over 100K tokens is lower than the bill.
 
-### Taking over a brigade made by hand
+### Taking over agents made by hand
 
 Add `memory.repo` and `runtimes[].machine` to `factory.yaml` (and `display_name` where the Multica name differs from
 `name`), then take each entity over, one by one, with its ID from Multica:
 
 ```sh
-fogon adopt agent chief-of-staff <agent-id>      # and the other four agents
+fogon adopt agent <project> <agent-id>           # the agent of each project
 fogon adopt project fogon <project-id>           # adopts its workflow with it when it is used only by it
 fogon sync                                       # every difference shows as an ordinary update
 fogon sync --apply <fingerprint>
@@ -215,12 +229,12 @@ fogon sync --apply <fingerprint>
 Projects you do not adopt (and their workflows) stay unmanaged. If a runtime ever resolves to another machine,
 sync blocks until you accept it with `fogon adopt runtime <name> <daemon-id>`.
 
-## Running the brigade in Docker Sandboxes: `fogon sandbox`
+## Running the agents in Docker Sandboxes: `fogon sandbox`
 
-Each role runs its turns inside its own [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) microVM
-(`fogon-developer`, `fogon-ciso`, ...). A sandbox keeps what the role installs (packages, caches, Claude Code's
-sessions) between runs; Brasa's memory stays on the host. Inside, the role can bind ports, run Docker and reach the
-hosts the `sbx` network policy allows; Fogón's guard still keeps each role to its own files and transitions (D82).
+Each project agent runs its turns inside its own [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) microVM
+(`fogon-<project>`). A sandbox keeps what the agent installs (packages, caches, Claude Code's
+sessions) between runs; Brasa's memory stays on the host. Inside, the agent can bind ports, run Docker and reach the
+hosts the `sbx` network policy allows; Fogón's guard still keeps each agent to its own files (D82).
 
 Once per machine:
 
@@ -228,43 +242,35 @@ Once per machine:
 brew install --cask docker/tap/sbx && sbx login  # Docker Sandboxes
 claude setup-token                                # a long-lived token of your Claude subscription
 ( umask 077; printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' '<token>' > ~/.fogon/sandbox.env )
-( umask 077; mkdir -p ~/.fogon/sandbox/secrets; printf '%s' '<brigade GitHub token>' > ~/.fogon/sandbox/secrets/github-token )
-multica --profile fogon-sandbox login --token   # the brigade's Multica account (member of the brigade's workspace only)
+( umask 077; mkdir -p ~/.fogon/sandbox/secrets; printf '%s' '<GitHub token>' > ~/.fogon/sandbox/secrets/github-token )
+multica --profile fogon-sandbox login --token   # the agents' Multica account (member of the workspace only)
 ```
 
 Then, from the repository root:
 
 ```sh
 fogon sandbox build      # template image from sandbox/Dockerfile, loaded into sbx (again after Fogón changes)
-fogon sandbox up         # one sandbox per role of factory.yaml, with the roles' settings installed inside
-fogon sandbox serve      # memory bridge + the brigade's Multica daemon, in the foreground
+fogon sandbox up         # one sandbox per project agent of factory.yaml, with its settings installed inside
+fogon sandbox serve      # memory bridge + the Multica daemon, in the foreground
 fogon sandbox service install   # keep serve running: a launchd agent of this user, at login and after a stop
 fogon sandbox status     # template, tokens, bridge and sandboxes at a glance
 fogon sandbox down       # stop them (they keep their disks); --remove deletes them
 ```
 
-Every turn also writes its recipe, on the host and before the turn starts, to `~/.fogon/run/recipes/<run id>.json`
-(mode 0600, directory 0700, never inside the VM). Schema `fogon.recipe/v1`: `run_id`, `role`, `started_at`,
-`fogon_commit` and `fogon_version` (what built the running `fogon`; `unknown` without git), `role_md_sha256` (the
-`ROLE.md` compiled into that binary), `policy_sha256` (the `policy.json` that `fogon sandbox up` installed in the
-role's sandbox, `null` if unknown), `model` (the `--model` argument) and `toggles` (`{}`). No environment value is
-stored. Recipes are kept, and a recipe that cannot be written never stops a turn. `fogon stats` cuts the metrics by
-them (D85).
-
-Everything is optional in `~/.fogon/sandbox.yaml`: memory and CPUs per role, published ports, extra network rules and
+Everything is optional in `~/.fogon/sandbox.yaml`: memory and CPUs per agent, published ports, extra network rules and
 mounts, the Multica profile, the token files. [`sandbox/sandbox.example.yaml`](sandbox/sandbox.example.yaml) lists
 every key with its default. `up` is safe to run again: it creates what is missing and reinstalls the settings, so run
-it after `fogon sync` changes the brigade. The Claude token reaches the sandboxes through `sbx exec --env-file`; the
+it after `fogon sync` changes the agents. The Claude token reaches the sandboxes through `sbx exec --env-file`; the
 GitHub token goes to `sbx`'s credential proxy and never enters a microVM.
 
 Run `service install` from the `fogon` that should serve (for example a copy in `~/.fogon/bin`, not a build directory)
 and from a shell whose `PATH` finds `sbx`, `multica` and `docker`: the agent keeps both. Its log is
 `~/.fogon/sandbox/serve.log`; `fogon sandbox service uninstall` removes it.
 
-Inside its microVM a role may run any command (D83): `up` installs the policies with `--open-commands`. The guard still
-keeps each role off the files it must not write (also when a command names them as arguments), off the credentials,
+Inside its microVM an agent may run any command (D83): `up` installs the policies with `--open-commands`. The guard still
+keeps each agent off the files it must not write (also when a command names them as arguments), off the credentials,
 and off the git and GitHub actions that are the human's (`gh api` reads only). A script can still write what its own
-code names; the CI gate and the review catch that.
+code names; the checks and the review catch that.
 
 ## Development
 

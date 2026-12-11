@@ -299,10 +299,8 @@ impl PreflightHost for ContainerHost {
     }
 }
 
-/// Where the host put the role's permissions source, as the container sees it.
-const SOURCE_DIR: &str = "/eval/config/permissions-source";
-/// The guard in the image, and Claude Code.
-const GUARD: &str = "/opt/fogon/bin/fogon";
+/// Where Claude Code keeps its files in an agent turn: a directory the host made for it.
+const AGENT_CONFIG_DIR: &str = "/eval/config/claude";
 const CLAUDE: &str = "/usr/local/bin/claude";
 /// How long the login probe may take, and the most of its output that is read.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -313,22 +311,14 @@ fn refused(reason: &str) -> String {
     format!("preflight: refused: {reason}")
 }
 
-/// Step 3 and 4 of E16: the role of the permissions source, which must be the role of
-/// `CLAUDE_CONFIG_DIR`, installed under `config_root` for the guard at `guard`.
-fn install_role(
-    source_dir: &Path,
-    config_root: &Path,
-    guard: &str,
-    claude_config_dir: Option<&str>,
-) -> Result<String, String> {
-    let (role, source) =
-        fogon_claude_code::read_source(source_dir).map_err(|reason| refused(&reason))?;
-    if claude_config_dir != Some(fogon_claude_code::config_dir_of(&role).as_str()) {
-        return Err(refused("permissions source missing or ambiguous"));
+/// Step 3 and 4 of E16: an agent turn keeps Claude Code's files in the directory the host made
+/// for it, and nowhere else.
+fn check_agent_config(claude_config_dir: Option<&str>) -> Result<(), String> {
+    if claude_config_dir == Some(AGENT_CONFIG_DIR) && Path::new(AGENT_CONFIG_DIR).is_dir() {
+        Ok(())
+    } else {
+        Err(refused("agent config"))
     }
-    fogon_claude_code::install_from_source(&role, &source, guard, config_root)
-        .map_err(|reason| refused(&reason))?;
-    Ok(role)
 }
 
 /// Step 5 of E16: `claude auth status` says logged in with the stored token. Nothing it prints is
@@ -396,8 +386,7 @@ fn names_in(dir: &Path) -> Option<Vec<String>> {
     Some(names)
 }
 
-/// The grader's mount (G5, G6 step 2, CISO N4): `CLAUDE_CONFIG_DIR` is the grader's, no
-/// permissions source exists, `/eval` holds only `config/`, `run/` and `tmp/`, `config/` holds
+/// The grader's mount (G5, G6 step 2, CISO N4): `CLAUDE_CONFIG_DIR` is the grader's, `/eval` holds only `config/`, `run/` and `tmp/`, `config/` holds
 /// exactly `grader/claude/settings.json` (a regular file with the exact bytes of the grader's
 /// settings) and nothing else, and `run/` and `tmp/` are empty.
 fn check_grader_mount(root: &Path, config_dir: Option<&str>, settings: &str) -> Result<(), ()> {
@@ -406,7 +395,6 @@ fn check_grader_mount(root: &Path, config_dir: Option<&str>, settings: &str) -> 
     let regular = std::fs::symlink_metadata(claude.join("settings.json"))
         .is_ok_and(|m| m.file_type().is_file());
     let ok = config_dir == claude.to_str()
-        && !root.join("config/permissions-source").exists()
         && same(names_in(root), &["config", "run", "tmp"])
         && same(names_in(&root.join("config")), &["grader"])
         && same(names_in(&root.join("config/grader")), &["claude"])
@@ -418,9 +406,8 @@ fn check_grader_mount(root: &Path, config_dir: Option<&str>, settings: &str) -> 
     if ok { Ok(()) } else { Err(()) }
 }
 
-/// `fogon eval container-turn`: the image's entrypoint (E16). The preflight, then the role's
-/// permissions are installed from the source the host wrote, the login is probed, and Claude Code
-/// replaces this process with `args`.
+/// `fogon eval container-turn`: the image's entrypoint (E16). The preflight, then the config
+/// directory is checked, the login is probed, and Claude Code replaces this process with `args`.
 pub(crate) fn container_turn(
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -446,18 +433,13 @@ pub(crate) fn container_turn(
     }
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
     if grader {
-        // A grader call installs no role: its mount holds only its own settings (G6).
+        // A grader call keeps nothing of an agent: its mount holds only its own settings (G6).
         let settings = fogon_claude_code::ClaudeCodeGrader.settings();
         if check_grader_mount(Path::new("/eval"), config_dir.as_deref(), &settings).is_err() {
             say(out, &refused("grader config"));
             return ExitCode::from(3);
         }
-    } else if let Err(line) = install_role(
-        Path::new(SOURCE_DIR),
-        Path::new("/eval/config"),
-        GUARD,
-        config_dir.as_deref(),
-    ) {
+    } else if let Err(line) = check_agent_config(config_dir.as_deref()) {
         say(out, &line);
         return ExitCode::from(3);
     }
@@ -479,74 +461,22 @@ pub(crate) fn container_turn(
 mod turn_tests {
     use std::os::unix::fs::PermissionsExt;
 
-    use fogon_core::evals::application::InstallRenderer;
-
     use super::*;
 
-    fn write_source(dir: &Path, role: &str, attribution: bool) {
-        let policy = fogon_core::factory::application::RolePolicy {
-            role: role.to_owned(),
-            write: vec!["**".into()],
-            deny_write: vec![],
-            commands: vec!["git".into()],
-            multica: vec![],
-            network: false,
-            git_scope: None,
-            gh: None,
-            turn_meter: false,
-        };
-        let renderer =
-            fogon_claude_code::ClaudeInstallRenderer::new(vec![policy], GUARD, attribution);
-        std::fs::write(
-            dir.join(format!("{role}.json")),
-            renderer.source(role).unwrap(),
-        )
-        .unwrap();
-    }
-
-    fn claude_dir(role: &str) -> String {
-        fogon_claude_code::config_dir_of(role)
-    }
-
     #[test]
-    fn the_role_is_installed_only_when_it_matches_the_config_dir() {
-        let tmp = tempfile::tempdir().unwrap();
-        let source = tmp.path().join("source");
-        std::fs::create_dir(&source).unwrap();
-        write_source(&source, "developer", true);
-        let root = tmp.path().join("config");
-        std::fs::create_dir(&root).unwrap();
-        let role = install_role(&source, &root, GUARD, Some(&claude_dir("developer"))).unwrap();
-        assert_eq!(role, "developer");
-        assert!(root.join("roles/developer/claude/settings.json").is_file());
-        // A different role in CLAUDE_CONFIG_DIR, or none, refuses.
-        for config in [Some(claude_dir("architect")), None] {
-            let line = install_role(&source, &root, GUARD, config.as_deref()).unwrap_err();
+    fn an_agent_turn_runs_only_with_the_config_directory_the_host_made() {
+        // Outside the container `/eval/config/claude` does not exist: nothing passes here, and
+        // another directory or none never does.
+        for config in [None, Some("/eval/config/other"), Some("/tmp/claude")] {
             assert_eq!(
-                line,
-                "preflight: refused: permissions source missing or ambiguous"
+                check_agent_config(config).unwrap_err(),
+                "preflight: refused: agent config"
             );
         }
-    }
-
-    #[test]
-    fn zero_two_or_linked_sources_refuse() {
-        let tmp = tempfile::tempdir().unwrap();
-        let source = tmp.path().join("source");
-        std::fs::create_dir(&source).unwrap();
-        let root = tmp.path().join("config");
-        std::fs::create_dir(&root).unwrap();
-        let config = claude_dir("developer");
-        assert!(install_role(&source, &root, GUARD, Some(&config)).is_err());
-        write_source(&source, "developer", true);
-        write_source(&source, "architect", true);
-        assert!(install_role(&source, &root, GUARD, Some(&config)).is_err());
-        std::fs::remove_file(source.join("architect.json")).unwrap();
-        std::fs::remove_file(source.join("developer.json")).unwrap();
-        let elsewhere = tmp.path().join("elsewhere.json");
-        write_source(tmp.path(), "elsewhere", true);
-        std::os::unix::fs::symlink(&elsewhere, source.join("developer.json")).unwrap();
-        assert!(install_role(&source, &root, GUARD, Some(&config)).is_err());
+        assert_eq!(
+            check_agent_config(Some(AGENT_CONFIG_DIR)).is_ok(),
+            Path::new(AGENT_CONFIG_DIR).is_dir()
+        );
     }
 
     fn fake_claude(dir: &Path, body: &str) -> PathBuf {
@@ -613,7 +543,7 @@ mod turn_tests {
         let config = grader_mount(root);
         assert!(check_grader_mount(root, Some(&config), SETTINGS).is_ok());
         // Another config dir, or none, and settings that are not the compiled ones.
-        assert!(check_grader_mount(root, Some("/eval/config/roles/x/claude"), SETTINGS).is_err());
+        assert!(check_grader_mount(root, Some("/eval/config/claude"), SETTINGS).is_err());
         assert!(check_grader_mount(root, None, SETTINGS).is_err());
         assert!(check_grader_mount(root, Some(&config), "{}\n").is_err());
         let refuses = |change: &dyn Fn(&Path)| {
@@ -622,7 +552,6 @@ mod turn_tests {
             change(tmp.path());
             assert!(check_grader_mount(tmp.path(), Some(&config), SETTINGS).is_err());
         };
-        refuses(&|r| std::fs::write(r.join("config/permissions-source"), "").unwrap());
         refuses(&|r| std::fs::write(r.join("extra"), "").unwrap());
         refuses(&|r| std::fs::write(r.join("run/file"), "").unwrap());
         refuses(&|r| std::fs::write(r.join("tmp/file"), "").unwrap());

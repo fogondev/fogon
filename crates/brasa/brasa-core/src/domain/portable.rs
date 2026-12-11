@@ -199,26 +199,26 @@ mod tests {
 
     #[test]
     fn only_known_versions_and_lasting_tiers_are_portable() {
-        let mut record = entry("ciso", Tier::Semantic, "Rule one stays here.");
+        let mut record = entry("alpha", Tier::Semantic, "Rule one stays here.");
         assert_eq!(check_portable(&record), Ok(()));
         record.brasa = 2;
         assert!(check_portable(&record).unwrap_err().contains("version 2"));
-        let working = entry("ciso", Tier::Working, "A note of a task.");
+        let working = entry("alpha", Tier::Working, "A note of a task.");
         assert!(check_portable(&working).unwrap_err().contains("working"));
     }
 
     #[test]
     fn markdown_groups_by_profile_and_tier() {
-        let mut pinned = entry("ciso", Tier::Semantic, "Pinned rule.");
+        let mut pinned = entry("alpha", Tier::Semantic, "Pinned rule.");
         pinned.pinned = true;
         let text = render_markdown(&[
-            entry("ciso", Tier::Episodic, "A lesson."),
+            entry("alpha", Tier::Episodic, "A lesson."),
             pinned,
-            entry("architect", Tier::Semantic, "Another rule."),
+            entry("aardvark", Tier::Semantic, "Another rule."),
         ]);
         assert_eq!(
             text,
-            "# Brasa export\n\n## architect (semantic)\n\n- Another rule.\n\n## ciso (semantic)\n\n- Pinned rule. (pinned)\n\n## ciso (episodic)\n\n- A lesson.\n"
+            "# Brasa export\n\n## aardvark (semantic)\n\n- Another rule.\n\n## alpha (semantic)\n\n- Pinned rule. (pinned)\n\n## alpha (episodic)\n\n- A lesson.\n"
         );
     }
 }

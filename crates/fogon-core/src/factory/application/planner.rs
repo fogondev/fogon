@@ -1,14 +1,15 @@
-//! The computation behind `plan_sync`, one step per kind of entity.
+//! The computation behind `plan_sync`, one step per kind of entity. Harness v2 (D105): one agent
+//! per project, Multica's fixed statuses, no workflow of ours.
 
 use std::collections::{HashMap, HashSet};
 
-use super::desired::{DesiredAgent, DesiredWorkflow, desired_agent, desired_workflow, new_status};
-use super::pack::WorkflowTemplate;
+use super::desired::{DesiredProjectAgent, desired_project_agent};
 use super::plan::{
     AgentChange, ChangeData, FieldChange, PlanAction, PlannedChange, ProjectChange, SyncContext,
-    SyncError, SyncPlan, WorkflowChange, date_of, describe_runtime, fingerprint, safe,
+    SyncError, SyncPlan, date_of, describe_runtime, fingerprint, safe,
 };
 use super::runtime_resolution::{RuntimeResolution, candidate_list, resolve_runtime};
+use super::skills::Skill;
 use super::sync_port::{
     AgentSpec, LiveAgent, LiveProject, LiveResource, LiveRuntime, LiveWorkflow, LiveWorkspace,
 };
@@ -27,46 +28,33 @@ struct Known {
     registry: Vec<RegistryRepoState>,
     /// Trimmed names of live agents no state row holds.
     unmanaged_agents: HashSet<String>,
-    /// Trimmed names of live workflows no state row holds.
-    unmanaged_workflows: HashSet<String>,
     /// Trimmed titles of live projects no state row holds.
     unmanaged_projects: HashSet<String>,
     /// Remote IDs of the tracked workflows.
     tracked_workflows: HashSet<String>,
 }
 
-/// What the state and the snapshot say about the workflow of a project.
-struct WorkflowFound<'a> {
-    state_id: Option<FogonId>,
-    live: Option<&'a LiveWorkflow>,
-    project_remote: Option<&'a RemoteId>,
-}
-
 /// What the state and the snapshot say about a project of `factory.yaml`.
 struct ProjectFound<'a> {
     state_id: Option<FogonId>,
     live: Option<&'a LiveProject>,
-    live_workflow: Option<&'a LiveWorkflow>,
 }
 
 pub(super) struct Planner<'a> {
     ctx: &'a SyncContext<'a>,
-    template: WorkflowTemplate,
+    skills: Vec<Skill>,
     live: LiveWorkspace,
     known: Known,
     blockers: Vec<String>,
     warnings: Vec<String>,
-    statuses: Vec<PlannedChange>,
     registry_adds: Vec<PlannedChange>,
     agents: Vec<PlannedChange>,
-    workflows: Vec<PlannedChange>,
     projects: Vec<PlannedChange>,
     detaches: Vec<PlannedChange>,
+    workflow_forgets: Vec<PlannedChange>,
     project_archives: Vec<PlannedChange>,
     agent_archives: Vec<PlannedChange>,
     registry_removals: Vec<PlannedChange>,
-    /// Remote IDs of the managed agents that exist in the snapshot, by Fogón name.
-    agent_ids: HashMap<Name, RemoteId>,
 }
 
 fn field(name: &str, detail: String) -> FieldChange {
@@ -86,7 +74,10 @@ fn plus_list(urls: &[String]) -> String {
 impl<'a> Planner<'a> {
     /// Reads the pack, the state and the snapshot.
     pub(super) async fn load(ctx: &'a SyncContext<'a>) -> Result<Self, SyncError> {
-        let template = ctx.pack.workflow_template()?;
+        let skills = ctx
+            .skills
+            .skills()
+            .map_err(|error| SyncError::Config(error.to_string()))?;
         let live = ctx.orchestrator.snapshot().await?;
         let agents = ctx.state.agents(ctx.scope).await?;
         let projects = ctx.state.projects(ctx.scope).await?;
@@ -107,23 +98,11 @@ impl<'a> Planner<'a> {
             .filter(|a| !tracked_agents.contains(a.id.as_str()))
             .map(|a| a.name.trim().to_owned())
             .collect();
-        let unmanaged_workflows = live
-            .workflows
-            .iter()
-            .filter(|w| !tracked_workflows.contains(w.id.as_str()))
-            .map(|w| w.name.trim().to_owned())
-            .collect();
         let unmanaged_projects = live
             .projects
             .iter()
             .filter(|p| !tracked_projects.contains(p.id.as_str()))
             .map(|p| p.title.trim().to_owned())
-            .collect();
-        // Only an ID present in this snapshot may ever be the target of a write.
-        let agent_ids = agents
-            .iter()
-            .filter(|row| live.agents.iter().any(|a| a.id == row.remote_id))
-            .map(|row| (row.name.clone(), row.remote_id.clone()))
             .collect();
         let known = Known {
             agents,
@@ -132,27 +111,24 @@ impl<'a> Planner<'a> {
             workflows,
             registry,
             unmanaged_agents,
-            unmanaged_workflows,
             unmanaged_projects,
             tracked_workflows,
         };
         Ok(Self {
             ctx,
-            template,
+            skills,
             live,
             known,
             blockers: Vec::new(),
             warnings: Vec::new(),
-            statuses: Vec::new(),
             registry_adds: Vec::new(),
             agents: Vec::new(),
-            workflows: Vec::new(),
             projects: Vec::new(),
             detaches: Vec::new(),
+            workflow_forgets: Vec::new(),
             project_archives: Vec::new(),
             agent_archives: Vec::new(),
             registry_removals: Vec::new(),
-            agent_ids,
         })
     }
 
@@ -188,12 +164,11 @@ impl<'a> Planner<'a> {
     /// Orders the changes the way apply runs them and fingerprints the result.
     pub(super) fn finish(mut self) -> SyncPlan {
         let mut changes = Vec::new();
-        changes.append(&mut self.statuses);
         changes.append(&mut self.registry_adds);
         changes.append(&mut self.agents);
-        changes.append(&mut self.workflows);
         changes.append(&mut self.projects);
         changes.append(&mut self.detaches);
+        changes.append(&mut self.workflow_forgets);
         changes.append(&mut self.project_archives);
         changes.append(&mut self.agent_archives);
         changes.append(&mut self.registry_removals);
@@ -206,16 +181,6 @@ impl<'a> Planner<'a> {
             blockers: self.blockers,
             warnings: self.warnings,
             fingerprint,
-        }
-    }
-
-    pub(super) fn check_memory_repo(&mut self) {
-        let factory = self.ctx.factory;
-        if !factory.projects().is_empty() && factory.memory_repo().is_none() {
-            self.blocker(
-                "factory.yaml has projects but no memory.repo; add 'memory: {repo: <url>}'"
-                    .to_owned(),
-            );
         }
     }
 
@@ -276,23 +241,31 @@ impl<'a> Planner<'a> {
 
     // ---- agents ----------------------------------------------------------------------------------
 
-    pub(super) fn plan_agents(&mut self) -> Result<(), SyncError> {
+    /// One agent per project, from the project's agent profile (D104, D105).
+    pub(super) fn plan_agents(&mut self) {
         let ctx = self.ctx;
         let mut resolved: HashMap<(Name, Provider), Option<LiveRuntime>> = HashMap::new();
         let mut display_names: HashSet<String> = HashSet::new();
-        for agent in ctx.factory.agents() {
-            let desired = desired_agent(agent, ctx.pack)?;
+        for project in ctx.factory.projects() {
+            let Some(profile) = ctx.factory.profile_of(project) else {
+                self.blocker(format!(
+                    "project {} has no agent_profile: add one to the project and declare it under agent_profiles (D105)",
+                    project.name
+                ));
+                continue;
+            };
+            let desired = desired_project_agent(ctx.factory, project, profile, &self.skills);
             if !display_names.insert(desired.display_name.clone()) {
                 self.blocker(format!(
-                    "two agents of factory.yaml are named {} in Multica; give one a different display_name",
+                    "two agents of factory.yaml are named {} in Multica",
                     quote(&desired.display_name)
                 ));
             }
-            let key = (agent.runtime.clone(), agent.provider);
+            let key = (profile.runtime.clone(), profile.provider);
             let runtime = if let Some(found) = resolved.get(&key) {
                 found.clone()
             } else {
-                let found = self.resolve_runtime(&agent.runtime, agent.provider);
+                let found = self.resolve_runtime(&profile.runtime, profile.provider);
                 resolved.insert(key, found.clone());
                 found
             };
@@ -301,11 +274,23 @@ impl<'a> Planner<'a> {
                 .known
                 .agents
                 .iter()
-                .find(|row| row.name == agent.name)
+                .find(|row| row.project.as_ref() == Some(&project.name))
                 .cloned();
+            if row.is_none()
+                && self
+                    .known
+                    .agents
+                    .iter()
+                    .any(|other| other.name == desired.name)
+            {
+                self.blocker(format!(
+                    "the tracked agent {} of the old brigade has the name of project {}: sync archives it, then run 'fogon sync' again to create the project's agent",
+                    desired.name, project.name
+                ));
+                continue;
+            }
             self.plan_agent(&desired, &runtime, row.as_ref());
         }
-        Ok(())
     }
 
     /// The owned fields of `live` that differ from `spec`.
@@ -351,7 +336,7 @@ impl<'a> Planner<'a> {
                 format!("{old} → {}", describe_runtime(runtime)),
             ));
         }
-        // A role without a model never changes the agent's: the field is not owned then.
+        // A profile without a model never changes the agent's: the field is not owned then.
         if let Some(model) = &spec.model
             && live.model.as_ref() != Some(model)
         {
@@ -363,7 +348,7 @@ impl<'a> Planner<'a> {
 
     fn plan_agent(
         &mut self,
-        desired: &DesiredAgent,
+        desired: &DesiredProjectAgent,
         runtime: &LiveRuntime,
         row: Option<&AgentState>,
     ) {
@@ -377,7 +362,7 @@ impl<'a> Planner<'a> {
         let data = |state_id: Option<FogonId>| {
             ChangeData::Agent(Box::new(AgentChange {
                 name: desired.name.clone(),
-                role: desired.role,
+                project: desired.project.clone(),
                 provider: desired.provider,
                 runtime: desired.runtime.clone(),
                 daemon_id: runtime.daemon_id.clone(),
@@ -428,9 +413,9 @@ impl<'a> Planner<'a> {
         }
     }
 
-    fn create_agent(&mut self, desired: &DesiredAgent, reason: String, data: ChangeData) {
+    fn create_agent(&mut self, desired: &DesiredProjectAgent, reason: String, data: ChangeData) {
         self.warning(format!(
-            "agent {} will be created without a custom environment; set it with 'multica agent env'",
+            "agent {} will be created without a custom environment or arguments; point it at its install ('fogon permissions install': CLAUDE_CONFIG_DIR and --mcp-config) with 'multica agent'",
             desired.name
         ));
         self.agents.push(PlannedChange {
@@ -444,11 +429,18 @@ impl<'a> Planner<'a> {
         });
     }
 
-    /// Managed agents that left `factory.yaml` are archived.
+    /// Managed agents that are not the agent of a project of `factory.yaml` are archived: the
+    /// agents of the old brigade, and the agent of a project that left. Archiving is a delete of
+    /// the plan, so the human confirms it (`--confirm-deletes`); nothing archives them on its own.
     pub(super) fn plan_agent_archives(&mut self) {
         let factory = self.ctx.factory;
         for row in self.known.agents.clone() {
-            let listed = factory.agents().iter().any(|agent| agent.name == row.name);
+            let wanted = row.project.as_ref().is_some_and(|project| {
+                factory
+                    .projects()
+                    .iter()
+                    .any(|p| &p.name == project && factory.profile_of(p).is_some())
+            });
             let live = self
                 .live
                 .agents
@@ -457,7 +449,7 @@ impl<'a> Planner<'a> {
             // An agent already archived in Multica is still planned: its state row is an orphan
             // and apply removes it without a remote call (Multica answers 409 to archiving an
             // archived agent).
-            if listed {
+            if wanted {
                 continue;
             }
             let used = live
@@ -474,11 +466,15 @@ impl<'a> Planner<'a> {
                     row.name
                 ));
             }
+            let reason = match &row.project {
+                Some(project) => format!("project {project} is no longer in factory.yaml"),
+                None => "agent of the old brigade: a project has one agent (D105)".to_owned(),
+            };
             self.agent_archives.push(PlannedChange {
                 action: PlanAction::Delete,
                 kind: EntityKind::Agent,
                 subject: row.name.to_string(),
-                reason: "no longer in factory.yaml".to_owned(),
+                reason,
                 fields: Vec::new(),
                 remote_id: live.then(|| row.remote_id.clone()),
                 data: ChangeData::AgentArchive {
@@ -489,44 +485,7 @@ impl<'a> Planner<'a> {
         }
     }
 
-    // ---- statuses and registry -----------------------------------------------------------------------
-
-    pub(super) fn plan_statuses(&mut self) {
-        if self.ctx.factory.projects().is_empty() {
-            return;
-        }
-        // D77: the `qa` step is gone from the template, so an issue still in `qa` would be
-        // stranded. It finishes under the old flow first; nothing changes until then.
-        for (key, status) in self.live.retired_status_issues.clone() {
-            self.blocker(format!(
-                "issue {} is still in {status}: issues in {status} finish under the old flow first",
-                quote(&key)
-            ));
-        }
-        for step in &self.template.steps {
-            let exists = self.live.statuses.contains(&step.status_key);
-            let planned = self
-                .statuses
-                .iter()
-                .any(|change| change.subject == step.status_key);
-            if exists || planned {
-                continue;
-            }
-            let mut status = new_status(&step.status_key);
-            if let Some(name) = &step.status_name {
-                status.name.clone_from(name);
-            }
-            self.statuses.push(PlannedChange {
-                action: PlanAction::Create,
-                kind: EntityKind::Status,
-                subject: step.status_key.clone(),
-                reason: "missing from the workspace catalog".to_owned(),
-                fields: Vec::new(),
-                remote_id: None,
-                data: ChangeData::Status(status),
-            });
-        }
-    }
+    // ---- registry -----------------------------------------------------------------------------------
 
     pub(super) fn plan_registry(&mut self) {
         let factory = self.ctx.factory;
@@ -581,171 +540,34 @@ impl<'a> Planner<'a> {
         }
     }
 
-    // ---- workflows ---------------------------------------------------------------------------------
-
-    /// Plans the workflow of a project. Returns whether a workflow exists (or will) to bind to.
-    fn plan_workflow(
-        &mut self,
-        desired: &DesiredWorkflow,
-        project: &Name,
-        found: &WorkflowFound<'_>,
-    ) -> bool {
-        let data = ChangeData::Workflow(Box::new(WorkflowChange {
-            project: project.clone(),
-            desired: desired.clone(),
-            state_id: found.state_id.clone(),
-        }));
-        let Some(live) = found.live else {
-            return self.create_workflow(desired, project, found, data);
-        };
-        let others = live.project_ids.iter().any(|id| {
-            Some(id) != found.project_remote && self.live.projects.iter().any(|p| &p.id == id)
-        });
-        if others {
-            self.blocker(format!(
-                "the workflow {} of project {project} is bound to other projects too; unbind them or forget it ('fogon forget workflow {project}')",
-                quote(&live.name)
-            ));
-            return false;
-        }
-        let (fields, steps_differ) = self.workflow_fields(desired, live);
-        if !fields.is_empty() {
-            let reason = if steps_differ {
-                "rendered steps differ"
-            } else {
-                "owned fields differ"
-            };
-            self.workflows.push(PlannedChange {
-                action: PlanAction::Update,
-                kind: EntityKind::Workflow,
-                subject: project.to_string(),
-                reason: reason.to_owned(),
-                fields,
-                remote_id: Some(live.id.clone()),
-                data,
-            });
-        }
-        true
-    }
-
-    fn create_workflow(
-        &mut self,
-        desired: &DesiredWorkflow,
-        project: &Name,
-        found: &WorkflowFound<'_>,
-        data: ChangeData,
-    ) -> bool {
-        if found.state_id.is_none() && self.known.unmanaged_workflows.contains(desired.name.trim())
-        {
-            self.blocker(format!(
-                "Multica already has a workflow named {} that Fogón does not manage; adopt it with 'fogon adopt workflow {project} <id>' or rename one of them",
-                quote(&desired.name)
-            ));
-            return false;
-        }
-        let reason = if found.state_id.is_some() {
-            "tracked workflow no longer exists in Multica"
-        } else {
-            "new in factory.yaml"
-        };
-        self.workflows.push(PlannedChange {
-            action: PlanAction::Create,
-            kind: EntityKind::Workflow,
-            subject: project.to_string(),
-            reason: reason.to_owned(),
-            fields: Vec::new(),
-            remote_id: None,
-            data,
-        });
-        true
-    }
-
-    /// The owned fields of `live` that differ, and whether the steps are among them.
-    fn workflow_fields(
-        &self,
-        desired: &DesiredWorkflow,
-        live: &LiveWorkflow,
-    ) -> (Vec<FieldChange>, bool) {
-        let mut fields = Vec::new();
-        if live.name != desired.name {
-            let detail = format!("{} → {}", quote(&live.name), quote(&desired.name));
-            fields.push(field("name", detail));
-        }
-        if live.description != desired.description {
-            let detail = format!(
-                "{} → {}",
-                quote(&live.description),
-                quote(&desired.description)
-            );
-            fields.push(field("description", detail));
-        }
-        let differing = self.differing_steps(desired, live);
-        let steps_differ = !differing.is_empty();
-        if steps_differ {
-            fields.push(field("steps", differing.join(", ")));
-        }
-        (fields, steps_differ)
-    }
-
-    /// `status_key (what differs)` for every step that is not what the template renders.
-    fn differing_steps(&self, desired: &DesiredWorkflow, live: &LiveWorkflow) -> Vec<String> {
-        let mut out = Vec::new();
-        for (index, step) in desired.steps.iter().enumerate() {
-            let Some(current) = live
-                .steps
-                .get(index)
-                .filter(|c| c.status_key == step.status_key)
-            else {
-                out.push(format!("{} (position)", step.status_key));
-                continue;
-            };
-            let handler = step
-                .handler
-                .as_ref()
-                .and_then(|name| self.agent_ids.get(name));
-            let mut what = Vec::new();
-            if current.handler.as_ref() != handler || (step.handler.is_some() && handler.is_none())
-            {
-                what.push("handler");
-            }
-            if current.instructions != step.instructions {
-                what.push("instructions");
-            }
-            if current.next_status_key != step.next_status_key {
-                what.push("next");
-            }
-            if current.back_status_key != step.back_status_key {
-                what.push("back");
-            }
-            if !what.is_empty() {
-                out.push(format!("{} ({})", step.status_key, what.join(", ")));
-            }
-        }
-        for extra in live.steps.iter().skip(desired.steps.len()) {
-            out.push(format!("{} (removed)", safe(&extra.status_key)));
-        }
-        out
-    }
-
     // ---- projects ----------------------------------------------------------------------------------
 
     pub(super) async fn plan_projects(&mut self) -> Result<(), SyncError> {
         let ctx = self.ctx;
-        let Some(memory_repo) = ctx.factory.memory_repo() else {
+        if ctx.factory.projects().is_empty() {
+            return Ok(());
+        }
+        // Projects ride on Multica's own workflow, with its fixed statuses (D105): the one the
+        // workspace marks as default.
+        let Some(default) = self
+            .live
+            .workflows
+            .iter()
+            .find(|workflow| workflow.is_default)
+            .cloned()
+        else {
+            self.blocker(
+                "the Multica workspace has no default workflow: projects use it for their fixed statuses (D105)"
+                    .to_owned(),
+            );
             return Ok(());
         };
         for project in ctx.factory.projects() {
-            let desired = match desired_workflow(&self.template, ctx.factory, project, memory_repo)
-            {
-                Ok(desired) => desired,
-                Err(message) => {
-                    for line in message.lines() {
-                        self.blocker(line.to_owned());
-                    }
-                    continue;
-                }
-            };
-            self.plan_one_project(project, &desired).await?;
+            if ctx.factory.profile_of(project).is_none() {
+                // Reported by `plan_agents`.
+                continue;
+            }
+            self.plan_one_project(project, &default).await?;
         }
         Ok(())
     }
@@ -753,7 +575,7 @@ impl<'a> Planner<'a> {
     async fn plan_one_project(
         &mut self,
         project: &Project,
-        desired: &DesiredWorkflow,
+        default: &LiveWorkflow,
     ) -> Result<(), SyncError> {
         let row = self
             .known
@@ -768,40 +590,56 @@ impl<'a> Planner<'a> {
                 .find(|live| live.id == row.remote_id)
                 .cloned()
         });
-        let workflow_row = row.as_ref().and_then(|row| {
+        // The workflow the old brigade made for the project stays in Multica (there is no way to
+        // delete one); sync only stops tracking it.
+        if let Some(workflow) = row.as_ref().and_then(|row| {
             self.known
                 .workflows
                 .iter()
                 .find(|w| w.project == row.id)
                 .cloned()
-        });
-        let live_workflow = workflow_row.as_ref().and_then(|row| {
-            self.live
-                .workflows
-                .iter()
-                .find(|live| live.id == row.remote_id)
-                .cloned()
-        });
-        let workflow_found = WorkflowFound {
-            state_id: workflow_row.map(|row| row.id),
-            live: live_workflow.as_ref(),
-            project_remote: live_project.as_ref().map(|live| &live.id),
-        };
-        if !self.plan_workflow(desired, &project.name, &workflow_found) {
-            return Ok(());
+        }) {
+            self.forget_workflow(project, &workflow);
         }
         let found = ProjectFound {
             state_id: row.map(|row| row.id),
             live: live_project.as_ref(),
-            live_workflow: live_workflow.as_ref(),
         };
-        self.plan_project(project, desired, found).await
+        self.plan_project(project, default, found).await
+    }
+
+    fn forget_workflow(&mut self, project: &Project, workflow: &WorkflowState) {
+        let live = self
+            .live
+            .workflows
+            .iter()
+            .find(|live| live.id == workflow.remote_id)
+            .cloned();
+        let name = live
+            .as_ref()
+            .map_or_else(|| safe(workflow.remote_id.as_str()), |w| quote(&w.name));
+        self.warning(format!(
+            "the workflow {name} that the old brigade made for project {} stays in Multica; remove it there when nothing uses it",
+            project.name
+        ));
+        self.workflow_forgets.push(PlannedChange {
+            action: PlanAction::Delete,
+            kind: EntityKind::Workflow,
+            subject: project.name.to_string(),
+            reason: "projects use Multica's own workflow now (D105)".to_owned(),
+            fields: Vec::new(),
+            remote_id: live.map(|w| w.id),
+            data: ChangeData::WorkflowForget {
+                project: project.name.clone(),
+                state_id: workflow.id.clone(),
+            },
+        });
     }
 
     async fn plan_project(
         &mut self,
         project: &Project,
-        desired: &DesiredWorkflow,
+        default: &LiveWorkflow,
         found: ProjectFound<'_>,
     ) -> Result<(), SyncError> {
         let repos: Vec<String> = project.repos.iter().map(|repo| repo.url.clone()).collect();
@@ -813,10 +651,10 @@ impl<'a> Planner<'a> {
                     .iter()
                     .find(|repo| repo.home)
                     .map_or_else(String::new, |repo| repo.url.clone()),
-                team: project.team.clone(),
                 repos: repos.clone(),
                 repos_to_add,
                 title: project.name.to_string(),
+                workflow: default.id.clone(),
                 bind_workflow,
                 state_id,
             }))
@@ -841,14 +679,9 @@ impl<'a> Planner<'a> {
             .filter(|url| !present.contains(&normalize_repo_url(url)))
             .cloned()
             .collect();
-        let bound = found
-            .live_workflow
-            .is_some_and(|workflow| live.workflow_id.as_ref() == Some(&workflow.id));
-        let rebind = (!bound).then_some(desired.name.as_str());
-        let mut fields = self.project_fields(project, live, rebind, &to_add);
-        if let Some(detail) = self.team_difference(project) {
-            fields.push(field("team", detail));
-        }
+        let bound = live.workflow_id.as_ref() == Some(&default.id);
+        let rebind = (!bound).then_some(default.name.as_str());
+        let fields = self.project_fields(project, live, rebind, &to_add);
         if !fields.is_empty() {
             let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
             let reason = format!("{} differ", names.join(", "));
@@ -896,47 +729,6 @@ impl<'a> Planner<'a> {
             remote_id: None,
             data,
         });
-    }
-
-    /// How the team the state holds for `project` differs from `factory.yaml`'s (`+ added`,
-    /// `- removed`, or `reordered`); `None` when they match. Multica keeps no team, so this is
-    /// state only; apply writes it before any agent is archived.
-    fn team_difference(&self, project: &Project) -> Option<String> {
-        let row = self
-            .known
-            .projects
-            .iter()
-            .find(|row| row.name == project.name)?;
-        let tracked: Vec<String> = row
-            .team
-            .iter()
-            .map(|id| {
-                self.known
-                    .agents
-                    .iter()
-                    .find(|agent| &agent.id == id)
-                    .map_or_else(|| id.to_string(), |agent| agent.name.to_string())
-            })
-            .collect();
-        let wanted: Vec<String> = project.team.iter().map(ToString::to_string).collect();
-        if tracked == wanted {
-            return None;
-        }
-        let mut parts: Vec<String> = wanted
-            .iter()
-            .filter(|name| !tracked.contains(name))
-            .map(|name| format!("+ {name}"))
-            .collect();
-        parts.extend(
-            tracked
-                .iter()
-                .filter(|name| !wanted.contains(name))
-                .map(|name| format!("- {name}")),
-        );
-        if parts.is_empty() {
-            parts.push("reordered".to_owned());
-        }
-        Some(parts.join(", "))
     }
 
     /// The owned fields of `live` that differ. `rebind` is the name of the workflow the project

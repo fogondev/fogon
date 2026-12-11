@@ -7,7 +7,6 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use super::pack::{BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate};
 use super::ports::OrchestratorError;
 use super::state_store::{StateError, StateStore};
 use super::sync_port::{
@@ -16,57 +15,10 @@ use super::sync_port::{
 };
 use crate::factory::domain::{
     AgentState, EntityKind, FogonId, NewAgent, NewProject, NewRegistryRepo, NewRuntime, NewSyncRun,
-    NewWorkflow, ProjectState, RegistryRepoState, RemoteId, Role, RolePermissions, RuntimeState,
-    StateScope, SyncRun, WorkflowState,
+    NewWorkflow, ProjectState, RegistryRepoState, RemoteId, RuntimeState, StateScope, SyncRun,
+    WorkflowState,
 };
 use crate::shared::domain::Name;
-
-/// A pack with a small workflow that has a handler for each of the five roles.
-pub(super) struct FakePack;
-
-impl BrigadePack for FakePack {
-    fn role(&self, role: Role) -> Result<RoleDoc, PackError> {
-        Ok(RoleDoc {
-            description: format!("The {} role", role.id()),
-            instructions: format!(
-                "---\nid: {}\n---\n# Instructions for {}\n",
-                role.id(),
-                role.id()
-            ),
-            permissions: RolePermissions::default(),
-            // Only the architect sets a model: the others show what a role without one does.
-            model: (role == Role::Architect).then(|| "opus".to_owned()),
-        })
-    }
-
-    fn workflow_template(&self) -> Result<WorkflowTemplate, PackError> {
-        let step = |key: &str, handler: Option<Role>, next: Option<&str>| TemplateStep {
-            status_name: None,
-            status_key: key.to_owned(),
-            handler,
-            instructions: handler
-                .map_or_else(String::new, |role| format!("Do the {} part.", role.id())),
-            next_status_key: next.map(str::to_owned),
-            back_status_key: None,
-            back_by_kind: std::collections::BTreeMap::new(),
-            when_gate: None,
-        };
-        Ok(WorkflowTemplate {
-            name: "Fogón brigade".to_owned(),
-            description: "template".to_owned(),
-            preamble: "Project {project} at {project_repo}, memory {memory_repo}, language {human_language}.".to_owned(),
-            steps: vec![
-                step("backlog", None, None),
-                step("todo", Some(Role::ChiefOfStaff), Some("spec_ready")),
-                step("spec_ready", Some(Role::Architect), Some("in_dev")),
-                step("in_dev", Some(Role::Developer), Some("integration")),
-                step("integration", Some(Role::DevOps), Some("security_review")),
-                step("security_review", Some(Role::Ciso), Some("done")),
-                step("done", None, None),
-            ],
-        })
-    }
-}
 
 /// A simulated orchestrator: serves a workspace, applies every write to it and records it.
 /// `fail_write` makes the n-th write (1-based) fail.
@@ -408,7 +360,7 @@ impl StateStore for FakeState {
         let state = AgentState {
             id: rows.id(),
             name: agent.name,
-            role: agent.role,
+            project: agent.project,
             provider: agent.provider,
             runtime: agent.runtime,
             remote_id: agent.remote_id,
@@ -444,16 +396,6 @@ impl StateStore for FakeState {
     }
     async fn remove_agent(&self, scope: &StateScope, id: &FogonId) -> Result<(), StateError> {
         let mut rows = self.rows.lock().unwrap();
-        let in_use = rows
-            .projects
-            .iter()
-            .any(|(s, p)| s == scope && p.team.contains(id));
-        if in_use {
-            return Err(StateError::InUse {
-                kind: EntityKind::Agent,
-                name: id.to_string(),
-            });
-        }
         drop_row(&mut rows.agents, scope, id, |a| &a.id, EntityKind::Agent)
     }
     async fn insert_project(
@@ -466,7 +408,6 @@ impl StateStore for FakeState {
             id: rows.id(),
             name: project.name,
             home_repo: project.home_repo,
-            team: project.team,
             remote_id: project.remote_id,
         };
         rows.projects.push((scope.clone(), state.clone()));

@@ -1,5 +1,5 @@
 //! "Always allow" (D59, AP2): what `agents[].allow` does to the policies an install writes and to
-//! the guard that reads them. An allowed rule is exactly the refused subject, for that role only,
+//! the guard that reads them. An allowed rule is exactly the refused subject, for that station only,
 //! and the protections that always win still win. Temporary directories only.
 
 #![allow(
@@ -16,10 +16,9 @@ use std::path::{Path, PathBuf};
 
 use fogon_claude_code::{FsPermissionsInstaller, Verdict, run_guard};
 use fogon_core::factory::application::{
-    Drift, InstallOptions, check_role_permissions, install_role_permissions, station_config,
+    Drift, InstallOptions, ProjectAgent, check_permissions, install_permissions, station_config,
 };
-use fogon_core::factory::domain::{AllowRule, Role, StackCommands};
-use fogon_yaml::EmbeddedBrigadePack;
+use fogon_core::factory::domain::{AllowRule, StackCommands};
 use serde_json::{Value, json};
 
 struct Setup {
@@ -48,14 +47,21 @@ fn setup() -> Option<Setup> {
 
 impl Setup {
     fn options(&self, allow: &[(&str, AllowRule)]) -> InstallOptions {
-        let mut by_role: BTreeMap<String, Vec<AllowRule>> = BTreeMap::new();
-        for (role, rule) in allow {
-            by_role
-                .entry((*role).to_owned())
+        let mut by_station: BTreeMap<String, Vec<AllowRule>> = BTreeMap::new();
+        for (station, rule) in allow {
+            by_station
+                .entry((*station).to_owned())
                 .or_default()
                 .push(rule.clone());
         }
         InstallOptions {
+            project_agents: ["shop", "blog"]
+                .map(|station| ProjectAgent {
+                    station: station.to_owned(),
+                    repos: Vec::new(),
+                    limits: None,
+                })
+                .to_vec(),
             os_sandbox: true,
             open_commands: false,
             dir: self.dir.clone(),
@@ -65,20 +71,17 @@ impl Setup {
             attribution: true,
             mcp: None,
             orchestrator_host: None,
-            repos: Vec::new(),
-            ci_gate: None,
-            workflow: None,
-            allow: by_role,
+            allow: by_station,
         }
     }
 
-    fn policy(&self, role: &str) -> Value {
-        let text = fs::read_to_string(self.dir.join("roles").join(role).join("policy.json"));
+    fn policy(&self, station: &str) -> Value {
+        let text = fs::read_to_string(self.dir.join("stations").join(station).join("policy.json"));
         serde_json::from_str(&text.unwrap()).unwrap()
     }
 
-    /// The installed guard decides `command` for `role`, as Claude Code's hook would.
-    fn run(&self, role: &str, command: &str) -> Verdict {
+    /// The installed guard decides `command` for `station`, as Claude Code's hook would.
+    fn run(&self, station: &str, command: &str) -> Verdict {
         let event = json!({
             "tool_name": "Bash",
             "tool_input": {"command": command},
@@ -86,12 +89,12 @@ impl Setup {
         });
         let stdin = event.to_string();
         let mut stdin = stdin.as_bytes();
-        let policy = self.dir.join("roles").join(role).join("policy.json");
+        let policy = self.dir.join("stations").join(station).join("policy.json");
         run_guard(Some(&policy), &mut stdin, Some("/Users/fogon"))
     }
 
-    fn reason(&self, role: &str, command: &str) -> Option<String> {
-        match self.run(role, command) {
+    fn reason(&self, station: &str, command: &str) -> Option<String> {
+        match self.run(station, command) {
             Verdict::Allow => None,
             Verdict::Block { reason, .. } => Some(reason),
         }
@@ -99,7 +102,7 @@ impl Setup {
 }
 
 fn install(options: &InstallOptions) -> Result<(), String> {
-    install_role_permissions(&EmbeddedBrigadePack, &FsPermissionsInstaller, options)
+    install_permissions(&FsPermissionsInstaller, options)
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
@@ -109,57 +112,47 @@ fn command(program: &str) -> AllowRule {
 }
 
 #[test]
-fn an_allowed_program_runs_for_that_role_only_and_nothing_wider() {
+fn an_allowed_program_runs_for_that_station_only_and_nothing_wider() {
     let Some(s) = setup() else { return };
     install(&s.options(&[])).unwrap();
     assert_eq!(
-        s.reason("developer", "pnpm add zod").as_deref(),
-        Some("command not allowed for this role: pnpm")
+        s.reason("shop", "pnpm add zod").as_deref(),
+        Some("command not allowed for this agent: pnpm")
     );
     fs::remove_dir_all(&s.dir).unwrap();
 
-    install(&s.options(&[("developer", command("pnpm"))])).unwrap();
-    assert_eq!(s.reason("developer", "pnpm add zod"), None);
-    assert_eq!(s.reason("developer", "cd . && pnpm run build"), None);
-    // Exactly the refused name: no sibling, no path, no other role.
-    for (role, line, why) in [
+    install(&s.options(&[("shop", command("pnpm"))])).unwrap();
+    assert_eq!(s.reason("shop", "pnpm add zod"), None);
+    assert_eq!(s.reason("shop", "cd . && pnpm run build"), None);
+    // Exactly the refused name: no sibling, no path, no other station.
+    for (station, line, why) in [
         (
-            "developer",
+            "shop",
             "pnpx foo",
-            "command not allowed for this role: pnpx",
+            "command not allowed for this agent: pnpx",
         ),
         (
-            "developer",
+            "shop",
             "pnpm2 add zod",
-            "command not allowed for this role: pnpm2",
+            "command not allowed for this agent: pnpm2",
         ),
-        ("developer", "./pnpm add zod", "command path not allowed"),
+        ("shop", "./pnpm add zod", "command path not allowed"),
         (
-            "developer",
+            "shop",
             "echo hi | npm view x",
-            "command not allowed for this role: npm",
+            "command not allowed for this agent: npm",
         ),
         (
-            "ciso",
+            "blog",
             "pnpm add zod",
-            "command not allowed for this role: pnpm",
-        ),
-        (
-            "chief-of-staff",
-            "pnpm add zod",
-            "command not allowed for this role: pnpm",
-        ),
-        (
-            "qa",
-            "pnpm add zod",
-            "command not allowed for this role: pnpm",
+            "command not allowed for this agent: pnpm",
         ),
     ] {
-        let got = s.reason(role, line).unwrap_or_default();
-        assert!(got.contains(why), "{role}: {line}: {got}");
+        let got = s.reason(station, line).unwrap_or_default();
+        assert!(got.contains(why), "{station}: {line}: {got}");
     }
     // The policy file is the one source: the program is in `commands`, in no other list.
-    let policy = s.policy("developer");
+    let policy = s.policy("shop");
     assert!(
         policy["commands"]
             .as_array()
@@ -167,15 +160,15 @@ fn an_allowed_program_runs_for_that_role_only_and_nothing_wider() {
             .contains(&json!("pnpm"))
     );
     assert!(!policy["multica"].to_string().contains("pnpm"));
-    assert!(!s.policy("ciso")["commands"].to_string().contains("pnpm"));
+    assert!(!s.policy("blog")["commands"].to_string().contains("pnpm"));
 }
 
 #[test]
 fn what_always_wins_still_wins_for_an_allowed_program() {
     let Some(s) = setup() else { return };
-    install(&s.options(&[("developer", command("pnpm"))])).unwrap();
+    install(&s.options(&[("shop", command("pnpm"))])).unwrap();
     for line in [
-        // deny_write of the role (gate configuration)
+        // deny_write of the agent (gate configuration)
         "pnpm run build > Makefile",
         "pnpm run build > .github/workflows/ci.yml",
         // the credentials and the human's git/gh/launchers
@@ -188,7 +181,7 @@ fn what_always_wins_still_wins_for_an_allowed_program() {
         "pnpm install; eval ls",
     ] {
         assert!(
-            s.reason("developer", line).is_some(),
+            s.reason("shop", line).is_some(),
             "{line} should still be refused"
         );
     }
@@ -227,17 +220,17 @@ fn write_capable_and_unknown_programs_can_never_be_allowed() {
 #[test]
 fn an_allowed_git_or_gh_keeps_the_guards_scoped_refusals() {
     let Some(s) = setup() else { return };
-    install(&s.options(&[("chief-of-staff", command("git")), ("ciso", command("gh"))])).unwrap();
-    for (role, line) in [
-        ("chief-of-staff", "git push origin main"),
-        ("chief-of-staff", "git push --force origin feature"),
-        ("ciso", "gh pr merge 1"),
-        ("ciso", "gh api repos/x/y"),
-        ("ciso", "gh auth token"),
+    install(&s.options(&[("shop", command("git")), ("blog", command("gh"))])).unwrap();
+    for (station, line) in [
+        ("shop", "git push origin main"),
+        ("shop", "git push --force origin feature"),
+        ("blog", "gh pr merge 1"),
+        ("blog", "gh api repos/x/y"),
+        ("blog", "gh auth token"),
     ] {
         assert!(
-            s.reason(role, line).is_some(),
-            "{role}: {line} should still be refused"
+            s.reason(station, line).is_some(),
+            "{station}: {line} should still be refused"
         );
     }
 }
@@ -245,42 +238,42 @@ fn an_allowed_git_or_gh_keeps_the_guards_scoped_refusals() {
 #[test]
 fn an_allowed_multica_subcommand_is_exactly_those_words() {
     let Some(s) = setup() else { return };
-    // The CISO has no `issue update` today: the card for it names exactly those words.
+    // A project agent has no `issue update` today: the card for it names exactly those words.
     let before = s.options(&[]);
     install(&before).unwrap();
     let refused = s
-        .reason("ciso", "multica issue update FOGO-1 --title x")
+        .reason("blog", "multica issue update FOGO-1 --title x")
         .unwrap_or_default();
     assert!(
-        refused.starts_with("multica subcommand not allowed for this role: issue update"),
+        refused.starts_with("multica subcommand not allowed for this agent: issue update"),
         "{refused}"
     );
     fs::remove_dir_all(&s.dir).unwrap();
     let rule = AllowRule::Multica("issue update".to_owned());
-    install(&s.options(&[("ciso", rule)])).unwrap();
+    install(&s.options(&[("blog", rule)])).unwrap();
     assert_eq!(
-        s.reason("ciso", "multica issue update FOGO-1 --title x"),
+        s.reason("blog", "multica issue update FOGO-1 --title x"),
         None
     );
     let other = s
-        .reason("ciso", "multica issue delete FOGO-1")
+        .reason("blog", "multica issue delete FOGO-1")
         .unwrap_or_default();
     assert!(
-        other.starts_with("multica subcommand not allowed for this role: issue delete"),
+        other.starts_with("multica subcommand not allowed for this agent: issue delete"),
         "{other}"
     );
-    assert!(s.reason("developer", "multica issue get FOGO-1").is_none());
+    assert!(s.reason("shop", "multica issue get FOGO-1").is_none());
 }
 
 #[test]
 fn an_entry_that_can_never_be_allowed_refuses_the_whole_install_and_writes_nothing() {
     let Some(s) = setup() else { return };
     let rules = [
-        ("developer", command("awk")),
-        ("developer", command("bash")),
-        ("developer", command("python3.12")),
-        ("ciso", AllowRule::Multica("agent update".to_owned())),
-        ("ciso", command("pnpm")),
+        ("shop", command("awk")),
+        ("shop", command("bash")),
+        ("shop", command("python3.12")),
+        ("blog", AllowRule::Multica("agent update".to_owned())),
+        ("blog", command("pnpm")),
     ];
     let error = install(&s.options(&rules)).unwrap_err();
     for bad in [
@@ -300,37 +293,27 @@ fn an_entry_that_can_never_be_allowed_refuses_the_whole_install_and_writes_nothi
 fn check_sees_no_drift_after_an_install_with_allowed_rules_and_sees_a_hand_edit() {
     let Some(s) = setup() else { return };
     let rules = [
-        ("developer", command("pnpm")),
-        ("developer", AllowRule::Multica("issue update".to_owned())),
+        ("shop", command("pnpm")),
+        ("shop", AllowRule::Multica("issue update".to_owned())),
     ];
     install(&s.options(&rules)).unwrap();
-    let drift = check_role_permissions(&EmbeddedBrigadePack, &FsPermissionsInstaller, &s.dir);
+    let drift = check_permissions(&FsPermissionsInstaller, &s.dir);
     assert_eq!(drift, Ok(Vec::<Drift>::new()));
-    let path = s.dir.join("roles/developer/policy.json");
+    let path = s.dir.join("stations/shop/policy.json");
     let text = fs::read_to_string(&path)
         .unwrap()
         .replace("\"pnpm\"", "\"pnpm\", \"curl\"");
     fs::write(&path, text).unwrap();
-    let drift =
-        check_role_permissions(&EmbeddedBrigadePack, &FsPermissionsInstaller, &s.dir).unwrap();
+    let drift = check_permissions(&FsPermissionsInstaller, &s.dir).unwrap();
     assert_ne!(drift.len(), 0, "a hand edit must show as drift");
 }
 
 #[test]
-fn the_brigade_view_shows_an_allowed_rule_with_the_factory_as_its_source() {
-    let options = setup().map(|s| s.options(&[("developer", command("pnpm"))]));
+fn the_station_view_shows_an_allowed_rule_in_the_policy_it_renders() {
+    let options = setup().map(|s| s.options(&[("shop", command("pnpm"))]));
     let Some(options) = options else { return };
-    let config = station_config(
-        &EmbeddedBrigadePack,
-        &FsPermissionsInstaller,
-        &options,
-        Role::Developer,
-    )
-    .unwrap();
-    let found = config
-        .rules
-        .iter()
-        .find(|rule| rule.rule == "command: pnpm")
-        .map(|rule| rule.source.id());
-    assert_eq!(found, Some("factory"));
+    let config = station_config(&FsPermissionsInstaller, &options, "shop").unwrap();
+    assert!(config.policy.contains("\"pnpm\""), "{}", config.policy);
+    let other = station_config(&FsPermissionsInstaller, &options, "blog").unwrap();
+    assert!(!other.policy.contains("\"pnpm\""), "{}", other.policy);
 }

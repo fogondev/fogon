@@ -5,11 +5,11 @@ export {
   type AvatarSize,
   Monogram,
   type MonogramProps,
-  StationAvatar,
-  type StationAvatarProps,
-  type StationCharacterMotion,
-  type StationCharacterProps,
-  StationCharacterProvider,
+  PerspectiveAvatar,
+  type PerspectiveAvatarProps,
+  type PerspectiveCharacterMotion,
+  type PerspectiveCharacterProps,
+  PerspectiveCharacterProvider,
 } from "./avatar.tsx";
 export {
   Breadcrumb,
@@ -92,14 +92,11 @@ export {
   type OrderUpProps,
   PassLamp,
   type PassLampProps,
+  perspectiveInk,
   Rail,
   type RailProps,
   RailTicket,
   type RailTicketProps,
-  roleInk,
-  type TerminalLine,
-  TerminalTail,
-  type TerminalTailProps,
   TicketLog,
   type TicketLogEntry,
   type TicketLogProps,
@@ -109,7 +106,9 @@ export {
 } from "./kitchen.tsx";
 export {
   billingLabel,
+  checkStateLabel,
   ciLabel,
+  criterionLabel,
   dayLabel,
   formatAbsoluteTime,
   formatClockTime,
@@ -125,10 +124,10 @@ export {
   issueStatus,
   issueStatusLabel,
   type Labeled,
-  levelLabel,
   MISSING,
+  mergeabilityLabel,
   mergeLabel,
-  permissionSourceLabel,
+  problemKindLabel,
   prStateLabel,
   pullRequests,
   refusalReasonLabel,
@@ -139,7 +138,6 @@ export {
   stationStateLabel,
   stationStatus,
   type TimeFormatOptions,
-  tierLabel,
   verdictLabel,
 } from "./labels.ts";
 export {
@@ -172,11 +170,10 @@ export {
   ListSkeleton,
   type ListSkeletonProps,
 } from "./list.tsx";
-export { MasterDetail, type MasterDetailProps } from "./master-detail.tsx";
 export { Menu, type MenuItem, type MenuProps } from "./menu.tsx";
 export { OutsideLink, type OutsideLinkProps } from "./outside-link.tsx";
 export { PathText, type PathTextProps } from "./path-text.tsx";
-export { ProfileHeader, type ProfileHeaderProps } from "./profile-header.tsx";
+export { PerspectivesRow, type PerspectivesRowProps } from "./perspectives-row.tsx";
 export {
   type DeltaTone,
   KeyValue,

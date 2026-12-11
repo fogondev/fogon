@@ -40,7 +40,7 @@ function setup(scripts: Script[], provider?: () => Promise<ConnectionResult>) {
     const url = String(input);
     calls.push({ url, headers: init?.headers as Record<string, string> });
     if (url.endsWith("/v1/health")) {
-      return Response.json({ contract_version: "1.3.0", setup_mode: false });
+      return Response.json({ contract_version: "2.0.0", setup_mode: false });
     }
     order.push("request");
     const script = scripts[next++];

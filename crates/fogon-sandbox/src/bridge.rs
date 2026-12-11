@@ -3,10 +3,11 @@
 //! command line, its `MULTICA_*` variables and its stdin to the bridge; the bridge runs the real
 //! `fogon-mcp` on the host and streams its stdout back.
 //!
-//! Each role's sandbox holds a token of its own: the bridge runs a command only for the role the
-//! token belongs to, and always against the host's database.
+//! Each sandbox holds a token of its own: the bridge runs a command only for the station the token
+//! belongs to, always against the host's database, and always for the project the host bound to
+//! that station (D105), with `--network` as the station's policy says (D67): the sandbox cannot pick another project's memory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -14,8 +15,6 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-
-use crate::config::is_role_name;
 
 /// Largest header line, in bytes.
 pub const MAX_HEADER_BYTES: u64 = 64 * 1024;
@@ -25,7 +24,7 @@ pub const COMMANDS: [&str; 3] = ["serve", "pack", "reflected"];
 /// The first line a relay sends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Header {
-    /// The role's bridge token.
+    /// The station's bridge token.
     pub token: String,
     /// `fogon-mcp`'s arguments, the command first.
     pub args: Vec<String>,
@@ -41,18 +40,36 @@ pub struct Bridge {
     pub mcp: PathBuf,
     /// Brasa's database on the host.
     pub db: PathBuf,
-    /// Token → role.
+    /// The state database on the host, where `report_problem` keeps its reports (D103): always
+    /// the host's, whatever the sandbox sends. `None` runs the command without one.
+    pub state_db: Option<PathBuf>,
+    /// Token → station.
     pub tokens: BTreeMap<String, String>,
+    /// Station → the project its memory is. A station with no project here runs nothing: the
+    /// binding is made by the host (`fogon sandbox up`), never by an argument the agent writes.
+    pub projects: BTreeMap<String, String>,
+    /// The stations whose policy lets the agent read outside text (D67): their commands get
+    /// `--network`, whatever the sandbox sends.
+    pub network: BTreeSet<String>,
     /// Variables every command gets (for example `HOME` and `PATH`).
     pub base_env: BTreeMap<String, String>,
 }
 
-/// The arguments the host runs for `role`: `--role` must be the token's role, `--db` is always
-/// the host's database, and only `fogon-mcp`'s own flags pass.
+/// The arguments the host runs for `station`: `--agent` must be the token's station, `--project`
+/// is the project bound to it (an argument naming another one is refused), `--db` is always the
+/// host's database, `--state-db` is the host's state database (the one the problem reports go
+/// to; the project they belong to is the bound one), `--network` is the host's decision (`network`), and only `fogon-mcp`'s own
+/// flags pass.
 ///
 /// # Errors
 /// A message naming the refused part.
-pub fn host_args(args: &[String], role: &str, db: &Path) -> Result<Vec<String>, String> {
+pub fn host_args(
+    args: &[String],
+    station: &str,
+    project: &str,
+    network: bool,
+    (db, state_db): (&Path, Option<&Path>),
+) -> Result<Vec<String>, String> {
     let (command, rest) = args.split_first().ok_or("no command")?;
     if !COMMANDS.contains(&command.as_str()) {
         return Err(format!(
@@ -62,22 +79,39 @@ pub fn host_args(args: &[String], role: &str, db: &Path) -> Result<Vec<String>, 
     }
     let mut out = vec![
         command.clone(),
-        "--role".to_owned(),
-        role.to_owned(),
+        "--agent".to_owned(),
+        station.to_owned(),
         "--db".to_owned(),
         db.display().to_string(),
+        "--project".to_owned(),
+        project.to_owned(),
     ];
+    if let Some(state_db) = state_db {
+        out.extend(["--state-db".to_owned(), state_db.display().to_string()]);
+    }
+    if network {
+        out.push("--network".to_owned());
+    }
     let mut iter = rest.iter();
     while let Some(flag) = iter.next() {
+        if flag == "--network" {
+            continue;
+        }
         let value = iter.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
-            "--role" if value == role => {}
-            "--role" => return Err(format!("this sandbox serves the role {role}, not {value}")),
-            "--db" => {}
-            "--agent" | "--outside-role" if is_role_name(value) || is_agent_name(value) => {
-                out.extend([flag.clone(), value.clone()]);
+            "--agent" if value == station => {}
+            "--agent" => {
+                return Err(format!(
+                    "this sandbox serves the agent {station}, not {value}"
+                ));
             }
-            "--space" if is_agent_name(value) => out.extend([flag.clone(), value.clone()]),
+            "--db" | "--state-db" => {}
+            "--project" if value == project => {}
+            "--project" => {
+                return Err(format!(
+                    "this sandbox serves the project {project}, not {value}"
+                ));
+            }
             "--budget" if !value.is_empty() && value.chars().all(|c| c.is_ascii_digit()) => {
                 out.extend([flag.clone(), value.clone()]);
             }
@@ -85,14 +119,6 @@ pub fn host_args(args: &[String], role: &str, db: &Path) -> Result<Vec<String>, 
         }
     }
     Ok(out)
-}
-
-fn is_agent_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// Accepts connections until the listener fails; one thread per connection. `log` gets one line
@@ -122,12 +148,24 @@ fn handle(stream: TcpStream, bridge: &Bridge) -> Result<(), String> {
     }
     let header: Header = serde_json::from_str(&line).map_err(|_| "bad header".to_owned())?;
     let mut out = stream;
-    let role = role_of_token(&bridge.tokens, &header.token).ok_or("unknown token")?;
-    let args = match host_args(&header.args, role, &bridge.db) {
+    let station = station_of_token(&bridge.tokens, &header.token).ok_or("unknown token")?;
+    let Some(project) = bridge.projects.get(station) else {
+        let _ = out.shutdown(Shutdown::Both);
+        return Err(format!(
+            "{station}: no project is bound to this sandbox; run `fogon sandbox up`"
+        ));
+    };
+    let args = match host_args(
+        &header.args,
+        station,
+        project,
+        bridge.network.contains(station),
+        (&bridge.db, bridge.state_db.as_deref()),
+    ) {
         Ok(args) => args,
         Err(error) => {
             let _ = out.shutdown(Shutdown::Both);
-            return Err(format!("{role}: {error}"));
+            return Err(format!("{station}: {error}"));
         }
     };
     let mut child = Command::new(&bridge.mcp)
@@ -159,12 +197,12 @@ fn handle(stream: TcpStream, bridge: &Bridge) -> Result<(), String> {
     Ok(())
 }
 
-/// The role whose token is `token`, comparing every token in full.
-fn role_of_token<'a>(tokens: &'a BTreeMap<String, String>, token: &str) -> Option<&'a str> {
+/// The station whose token is `token`, comparing every token in full.
+fn station_of_token<'a>(tokens: &'a BTreeMap<String, String>, token: &str) -> Option<&'a str> {
     let mut found = None;
-    for (known, role) in tokens {
+    for (known, station) in tokens {
         if constant_time_eq(known.as_bytes(), token.as_bytes()) {
-            found = Some(role.as_str());
+            found = Some(station.as_str());
         }
     }
     found

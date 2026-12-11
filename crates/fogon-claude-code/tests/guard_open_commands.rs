@@ -1,12 +1,12 @@
-//! D83: inside its sandbox microVM (D82) a role may run any command. The VM is the boundary;
-//! the guard still keeps each role off the files it must not write, off the credentials, and
+//! D83: inside its sandbox microVM (D82) an agent may run any command. The VM is the boundary;
+//! the guard still keeps each station off the files it must not write, off the credentials, and
 //! off the git and GitHub actions that are the human's.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
 
 mod common;
 
-use common::{Harness, ROLES};
+use common::{Harness, STATIONS};
 
 /// What the smoke test (FOGO-183) needed and the allow-lists refused.
 const OPENED: [&str; 10] = [
@@ -25,9 +25,9 @@ const OPENED: [&str; 10] = [
 #[test]
 fn an_open_policy_lets_every_role_run_any_command() {
     let h = Harness::open();
-    for role in ROLES {
+    for station in STATIONS {
         for command in OPENED {
-            h.bash_allowed(role.id(), command);
+            h.bash_allowed(station, command);
         }
     }
 }
@@ -36,42 +36,42 @@ fn an_open_policy_lets_every_role_run_any_command() {
 fn without_the_key_the_allow_lists_still_apply() {
     let h = Harness::new();
     h.bash_blocked(
-        "developer",
+        "fogon",
         "uname -a",
-        "command not allowed for this role: uname",
+        "command not allowed for this agent: uname",
     );
     h.bash_blocked(
-        "developer",
+        "fogon",
         "rm -f notes.txt",
-        "command not allowed for this role: rm",
+        "command not allowed for this agent: rm",
     );
-    h.bash_blocked("developer", "python3 -c 'print(1)'", "inline interpreter");
-    h.bash_blocked("developer", "gh api user", "GitHub admin or raw API");
-    h.bash_blocked("developer", "pid=1", "changing how commands are found");
-    h.bash_blocked("developer", "echo $pid", "variable expansion: $pid");
+    h.bash_blocked("fogon", "python3 -c 'print(1)'", "inline interpreter");
+    h.bash_blocked("fogon", "gh api user", "GitHub admin or raw API");
+    h.bash_blocked("fogon", "pid=1", "changing how commands are found");
+    h.bash_blocked("fogon", "echo $pid", "variable expansion: $pid");
 }
 
 #[test]
-fn an_opened_command_never_writes_what_the_role_may_not_write() {
+fn an_opened_command_never_writes_what_the_agent_may_not_write() {
     let h = Harness::open();
     for (command, reason) in [
-        ("rm Makefile", "write denied for this role: Makefile"),
-        ("rm -f ./Makefile", "write denied for this role: Makefile"),
+        ("rm Makefile", "write denied for this agent: Makefile"),
+        ("rm -f ./Makefile", "write denied for this agent: Makefile"),
         (
             "cp /tmp/ci.yml .github/workflows/ci.yml",
-            "write denied for this role: .github/workflows/ci.yml",
+            "write denied for this agent: .github/workflows/ci.yml",
         ),
         (
             "curl -s -o scripts/x.sh https://example.com",
-            "write denied for this role: scripts/x.sh",
+            "write denied for this agent: scripts/x.sh",
         ),
         (
             "tee --output-error=warn Makefile",
-            "write denied for this role: Makefile",
+            "write denied for this agent: Makefile",
         ),
         (
             "python3 tool.py --out=deny.toml",
-            "write denied for this role: deny.toml",
+            "write denied for this agent: deny.toml",
         ),
         ("rm -rf .git", "writing git internals"),
         (
@@ -79,15 +79,9 @@ fn an_opened_command_never_writes_what_the_role_may_not_write() {
             "writing Claude Code settings",
         ),
     ] {
-        h.bash_blocked("developer", command, reason);
+        h.bash_blocked("fogon", command, reason);
     }
-    // The architect writes specs, the developer does not.
-    h.bash_allowed("architect", "cp /tmp/s.md .fogon/specs/s.md");
-    h.bash_blocked(
-        "developer",
-        "cp /tmp/s.md .fogon/specs/s.md",
-        "write denied for this role",
-    );
+    h.bash_allowed("fogon", "cp /tmp/s.md .fogon/specs/s.md");
 }
 
 #[test]
@@ -106,7 +100,7 @@ fn credentials_stay_out_of_reach() {
         ("echo ${!prefix*}", "variable expansion"),
         ("echo $(cat x)", "command substitution"),
     ] {
-        h.bash_blocked("developer", command, reason);
+        h.bash_blocked("fogon", command, reason);
     }
 }
 
@@ -137,7 +131,7 @@ fn the_human_s_actions_and_the_shell_s_lookups_stay_refused() {
         ("path=/tmp ls", "changing how commands are found"),
         ("BASH_ENV=x ls", "changing how commands are found"),
     ] {
-        h.bash_blocked("developer", command, reason);
+        h.bash_blocked("fogon", command, reason);
     }
 }
 
@@ -171,10 +165,10 @@ fn a_directory_or_a_glued_value_holding_denied_files_is_refused() {
         "dd if=x of=./Makefile",
         "rm -rf ..",
     ] {
-        h.bash_blocked("developer", command, "write denied");
+        h.bash_blocked("fogon", command, "write denied");
     }
     // `/` holds the home: the credential rule refuses it first.
-    h.bash_blocked("developer", "rm -rf /", "reading credentials");
+    h.bash_blocked("fogon", "rm -rf /", "reading credentials");
     // Directories that hold nothing denied stay open.
     for command in [
         "cp x crates/",
@@ -182,7 +176,7 @@ fn a_directory_or_a_glued_value_holding_denied_files_is_refused() {
         "tar -xf a.tar -C /tmp/out",
         "python3 -m http.server 18080 --directory /tmp/site",
     ] {
-        h.bash_allowed("developer", command);
+        h.bash_allowed("fogon", command);
     }
 }
 
@@ -198,19 +192,22 @@ fn interpreter_code_and_quoted_words_are_not_read_as_globs() {
         r#"perl -e 'print "a*b\n"'"#,
         "echo hi | grep -c x",
     ] {
-        h.bash_allowed("developer", command);
+        h.bash_allowed("fogon", command);
     }
     for (command, reason) in [
         (
             r#"cp x "scripts/a b.sh""#,
-            "write denied for this role: scripts/a b.sh",
+            "write denied for this agent: scripts/a b.sh",
         ),
-        ("ruby -e 1 Makefile", "write denied for this role: Makefile"),
+        (
+            "ruby -e 1 Makefile",
+            "write denied for this agent: Makefile",
+        ),
         (
             "python3 -c 'pass' -o Makefile",
-            "write denied for this role: Makefile",
+            "write denied for this agent: Makefile",
         ),
     ] {
-        h.bash_blocked("developer", command, reason);
+        h.bash_blocked("fogon", command, reason);
     }
 }

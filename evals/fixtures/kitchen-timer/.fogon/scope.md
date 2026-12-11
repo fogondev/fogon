@@ -1,6 +1,6 @@
-# Kitchen timer: scope for the brigade
+# Kitchen timer: scope for the project agent
 
-A tiny countdown timer library, used as the fixture of the brigade evals.
+A tiny countdown timer library, used as the fixture of the evals.
 
 ## Stack (decided)
 

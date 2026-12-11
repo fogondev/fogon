@@ -1,13 +1,13 @@
-//! `adopt` and `forget`: take an entity of the hand-made brigade under sync's control, or release
+//! `adopt` and `forget`: take an entity of the hand-made agents under sync's control, or release
 //! it. Both write the local state only; neither calls a write endpoint of the orchestrator.
 
 use super::apply::{ensure_runtime, sync_change as change};
 use super::plan::{SyncContext, SyncError, describe_runtime, safe};
 use super::planner::Planner;
-use super::sync_port::{Clock, LiveProject, LiveWorkflow, LiveWorkspace};
+use super::sync_port::Clock;
 use crate::factory::domain::{
-    ChangeAction, EntityKind, FogonId, NewAgent, NewProject, NewSyncRun, NewWorkflow, RemoteId,
-    RuntimeState, SyncChange, SyncOutcome, WorkflowState,
+    ChangeAction, EntityKind, FogonId, NewAgent, NewProject, NewSyncRun, RemoteId, RuntimeState,
+    SyncChange, SyncOutcome,
 };
 use crate::shared::domain::{Name, check_repo_url, normalize_repo_url, quote};
 
@@ -25,13 +25,6 @@ pub enum AdoptTarget {
     Project {
         /// Name in `factory.yaml`.
         name: Name,
-        /// ID in the orchestrator.
-        id: RemoteId,
-    },
-    /// The workflow of a tracked project.
-    Workflow {
-        /// Name of the project in `factory.yaml`.
-        project: Name,
         /// ID in the orchestrator.
         id: RemoteId,
     },
@@ -100,15 +93,11 @@ impl AdoptTarget {
                 name,
                 id: remote()?,
             }),
-            "workflow" => Ok(Self::Workflow {
-                project: name,
-                id: remote()?,
-            }),
             "runtime" => Ok(Self::Runtime {
                 name,
                 daemon_id: id.to_owned(),
             }),
-            _ => Err(bad("the kind must be agent, project, workflow or runtime")),
+            _ => Err(bad("the kind must be agent, project or runtime")),
         }
     }
 }
@@ -164,7 +153,6 @@ pub async fn adopt(
     let (changes, text) = match target {
         AdoptTarget::Agent { name, id } => adopt_agent(ctx, &mut planner, name, id).await?,
         AdoptTarget::Project { name, id } => adopt_project(ctx, &planner, name, id).await?,
-        AdoptTarget::Workflow { project, id } => adopt_workflow(ctx, &planner, project, id).await?,
         AdoptTarget::Runtime { name, daemon_id } => {
             adopt_runtime(ctx, &planner, name, daemon_id).await?
         }
@@ -179,9 +167,15 @@ async fn adopt_agent(
     name: &Name,
     id: &RemoteId,
 ) -> Result<(Vec<SyncChange>, String), SyncError> {
-    let Some(agent) = ctx.factory.agents().iter().find(|a| &a.name == name) else {
+    // The agent of a project is named after the project (D105).
+    let Some(project) = ctx.factory.projects().iter().find(|p| &p.name == name) else {
         return Err(SyncError::Adopt(format!(
-            "agent {name} is not in factory.yaml"
+            "agent {name} is not the agent of a project of factory.yaml (a project's agent has its name)"
+        )));
+    };
+    let Some(profile) = ctx.factory.profile_of(project) else {
+        return Err(SyncError::Adopt(format!(
+            "project {name} has no agent_profile in factory.yaml"
         )));
     };
     let tracked = ctx.state.agents(ctx.scope).await?;
@@ -197,12 +191,12 @@ async fn adopt_agent(
     let Some(live) = planner.live().agents.iter().find(|a| &a.id == id).cloned() else {
         return Err(bad("the workspace has no live agent with that ID"));
     };
-    let runtime = planner.runtime_for(&agent.runtime, agent.provider)?;
-    let row = ensure_runtime(ctx, &agent.runtime, &runtime.daemon_id).await?;
+    let runtime = planner.runtime_for(&profile.runtime, profile.provider)?;
+    let row = ensure_runtime(ctx, &profile.runtime, &runtime.daemon_id).await?;
     let new = NewAgent {
         name: name.clone(),
-        role: agent.role,
-        provider: agent.provider,
+        project: Some(name.clone()),
+        provider: profile.provider,
         runtime: row.id,
         remote_id: id.clone(),
     };
@@ -239,23 +233,9 @@ async fn adopt_project(
         )));
     }
     let live = planner.live();
-    let Some(live_project) = live.projects.iter().find(|p| &p.id == id) else {
+    let Some(_live_project) = live.projects.iter().find(|p| &p.id == id) else {
         return Err(bad("the workspace has no live project with that ID"));
     };
-    let mut team = Vec::new();
-    let mut missing = Vec::new();
-    for member in &project.team {
-        match ctx.state.agent(ctx.scope, member).await? {
-            Some(row) => team.push(row.id),
-            None => missing.push(member.to_string()),
-        }
-    }
-    if !missing.is_empty() {
-        return Err(SyncError::Adopt(format!(
-            "adopt the agents of project {name} first: {}",
-            missing.join(", ")
-        )));
-    }
     let home_repo = project
         .repos
         .iter()
@@ -264,105 +244,18 @@ async fn adopt_project(
     let new = NewProject {
         name: name.clone(),
         home_repo,
-        team,
         remote_id: id.clone(),
     };
     let stored = ctx.state.insert_project(ctx.scope, new).await?;
-    let mut changes = vec![change(
+    let changes = vec![change(
         ChangeAction::Adopted,
         EntityKind::Project,
         name.as_str(),
         Some(stored.id.clone()),
         Some(id.clone()),
     )];
-    let tracked = ctx.state.workflows(ctx.scope).await?;
-    let text = match workflow_of(live, live_project, &tracked) {
-        Ok(w) => {
-            let new = NewWorkflow {
-                project: stored.id,
-                remote_id: w.id.clone(),
-            };
-            let row = ctx.state.insert_workflow(ctx.scope, new).await?;
-            changes.push(change(
-                ChangeAction::Adopted,
-                EntityKind::Workflow,
-                name.as_str(),
-                Some(row.id),
-                Some(w.id.clone()),
-            ));
-            format!("adopted project {name} and its workflow {}", quote(&w.name))
-        }
-        Err(why) => format!("adopted project {name}; no workflow was adopted: {why}"),
-    };
-    Ok((changes, text))
-}
-
-/// The workflow that is adopted with a project: the one bound to it and to no other project,
-/// unless it is the workspace default or already tracked.
-fn workflow_of<'a>(
-    live: &'a LiveWorkspace,
-    project: &LiveProject,
-    tracked: &[WorkflowState],
-) -> Result<&'a LiveWorkflow, &'static str> {
-    let workflow = project
-        .workflow_id
-        .as_ref()
-        .and_then(|id| live.workflows.iter().find(|w| &w.id == id))
-        .ok_or("the project is bound to no workflow")?;
-    if workflow.is_default {
-        Err("its workflow is the workspace default")
-    } else if workflow.project_ids.iter().any(|id| id != &project.id) {
-        Err("its workflow is bound to other projects too")
-    } else if tracked.iter().any(|row| row.remote_id == workflow.id) {
-        Err("its workflow is already tracked")
-    } else {
-        Ok(workflow)
-    }
-}
-
-async fn adopt_workflow(
-    ctx: &SyncContext<'_>,
-    planner: &Planner<'_>,
-    project: &Name,
-    id: &RemoteId,
-) -> Result<(Vec<SyncChange>, String), SyncError> {
-    let Some(row) = ctx.state.project(ctx.scope, project).await? else {
-        return Err(SyncError::Adopt(format!(
-            "project {project} is not tracked; adopt it first"
-        )));
-    };
-    if ctx.state.workflow(ctx.scope, &row.id).await?.is_some() {
-        return Err(SyncError::Adopt(format!(
-            "project {project} already has a tracked workflow"
-        )));
-    }
-    let Some(live) = planner.live().workflows.iter().find(|w| &w.id == id) else {
-        return Err(bad("the workspace has no workflow with that ID"));
-    };
-    if live.is_default {
-        return Err(bad("that workflow is the workspace default"));
-    }
-    let tracked = ctx.state.workflows(ctx.scope).await?;
-    if tracked.iter().any(|w| &w.remote_id == id) {
-        return Err(bad("that workflow is already tracked"));
-    }
-    let new = NewWorkflow {
-        project: row.id,
-        remote_id: id.clone(),
-    };
-    let stored = ctx.state.insert_workflow(ctx.scope, new).await?;
-    let text = format!(
-        "adopted workflow {} for project {project}",
-        quote(&live.name)
-    );
-    let changes = vec![change(
-        ChangeAction::Adopted,
-        EntityKind::Workflow,
-        project.as_str(),
-        Some(stored.id),
-        Some(id.clone()),
-    )];
-    Ok((changes, text))
+    // A project has no workflow of its own: it uses Multica's default (D105).
+    Ok((changes, format!("adopted project {name}")))
 }
 
 async fn adopt_runtime(

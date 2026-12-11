@@ -62,7 +62,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use fogon_core::factory::domain::AllowDraft;
+    use fogon_core::factory::domain::{AllowDraft, ProjectAllowDraft};
 
     const FACTORY: &str = "orchestrator:
   type: multica
@@ -74,33 +74,26 @@ runtimes:
   - name: local
     type: host
     machine: mac-mini
-agents:
-  - name: developer
-    role: developer
-    provider: claude-code
-    runtime: local
-    personality: keep me
-  - name: ciso
-    role: ciso
+agent_profiles:
+  - name: frontier
     provider: claude-code
     runtime: local
 projects:
   - name: demo
+    agent_profile: frontier
     repos:
       - url: https://github.com/example/demo
         home: true
-    team: [developer, ciso]
 ";
 
+    #[allow(clippy::unnecessary_wraps)]
     fn add_pnpm(draft: &mut FactoryDraft) -> Result<(), &'static str> {
-        let agent = draft
-            .agents
-            .iter_mut()
-            .find(|a| a.name == "developer")
-            .ok_or("no agent")?;
-        agent.allow.push(AllowDraft {
-            command: Some("pnpm".to_owned()),
-            multica: None,
+        draft.allow.push(ProjectAllowDraft {
+            project: "demo".to_owned(),
+            rules: vec![AllowDraft {
+                command: Some("pnpm".to_owned()),
+                multica: None,
+            }],
         });
         Ok(())
     }
@@ -142,8 +135,8 @@ projects:
         );
         let before = parse_factory("a", FACTORY).unwrap();
         let mut after = parse_factory("b", &fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(after.agents[0].allow.len(), 1);
-        after.agents[0].allow.clear();
-        assert_eq!(after, before, "agents, keys and projects are unchanged");
+        assert_eq!(after.allow.len(), 1);
+        after.allow.clear();
+        assert_eq!(after, before, "profiles, keys and projects are unchanged");
     }
 }

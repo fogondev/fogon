@@ -18,8 +18,6 @@ repos:
   - url: https://github.com/acme/shop
     home: true
   - url: https://github.com/acme/shop-api
-team: [architect, dev]
-integration_gate: devops
 base_branch: main
 ";
 
@@ -30,8 +28,8 @@ fn minimal() -> ProjectDraft {
             url: "https://github.com/acme/shop".into(),
             home: Some(true),
         }],
-        team: vec![],
-        integration_gate: None,
+        agent_profile: None,
+        done_criteria: Vec::new(),
         base_branch: None,
     }
 }
@@ -48,17 +46,13 @@ fn a_project_file_has_the_fields_of_a_listed_project_plus_the_schema() {
     assert_eq!(draft.repos.len(), 2);
     assert_eq!(draft.repos[0].home, Some(true));
     assert_eq!(draft.repos[1].home, None);
-    assert_eq!(draft.team, ["architect", "dev"]);
-    assert_eq!(draft.integration_gate.as_deref(), Some("devops"));
     assert_eq!(draft.base_branch.as_deref(), Some("main"));
     let short = parse_project(
         "p.yaml",
         "schema: 1\nname: a\nrepos: [{url: u, home: true}]\n",
     )
     .unwrap();
-    assert!(
-        short.team.is_empty() && short.base_branch.is_none() && short.integration_gate.is_none()
-    );
+    assert!(short.base_branch.is_none());
 }
 
 #[test]

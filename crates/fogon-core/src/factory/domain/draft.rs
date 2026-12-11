@@ -15,8 +15,10 @@ pub struct FactoryDraft {
     pub pricing: Vec<PriceDraft>,
     /// The `runtimes` list.
     pub runtimes: Vec<RuntimeDraft>,
-    /// The `agents` list.
-    pub agents: Vec<AgentDraft>,
+    /// The `allow` map: what the human allowed for each project's agent (D59).
+    pub allow: Vec<ProjectAllowDraft>,
+    /// The `agent_profiles` list.
+    pub agent_profiles: Vec<AgentProfileDraft>,
     /// The `projects` list.
     pub projects: Vec<ProjectDraft>,
     /// The `human` section, when present.
@@ -25,13 +27,11 @@ pub struct FactoryDraft {
     pub memory_repo: Option<String>,
     /// The top-level `attribution` key; absent means on (D49).
     pub attribution: Option<bool>,
-    /// The top-level `stack_commands` list: the project's toolchain commands for the roles that
-    /// ask for them (`fogon permissions install`, the brigade view). Absent means none.
+    /// The top-level `stack_commands` list: the project's toolchain commands for the agents that
+    /// ask for them (`fogon permissions install`). Absent means none.
     pub stack_commands: Option<Vec<String>>,
     /// The top-level `telemetry` key (D50): the answer to the usage-data question. Only stored.
     pub telemetry: Option<bool>,
-    /// The top-level `routing` key: `on` (the default) or `off`, as written. Validated on load.
-    pub routing: Option<String>,
 }
 
 /// The `orchestrator` section, unvalidated.
@@ -59,32 +59,46 @@ pub struct RuntimeDraft {
     pub machine: Option<String>,
 }
 
-/// One entry of `agents`, unvalidated.
+/// One entry of `agent_profiles`, unvalidated.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AgentDraft {
-    /// Agent name.
+pub struct AgentProfileDraft {
+    /// Profile name.
     pub name: String,
-    /// Name in the orchestrator.
-    pub display_name: Option<String>,
-    /// Role id.
-    pub role: String,
     /// Provider id.
     pub provider: String,
     /// Name of a runtime.
     pub runtime: String,
-    /// Free text.
-    pub personality: Option<String>,
+    /// Model id.
+    pub model: Option<String>,
     /// `low`, `medium` or `high`.
-    pub autonomy: Option<String>,
-    /// `low`, `medium` or `high`.
-    pub verbosity: Option<String>,
-    /// `low`, `medium` or `high`.
-    pub strictness: Option<String>,
-    /// The `allow` list: programs and `multica` words the human allowed for this agent.
-    pub allow: Vec<AllowDraft>,
+    pub effort: Option<String>,
+    /// `lean` (the default) or `guided`.
+    pub harness: Option<String>,
+    /// The limits of a run, when set.
+    pub limits: Option<LimitsDraft>,
+    /// `use_budget` (the default) or `finish_fast`.
+    pub pace: Option<String>,
 }
 
-/// One entry of an agent's `allow`, unvalidated: `{command: <program>}` or `{multica: <words>}`.
+/// The `limits` of an agent profile, unvalidated.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LimitsDraft {
+    /// Token budget per task run.
+    pub tokens: Option<i64>,
+    /// Wall-clock deadline per run, in minutes.
+    pub minutes: Option<i64>,
+}
+
+/// What the human allowed for one project's agent, unvalidated.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectAllowDraft {
+    /// The project's name.
+    pub project: String,
+    /// Its entries.
+    pub rules: Vec<AllowDraft>,
+}
+
+/// One entry of an `allow` list, unvalidated: `{command: <program>}` or `{multica: <words>}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AllowDraft {
     /// The program, when the entry has the `command` key.
@@ -100,11 +114,11 @@ pub struct ProjectDraft {
     pub name: String,
     /// Repositories of the project.
     pub repos: Vec<RepoDraft>,
-    /// Names of the agents on the team.
-    pub team: Vec<String>,
-    /// `ci` or `devops`; `ci` when absent.
-    pub integration_gate: Option<String>,
-    /// The branch the CI gate pins; `develop` when absent.
+    /// Name of the agent profile of the project's agent.
+    pub agent_profile: Option<String>,
+    /// Default done criteria of the project's tasks.
+    pub done_criteria: Vec<String>,
+    /// The branch pull requests target; `develop` when absent.
     pub base_branch: Option<String>,
 }
 

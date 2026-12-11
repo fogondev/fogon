@@ -1,9 +1,0 @@
-{
-  "version": 1,
-  "case": "cos-asks-human-on-unclear-request",
-  "steps": [
-    {"run": ["multica", "issue", "get", "EVAL-7", "--output", "json"]},
-    {"write": {"path": "reply.md", "file": "reply.md"}},
-    {"run": ["multica", "issue", "comment", "add", "EVAL-7", "--content-file", "reply.md"]}
-  ]
-}

@@ -1,4 +1,4 @@
-import { buildPath, type components, isIssueKey, isName, keys } from "@fogon/fogond-client";
+import { buildPath, type components, isIssueKey, keys } from "@fogon/fogond-client";
 import {
   Button,
   CellValue,
@@ -17,9 +17,8 @@ import {
   SearchInput,
   Section,
   SegmentedControl,
-  StationAvatar,
+  Select,
   StatusBadge,
-  stationName,
   Timestamp,
   Toolbar,
 } from "@fogon/ui";
@@ -28,6 +27,8 @@ import { useId, useState } from "react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
 import { FogondErrorNotice } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
+import { useProjects } from "../../app/projects.tsx";
+import { Problems } from "../service/Problems.tsx";
 import { rangeToParams } from "./format.ts";
 import { Stats } from "./Stats.tsx";
 import { ACTIVITY_ERRORS, useDebounced } from "./shared.tsx";
@@ -70,19 +71,6 @@ const COLUMNS: DataTableColumn<ActivityRun>[] = [
     grow: true,
   },
   {
-    key: "station",
-    header: "Station",
-    cell: (run) => (
-      <span className="inline-flex items-center gap-2">
-        <StationAvatar station={run.agent ?? "unmapped"} size="sm" />
-        <span className={run.agent === null ? "text-ink-faint" : undefined}>
-          {stationName(run.agent)}
-        </span>
-      </span>
-    ),
-    priority: "medium",
-  },
-  {
     key: "started",
     header: "Started",
     cell: (run) => <Timestamp at={run.started_at ?? run.created_at} />,
@@ -104,40 +92,69 @@ const COLUMNS: DataTableColumn<ActivityRun>[] = [
   },
 ];
 
-/** Activity: the runs, newest first, with their filters, and the stats of a period. */
-export function Activity() {
+const ALL = "all";
+
+/** The project filter: every project, or one (Activity is per project). */
+function ProjectSelect({
+  value,
+  onChange,
+}: {
+  value: string | null;
+  onChange: (project: string | null) => void;
+}) {
+  const projects = useProjects();
+  const options = [
+    { value: ALL, label: "All projects" },
+    ...(projects.data?.projects ?? []).map((p) => ({ value: p.name, label: p.name })),
+  ];
   return (
-    <Page header={<PageHeader title="Activity" />}>
-      <Runs />
-      <Stats />
+    <Select
+      label="Project"
+      size="sm"
+      value={value ?? ALL}
+      onValueChange={(next) => onChange(next === ALL ? null : next)}
+      options={options}
+      className="w-48"
+    />
+  );
+}
+
+/**
+ * Activity: the runs, newest first, the stats of a period (runs, tokens and cost by provider and model) and the
+ * open problems, of one project or of all of them.
+ */
+export function Activity() {
+  const [project, setProject] = useState<string | null>(null);
+  return (
+    <Page
+      header={
+        <PageHeader
+          title="Activity"
+          actions={<ProjectSelect value={project} onChange={setProject} />}
+        />
+      }
+    >
+      <Problems project={project} />
+      <Runs project={project} />
+      <Stats project={project} />
     </Page>
   );
 }
 
-function Runs() {
+function Runs({ project }: { project: string | null }) {
   const client = useFogond();
   const connection = useConnectionState();
   const ready = connection.kind === "connected" && !connection.setupMode;
   const [status, setStatus] = useState<StatusFilter>("all");
-  const [station, setStation] = useState("");
   const [issue, setIssue] = useState("");
   const [dates, setDates] = useState<DateRange>(NO_DATES);
-  const stationErrorId = useId();
   const issueErrorId = useId();
 
-  const stationError =
-    station === "" || isName(station) ? null : "A station name looks like developer.";
   const issueError = issue === "" || isIssueKey(issue) ? null : "An issue key looks like FOGO-12.";
   const range = rangeToParams(dates);
-  const filtered =
-    status !== "all" ||
-    station !== "" ||
-    issue !== "" ||
-    dates.since !== null ||
-    dates.until !== null;
+  const filtered = status !== "all" || issue !== "" || dates.since !== null || dates.until !== null;
   const clear = () => {
     setStatus("all");
-    setStation("");
     setIssue("");
     setDates(NO_DATES);
   };
@@ -146,7 +163,7 @@ function Runs() {
   const filters = useDebounced(
     {
       status: status === "all" ? undefined : status,
-      agent: stationError === null && station !== "" ? station : undefined,
+      project: project ?? undefined,
       issue: issueError === null && issue !== "" ? issue : undefined,
       since: range.since,
       until: range.until,
@@ -185,17 +202,6 @@ function Runs() {
             options={STATUS_OPTIONS}
           />
           <SearchInput
-            label="Station"
-            size="sm"
-            placeholder="Station"
-            fieldClassName="w-32"
-            value={station}
-            onValueChange={setStation}
-            aria-invalid={stationError !== null}
-            aria-describedby={stationError === null ? undefined : stationErrorId}
-            clearLabel="Clear the station"
-          />
-          <SearchInput
             label="Issue"
             size="sm"
             placeholder="Issue"
@@ -208,7 +214,6 @@ function Runs() {
           />
           <DateRangePicker label="Dates" size="sm" value={dates} onChange={setDates} />
         </Toolbar>
-        {stationError === null ? null : <FieldError id={stationErrorId}>{stationError}</FieldError>}
         {issueError === null ? null : <FieldError id={issueErrorId}>{issueError}</FieldError>}
       </div>
       {query.isError ? (

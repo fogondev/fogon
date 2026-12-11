@@ -9,24 +9,24 @@ use std::process::Command;
 use common::Harness;
 use serde_json::json;
 
-const ALL: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
+const ALL: [&str; 2] = ["fogon", "web"];
 /// Roles whose commands include `git` and `gh`.
-const GIT_ROLES: [&str; 4] = ["architect", "developer", "devops", "ciso"];
-const GH_ROLES: [&str; 5] = ALL;
+const GIT_ROLES: [&str; 2] = ["fogon", "web"];
+const GH_ROLES: [&str; 2] = ALL;
 const MULTICA: &str = "multica agent update x";
 
 fn blocked_for(h: &Harness, roles: &[&str], cases: &[(String, &str)]) {
-    for role in roles {
+    for station in roles {
         for (command, reason) in cases {
-            h.bash_blocked(role, command, reason);
+            h.bash_blocked(station, command, reason);
         }
     }
 }
 
 fn allowed_for(h: &Harness, roles: &[&str], commands: &[&str]) {
-    for role in roles {
+    for station in roles {
         for command in commands {
-            h.bash_allowed(role, command);
+            h.bash_allowed(station, command);
         }
     }
 }
@@ -176,23 +176,6 @@ fn helpers_scanners_and_launchers_are_refused() {
         ),
     );
     allowed_for(&h, &ALL, &["rg -n foo", "sort -u f", "sort -- f"]);
-    blocked_for(
-        &h,
-        &["ciso"],
-        &cases(
-            "scanner plugins run other programs",
-            &[
-                "trivy plugin install ./p",
-                "trivy module install x",
-                "semgrep install-semgrep-pro",
-            ],
-        ),
-    );
-    allowed_for(
-        &h,
-        &["ciso"],
-        &["trivy fs .", "semgrep scan --config p/ci ."],
-    );
     for launcher in [
         "xargs",
         "nohup",
@@ -212,8 +195,12 @@ fn helpers_scanners_and_launchers_are_refused() {
         "chroot",
         "flock",
     ] {
-        for role in ALL {
-            h.bash_blocked(role, &format!("{launcher} ls"), "running another command");
+        for station in ALL {
+            h.bash_blocked(
+                station,
+                &format!("{launcher} ls"),
+                "running another command",
+            );
         }
     }
 }
@@ -227,23 +214,19 @@ fn nothing_is_written_under_a_git_directory() {
         h.workdir.join(".git/hooks/pre-commit"),
     ] {
         h.blocked(
-            "developer",
+            "fogon",
             "Write",
             &json!({"file_path": path, "content": "x"}),
             "writing git internals",
         );
         h.blocked(
-            "developer",
+            "fogon",
             "Edit",
             &json!({"file_path": path, "old_string": "a", "new_string": "b"}),
             "writing git internals",
         );
     }
-    h.bash_blocked(
-        "developer",
-        "echo x > sub/.GIT/config",
-        "writing git internals",
-    );
+    h.bash_blocked("fogon", "echo x > sub/.GIT/config", "writing git internals");
     let _ = dir;
 }
 
@@ -254,10 +237,10 @@ fn git_configuration_cannot_be_unpinned() {
         "GIT_CONFIG_COUNT=0 git status",
         "GIT_CONFIG_KEY_0=x git status",
     ] {
-        h.bash_blocked("developer", command, "changing how commands are found");
+        h.bash_blocked("fogon", command, "changing how commands are found");
     }
     h.bash_blocked(
-        "developer",
+        "fogon",
         "git -c safe.bareRepository=all status",
         "changing git configuration",
     );

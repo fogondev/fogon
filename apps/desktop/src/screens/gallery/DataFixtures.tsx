@@ -5,7 +5,9 @@ import {
   Card,
   CellValue,
   CodeSnippet,
+  checkStateLabel,
   ciLabel,
+  criterionLabel,
   DataTable,
   type DataTableColumn,
   Disclosure,
@@ -22,11 +24,12 @@ import {
   ListGroup,
   ListRow,
   ListSkeleton,
-  levelLabel,
   Menu,
   Monogram,
+  mergeabilityLabel,
   mergeLabel,
-  permissionSourceLabel,
+  PerspectiveAvatar,
+  problemKindLabel,
   prStateLabel,
   pullRequests,
   refusalReasonLabel,
@@ -35,14 +38,12 @@ import {
   Sheet,
   SheetTrigger,
   StatCard,
-  StationAvatar,
   StatusBadge,
   StatusDot,
   safeHttpsUrl,
   stationName,
   Timeline,
   Timestamp,
-  tierLabel,
   verdictLabel,
 } from "@fogon/ui";
 import { STATUS_KEYS } from "@fogon/ui-tokens/status";
@@ -77,27 +78,27 @@ const MISSING_URL = "refused (null)";
 
 /** The five stations and two the kit has no color for. */
 export const GALLERY_STATIONS = [
-  "chief-of-staff",
-  "architect",
-  "developer",
-  "devops",
-  "ciso",
+  "agent",
+  "architecture",
+  "frontend",
+  "infra",
+  "security",
   "qa",
   "release-manager",
 ] as const;
 
-/** A brigade of six in every state, for the list's motion budget. */
+/** A service of six agents in every state, for the list's motion budget. */
 const LIST_OF_SIX = [
   {
-    agent: "chief-of-staff",
-    role: "chief-of-staff",
+    agent: "agent",
+    role: "agent",
     state: "waiting",
     note: "Asks you about FOGO-4",
   },
-  { agent: "developer", role: "developer", state: "cooking", note: "FOGO-2 · Landing hero" },
+  { agent: "frontend", role: "frontend", state: "cooking", note: "FOGO-2 · Landing hero" },
   { agent: "qa", role: "qa", state: "idle", note: "Nothing on the burner" },
-  { agent: "ci-gate", role: "devops", state: "blocked", note: "FOGO-7 · waiting on a runner" },
-  { agent: "dev-back", role: "developer", state: "failed", note: "FOGO-9 · the run stopped" },
+  { agent: "pipeline", role: "infra", state: "blocked", note: "FOGO-7 · waiting on a runner" },
+  { agent: "dev-back", role: "frontend", state: "failed", note: "FOGO-9 · the run stopped" },
   { agent: "reviewer", role: "qa", state: "done", note: "FOGO-1 · approved" },
 ] as const;
 
@@ -106,29 +107,29 @@ const RAIL = [
   {
     key: "FOGO-4",
     title: "Waitlist confirmation email copy",
-    station: "chief-of-staff",
+    station: "agent",
     waited: 12,
   },
-  { key: "FOGO-5", title: "Deploy preview for every pull request", station: "devops", waited: 95 },
+  { key: "FOGO-5", title: "Deploy preview for every pull request", station: "infra", waited: 95 },
   {
     key: "FOGO-6",
     title: "Rate-limit the waitlist API per address so a burst of signups cannot flood it",
-    station: "architect",
+    station: "architecture",
     waited: 1440 * 2,
   },
 ] as const;
 
 const BURNERS = [
   {
-    station: "developer",
+    station: "frontend",
     status: "cooking",
     issue: "FOGO-2",
     title: "Landing page hero",
     since: 40,
   },
-  { station: "ciso", status: "cooking", issue: "FOGO-3", title: "Security review", since: 7 },
-  { station: "chief-of-staff", status: "waiting", issue: "FOGO-1", title: "Pricing", since: 180 },
-  { station: "architect", status: "idle", issue: null, title: null, since: null },
+  { station: "security", status: "cooking", issue: "FOGO-3", title: "Security review", since: 7 },
+  { station: "agent", status: "waiting", issue: "FOGO-1", title: "Pricing", since: 180 },
+  { station: "architecture", status: "idle", issue: null, title: null, since: null },
 ] as const;
 
 interface GalleryRun {
@@ -149,7 +150,7 @@ const RUNS: GalleryRun[] = [
     status: "running",
     issue: "FOGO-2",
     title: "Landing page hero and pricing copy",
-    station: "developer",
+    station: "frontend",
     started: 40,
     seconds: null,
     tokens: 99_400,
@@ -160,7 +161,7 @@ const RUNS: GalleryRun[] = [
     status: "waiting_on_you",
     issue: "FOGO-1",
     title: "Pricing page",
-    station: "chief-of-staff",
+    station: "agent",
     started: 180,
     seconds: 744,
     tokens: 12_000,
@@ -171,7 +172,7 @@ const RUNS: GalleryRun[] = [
     status: "completed",
     issue: "FOGO-3",
     title: "Security review of the waitlist API",
-    station: "ciso",
+    station: "security",
     started: 1440,
     seconds: 1_872,
     tokens: 1_250_000,
@@ -209,7 +210,7 @@ const RUN_COLUMNS: DataTableColumn<GalleryRun>[] = [
     header: "Station",
     cell: (run) => (
       <span className="inline-flex items-center gap-2">
-        <StationAvatar station={run.station} size="sm" />
+        <PerspectiveAvatar perspective={run.station} size="sm" />
         {stationName(run.station)}
       </span>
     ),
@@ -249,7 +250,7 @@ const RUN_COLUMNS: DataTableColumn<GalleryRun>[] = [
 ];
 
 function StationPicker() {
-  const [value, setValue] = useState("developer");
+  const [value, setValue] = useState("frontend");
   return (
     <List label="Stations" value={value} onValueChange={setValue} className="max-w-xs">
       {GALLERY_STATIONS.slice(0, 5).map((station) => (
@@ -257,8 +258,8 @@ function StationPicker() {
           key={station}
           value={station}
           title={stationName(station)}
-          leading={<StationAvatar station={station} size="sm" />}
-          disabled={station === "devops"}
+          leading={<PerspectiveAvatar perspective={station} size="sm" />}
+          disabled={station === "infra"}
         />
       ))}
     </List>
@@ -323,29 +324,22 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
       {(["character", "initials"] as const).map((variant) => (
         <div key={variant} className="flex flex-wrap items-center gap-3">
           {GALLERY_STATIONS.map((station) => (
-            <StationAvatar
+            <PerspectiveAvatar
               key={station}
-              station={station}
+              perspective={station}
               variant={variant}
               size="lg"
               label={stationName(station)}
             />
           ))}
-          <StationAvatar
-            station="devops"
-            agent="ci-gate"
-            variant={variant}
-            size="lg"
-            label="CI gate"
-          />
         </div>
       ))}
       <div className="flex flex-wrap items-end gap-3">
         {AVATAR_SIZES.map((size) => (
-          <StationAvatar key={size} station="developer" size={size} state="cooking" />
+          <PerspectiveAvatar key={size} perspective="frontend" size={size} state="cooking" />
         ))}
-        <StationAvatar station="chief-of-staff" size="lg" state="waiting" status="waiting" />
-        <StationAvatar station="qa" size="hero" variant="bare" state="done" />
+        <PerspectiveAvatar perspective="agent" size="lg" state="waiting" status="waiting" />
+        <PerspectiveAvatar perspective="qa" size="hero" variant="bare" state="done" />
       </div>
       {/* The motion budget in a list: six stations, and only the cooking and waiting ones move. */}
       <Card padding="list" className="max-w-xl">
@@ -354,7 +348,12 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
             <ListRow
               key={row.agent}
               leading={
-                <StationAvatar station={row.role} agent={row.agent} state={row.state} size="lg" />
+                <PerspectiveAvatar
+                  perspective={row.role}
+                  agent={row.agent}
+                  state={row.state}
+                  size="lg"
+                />
               }
               title={stationName(row.agent)}
               description={row.note}
@@ -366,7 +365,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
       <ul className="flex max-w-xs flex-col gap-2">
         {GALLERY_STATIONS.slice(0, 5).map((station) => (
           <li key={station} className="flex items-center gap-2 text-body text-ink-foreground">
-            <StationAvatar station={station} size="xs" />
+            <PerspectiveAvatar perspective={station} size="xs" />
             {stationName(station)}
           </li>
         ))}
@@ -426,7 +425,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
               key={issue.key}
               href={`#${issue.key}`}
               selected={index === 1}
-              leading={<StationAvatar station={issue.station} size="sm" />}
+              leading={<PerspectiveAvatar perspective={issue.station} size="sm" />}
               title={<IssueLink issueKey={issue.key} title={issue.title} />}
               trailing={<Timestamp at={minutesAgo(issue.waited)} now={NOW} timeZone={ZONE} />}
               actions={
@@ -442,7 +441,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
             <ListRow
               key={burner.station}
               href={`#${burner.station}`}
-              leading={<StationAvatar station={burner.station} size="lg" />}
+              leading={<PerspectiveAvatar perspective={burner.station} size="lg" />}
               title={stationName(burner.station)}
               description={
                 burner.issue === null
@@ -462,13 +461,13 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         </ListGroup>
       </List>
       <div className="flex flex-col gap-8">
-        <List label="The brigade">
+        <List label="The service">
           {GALLERY_STATIONS.slice(0, 3).map((station) => (
             <ListRow
               key={station}
               href={`#${station}`}
               chevron
-              leading={<StationAvatar station={station} />}
+              leading={<PerspectiveAvatar perspective={station} />}
               title={stationName(station)}
               description="claude-code · host"
             />
@@ -569,7 +568,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         layout="grid"
         items={[
           { label: "Status", value: <StatusBadge status="cooking" size="sm" /> },
-          { label: "Station", value: stationName("developer") },
+          { label: "Station", value: stationName("frontend") },
           { label: "Fired", value: <Timestamp at={minutesAgo(40)} now={NOW} timeZone={ZONE} /> },
           { label: "Cost", value: formatCost(1_355_100) },
         ]}
@@ -580,7 +579,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
     <div className="flex max-w-sm flex-col gap-3">
       <CodeSnippet code="gh auth login" />
       <CodeSnippet code="fogond" copyLabel="Copy the command" />
-      <CodeSnippet code="fogon init --project fogon.dev --template brigade --runtime host" />
+      <CodeSnippet code="fogon project add ./fogon.dev" />
     </div>
   ),
   timeline: () => (
@@ -592,14 +591,14 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
           id: "1",
           at: minutesAgo(42),
           icon: <MessageSquare size={14} strokeWidth={1.75} />,
-          actor: stationName("chief-of-staff"),
+          actor: stationName("agent"),
           text: "handed FOGO-2 to the Developer",
         },
         {
           id: "2",
           at: minutesAgo(38),
           icon: <GitBranch size={14} strokeWidth={1.75} />,
-          actor: stationName("developer"),
+          actor: stationName("frontend"),
           text: "Created the branch",
           object: "fogon/FOGO-2",
         },
@@ -607,7 +606,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
           id: "3",
           at: minutesAgo(31),
           icon: <FilePen size={14} strokeWidth={1.75} />,
-          actor: stationName("developer"),
+          actor: stationName("frontend"),
           text: "Edited",
           object: "apps/site/src/components/landing/pricing/Hero.astro",
           objectKind: "path",
@@ -616,7 +615,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
           id: "4",
           at: minutesAgo(29),
           icon: <Terminal size={14} strokeWidth={1.75} />,
-          actor: stationName("developer"),
+          actor: stationName("frontend"),
           text: "Ran",
           object: "pnpm --filter site test",
         },
@@ -642,7 +641,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
               label: "Status",
               value: <StatusBadge status="cooking" size="sm" label="In development" />,
             },
-            { label: "Station", value: stationName("developer") },
+            { label: "Station", value: stationName("frontend") },
             { label: "Fired", value: <Timestamp at={minutesAgo(40)} now={NOW} timeZone={ZONE} /> },
           ]}
         />
@@ -695,7 +694,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
     <dl className="grid max-w-md grid-cols-[10rem_1fr] gap-x-4 gap-y-2">
       <Pair raw="in_dev" shown={issueStatusLabel("in_dev")} />
       <Pair raw="ready_for_human" shown={issueStatusLabel("ready_for_human")} />
-      <Pair raw="chief-of-staff" shown={stationName("chief-of-staff")} />
+      <Pair raw="agent" shown={stationName("agent")} />
       <Pair raw="unmapped" shown={stationName("unmapped")} />
       <Pair raw="1355100 (micros)" shown={formatCost(1_355_100)} />
       <Pair raw="744 (seconds)" shown={formatDuration(744)} />
@@ -709,18 +708,25 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         raw="pr: merged"
         shown={<StatusBadge size="sm" {...(prStateLabel("merged") ?? ciLabel("none"))} />}
       />
+      <Pair raw="verdict: fail" shown={<StatusBadge size="sm" {...verdictLabel("fail")} />} />
       <Pair
-        raw="verdict: rejected"
-        shown={<StatusBadge size="sm" {...verdictLabel("rejected")} />}
+        raw="check: failing"
+        shown={<StatusBadge size="sm" {...checkStateLabel("failing")} />}
+      />
+      <Pair
+        raw="criterion: not_run"
+        shown={<StatusBadge size="sm" {...criterionLabel("not_run")} />}
+      />
+      <Pair
+        raw="mergeability: conflict"
+        shown={<StatusBadge size="sm" {...mergeabilityLabel("conflict")} />}
       />
       <Pair
         raw="merge: already_merged"
         shown={<StatusBadge size="sm" {...mergeLabel("already_merged")} />}
       />
       <Pair raw="command_not_allowed" shown={refusalReasonLabel("command_not_allowed")} />
-      <Pair raw="stack_commands" shown={permissionSourceLabel("stack_commands")} />
-      <Pair raw="level: null" shown={levelLabel(null)} />
-      <Pair raw="tier: episodic" shown={tierLabel("episodic")} />
+      <Pair raw="missing_file" shown={problemKindLabel("missing_file")} />
       <Pair raw="billing: api" shown={billingLabel("api")} />
       <Pair raw="null (a cell)" shown={<CellValue value={null} />} />
       <Pair raw="pullRequests(1)" shown={pullRequests(1)} />

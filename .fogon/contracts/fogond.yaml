@@ -23,12 +23,28 @@
 # `bringProject` (W6) changes in place, as no daemon served it yet: the body's `name` is optional, the folder's
 # `.fogon/project.yaml` is the project's truth (D94) and the answer gains `path` and `sync_needed`. The `Project` path
 # parameter now names any project `listProjects` returns, not only one of `factory.yaml`.
+# E4b (still 2.0.0, nothing released): the role model is gone from the contract. `Role` and `Station` are removed; `Run`
+# and the approval card lose `role`; a burner names its `project`; `Kitchen` has `agent_profile` per project and
+# `agent_profiles`; `fogon.stats/v2` groups by project; the pass has no `checks`/`since_checks` and `send-back` is
+# removed; the memory proposal endpoints and `memory.decided` are removed; chat author `chief_of_staff` is `agent`,
+# `cos_agent`/`cos_state` are `agent`/`agent_state`, there is no `issue` source or `relayed_question` card.
+# E5 (still 2.0.0, nothing released): `GET /v1/issues/{key}/check` is new, the final check of D102 (`fogon check`) of each
+# open linked pull request, for The Pass. Additive.
+#
+# 2.0.0 (harness v2, D98 and D108): the role-centric screens are gone. `/v1/line`, `/v1/line/{agent}/actions`,
+# `/v1/brigade` and `/v1/brigade/{agent}` are removed with their schemas (`ActionLine`, `LineCard`, `StationDetail`) and
+# the `station.action` event; `fogond --memory` is gone with the memory the brigade view read. Only the desktop app
+# consumed them.
+# E7 (still 2.0.0, nothing released): a project has several chats (D105). `GET /v1/chat/{project}` lists them,
+# `POST /v1/chat/{project}/chats` opens one (it replaces `POST .../session`), `GET .../chats/{chat}` reads one and
+# the messages routes live under `.../chats/{chat}/messages`; a chat is one Multica chat session and its id is the
+# session id. `ChatSession` becomes `Chat` (+ `ChatList`) and gains `perspectives`, the skills the agent loaded in
+# the chat (D99); every chat event but a notice names its `chat`; `chat.perspective` is new; `409 session_missing`
+# means the chat's session is gone in Multica and `404 not_found` that the project has no such chat.
+# E7 also adds the optional `project` filter to `listActivity` and `getStats` (Activity is per project).
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
-# C6 (FOGO-93, spec .fogon/specs/FOGO-93.md) changes `StationDetail` in place, as no daemon serves the brigade routes
-# yet: memory entries gain `tier`, the station gains `memory_status`, and the descriptions say how permissions and
-# `provider_config` are computed (placeholders for the agents' machine paths). No version change by itself.
 #
 # `x-fogon-untrusted: true` marks text that comes from Multica, GitHub or files agents write. Clients render it as
 # text, or as markdown with raw HTML disabled; the daemon already shows hidden and format characters as `<U+XXXX>`.
@@ -36,7 +52,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 1.5.0
+  version: 2.0.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -59,14 +75,12 @@ tags:
   - name: sync
   - name: kitchen
   - name: service
-  - name: line
   - name: activity
-  - name: brigade
   - name: pass
-  - name: memory
   - name: writes
   - name: chat
   - name: approvals
+  - name: problems
   - name: events
 
 paths:
@@ -293,6 +307,57 @@ paths:
         "204": { description: Done. }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/problems:
+    get:
+      tags: [problems]
+      operationId: listProblems
+      x-fogon-part: D103
+      summary: >-
+        What the agents reported with `report_problem` in unattended runs (a broken credential, a missing file, a
+        tool that fails in silence). Open first, then the newest report; repeats of the same report are one problem
+        with a count.
+      parameters:
+        - name: project
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          description: Without it, open and resolved ones (at most 200).
+          schema: { type: string, enum: [open, resolved] }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [open, problems]
+                properties:
+                  open: { type: integer, minimum: 0, description: "How many open problems match `project`." }
+                  problems: { type: array, items: { $ref: "#/components/schemas/Problem" } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/problems/{id}/resolve:
+    parameters:
+      - $ref: "#/components/parameters/ProblemId"
+    post:
+      tags: [problems, writes]
+      operationId: resolveProblem
+      x-fogon-part: D103
+      summary: A person marks a problem as dealt with. A later report of the same thing opens a new problem.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, maxProperties: 0 }
+      responses:
+        "200":
+          description: Resolved (or already was).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/approvals:
     get:
       tags: [approvals]
@@ -439,7 +504,7 @@ paths:
         the name or the folder is already open. Answers `409 setup_required` in setup mode.
         A name that is missing (no `.fogon/project.yaml`) or not valid is `400 invalid_name`; a folder whose
         `.fogon/project.yaml` cannot be read is `400 invalid_path`; a project file the factory cannot load with (for
-        example a team member it does not have) is `409 refused` and the folder is not registered. The project is in
+        example an agent profile it does not have) is `409 refused` and the folder is not registered. The project is in
         `listProjects`, `getKitchen` and the chat roster as soon as this answers: there is no restart. One change of
         projects runs at a time.
       requestBody:
@@ -610,67 +675,6 @@ paths:
               schema: { $ref: "#/components/schemas/Service" }
         default: { $ref: "#/components/responses/Error" }
 
-  /v1/line:
-    get:
-      tags: [line]
-      operationId: getLine
-      x-fogon-part: C5
-      summary: One card per station with its last 3 action lines (screen 4).
-      description: |
-        One card per factory agent, in the service board's burner order. `last_actions` are the last 3 lines of the
-        station's current run (in flight, else the latest run read since the daemon started), newest last; `[]`
-        when there are none (lines are not kept across restarts). No upstream call. `409 setup_required` in setup
-        mode. Details: `.fogon/specs/FOGO-92.md`.
-      responses:
-        "200":
-          description: OK.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [stations]
-                properties:
-                  stations: { type: array, items: { $ref: "#/components/schemas/LineCard" } }
-        default: { $ref: "#/components/responses/Error" }
-
-  /v1/line/{agent}/actions:
-    get:
-      tags: [line]
-      operationId: getStationActions
-      x-fogon-part: C5
-      summary: The full action log of a run of the station, and the files it touched. Summarized, never raw.
-      description: |
-        Built on demand from the run's messages in Multica (not stored). Without `run`: the agent's in-flight run
-        (the newest started), else its latest run; with none, `run`, `issue` null and empty lists. `actions` in
-        sequence order. `files_touched`: distinct paths of edit-type lines, relative to the run's work directory, in
-        first-touch order. Errors: `404 not_found` (agent not in the factory, `run` not a run of this agent, or the
-        orchestrator does not show the run), `400 invalid_query` (`run` not a UUID), `502 orchestrator_unavailable`
-        (upstream failure, a body over the cap, or no read slot within 10 seconds), `409 setup_required`. Details:
-        `.fogon/specs/FOGO-92.md`.
-      parameters:
-        - $ref: "#/components/parameters/Agent"
-        - name: run
-          in: query
-          description: A run id of this agent; default its current or latest run.
-          schema: { type: string, format: uuid }
-      responses:
-        "200":
-          description: OK.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [agent, run, issue, actions, files_touched]
-                properties:
-                  agent: { type: string }
-                  run: { type: [string, "null"] }
-                  issue: { type: [string, "null"], x-fogon-untrusted: true }
-                  actions: { type: array, items: { $ref: "#/components/schemas/ActionLine" } }
-                  files_touched:
-                    type: array
-                    items: { type: string, x-fogon-untrusted: true }
-        default: { $ref: "#/components/responses/Error" }
-
   /v1/activity:
     get:
       tags: [activity]
@@ -687,6 +691,12 @@ paths:
         - name: agent
           in: query
           description: A `factory.yaml` agent name. A valid name that is not an agent of the factory gives an empty page.
+          schema: { type: string, maxLength: 64 }
+        - name: project
+          in: query
+          description: >-
+            A project name (E7: Activity is per project). A valid name that is not a project of the factory gives an
+            empty page.
           schema: { type: string, maxLength: 64 }
         - name: issue
           in: query
@@ -737,6 +747,13 @@ paths:
         `created_at`, as the CLI does (activity filters on `created_at`).
       parameters:
         - { name: since, in: query, description: RFC 3339. Default now minus 7 days., schema: { type: string, format: date-time } }
+        - name: project
+          in: query
+          description: >-
+            A project name (E7): the document counts only the runs of that project (`by_project` has one row, or none).
+            A valid name that is not a project of the factory gives an empty document; a name that is not valid is
+            `400 invalid_query`.
+          schema: { type: string, maxLength: 64 }
         - { name: until, in: query, description: "RFC 3339, excluded. Default now.", schema: { type: string, format: date-time } }
       responses:
         "200":
@@ -746,57 +763,19 @@ paths:
               schema: { $ref: "#/components/schemas/StatsDocument" }
         default: { $ref: "#/components/responses/Error" }
 
-  /v1/brigade:
-    get:
-      tags: [brigade]
-      operationId: listStations
-      x-fogon-part: C6
-      summary: The stations (screen 6), read-only.
-      responses:
-        "200":
-          description: OK.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [stations]
-                properties:
-                  stations: { type: array, items: { $ref: "#/components/schemas/Station" } }
-        default: { $ref: "#/components/responses/Error" }
-
-  /v1/brigade/{agent}:
-    get:
-      tags: [brigade]
-      operationId: getStation
-      x-fogon-part: C6
-      parameters:
-        - $ref: "#/components/parameters/Agent"
-      responses:
-        "200":
-          description: OK.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/StationDetail" }
-        default: { $ref: "#/components/responses/Error" }
-
   /v1/issues/{key}/pass:
     get:
       tags: [pass]
       operationId: getPass
       x-fogon-part: C7
-      summary: The pass of one issue (screen 7) - linked PRs with CI and reviews, and what each station checked.
+      summary: The pass of one issue (screen 7) - linked PRs with CI and reviews.
       description: |
-        Spec `.fogon/specs/FOGO-94.md`. Read on demand: Multica's linked PRs, the issue's comments (for `checks`) and,
-        per PR of the project's repositories, GitHub's pull, reviews and check runs through the human's `gh`.
+        Spec `.fogon/specs/FOGO-94.md`. Read on demand: Multica's linked PRs and, per PR of the project's repositories,
+        GitHub's pull, reviews and check runs through the human's `gh`.
         At most 2 pass reads run at once. Errors: `404 not_found` (a key the state does not hold, or an issue of a
         project outside the factory), `409 setup_required`, `502 orchestrator_unavailable` (Multica failed, or no read
-        slot within 10 seconds, as the line's actions endpoint). A GitHub failure is not an error:
-        `github: unavailable` with its reason, `prs: []`, and `checks` still served. Since 1.3.0 (C7): no `memory`
-        member (D63: memory is Brasa and has no pending proposals for the human); `github_reason`, `prs_ignored`, and
-        `checks` from verdict comments.
-        Since 1.4.0 each PR carries `since_checks`: when its head is not the commit the newest check names, the
-        daemon reads GitHub's comparison of the two (cached for a minute) and lists the files that changed since, so
-        the human sees a commit no gate saw. It never changes what the merge does.
+        slot within 10 seconds, as the other bounded reads). A GitHub failure is not an error:
+        `github: unavailable` with its reason and `prs: []`.
       parameters:
         - $ref: "#/components/parameters/IssueKey"
       responses:
@@ -807,40 +786,29 @@ paths:
               schema: { $ref: "#/components/schemas/Pass" }
         default: { $ref: "#/components/responses/Error" }
 
-  /v1/issues/{key}/send-back:
-    post:
-      tags: [pass, writes]
-      operationId: sendBack
-      x-fogon-part: W2
-      summary: >-
-        Posts the human's comment (`fogon: verdict`, `from: human`, `verdict: rejected`) and moves the issue to the
-        return status of its current workflow step.
+  /v1/issues/{key}/check:
+    get:
+      tags: [pass]
+      operationId: getCheck
+      x-fogon-part: E5
+      summary: The final check of one issue (D102) - the verdict `fogon check` prints, for each open linked PR.
+      description: |
+        The same use case as `fogon check`: the required checks of the PR head (or every check when the base requires
+        none), no conflict with the base, and every criterion of the PR description's `criteria` block plus each of
+        the project's default done criteria (`DC1`, ...) mapped to a test seen passing in a required check, a check
+        that passed, or a `not_run` reason. Read on demand through the human's `gh`, with the pass's limits: at most 2
+        reads at once, a verdict is kept for one window (60 s) per PR, at most 10 verdicts; merged and closed PRs are
+        skipped. Errors: `404 not_found`, `409 setup_required`, `502 orchestrator_unavailable`. A GitHub failure is
+        not an error: `github: unavailable` with its reason and `verdicts: []`. The app never merges from this answer:
+        it links to the PR on GitHub (the merge stays with the human, D40).
       parameters:
         - $ref: "#/components/parameters/IssueKey"
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [expected_status, comment]
-              properties:
-                expected_status: { type: string, maxLength: 64 }
-                comment: { type: string, minLength: 1, maxLength: 4000 }
       responses:
         "200":
-          description: Commented and moved.
+          description: OK.
           content:
             application/json:
-              schema:
-                type: object
-                required: [issue, from, to]
-                properties:
-                  issue: { type: string }
-                  from: { type: string }
-                  to: { type: string }
+              schema: { $ref: "#/components/schemas/Check" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/issues/{key}/merge:
@@ -893,7 +861,7 @@ paths:
       tags: [service, writes]
       operationId: fireTicket
       x-fogon-part: W3
-      summary: Creates an issue in the project with status `todo` (hands it to the Chief of Staff), authored by the human.
+      summary: Creates an issue in the project with status `todo` (the project's agent picks it up), authored by the human.
       parameters:
         - name: project
           in: path
@@ -929,36 +897,36 @@ paths:
       - $ref: "#/components/parameters/Project"
     get:
       tags: [chat]
-      operationId: getChat
+      operationId: listChats
       x-fogon-part: CH1
       summary: >-
-        The project's chat session with its Chief of Staff (null before it exists or once Multica no longer has it)
-        and whether the CoS is in a turn. No upstream call: answered from the stored session and the chat poller's
-        last view (`cos_state` is `idle` before the first poll). `404 not_found` for an unknown project,
+        The project's agent and its chats, the newest first. A chat is one Multica chat session with the agent (D105);
+        every chat of the project shares the project's memory. A chat whose session Multica no longer has (archived or
+        deleted) is not listed. No upstream call: answered from the stored sessions and the chat poller's last view
+        (`agent_state` is `idle` before the first poll). `404 not_found` for an unknown project,
         `409 setup_required` in setup mode. `409 not_allowed` while the N3 guard refuses the chat: some agent of the
         workspace runs on a runtime owned by the human's own Multica user, so its runs could write as the human
         (D32), or the guard has not been checked yet; the message says which, and `GET /v1/health` reports it as
-        `chat.refused`. The same answer applies to `createChatSession` and `listChatMessages`.
+        `chat.refused`. The same answer applies to every other chat route.
       responses:
         "200":
           description: OK.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/ChatSession" }
+              schema: { $ref: "#/components/schemas/ChatList" }
         default: { $ref: "#/components/responses/Error" }
 
-  /v1/chat/{project}/session:
+  /v1/chat/{project}/chats:
     parameters:
       - $ref: "#/components/parameters/Project"
     post:
       tags: [chat, writes]
-      operationId: createChatSession
+      operationId: createChat
       x-fogon-part: CH1
       summary: >-
-        Creates the project's Multica chat session once, owned by the human, with the project's Chief of Staff agent
-        (`POST /api/chat/sessions`); a repeated call returns the stored session, and concurrent calls create one.
-        Once the stored session is gone in Multica (archived or deleted), a call creates a new one. `409 not_allowed`
-        when the project has no Chief of Staff agent, or it or the project is not synced to Multica yet, when Multica
+        Opens a new chat: a Multica chat session owned by the human, with the project's agent
+        (`POST /api/chat/sessions`). Every call opens one; the new chat has no messages. `409 not_allowed`
+        when the project has no agent, or it or the project is not synced to Multica yet, when Multica
         refuses the create, or while the N3 guard refuses the chat; `502 orchestrator_unavailable` when Multica fails
         (nothing is stored in either case).
       requestBody:
@@ -967,33 +935,53 @@ paths:
           application/json:
             schema: { type: object, additionalProperties: false, maxProperties: 0 }
       responses:
-        "200":
-          description: The session.
+        "201":
+          description: The chat.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/ChatSession" }
+              schema: { $ref: "#/components/schemas/Chat" }
         default: { $ref: "#/components/responses/Error" }
 
-  /v1/chat/{project}/messages:
+  /v1/chat/{project}/chats/{chat}:
     parameters:
       - $ref: "#/components/parameters/Project"
+      - $ref: "#/components/parameters/Chat"
+    get:
+      tags: [chat]
+      operationId: getChat
+      x-fogon-part: CH1
+      summary: >-
+        One chat of the project. `404 not_found` when the project has no such chat, `409 session_missing` when its
+        session is gone in Multica (open a new chat).
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Chat" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/chat/{project}/chats/{chat}/messages:
+    parameters:
+      - $ref: "#/components/parameters/Project"
+      - $ref: "#/components/parameters/Chat"
     get:
       tags: [chat]
       operationId: listChatMessages
       x-fogon-part: CH1
       summary: >-
-        The merged thread: the session's messages (`source: chat`), the Chief of Staff's `to: [human]` notes on
-        project issues (`source: issue`, part CH4) and fogond's notices (`source: fogond`). Thread order is `at`, then
-        source (`chat`, `issue`, `fogond`), then `id`. Pages go from the newest backwards: the first page (no
+        The merged thread: the session's messages (`source: chat`) and fogond's notices of the project
+        (`source: fogond`, shown in every chat of the project). Thread
+        order is `at`, then source (`chat`, `fogond`), then `id`. Pages go from the newest backwards: the first page (no
         `cursor`) holds the newest messages, `next_cursor` leads to older ones, and the messages inside each page are
         oldest first. `limit` is the number of session messages asked of Multica; a page also holds every other item
-        of its time window, so it can be longer. Works before a session exists (then without `chat` messages, in one
-        page).
+        of its time window, so it can be longer.
       description: >-
-        A cursor is valid only for the project and the daemon run that issued it, and only while fogond keeps it
+        A cursor is valid only for the chat and the daemon run that issued it, and only while fogond keeps it
         (the last 1,024); otherwise `400 invalid_query`, and the client starts again from the newest page. New
         messages arrive as `chat.message` events, not by paging forward. `409 not_allowed` while the N3 guard refuses
-        the chat (see `getChat`).
+        the chat (see `listChats`). `404 not_found` when the project has no such chat, `409 session_missing` when
+        its session is gone in Multica.
       parameters:
         - name: cursor
           in: query
@@ -1017,11 +1005,10 @@ paths:
       operationId: sendChatMessage
       x-fogon-part: CH2
       summary: >-
-        Sends one human message to the project's chat session (`submission_id` = the `Idempotency-Key`), or, when
-        `in_reply_to` is a `source: issue` message, posts one human comment on that issue in the thread of the Chief
-        of Staff's comment (part CH4). The content is a header fogond writes (`fogon: note`, `from: human`,
-        `to: [chief-of-staff]`, and `reply_to`/`choice` when answering a card), then the text. `409 session_missing`
-        without a session and without an `issue` reply; `steer` with an `issue` reply is `400 invalid_body`. `404 not_found`
+        Sends one human message to the chat's session (`submission_id` = the `Idempotency-Key`). The content is a
+        header fogond writes (`fogon: note`, `from: human`, and `reply_to`/`choice` when answering a card), then the
+        text. `404 not_found` when the project has no such chat, `409 session_missing` when its session is gone.
+        `404 not_found` also
         when `in_reply_to` names a message the thread does not hold; `400 invalid_body` for a `choice` without `in_reply_to`,
         or one the answered card does not offer, or an `in_reply_to` of a `chat` message with no card.
       parameters:
@@ -1038,98 +1025,19 @@ paths:
                 text: { type: string, maxLength: 8000 }
                 in_reply_to:
                   type: string
-                  pattern: "^(chat|issue):[A-Za-z0-9-]{1,64}$"
+                  pattern: "^chat:[A-Za-z0-9-]{1,64}$"
                   description: The id of the message whose card this answers.
                 choice: { type: string, pattern: "^[a-z0-9-]{1,40}$", description: "An option id, or `start`/`change` for a plan." }
                 steer:
                   type: boolean
                   default: false
-                  description: Session messages only. Redirects the Chief of Staff's turn in progress instead of queuing.
+                  description: Session messages only. Redirects the agent's turn in progress instead of queuing.
       responses:
         "201":
           description: Posted (or the stored answer of a repeated `Idempotency-Key`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ChatMessage" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /v1/memory/proposals:
-    get:
-      tags: [memory]
-      operationId: listProposals
-      x-fogon-part: W1
-      summary: The pending proposals, oldest first, and the files that could not be read.
-      parameters:
-        - { name: role, in: query, schema: { type: string, pattern: "^[a-z][a-z0-9-]{0,63}$" } }
-      responses:
-        "200":
-          description: OK.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Inbox" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /v1/memory/proposals/{id}:
-    parameters:
-      - $ref: "#/components/parameters/ProposalId"
-    get:
-      tags: [memory]
-      operationId: previewProposal
-      x-fogon-part: W1
-      summary: One proposal and the change approving it would make to the role's `MEMORY.md`.
-      responses:
-        "200":
-          description: OK.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Preview" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /v1/memory/proposals/{id}/approve:
-    parameters:
-      - $ref: "#/components/parameters/ProposalId"
-    post:
-      tags: [memory, writes]
-      operationId: approveProposal
-      x-fogon-part: W1
-      summary: Apply the proposal to `MEMORY.md` and commit it, as `fogon memory approve`.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { type: object, additionalProperties: false, maxProperties: 0 }
-      responses:
-        "200":
-          description: Applied in one commit.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Decided" }
-        default: { $ref: "#/components/responses/Error" }
-
-  /v1/memory/proposals/{id}/reject:
-    parameters:
-      - $ref: "#/components/parameters/ProposalId"
-    post:
-      tags: [memory, writes]
-      operationId: rejectProposal
-      x-fogon-part: W1
-      summary: Delete the proposal and commit the decision with its reason, as `fogon memory reject`.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [reason]
-              properties:
-                reason: { type: string, minLength: 1, maxLength: 500 }
-      responses:
-        "200":
-          description: Rejected in one commit.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Decided" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/events:
@@ -1179,6 +1087,17 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    ProblemId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Chat:
+      name: chat
+      in: path
+      required: true
+      description: A chat id, as `listChats` returns it (the Multica session id).
+      schema: { type: string, pattern: "^[A-Za-z0-9-]{1,64}$" }
     Project:
       name: project
       in: path
@@ -1197,14 +1116,6 @@ components:
       required: true
       description: An issue key, such as `FOGO-85`.
       schema: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" }
-    ProposalId:
-      name: id
-      in: path
-      required: true
-      description: A proposal id (UUID v7, lowercase).
-      schema:
-        type: string
-        pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -1276,17 +1187,13 @@ components:
           properties:
             refused: { type: [string, "null"], x-fogon-untrusted: true }
 
-    Role:
-      type: string
-      enum: [chief-of-staff, architect, developer, devops, ciso, qa]
-
     StationState:
       type: string
       enum: [cooking, listening, waiting_on_you, handed_off, idle]
 
     Kitchen:
       type: object
-      required: [orchestrator, projects, agents, runtimes]
+      required: [orchestrator, projects, agent_profiles, runtimes]
       properties:
         orchestrator:
           type: object
@@ -1300,7 +1207,7 @@ components:
           type: array
           items:
             type: object
-            required: [name, repos, team]
+            required: [name, repos, agent_profile]
             properties:
               name: { type: string }
               repos:
@@ -1311,10 +1218,19 @@ components:
                   properties:
                     url: { type: string }
                     home: { type: boolean }
-              team: { type: array, items: { type: string } }
-        agents:
+              agent_profile: { type: string, description: The agent profile of the project's agent (D104). }
+        agent_profiles:
           type: array
-          items: { $ref: "#/components/schemas/Station" }
+          items:
+            type: object
+            required: [name, provider, runtime, model, effort, harness]
+            properties:
+              name: { type: string }
+              provider: { type: string }
+              runtime: { type: string }
+              model: { type: [string, "null"] }
+              effort: { type: [string, "null"] }
+              harness: { type: string, enum: [lean, guided] }
         runtimes:
           type: array
           items:
@@ -1417,7 +1333,7 @@ components:
 
     FolderInspection:
       type: object
-      required: [path, git_root, fogon, home_repo, linked_repos, project, station_count]
+      required: [path, git_root, fogon, home_repo, linked_repos, project]
       properties:
         path: { type: string }
         git_root: { type: boolean }
@@ -1453,10 +1369,6 @@ components:
           description: >-
             The first factory project, in file order, whose home repo is the same repository as `home_repo` (https,
             `.git` and SSH forms compare equal). Null in setup mode.
-        station_count:
-          type: integer
-          minimum: 0
-          description: The size of `project`'s team; 0 without a project.
 
     ProjectEntry:
       type: object
@@ -1479,7 +1391,7 @@ components:
         synced: { type: boolean, description: The state holds the project's Multica id. }
         chat:
           type: boolean
-          description: The chat can open (the project is synced and has a Chief of Staff on its team).
+          description: The chat can open (the project is synced and has its agent).
 
     SyncChange:
       type: object
@@ -1533,12 +1445,10 @@ components:
 
     Run:
       type: object
-      required: [id, agent, role, status, in_flight, created_at, started_at, completed_at, tokens]
+      required: [id, agent, status, in_flight, created_at, started_at, completed_at, tokens]
       properties:
         id: { type: string, x-fogon-untrusted: true }
         agent: { type: [string, "null"], description: The `factory.yaml` name; null when unmapped. }
-        role:
-          oneOf: [{ $ref: "#/components/schemas/Role" }, { type: "null" }]
         status: { type: string, x-fogon-untrusted: true }
         in_flight: { type: boolean }
         created_at: { $ref: "#/components/schemas/Timestamp" }
@@ -1565,10 +1475,10 @@ components:
           type: array
           items:
             type: object
-            required: [agent, role, state, issue, on_burner_seconds]
+            required: [agent, project, state, issue, on_burner_seconds]
             properties:
               agent: { type: string }
-              role: { $ref: "#/components/schemas/Role" }
+              project: { type: string }
               state: { $ref: "#/components/schemas/StationState" }
               issue:
                 oneOf: [{ $ref: "#/components/schemas/IssueRef" }, { type: "null" }]
@@ -1585,40 +1495,10 @@ components:
                   waiting_seconds: { type: [integer, "null"], minimum: 0 }
         today:
           type: object
-          required: [served, sent_back, burned]
+          required: [served, burned]
           properties:
             served: { type: integer, minimum: 0 }
-            sent_back: { type: integer, minimum: 0 }
             burned: { type: integer, minimum: 0 }
-
-    ActionLine:
-      type: object
-      required: [seq, at, text, failed]
-      properties:
-        seq: { type: integer, minimum: 0, description: The run message's sequence number. }
-        at: { $ref: "#/components/schemas/NullableTimestamp" }
-        text:
-          type: string
-          maxLength: 120
-          description: Built from a fixed template and allow-listed fields (spec, "The action summarizer"); scrubbed.
-          x-fogon-untrusted: true
-        failed:
-          type: boolean
-          description: |
-            Always `false` for now: Multica does not mark a failed tool call, and the daemon never reads tool output
-            to guess (FOGO-92, Decision 3). Kept for when Multica gains a mark.
-
-    LineCard:
-      type: object
-      required: [agent, role, state, issue, branch, last_actions]
-      properties:
-        agent: { type: string }
-        role: { $ref: "#/components/schemas/Role" }
-        state: { $ref: "#/components/schemas/StationState" }
-        issue:
-          oneOf: [{ $ref: "#/components/schemas/IssueRef" }, { type: "null" }]
-        branch: { type: [string, "null"], description: "`fogon/<issue key>`." }
-        last_actions: { type: array, maxItems: 3, items: { $ref: "#/components/schemas/ActionLine" } }
 
     ActivityRun:
       allOf:
@@ -1627,7 +1507,7 @@ components:
           required: [issue, description, activity_status, duration_seconds]
           properties:
             issue: { $ref: "#/components/schemas/IssueRef" }
-            description: { type: string, description: "`<role> on <issue key>`; the role is `unmapped` when unknown." }
+            description: { type: string, description: "`<project> on <issue key>`." }
             activity_status:
               type: string
               enum: [waiting_on_you, running, failed, completed]
@@ -1646,13 +1526,13 @@ components:
     StatsDocument:
       type: object
       description: |
-        Exactly the object `fogon stats --json` prints (`schema: fogon.stats/v1`); its fields are defined by that
+        Exactly the object `fogon stats --json` prints (`schema: fogon.stats/v2`); its fields are defined by that
         command (one definition in `fogon-core` since FOGO-91). `collection` describes the daemon's last successful
         collector cycle (`skipped: true` before the first); a failed cycle does not replace it.
-      required: [schema, period, collection, total, by_role, by_model, by_issue, by_stage, human_wait,
-                 unpriced_models, subscription_providers, incomplete_timelines]
+      required: [schema, period, collection, total, by_project, by_model, by_issue, unpriced_models,
+                 subscription_providers]
       properties:
-        schema: { type: string, const: fogon.stats/v1 }
+        schema: { type: string, const: fogon.stats/v2 }
         period:
           type: object
           required: [since, until]
@@ -1661,98 +1541,11 @@ components:
             until: { type: string }
         collection: { type: object }
         total: { type: object }
-        by_role: { type: array, items: { type: object } }
+        by_project: { type: array, items: { type: object } }
         by_model: { type: array, items: { type: object } }
         by_issue: { type: array, items: { type: object } }
-        by_stage: { type: array, items: { type: object } }
-        human_wait: { type: object }
         unpriced_models: { type: array, items: { type: string } }
         subscription_providers: { type: array, items: { type: string } }
-        incomplete_timelines: { type: array, items: { type: string } }
-
-    Station:
-      type: object
-      required: [name, display_name, role, provider, runtime, tagline]
-      properties:
-        name: { type: string }
-        display_name: { type: [string, "null"] }
-        role: { $ref: "#/components/schemas/Role" }
-        provider: { type: string }
-        runtime: { type: string }
-        tagline: { type: [string, "null"], description: The `description` of the role's `ROLE.md`. }
-
-    StationDetail:
-      description: >-
-        Read-only (D59). Permissions and `provider_config` are computed by the same code as `fogon permissions install`
-        from the embedded pack and `factory.yaml` (including its optional `stack_commands`), never read from the
-        agents' home. The agents' machine paths are shown as fixed placeholders: `<agents-home>/.fogon` (install
-        dir), `<fogon>` (guard), `<fogon-mcp>` (memory server) and `<agents-home>/.fogon/brasa/memory.db`. A role
-        with two or more agents makes every agent's detail `409 refused` (install refuses the whole factory); an
-        agent not in `factory.yaml` is `404 not_found`.
-      allOf:
-        - $ref: "#/components/schemas/Station"
-        - type: object
-          required: [personality, memory, memory_status, recipe, permissions, skills, subagents, provider_config]
-          properties:
-            personality:
-              type: object
-              additionalProperties: false
-              required: [autonomy, verbosity, strictness]
-              properties:
-                autonomy: { type: string, enum: [low, medium, high] }
-                verbosity: { type: string, enum: [low, medium, high] }
-                strictness:
-                  type: "null"
-                  description: Not shown in v1 (FOGO-93 Decision 3); showing it is a later minor change.
-            memory:
-              type: array
-              maxItems: 200
-              description: >-
-                The role's Brasa entries, semantic first, then episodic, each newest first; never working notes.
-                Empty unless `memory_status` is `available`.
-              items:
-                type: object
-                required: [ref, tier, title, body, agent, task, date]
-                properties:
-                  ref: { type: string, description: The Brasa entry id. }
-                  tier: { type: string, enum: [semantic, episodic] }
-                  title:
-                    type: string
-                    maxLength: 80
-                    description: The first line of the text, escaped.
-                    x-fogon-untrusted: true
-                  body: { type: string, maxLength: 2000, x-fogon-untrusted: true }
-                  agent: { type: [string, "null"], x-fogon-untrusted: true }
-                  task: { type: [string, "null"], x-fogon-untrusted: true }
-                  date: { type: [string, "null"], description: RFC 3339 UTC, when the entry was written. }
-            memory_status:
-              type: string
-              enum: [available, missing, unreadable]
-              description: >-
-                Brasa's database (`fogond --memory`), opened read-only per request and never created or migrated:
-                `missing` when there is no file, `unreadable` when it cannot be opened read-only or its migrations are
-                not the ones this build knows.
-            recipe: { type: string, description: The role's `ROLE.md` from the embedded pack. }
-            permissions:
-              type: array
-              description: >-
-                One rule per entry of the role's generated `policy.json`, in its field and list order:
-                `write: <glob>`, `deny_write: <glob>`, `command: <program>`, `multica: <words>`,
-                `network: true|false`, then `git_scope: workdir` and `gh: <words>` when the role has them. A command
-                appended from the stack list has source `stack_commands`. `factory` comes with AP2 (`agents[].allow`).
-              items:
-                type: object
-                required: [rule, source]
-                properties:
-                  rule: { type: string }
-                  source: { type: string, enum: [role, stack_commands, factory] }
-            skills: { type: array, maxItems: 0, items: { type: string } }
-            subagents: { type: array, maxItems: 0, items: { type: string } }
-            provider_config:
-              type: object
-              description: >-
-                The role's generated Claude Code `settings.json`, as rendered for install with the placeholders above,
-                without its top-level `env` object (no environment values).
 
     PullRequest:
       type: object
@@ -1762,12 +1555,8 @@ components:
         the daemon as `https://github.com/<repo>/pull/<number>`, never copied from Multica or GitHub. `repo` is
         `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest
         review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later).
-        `ci` rolls up the check runs of `head_sha` (commit statuses are not read). `since_checks` says whether the PR
-        moved after the gates approved it (since 1.4.0): the reference is the `head` of the newest (by `at`) entry of
-        the pass's `checks` that names one; it is null when no check names a head, or when `head_sha` starts with it
-        (heads are 7 to 40 hex characters). Otherwise the daemon reads GitHub's comparison of that commit with
-        `head_sha` (one read per PR, only then), and the merge still merges exactly the `head_sha` shown.
-      required: [url, number, repo, title, state, head_sha, review_decision, ci, since_checks]
+        `ci` rolls up the check runs of `head_sha` (commit statuses are not read).
+      required: [url, number, repo, title, state, head_sha, review_decision, ci]
       properties:
         url: { type: string, pattern: "^https://github\\.com/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]{0,15}$" }
         number: { type: integer, minimum: 1 }
@@ -1777,29 +1566,10 @@ components:
         head_sha: { type: [string, "null"], pattern: "^[0-9a-f]{40}$" }
         review_decision: { type: [string, "null"], enum: [approved, changes_requested, review_required, null] }
         ci: { type: string, enum: [passing, failing, pending, none] }
-        since_checks:
-          type: [object, "null"]
-          description: >-
-            Null when the PR is at the checked commit or no check names a head. `head` is the checked commit as the
-            verdict wrote it. `status`: `ahead` (GitHub's `ahead`: only commits were added after it), `diverged`
-            (GitHub's `diverged` or `behind`: the history was rewritten) or `unknown` (the comparison failed, or the
-            commit is not in this repository; one line in the daemon's log, never `gh` output). `files` are the
-            changed file names of the comparison, sorted, at most 50, each escaped like other untrusted text and cut
-            at 200 characters; `[]` for `unknown`. `files_truncated` is true when GitHub's list had more than 50
-            names, GitHub cut it (300 files) or gave none.
-          required: [head, status, files, files_truncated]
-          properties:
-            head: { type: string, pattern: "^[0-9a-f]{7,40}$" }
-            status: { type: string, enum: [ahead, diverged, unknown] }
-            files:
-              type: array
-              maxItems: 50
-              items: { type: string, maxLength: 200, x-fogon-untrusted: true }
-            files_truncated: { type: boolean }
 
     Pass:
       type: object
-      required: [issue, github, github_reason, prs, prs_ignored, checks_truncated, checks]
+      required: [issue, github, github_reason, prs, prs_ignored]
       properties:
         issue: { $ref: "#/components/schemas/IssueRef" }
         github: { type: string, enum: [available, unavailable] }
@@ -1823,28 +1593,73 @@ components:
             Linked PRs Multica returned that are not shown: another provider than GitHub, a malformed owner, name or
             number, a repository that is not one of the project's in `factory.yaml`, a PR GitHub shows coming from a
             fork (`head.repo` not equal to `base.repo` and the linked repository, or null), or beyond the first 20.
-        checks_truncated:
-          type: boolean
-          description: >-
-            Multica returned the issue's comments truncated. Then a newer verdict may be missing, so every entry of
-            `checks` has `verdict: unknown` (CISO N1 on FOGO-94).
+
+    Check:
+      type: object
+      required: [issue, github, github_reason, verdicts]
+      properties:
+        issue: { $ref: "#/components/schemas/IssueRef" }
+        github: { type: string, enum: [available, unavailable] }
+        github_reason:
+          type: [string, "null"]
+          enum: [gh_missing, gh_signed_out, github_failed, null]
+          description: Same values as `Pass.github_reason`.
+        verdicts:
+          type: array
+          maxItems: 10
+          description: One per open linked PR, ordered by `repo`, then `number`. Empty when `github` is `unavailable`.
+          items: { $ref: "#/components/schemas/Verdict" }
+
+    Verdict:
+      type: object
+      description: >-
+        The final verdict of one pull request (D102). `pass`: every required check passed on the head, no conflict,
+        every criterion has evidence. `fail`: something is wrong (see `problems`). `pending`: nothing is wrong yet
+        but something has not finished (see `waiting_on`). Text from GitHub (`title`, check names, the criteria
+        texts) is untrusted.
+      required: [outcome, repo, number, url, title, head_sha, checks, mergeability, criteria, problems, waiting_on]
+      properties:
+        outcome: { type: string, enum: [pass, fail, pending] }
+        repo: { type: string, pattern: "^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$" }
+        number: { type: integer, minimum: 1 }
+        url: { type: string, pattern: "^https://github\\.com/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]{0,15}$" }
+        title: { type: [string, "null"], maxLength: 100, x-fogon-untrusted: true }
+        head_sha: { type: string }
         checks:
           type: array
-          description: >-
-            What each station checked: one entry per gate step of the workflow (a step with a return status) that has
-            at least one verdict, in workflow order. Read from the issue's `fogon: verdict` comments in Multica, counted
-            only when the comment's author is an agent of the factory whose role handles that gate step (spec FOGO-94,
-            "What each station checked"). Served even when `github` is `unavailable`.
           items:
             type: object
-            required: [gate, verdict, pass, head, station, at]
+            required: [name, state]
             properties:
-              gate: { type: string, pattern: "^[a-z][a-z0-9_-]{0,31}$", description: "The gate step's status key, e.g. `design_review`, `integration`, `qa`, `security_review`." }
-              verdict: { type: string, enum: [approved, rejected, unknown], description: "The newest counted verdict's `result`; any other value is `unknown`." }
-              pass: { type: integer, minimum: 1, description: "How many counted verdicts the gate has on this issue." }
-              head: { type: [string, "null"], pattern: "^[0-9a-f]{7,40}$", description: "The newest verdict's `head` header value when it is 7 to 40 lowercase hex characters, else null." }
-              station: { type: string, description: "The factory name of the agent that wrote the newest verdict." }
-              at: { $ref: "#/components/schemas/Timestamp" }
+              name: { type: string, maxLength: 100, x-fogon-untrusted: true }
+              state: { type: string, enum: [passing, failing, pending, missing] }
+        mergeability: { type: string, enum: [clean, conflict, unknown] }
+        criteria:
+          type: array
+          items:
+            type: object
+            required: [id, text, evidence, result]
+            properties:
+              id: { type: string, description: "`AC<n>` (the task) or `DC<n>` (a default done criterion).", x-fogon-untrusted: true }
+              text: { type: [string, "null"], description: The default done criterion's text (`DC<n>`) or null., x-fogon-untrusted: true }
+              evidence:
+                type: [object, "null"]
+                required: [kind, text]
+                properties:
+                  kind: { type: string, enum: [test, check, not_run] }
+                  text: { type: string, x-fogon-untrusted: true }
+              result: { type: string, enum: [passed, failed, missing, pending, unverified, not_run, invalid] }
+        problems:
+          type: array
+          items:
+            type: object
+            required: [issue, fix]
+            properties:
+              issue: { type: string, x-fogon-untrusted: true }
+              fix: { type: string }
+        waiting_on:
+          type: array
+          items: { type: string, x-fogon-untrusted: true }
 
     MergeResult:
       type: object
@@ -1862,106 +1677,55 @@ components:
               result: { type: string, enum: [merged, already_merged, failed, not_tried] }
               message: { type: [string, "null"], description: "One line, never `gh` output.", x-fogon-untrusted: true }
 
-    Proposal:
+    Chat:
       type: object
-      required: [id, role, kind, title, body, target, reason, agent, task, created_at]
+      required: [id, created_at, agent_state, perspectives]
       properties:
-        id: { type: string }
-        role: { type: string }
-        kind: { type: string, enum: [add, replace, remove] }
-        title: { type: [string, "null"], x-fogon-untrusted: true }
-        body: { type: [string, "null"], x-fogon-untrusted: true }
-        target: { type: [string, "null"], x-fogon-untrusted: true }
-        reason: { type: string, x-fogon-untrusted: true }
-        agent: { type: string, x-fogon-untrusted: true }
-        task: { type: string, x-fogon-untrusted: true }
-        created_at: { type: string, x-fogon-untrusted: true }
-
-    Inbox:
-      type: object
-      required: [pending, unreadable]
-      properties:
-        pending: { type: array, items: { $ref: "#/components/schemas/Proposal" } }
-        unreadable:
-          type: array
-          items:
-            type: object
-            required: [file, reason]
-            properties:
-              file: { type: string, x-fogon-untrusted: true }
-              reason: { type: string, x-fogon-untrusted: true }
-
-    Preview:
-      type: object
-      required: [proposal, path, diff, refusal]
-      properties:
-        proposal: { $ref: "#/components/schemas/Proposal" }
-        path: { type: string }
-        diff: { type: [string, "null"], x-fogon-untrusted: true }
-        refusal: { type: [string, "null"], x-fogon-untrusted: true }
-
-    Decided:
-      type: object
-      required: [role, kind, label, commit]
-      properties:
-        role: { type: [string, "null"] }
-        kind: { type: [string, "null"], enum: [add, replace, remove, null] }
-        label: { type: string, x-fogon-untrusted: true }
-        commit: { type: string }
-
-    ChatSession:
-      type: object
-      required: [project, session, cos_agent, cos_state]
-      properties:
-        project: { type: string }
-        session:
-          description: The project's Multica chat session; null before it is created or once Multica no longer has it.
-          oneOf:
-            - type: "null"
-            - type: object
-              required: [id, created_at]
-              properties:
-                id: { type: string }
-                created_at: { $ref: "#/components/schemas/Timestamp" }
-        cos_agent: { type: [string, "null"], description: "The project's Chief of Staff agent name; null if none." }
-        cos_state:
+        id: { type: string, pattern: "^[A-Za-z0-9-]{1,64}$", description: The Multica chat session id. }
+        created_at: { $ref: "#/components/schemas/Timestamp" }
+        agent_state:
           type: string
           enum: [thinking, idle]
           description: "`thinking` while the session has a pending or running task."
+        perspectives:
+          type: array
+          description: >-
+            The skills the agent loaded in this chat, the first loaded first (D99): `security`, `architecture`,
+            `infra`, `frontend`, `backend`, `qa`, or any other skill the project installed. The app shows each
+            known one as a perspective that lights up. Seen from the agent's `Skill` tool calls and its reads of a
+            `SKILL.md`; a skill loaded by another route is not here.
+          items: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,39}$" }
+
+    ChatList:
+      type: object
+      required: [project, agent, chats]
+      properties:
+        project: { type: string }
+        agent: { type: [string, "null"], description: "The project's agent name; null if none." }
+        chats: { type: array, items: { $ref: "#/components/schemas/Chat" }, description: The live chats, the newest first. }
 
     ChatMessage:
       type: object
-      required: [id, at, source, issue, author, text, card, card_error, quick_actions, failure, in_reply_to, answer]
+      required: [id, at, source, author, text, card, card_error, quick_actions, failure, in_reply_to, answer]
       properties:
         id:
           type: string
-          pattern: "^(chat|issue|fogond):[A-Za-z0-9-]{1,64}$"
-          description: "`chat:<Multica message id>`, `issue:<comment id>` or `fogond:<n>`; unique in the thread."
+          pattern: "^(chat|fogond):[A-Za-z0-9-]{1,64}$"
+          description: "`chat:<Multica message id>` or `fogond:<n>`; unique in the thread."
         at: { $ref: "#/components/schemas/Timestamp" }
         source:
           type: string
-          enum: [chat, issue, fogond]
+          enum: [chat, fogond]
           description: >-
-            `chat`: a message of the project's session. `issue`: a Chief of Staff comment with `to: [human]` on a
-            project issue (part CH4). `fogond`: a notice fogond generates (`order_up`, `approval`).
-        issue:
-          description: 'For `source: issue`, the issue the note is on (for a link); otherwise null.'
-          oneOf:
-            - type: "null"
-            - type: object
-              required: [key, title]
-              properties:
-                key: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" }
-                title: { type: [string, "null"], maxLength: 200, x-fogon-untrusted: true }
+            `chat`: a message of the project's session. `fogond`: a notice fogond generates (`order_up`, `approval`).
         author:
           type: string
-          enum: [human, chief_of_staff, fogond, other]
+          enum: [human, agent, fogond, other]
           description: >-
-            `chief_of_staff` only for assistant messages of a session whose agent is the project's CoS, or comments by
-            the CoS agent id, whatever a header says.
+            `agent` only for assistant messages of a session whose agent is the project's own agent.
         quick_actions:
           description: >-
-            Reply chips Multica created with the newest CoS reply of the session; `[]` on every other message. Agent-made
+            Reply chips Multica created with the newest agent reply of the session; `[]` on every other message. Agent-made
             and untrusted. Tapping one sends a normal human message with the label as text.
           type: array
           maxItems: 6
@@ -2014,8 +1778,8 @@ components:
 
     Card:
       description: >-
-        A structured card. `question`, `plan` and `relayed_question` are parsed from the `card` key of the D16 header
-        at the start of a Chief of Staff chat message or issue comment and are agent-written (untrusted); `order_up`
+        A structured card. `question` and `plan` are parsed from the `card` key of the D16 header
+        at the start of an agent chat message and are agent-written (untrusted); `order_up`
         and `approval` are generated by fogond only: a message holding one is shown with `card_error`. Every string is
         escaped and within its limit. A card id may repeat in a session thread (an answer belongs to the nearest
         earlier card with its id).
@@ -2047,20 +1811,8 @@ components:
               type: array
               maxItems: 20
               items: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" }
-        - title: relayed_question
-          type: object
-          additionalProperties: false
-          required: [type, id, from_role, issue, prompt, options, free_text]
-          properties:
-            type: { const: relayed_question }
-            id: { type: string, pattern: "^[a-z0-9-]{1,40}$" }
-            from_role: { $ref: "#/components/schemas/Role" }
-            issue: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" }
-            prompt: { type: string, minLength: 1, maxLength: 2000, x-fogon-untrusted: true }
-            options: { type: array, maxItems: 6, items: { $ref: "#/components/schemas/CardOption" } }
-            free_text: { type: boolean }
         - title: approval
-          description: Generated by fogond from a guard refusal (D59); shown in the Chief of Staff thread.
+          description: Generated by fogond from a guard refusal (D59); shown in the project's chat.
           allOf: [{ $ref: "#/components/schemas/ApprovalCard" }]
         - title: order_up
           type: object
@@ -2073,7 +1825,7 @@ components:
 
     ApprovalCard:
       type: object
-      required: [type, id, station, role, issue, run, kind, subject, reason, allowable, runs_code, runs_code_reason,
+      required: [type, id, station, issue, run, kind, subject, reason, allowable, runs_code, runs_code_reason,
                  affects_workflow, count, refused_at, status, install]
       description: >-
         Generated by fogond only for a verified refusal: the anchored guard line as the whole error result of a Bash
@@ -2083,7 +1835,6 @@ components:
         type: { const: approval }
         id: { type: string, format: uuid }
         station: { type: string }
-        role: { $ref: "#/components/schemas/Role" }
         issue: { type: [string, "null"], pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" }
         run: { type: string }
         kind: { type: string, enum: [command, multica, structural] }
@@ -2125,6 +1876,27 @@ components:
           type: [string, "null"]
           enum: [pending_install, installed, null]
 
+    Problem:
+      type: object
+      required: [type, id, project, kind, summary, details, run, count, first_seen_at, last_seen_at, status, resolved_at]
+      description: >-
+        One thing an agent reported as broken. The text came from an agent (secrets are redacted before it is
+        stored, which is defense in depth and not a guarantee): show it as plain text. Reports with the same
+        project, kind and normalized summary count as one while it is open.
+      properties:
+        type: { const: problem }
+        id: { type: string, format: uuid }
+        project: { type: string, description: "The project of the agent; decided by the host, never by the agent." }
+        kind: { type: string, enum: [credential, missing_file, tool_failure, environment, task_unclear, other] }
+        summary: { type: string, maxLength: 200, x-fogon-untrusted: true, description: "One line, of the first report." }
+        details: { type: [string, "null"], maxLength: 1000, x-fogon-untrusted: true }
+        run: { type: [string, "null"], description: "The run of the last report, when the host knew it." }
+        count: { type: integer, minimum: 1, description: "How many reports it holds." }
+        first_seen_at: { $ref: "#/components/schemas/Timestamp" }
+        last_seen_at: { $ref: "#/components/schemas/Timestamp" }
+        status: { type: string, enum: [open, resolved] }
+        resolved_at: { $ref: "#/components/schemas/NullableTimestamp" }
+
     EventId:
       type: string
       pattern: "^[0-9a-f]{8}-[0-9]{1,19}$"
@@ -2139,9 +1911,9 @@ components:
         type:
           type: string
           enum: [hello, resync, issue.added, issue.status_changed, run.started, run.finished, station.changed,
-                 station.action, kitchen.changed, pr.shipped, pass.changed, memory.decided, ticket.fired,
-                 issue.sent_back, chat.message, chat.cos_state, chat.quick_actions, approval.created, approval.decided,
-                 collector.failed, collector.recovered]
+                 kitchen.changed, pr.shipped, pass.changed, ticket.fired,
+                 chat.message, chat.agent_state, chat.quick_actions, chat.perspective, approval.created, approval.decided,
+                 problem.created, problem.repeated, problem.resolved, collector.failed, collector.recovered]
         data:
           oneOf:
             - title: hello
@@ -2164,7 +1936,7 @@ components:
               required: [issue]
               properties:
                 issue: { $ref: "#/components/schemas/IssueRef" }
-            - title: issue.status_changed / issue.sent_back
+            - title: issue.status_changed
               type: object
               required: [issue, from, to]
               properties:
@@ -2184,16 +1956,6 @@ components:
                 agent: { type: string }
                 from: { $ref: "#/components/schemas/StationState" }
                 to: { $ref: "#/components/schemas/StationState" }
-            - title: station.action
-              type: object
-              description: |
-                One new action line of a run, as the collector sees it (not in the baseline cycle), once per
-                `(run, line.seq)`.
-              required: [agent, run, line]
-              properties:
-                agent: { type: string }
-                run: { type: string }
-                line: { $ref: "#/components/schemas/ActionLine" }
             - title: kitchen.changed
               allOf: [{ $ref: "#/components/schemas/KitchenState" }]
             - title: pr.shipped
@@ -2220,38 +1982,45 @@ components:
               required: [issue]
               properties:
                 issue: { $ref: "#/components/schemas/IssueRef" }
-            - title: memory.decided
-              type: object
-              required: [proposal, decision, decided]
-              properties:
-                proposal: { type: string }
-                decision: { type: string, enum: [approved, rejected] }
-                decided: { $ref: "#/components/schemas/Decided" }
             - title: ticket.fired
               type: object
               required: [issue]
               properties:
                 issue: { $ref: "#/components/schemas/IssueRef" }
             - title: chat.message
+              description: >-
+                A message of a chat (`chat` names it), or a notice of the project (`source: fogond`, no `chat`): every
+                chat of the project shows it.
               type: object
               required: [project, message]
               properties:
                 project: { type: string }
+                chat: { type: string }
                 message: { $ref: "#/components/schemas/ChatMessage" }
-            - title: chat.cos_state
+            - title: chat.agent_state
               type: object
-              required: [project, cos_state]
+              required: [project, chat, agent_state]
               properties:
                 project: { type: string }
-                cos_state: { type: string, enum: [thinking, idle] }
+                chat: { type: string }
+                agent_state: { type: string, enum: [thinking, idle] }
+            - title: chat.perspective
+              description: The agent loaded a skill in the chat (see `Chat.perspectives`). Once per skill per chat.
+              type: object
+              required: [project, chat, skill]
+              properties:
+                project: { type: string }
+                chat: { type: string }
+                skill: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,39}$" }
             - title: chat.quick_actions
               description: >-
-                The chips of the newest Chief of Staff message changed after its `chat.message` (Multica can add them
-                after the reply). A newer Chief of Staff message clears the older one's chips without this event.
+                The chips of the newest agent message changed after its `chat.message` (Multica can add them
+                after the reply). A newer agent message clears the older one's chips without this event.
               type: object
-              required: [project, message_id, quick_actions]
+              required: [project, chat, message_id, quick_actions]
               properties:
                 project: { type: string }
+                chat: { type: string }
                 message_id: { type: string, pattern: "^chat:[A-Za-z0-9-]{1,64}$" }
                 quick_actions:
                   type: array
@@ -2266,6 +2035,14 @@ components:
               required: [card]
               properties:
                 card: { $ref: "#/components/schemas/ApprovalCard" }
+            - title: problem.created / problem.repeated / problem.resolved
+              description: >-
+                An agent reported something new (`created`), reported an open problem again (`repeated`, the
+                `count` grew) or a person resolved one. The daemon learns of a report on its next collector cycle.
+              type: object
+              required: [problem]
+              properties:
+                problem: { $ref: "#/components/schemas/Problem" }
             - title: collector.failed
               type: object
               required: [message]

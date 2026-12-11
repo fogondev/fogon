@@ -66,7 +66,6 @@ const inspection = (
   home_repo: "https://github.com/acme/alpha",
   linked_repos: [],
   project: null,
-  station_count: 0,
 });
 
 const failure = (status: number, code: string, message: string, details?: Json) =>
@@ -93,7 +92,7 @@ function mount(setup: Setup = {}, path = "/chat") {
     calls.push({ method, path: url.pathname, body });
     if (url.pathname === "/v1/health") {
       return Response.json({
-        contract_version: "1.5.0",
+        contract_version: "2.0.0",
         setup_mode: false,
         chat: { refused: null },
       });
@@ -144,12 +143,11 @@ function mount(setup: Setup = {}, path = "/chat") {
     if (/^\/v1\/chat\/[a-z-]+$/.test(url.pathname) && method === "GET") {
       return Response.json({
         project: url.pathname.split("/")[3],
-        session: SESSION,
-        cos_agent: "chief-of-staff",
-        cos_state: "idle",
+        agent: "fogon",
+        chats: [{ ...SESSION, agent_state: "idle", perspectives: [] }],
       });
     }
-    if (/^\/v1\/chat\/[a-z-]+\/messages$/.test(url.pathname) && method === "GET") {
+    if (/^\/v1\/chat\/[a-z-]+\/chats\/s1\/messages$/.test(url.pathname) && method === "GET") {
       return Response.json({ messages: [], next_cursor: null });
     }
     return failure(404, "not_found", "x");
@@ -229,9 +227,22 @@ describe("the sidebar projects (S1)", () => {
     expect(await within(nav).findByRole("link", { name: /gamma/ })).toBeTruthy();
   });
 
-  it("opens the first project's chat from /chat", async () => {
+  it("opens the only project's chat from /chat", async () => {
+    const { router } = mount({ projects: [project("alpha")] }, "/chat");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/alpha/s1"));
+  });
+
+  it("asks which project a new chat is about when there are several", async () => {
+    const user = userEvent.setup();
     const { router } = mount({ projects: [project("alpha"), project("beta")] }, "/chat");
-    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/alpha"));
+    expect(await screen.findByText("Which project is this chat about?")).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/chat");
+    await user.click(
+      within(screen.getByRole("list", { name: "Choose a project" })).getByRole("link", {
+        name: "beta",
+      }),
+    );
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/beta/s1"));
   });
 
   it("shows an empty state with an Open a folder action when there are no projects", async () => {
@@ -244,9 +255,7 @@ describe("the sidebar projects (S1)", () => {
 describe("the chat of a project", () => {
   it("shows which project it is in its header", async () => {
     mount({ projects: [project("alpha")] }, "/chat/alpha");
-    const header = (await screen.findByRole("heading", { name: "Chief of Staff" })).closest(
-      "header",
-    );
+    const header = (await screen.findByRole("heading", { name: "Agent" })).closest("header");
     expect(within(header as HTMLElement).getByText("alpha")).toBeTruthy();
   });
 
@@ -545,12 +554,12 @@ describe("the sidebar footer: the kitchen's Ember", () => {
       "A task is blocked",
     ],
   ])(
-    "says the kitchen's state and its detail in the Ember card, and links to the line (%#)",
+    "says the kitchen's state and its detail in the Ember card, and links to the service board (%#)",
     async (state, title, detail) => {
       mount({ projects: [project("alpha")], kitchen: state }, "/chat/alpha");
       const line = await screen.findByText(detail);
       const card = line.closest("a") as HTMLElement;
-      expect(card.getAttribute("href")).toBe("/line");
+      expect(card.getAttribute("href")).toBe("/service");
       expect(within(card).getByText(title)).toBeTruthy();
       // The card holds the kitchen's Ember at 56 px, as Andrew's sidebar does.
       expect(card.querySelector('svg[width="56"]')).toBeTruthy();

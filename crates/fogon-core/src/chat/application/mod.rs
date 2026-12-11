@@ -3,11 +3,11 @@
 use async_trait::async_trait;
 
 use super::domain::{AgentRuntime, RemoteMessage};
-use crate::factory::application::{OrchestratorError, StateError};
+use crate::factory::application::StateError;
 use crate::factory::domain::{RemoteId, StateScope};
-use crate::workflow::domain::Author;
 
-/// The chat session fogond keeps for a project.
+/// A chat fogond keeps for a project: one orchestrator chat session. A project has as many as
+/// were opened (D105); its session id is the chat's id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSession {
     /// The project's factory name.
@@ -15,15 +15,15 @@ pub struct StoredSession {
     /// The orchestrator's session id.
     pub session: RemoteId,
     /// The agent the session was created with.
-    pub cos_agent: RemoteId,
+    pub agent: RemoteId,
     /// The orchestrator's creation time, epoch milliseconds.
     pub created_at: i64,
 }
 
-/// Where fogond remembers each project's chat session. No message text is stored.
+/// Where fogond remembers each project's chat sessions. No message text is stored.
 #[async_trait]
 pub trait ChatSessionStore: Send + Sync {
-    /// Stores the project's session, replacing the one it had.
+    /// Stores a session of a project. A session already stored (same id) is left as it is.
     ///
     /// # Errors
     /// When the store cannot be written.
@@ -33,7 +33,7 @@ pub trait ChatSessionStore: Send + Sync {
         session: &StoredSession,
     ) -> Result<(), StateError>;
 
-    /// Every stored session of the scope.
+    /// Every stored session of the scope, by project and then oldest first.
     ///
     /// # Errors
     /// When the store cannot be read.
@@ -89,13 +89,31 @@ pub struct Page {
     pub older: Option<PageToken>,
 }
 
-/// Whether the Chief of Staff is in a turn.
+/// Whether the agent is in a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CosState {
+pub enum AgentState {
     /// A task is queued or running.
     Thinking,
     /// No task.
     Idle,
+}
+
+/// The session's pending task, as the orchestrator says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingTask {
+    /// Whether a task is queued or running.
+    pub state: AgentState,
+    /// The task's id while there is one.
+    pub task: Option<RemoteId>,
+}
+
+/// What the orchestrator answered to a message it accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accepted {
+    /// The message it stored.
+    pub message: RemoteId,
+    /// The task that will answer it, when the orchestrator names one.
+    pub task: Option<RemoteId>,
 }
 
 /// What the N3 guard reads from the workspace.
@@ -144,10 +162,9 @@ pub trait ChatPort: Send + Sync {
     ///
     /// # Errors
     /// [`ChatError`].
-    async fn pending_task(&self, session: &RemoteId) -> Result<CosState, ChatError>;
+    async fn pending_task(&self, session: &RemoteId) -> Result<PendingTask, ChatError>;
 
-    /// Sends one human message to the session and returns the id of the message the orchestrator
-    /// stored. `submission_id` must be a UUID: the same id with the same payload sends once, with
+    /// Sends one human message to the session and returns what the orchestrator accepted. `submission_id` must be a UUID: the same id with the same payload sends once, with
     /// another payload it is [`ChatError::Conflict`].
     ///
     /// # Errors
@@ -158,52 +175,11 @@ pub trait ChatPort: Send + Sync {
         content: &str,
         steer: bool,
         submission_id: &str,
-    ) -> Result<RemoteId, ChatError>;
+    ) -> Result<Accepted, ChatError>;
 
     /// What the N3 guard needs: the token's user, every runtime's owner and the agents.
     ///
     /// # Errors
     /// [`ChatError`]; a partial or capped read is an error, never a short list.
     async fn workspace_runtimes(&self) -> Result<WorkspaceRuntimes, ChatError>;
-}
-
-/// A comment of an issue as the notes of the thread (part CH4) need it: with its id and the
-/// comment it answers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoteComment {
-    /// The orchestrator's id of the comment.
-    pub id: RemoteId,
-    /// The comment this one replies to, when it is a reply.
-    pub parent: Option<RemoteId>,
-    /// Who wrote it, by account: the only authorship fogond trusts.
-    pub author: Author,
-    /// The body, as written: a header, then text.
-    pub content: String,
-    /// When it was written, epoch milliseconds.
-    pub at: i64,
-}
-
-/// The comment calls of the thread's notes, made with the human's token.
-#[async_trait]
-pub trait IssueNotes: Send + Sync {
-    /// Every comment of the issue, oldest first; the ones without an id are left out.
-    ///
-    /// # Errors
-    /// Any [`OrchestratorError`].
-    async fn thread_comments(
-        &self,
-        issue: &RemoteId,
-    ) -> Result<Vec<NoteComment>, OrchestratorError>;
-
-    /// Posts `text` as a reply under the comment `parent` of the issue and returns the comment
-    /// the orchestrator stored. An empty text or one over 64 KiB is refused before any call.
-    ///
-    /// # Errors
-    /// Any [`OrchestratorError`].
-    async fn reply(
-        &self,
-        issue: &RemoteId,
-        parent: &RemoteId,
-        text: &str,
-    ) -> Result<NoteComment, OrchestratorError>;
 }

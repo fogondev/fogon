@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import type { Accessory, CharacterFace } from "./roles.ts";
+import type { Accessory, CharacterFace } from "./perspectives.ts";
 
 /*
  * The pieces of a station's character, drawn in Ember V2's coordinates (the flame spans x 21–99, y 4–116; the hands
- * float at (12, 96) and (108, 96)). Andrew's EmberV2, EmberStates, Brigade and BrigadeConfig boards are the source
- * of every path, colour and position that exists there; QA's magnifier, the CI gate's probe thermometer, the waiting
+ * float at (12, 96) and (108, 96)). Andrew's EmberV2, EmberStates and character boards are the source
+ * of every path, colour and position that exists there; QA's magnifier, the check's probe thermometer, the waiting
  * ticket and the failed state's × eyes are new, in the same construction.
  */
 
@@ -238,7 +238,7 @@ export function Face({
 }
 
 /**
- * What a station wears: drawn over the flame. Held accessories (QA's magnifier, the Architect's pencil, DevOps'
+ * What a station wears: drawn over the flame. Held accessories (QA's magnifier, the architecture pencil, the infra
  * wrench) are drawn by {@link Held} in the right hand from compact detail up, and on their own in a glyph.
  */
 export function Worn({
@@ -352,7 +352,7 @@ export function Held({ accessory }: { accessory: Accessory | null }) {
   }
 }
 
-/** QA's magnifier: a lens ring in the role colour with a check inside, the handle into the right hand. */
+/** QA's magnifier: a lens ring in the perspective colour with a check inside, the handle into the right hand. */
 function Magnifier({ glyph = false }: { glyph?: boolean }) {
   const [cx, cy, r] = glyph ? [94, 80, 15] : [94, 70, 15];
   return (
@@ -391,7 +391,7 @@ function Magnifier({ glyph = false }: { glyph?: boolean }) {
   );
 }
 
-/** The Architect's pencil, held tip down; inside the frame at every size (it was clipped before). */
+/** The architecture perspective's pencil, held tip down; inside the frame at every size (it was clipped before). */
 function Pencil({ glyph = false }: { glyph?: boolean }) {
   return (
     <g
@@ -406,7 +406,7 @@ function Pencil({ glyph = false }: { glyph?: boolean }) {
   );
 }
 
-/** DevOps' wrench, in the right hand. */
+/** The infra perspective's wrench, in the right hand. */
 function Wrench({ glyph = false }: { glyph?: boolean }) {
   return (
     <g data-accessory="wrench">

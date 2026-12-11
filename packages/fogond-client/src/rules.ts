@@ -20,18 +20,11 @@ export type CacheEffect =
   | { kind: "update"; key: QueryKey; update: (old: unknown) => unknown }
   | { kind: "collector"; message: string | null };
 
-/** The most lines kept in an open action log (N4). */
-export const MAX_ACTION_LINES = 2000;
-/** The lines a line card shows. */
-const CARD_LINES = 3;
-
 type Obj = Record<string, unknown>;
-type Line = { seq: number };
 type Msg = { id: string; at: string; source: string; author: string; quick_actions: unknown };
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === "string";
-const isLine = (v: unknown): v is Line => isObj(v) && typeof v.seq === "number";
 const isMsg = (v: unknown): v is Msg =>
   isObj(v) && isStr(v.id) && isStr(v.at) && isStr(v.source) && isStr(v.author);
 
@@ -54,59 +47,6 @@ function passKey(data: Obj): CacheEffect {
  * invalidates the key.
  */
 export const SHAPE_MISMATCH = Symbol("shape mismatch");
-
-function stationAction(d: Obj): CacheEffect[] {
-  if (!isStr(d.agent) || !isStr(d.run) || !isLine(d.line)) {
-    return everything;
-  }
-  const { agent, run, line } = d as { agent: string; run: string; line: Line };
-  return [
-    {
-      kind: "update",
-      key: keys.line(),
-      update: (old) => {
-        if (old === undefined) {
-          return old;
-        }
-        if (!isObj(old) || !Array.isArray(old.stations)) {
-          return SHAPE_MISMATCH;
-        }
-        return {
-          ...old,
-          stations: old.stations.map((card: unknown) => {
-            if (!isObj(card) || card.agent !== agent || !Array.isArray(card.last_actions)) {
-              return card;
-            }
-            if (card.last_actions.some((l) => isLine(l) && l.seq === line.seq)) {
-              return card;
-            }
-            return { ...card, last_actions: [...card.last_actions, line].slice(-CARD_LINES) };
-          }),
-        };
-      },
-    },
-    {
-      kind: "update",
-      key: ["fogond", "line-actions", agent],
-      update: (old) => {
-        if (old === undefined) {
-          return old;
-        }
-        if (!isObj(old) || !Array.isArray(old.actions)) {
-          return SHAPE_MISMATCH;
-        }
-        if (old.run !== run) {
-          return old;
-        }
-        const last = old.actions.at(-1);
-        if (isLine(last) && last.seq >= line.seq) {
-          return old;
-        }
-        return { ...old, actions: [...old.actions, line].slice(-MAX_ACTION_LINES) };
-      },
-    },
-  ];
-}
 
 function compare(a: Msg, b: Msg): number {
   if (a.at !== b.at) {
@@ -137,7 +77,7 @@ function mapPages(old: unknown, fn: (messages: unknown[], index: number) => unkn
 
 function clearOlderChips(messages: unknown[], keepId: string): unknown[] {
   return messages.map((m) =>
-    isMsg(m) && m.author === "chief_of_staff" && m.id !== keepId && hasChips(m)
+    isMsg(m) && m.author === "agent" && m.id !== keepId && hasChips(m)
       ? { ...m, quick_actions: [] }
       : m,
   );
@@ -149,10 +89,17 @@ function chatMessage(d: Obj): CacheEffect[] {
     return everything;
   }
   const message = d.message;
+  // A notice belongs to the project, not to a chat: every chat of the project shows it.
+  if (d.chat === undefined) {
+    return [inv(keys.chatMessages(d.project))];
+  }
+  if (!isStr(d.chat)) {
+    return everything;
+  }
   return [
     {
       kind: "update",
-      key: keys.chatMessages(d.project),
+      key: keys.chatMessages(d.project, d.chat),
       update: (old) => {
         if (old === undefined) {
           return old;
@@ -178,7 +125,7 @@ function chatMessage(d: Obj): CacheEffect[] {
           copy.splice(at < 0 ? copy.length : at, 0, message);
           return copy;
         });
-        if (message.author === "chief_of_staff") {
+        if (message.author === "agent") {
           next = mapPages(next, (messages) => clearOlderChips(messages, message.id));
         }
         return next;
@@ -188,7 +135,12 @@ function chatMessage(d: Obj): CacheEffect[] {
 }
 
 function quickActions(d: Obj): CacheEffect[] {
-  if (!isStr(d.project) || !isStr(d.message_id) || !Array.isArray(d.quick_actions)) {
+  if (
+    !isStr(d.project) ||
+    !isStr(d.chat) ||
+    !isStr(d.message_id) ||
+    !Array.isArray(d.quick_actions)
+  ) {
     return everything;
   }
   const { message_id: id, quick_actions: chips } = d as {
@@ -198,7 +150,7 @@ function quickActions(d: Obj): CacheEffect[] {
   return [
     {
       kind: "update",
-      key: keys.chatMessages(d.project),
+      key: keys.chatMessages(d.project, d.chat),
       update: (old) => {
         if (old === undefined) {
           return old;
@@ -227,11 +179,38 @@ function quickActions(d: Obj): CacheEffect[] {
             if (m.id === id) {
               return { ...m, quick_actions: chips };
             }
-            return m.author === "chief_of_staff" && hasChips(m) && m.at < target
+            return m.author === "agent" && hasChips(m) && m.at < target
               ? { ...m, quick_actions: [] }
               : m;
           }),
         );
+      },
+    },
+  ];
+}
+
+/** Applies `fn` to the chat `id` of a cached `ChatList` (`getChat`'s answer is the chat itself). */
+function chatEffects(project: string, chat: string, fn: (chat: Obj) => Obj): CacheEffect[] {
+  return [
+    {
+      kind: "update",
+      key: keys.chatOne(project, chat),
+      update: (old) => (old === undefined ? old : isObj(old) ? fn(old) : SHAPE_MISMATCH),
+    },
+    {
+      kind: "update",
+      key: keys.chat(project),
+      update: (old) => {
+        if (old === undefined) {
+          return old;
+        }
+        if (!isObj(old) || !Array.isArray(old.chats)) {
+          return SHAPE_MISMATCH;
+        }
+        return {
+          ...old,
+          chats: old.chats.map((c: unknown) => (isObj(c) && c.id === chat ? fn(c) : c)),
+        };
       },
     },
   ];
@@ -264,58 +243,48 @@ export function cacheEffects(
         inv(["fogond", "chat"]),
       ];
     case "station.changed":
-      return [
-        inv(["fogond", "service"]),
-        inv(keys.line()),
-        inv(["fogond", "activity"]),
-        inv(keys.brigade()),
-        inv(["fogond", "brigade-agent"]),
-      ];
+      return [inv(["fogond", "service"]), inv(["fogond", "activity"])];
     case "run.started":
     case "run.finished":
-      return [
-        inv(["fogond", "service"]),
-        inv(keys.line()),
-        inv(["fogond", "line-actions"]),
-        inv(["fogond", "activity"]),
-        inv(["fogond", "stats"]),
-      ];
-    case "station.action":
-      return stationAction(d);
+      return [inv(["fogond", "service"]), inv(["fogond", "activity"]), inv(["fogond", "stats"])];
     case "issue.added":
     case "issue.status_changed":
-    case "issue.sent_back":
     case "ticket.fired":
       return [inv(["fogond", "service"]), inv(["fogond", "activity"]), passKey(d)];
     case "pr.shipped":
       return [passKey(d), inv(["fogond", "service"]), inv(["fogond", "activity"])];
     case "pass.changed":
       return [passKey(d), inv(["fogond", "service"])];
-    case "memory.decided":
-      return [inv(["fogond", "pass"]), inv(keys.memoryProposals())];
     case "chat.message":
       return chatMessage(d);
-    case "chat.cos_state":
-      if (!isStr(d.project) || (d.cos_state !== "thinking" && d.cos_state !== "idle")) {
+    case "chat.agent_state":
+      if (
+        !isStr(d.project) ||
+        !isStr(d.chat) ||
+        (d.agent_state !== "thinking" && d.agent_state !== "idle")
+      ) {
         return everything;
       }
-      return [
-        {
-          kind: "update",
-          key: keys.chat(d.project),
-          update: (old) =>
-            old === undefined
-              ? old
-              : isObj(old)
-                ? { ...old, cos_state: d.cos_state }
-                : SHAPE_MISMATCH,
-        },
-      ];
+      return chatEffects(d.project, d.chat, (chat) => ({ ...chat, agent_state: d.agent_state }));
+    case "chat.perspective": {
+      const skill = d.skill;
+      if (!isStr(d.project) || !isStr(d.chat) || !isStr(skill)) {
+        return everything;
+      }
+      return chatEffects(d.project, d.chat, (chat) => {
+        const known = Array.isArray(chat.perspectives) ? chat.perspectives : [];
+        return known.includes(skill) ? chat : { ...chat, perspectives: [...known, skill] };
+      });
+    }
     case "chat.quick_actions":
       return quickActions(d);
     case "approval.created":
     case "approval.decided":
       return [inv(["fogond", "approvals"]), inv(["fogond", "chat-messages"])];
+    case "problem.created":
+    case "problem.repeated":
+    case "problem.resolved":
+      return [inv(["fogond", "problems"])];
     case "collector.failed":
       return isStr(d.message) ? [{ kind: "collector", message: d.message }] : everything;
     case "collector.recovered":

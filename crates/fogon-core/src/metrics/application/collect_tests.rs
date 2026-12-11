@@ -6,7 +6,6 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use super::RecipeSource;
 use super::{
     BoardContext, CollectContext, Collected, MetricsError, MetricsStore, UsageSource,
     collect_usage, service_board, usage_total,
@@ -14,14 +13,12 @@ use super::{
 use crate::factory::application::test_support::FakeState;
 use crate::factory::application::{Clock, OrchestratorError, StateError, StateStore};
 use crate::factory::domain::{
-    NewAgent, NewProject, NewRuntime, Provider, RemoteId, Role, RuntimeKind, StateScope, Timestamp,
+    NewAgent, NewProject, NewRuntime, Provider, RemoteId, RuntimeKind, StateScope, Timestamp,
 };
 use crate::metrics::domain::{
-    ActivityQuery, ActivityRecord, Actor, ActorKind, BoardIssue, BoardRun, ChangeActor, IssueBatch,
-    IssueCursor, IssueKey, IssueTimeline, IssueTitle, MessageShape, ModelId, ProviderName, Recipe,
-    RemoteComment, RemoteIssue, RemoteRun, RunMessages, RunStatus, RunTokens, StatusChange,
-    StatusKey, StoreOutcome, StoredComment, StoredRecipe, StoredRun, StoredRunMessages, Timeline,
-    TokenCounts, UsageLine,
+    ActivityQuery, ActivityRecord, BoardIssue, BoardRun, IssueBatch, IssueCursor, IssueKey,
+    IssueTimeline, IssueTitle, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, RunTokens,
+    StatusChange, StatusKey, StoreOutcome, StoredRun, Timeline, TokenCounts, UsageLine,
 };
 use crate::shared::domain::Name;
 
@@ -77,42 +74,10 @@ struct FakeSource {
     broken: Mutex<Option<OrchestratorError>>,
     run_requests: Mutex<Vec<String>>,
     timelines: Mutex<HashMap<String, Timeline>>,
-    comments: Mutex<HashMap<String, Vec<RemoteComment>>>,
-    /// What a run's messages hold; a run with no entry reads as readable and empty.
-    messages: Mutex<HashMap<String, RunMessages>>,
-    message_requests: Mutex<Vec<String>>,
 }
 
 #[async_trait]
 impl UsageSource for FakeSource {
-    async fn run_message_stats(&self, run: &RemoteId) -> Result<RunMessages, OrchestratorError> {
-        self.message_requests.lock().unwrap().push(run.to_string());
-        Ok(self
-            .messages
-            .lock()
-            .unwrap()
-            .get(run.as_str())
-            .cloned()
-            .unwrap_or_else(|| RunMessages::summarize(run.clone(), [])))
-    }
-
-    async fn comments(
-        &self,
-        issue: &RemoteId,
-    ) -> Result<Collected<RemoteComment>, OrchestratorError> {
-        let items = self
-            .comments
-            .lock()
-            .unwrap()
-            .get(issue.as_str())
-            .cloned()
-            .unwrap_or_default();
-        Ok(Collected {
-            items,
-            skipped: vec![],
-        })
-    }
-
     async fn status_changes(&self, issue: &RemoteId) -> Result<Timeline, OrchestratorError> {
         if self.gone.lock().unwrap().contains(&issue.to_string()) {
             return Err(OrchestratorError::NotFound);
@@ -169,147 +134,10 @@ impl UsageSource for FakeSource {
 #[derive(Default)]
 struct FakeMetrics {
     issues: Mutex<HashMap<String, (IssueBatch, Vec<StoredRun>)>>,
-    messages: Mutex<HashMap<String, RunMessages>>,
-    recipes: Mutex<HashMap<String, Recipe>>,
-}
-
-/// The recipe files of the host: a recipe per run, and how many times each run was looked up.
-#[derive(Default)]
-struct FakeRecipes {
-    files: Mutex<HashMap<String, Recipe>>,
-    lookups: Mutex<Vec<String>>,
-}
-
-impl RecipeSource for FakeRecipes {
-    fn recipe(&self, run: &RemoteId) -> Option<Recipe> {
-        self.lookups.lock().unwrap().push(run.to_string());
-        self.files.lock().unwrap().get(run.as_str()).cloned()
-    }
 }
 
 #[async_trait]
 impl MetricsStore for FakeMetrics {
-    async fn runs_without_recipe(
-        &self,
-        _: &StateScope,
-        created_since: Timestamp,
-    ) -> Result<Vec<RemoteId>, StateError> {
-        let recipes = self.recipes.lock().unwrap();
-        let mut ids: Vec<RemoteId> = self
-            .issues
-            .lock()
-            .unwrap()
-            .values()
-            .flat_map(|(_, runs)| runs.clone())
-            .filter(|s| {
-                s.run.created_at >= created_since && !recipes.contains_key(s.run.id.as_str())
-            })
-            .map(|s| s.run.id)
-            .collect();
-        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        Ok(ids)
-    }
-
-    async fn store_recipes(
-        &self,
-        _: &StateScope,
-        found: &[(RemoteId, Recipe)],
-    ) -> Result<u64, StateError> {
-        let mut recipes = self.recipes.lock().unwrap();
-        let mut filled = 0;
-        for (run, recipe) in found {
-            if !recipes.contains_key(run.as_str()) {
-                recipes.insert(run.to_string(), recipe.clone());
-                filled += 1;
-            }
-        }
-        Ok(filled)
-    }
-
-    async fn recipes_between(
-        &self,
-        _: &StateScope,
-        since: Timestamp,
-        until: Timestamp,
-    ) -> Result<Vec<StoredRecipe>, StateError> {
-        let recipes = self.recipes.lock().unwrap();
-        Ok(self
-            .issues
-            .lock()
-            .unwrap()
-            .values()
-            .flat_map(|(_, runs)| runs.clone())
-            .filter_map(|s| {
-                let at = s.run.started_at.unwrap_or(s.run.created_at);
-                let recipe = recipes.get(s.run.id.as_str())?;
-                (since <= at && at < until).then(|| StoredRecipe {
-                    run: s.run.id.clone(),
-                    role_recipe: recipe.role_recipe(),
-                    brigade_recipe: recipe.brigade_recipe(),
-                    recipe: recipe.clone(),
-                })
-            })
-            .collect())
-    }
-
-    async fn message_runs(
-        &self,
-        _: &StateScope,
-        issue: &RemoteId,
-    ) -> Result<std::collections::HashSet<RemoteId>, StateError> {
-        let issues = self.issues.lock().unwrap();
-        let runs = issues
-            .get(issue.as_str())
-            .map_or_default(|(_, runs)| runs.clone());
-        let messages = self.messages.lock().unwrap();
-        Ok(runs
-            .iter()
-            .filter(|r| messages.contains_key(r.run.id.as_str()))
-            .map(|r| r.run.id.clone())
-            .collect())
-    }
-
-    async fn run_messages_between(
-        &self,
-        _: &StateScope,
-        since: Timestamp,
-        until: Timestamp,
-    ) -> Result<Vec<StoredRunMessages>, StateError> {
-        let messages = self.messages.lock().unwrap();
-        Ok(self
-            .issues
-            .lock()
-            .unwrap()
-            .values()
-            .flat_map(|(_, runs)| runs.clone())
-            .filter_map(|s| {
-                let at = s.run.started_at.unwrap_or(s.run.created_at);
-                let found = messages.get(s.run.id.as_str())?;
-                (found.readable && since <= at && at < until).then(|| StoredRunMessages {
-                    issue_key: s.issue_key.clone(),
-                    role: s.role,
-                    at,
-                    messages: found.clone(),
-                })
-            })
-            .collect())
-    }
-
-    async fn timelines(&self, _: &StateScope) -> Result<Vec<IssueTimeline>, StateError> {
-        Ok(self
-            .issues
-            .lock()
-            .unwrap()
-            .values()
-            .map(|(batch, _)| IssueTimeline {
-                issue: batch.issue.id.clone(),
-                key: batch.issue.key.clone(),
-                truncated: batch.timeline_truncated,
-                changes: batch.changes.clone(),
-            })
-            .collect())
-    }
-
     async fn issue_cursors(&self, _: &StateScope) -> Result<Vec<IssueCursor>, StateError> {
         Ok(self
             .issues
@@ -322,25 +150,27 @@ impl MetricsStore for FakeMetrics {
                 last_activity_at: batch.issue.last_activity_at,
                 has_in_flight_run: runs.iter().any(|r| r.run.status.in_flight()),
                 has_title: batch.issue.title.is_some(),
-                has_conversation: true,
-                has_uncollected_messages: runs.iter().any(|r| {
-                    !r.run.status.in_flight()
-                        && !self
-                            .messages
-                            .lock()
-                            .unwrap()
-                            .contains_key(r.run.id.as_str())
-                }),
             })
             .collect())
     }
 
     async fn board_timelines(
         &self,
-        scope: &StateScope,
+        _: &StateScope,
         _: Timestamp,
     ) -> Result<Vec<IssueTimeline>, StateError> {
-        self.timelines(scope).await
+        Ok(self
+            .issues
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(batch, _)| IssueTimeline {
+                issue: batch.issue.id.clone(),
+                key: batch.issue.key.clone(),
+                truncated: batch.timeline_truncated,
+                changes: batch.changes.clone(),
+            })
+            .collect())
     }
 
     async fn activity(
@@ -368,7 +198,6 @@ impl MetricsStore for FakeMetrics {
                     .iter()
                     .map(|s| BoardRun {
                         id: s.run.id.clone(),
-                        role: s.role,
                         tokens: RunTokens::default(),
                         agent: s.run.agent.clone(),
                         status: s.run.status.clone(),
@@ -408,59 +237,8 @@ impl MetricsStore for FakeMetrics {
                 Some(_) => {}
             }
         }
-        for messages in &batch.run_messages {
-            self.messages
-                .lock()
-                .unwrap()
-                .insert(messages.run.to_string(), messages.clone());
-        }
         issues.insert(batch.issue.id.to_string(), (batch.clone(), batch.runs));
         Ok(outcome)
-    }
-
-    async fn assign_role(
-        &self,
-        _: &StateScope,
-        agent: &RemoteId,
-        role: Role,
-    ) -> Result<u64, StateError> {
-        let mut changed = 0;
-        for (_, runs) in self.issues.lock().unwrap().values_mut() {
-            for stored in runs
-                .iter_mut()
-                .filter(|s| s.role.is_none() && s.run.agent.as_ref() == Some(agent))
-            {
-                stored.role = Some(role);
-                changed += 1;
-            }
-        }
-        Ok(changed)
-    }
-
-    async fn change_actors(&self, _: &StateScope) -> Result<Vec<ChangeActor>, StateError> {
-        Ok(self
-            .issues
-            .lock()
-            .unwrap()
-            .values()
-            .flat_map(|(batch, _)| batch.conversation.actors.clone())
-            .collect())
-    }
-
-    async fn comments_between(
-        &self,
-        _: &StateScope,
-        since: Timestamp,
-        until: Timestamp,
-    ) -> Result<Vec<StoredComment>, StateError> {
-        Ok(self
-            .issues
-            .lock()
-            .unwrap()
-            .values()
-            .flat_map(|(batch, _)| batch.conversation.comments.clone())
-            .filter(|c| since <= c.comment.at && c.comment.at < until)
-            .collect())
     }
 
     async fn runs_between(
@@ -495,7 +273,6 @@ struct Fixture {
     state: FakeState,
     source: FakeSource,
     store: FakeMetrics,
-    recipes: FakeRecipes,
     scope: StateScope,
 }
 
@@ -519,7 +296,7 @@ impl Fixture {
                 &scope,
                 NewAgent {
                     name: Name::from_str("dev").unwrap(),
-                    role: Role::Developer,
+                    project: Some(Name::from_str("fogon").unwrap()),
                     provider: Provider::ClaudeCode,
                     runtime: runtime.id,
                     remote_id: remote("agent-dev"),
@@ -534,7 +311,6 @@ impl Fixture {
                     NewProject {
                         name: Name::from_str("fogon").unwrap(),
                         home_repo: "https://github.com/o/r".into(),
-                        team: vec![],
                         remote_id: remote("project"),
                     },
                 )
@@ -545,7 +321,6 @@ impl Fixture {
             state,
             source: FakeSource::default(),
             store: FakeMetrics::default(),
-            recipes: FakeRecipes::default(),
             scope,
         }
     }
@@ -567,7 +342,6 @@ impl Fixture {
         let ctx = CollectContext {
             state: &self.state,
             source: &self.source,
-            recipes: &self.recipes,
             store: &self.store,
             scope: &self.scope,
             clock: &Fixed,
@@ -605,7 +379,7 @@ fn two_issues() -> (Vec<RemoteIssue>, Vec<RemoteRun>) {
 }
 
 #[tokio::test]
-async fn ac1_ac2_runs_are_stored_with_their_usage_and_roles() {
+async fn ac1_ac2_runs_are_stored_with_their_usage_and_project() {
     let f = Fixture::new(true).await;
     let (issues, runs) = two_issues();
     f.serve(issues, runs);
@@ -629,34 +403,11 @@ async fn ac1_ac2_runs_are_stored_with_their_usage_and_roles() {
             cache_write: 3
         }
     );
-    assert_eq!(
-        stored.iter().map(|s| s.role).collect::<Vec<_>>(),
-        [Some(Role::Developer), None, None]
+    assert!(
+        stored
+            .iter()
+            .all(|s| s.project.as_ref().map(Name::as_str) == Some("fogon"))
     );
-}
-
-#[tokio::test]
-async fn ac2_adopting_an_agent_later_fixes_the_role_of_old_runs() {
-    let f = Fixture::new(true).await;
-    let (issues, runs) = two_issues();
-    f.serve(issues, runs);
-    f.collect(false).await.expect("collect");
-    let runtime = f.state.runtimes(&f.scope).await.unwrap().remove(0);
-    f.state
-        .insert_agent(
-            &f.scope,
-            NewAgent {
-                name: Name::from_str("arch").unwrap(),
-                role: Role::Architect,
-                provider: Provider::ClaudeCode,
-                runtime: runtime.id,
-                remote_id: remote("agent-unknown"),
-            },
-        )
-        .await
-        .unwrap();
-    f.collect(false).await.expect("collect again");
-    assert_eq!(f.stored()[2].role, Some(Role::Architect));
 }
 
 #[tokio::test]
@@ -831,7 +582,6 @@ fn serve_timeline(f: &Fixture, issue: &str, changes: Vec<StatusChange>, truncate
             changes,
             skipped: vec!["activity \"a9\" skipped: bad timestamp".into()],
             truncated,
-            actors: vec![],
         },
     );
 }
@@ -849,7 +599,11 @@ async fn ac28_ac29_status_changes_are_stored_once_and_a_cut_timeline_is_flagged(
     let first = f.collect(false).await.expect("collect");
     assert_eq!(first.changes_added, 2);
     assert!(first.warnings.iter().any(|w| w.contains("a9")));
-    let timelines = f.store.timelines(&f.scope).await.expect("timelines");
+    let timelines = f
+        .store
+        .board_timelines(&f.scope, Timestamp(0))
+        .await
+        .expect("timelines");
     let cut: Vec<_> = timelines
         .iter()
         .filter(|t| t.truncated)
@@ -908,7 +662,6 @@ async fn ac16_the_service_board_is_built_from_the_collected_state() {
         state: &f.state,
         store: &f.store,
         scope: &f.scope,
-        gates: &[],
         now: Timestamp(160_100),
         day: (Timestamp(0), Timestamp(1_000_000)),
     };
@@ -932,263 +685,4 @@ async fn ac16_the_service_board_is_built_from_the_collected_state() {
         service_board(&ctx, Some(&other)).await,
         Err(MetricsError::UnknownProject)
     );
-}
-
-// ---- Who moved and who wrote (D85) ----
-
-fn comment(id: &str, issue: &str, at: i64, (kind, author): (ActorKind, &str)) -> RemoteComment {
-    RemoteComment {
-        id: remote(id),
-        issue: remote(issue),
-        at: Timestamp(at),
-        author: Actor {
-            kind,
-            id: Some(remote(author)),
-        },
-        shape: (kind == ActorKind::Agent).then_some(MessageShape {
-            state: crate::metrics::domain::HeaderState::Missing,
-            kind: None,
-            gate: None,
-            result: None,
-            transition: None,
-        }),
-    }
-}
-
-#[tokio::test]
-async fn the_actors_of_the_changes_and_the_comments_with_their_roles_reach_the_store() {
-    let f = Fixture::new(true).await;
-    let (issues, runs) = two_issues();
-    f.serve(issues, runs);
-    let by_member = ChangeActor {
-        change: remote("a1"),
-        issue: remote("i1"),
-        actor: Actor {
-            kind: ActorKind::Member,
-            id: Some(remote("andrew")),
-        },
-    };
-    f.source.timelines.lock().unwrap().insert(
-        "i1".to_owned(),
-        Timeline {
-            changes: vec![change("a1", 10, "todo", "spec_ready")],
-            actors: vec![by_member.clone()],
-            ..Timeline::default()
-        },
-    );
-    f.source.comments.lock().unwrap().insert(
-        "i1".to_owned(),
-        vec![
-            comment("c1", "i1", 50, (ActorKind::Agent, "agent-dev")),
-            comment("c2", "i1", 60, (ActorKind::Member, "andrew")),
-        ],
-    );
-    let summary = f.collect(false).await.expect("collect");
-    assert_eq!(summary.issues_fetched, 2);
-    assert_eq!(
-        f.store.change_actors(&f.scope).await.expect("actors"),
-        vec![by_member]
-    );
-    let comments = f
-        .store
-        .comments_between(&f.scope, Timestamp(0), Timestamp(1_000))
-        .await
-        .expect("comments");
-    assert_eq!(comments.len(), 2);
-    let roles: Vec<_> = comments.iter().map(|c| c.role).collect();
-    assert_eq!(
-        roles,
-        vec![Some(Role::Developer), None],
-        "an agent's comment gets its agent's role, a member's none"
-    );
-}
-
-fn refusal(seq: u64) -> crate::metrics::domain::GuardRefusal {
-    crate::metrics::domain::GuardRefusal {
-        seq,
-        tool: Some("Bash".into()),
-        role: "developer".into(),
-        reason: "developer has not posted a handoff".into(),
-        rule: "<role> has not posted a handoff".into(),
-    }
-}
-
-#[tokio::test]
-async fn s6_the_messages_of_each_run_that_is_over_are_read_once_and_stored() {
-    let f = Fixture::new(true).await;
-    f.serve(
-        vec![issue("i1", "FOGO-1", 10)],
-        vec![
-            run("r1", "i1", (Some("agent-dev"), "completed"), 100, 10),
-            run("r2", "i1", (None, "running"), 200, 20),
-        ],
-    );
-    f.source.messages.lock().unwrap().insert(
-        "r1".into(),
-        RunMessages {
-            tool_calls: 5,
-            refusals: vec![refusal(3)],
-            ..RunMessages::summarize(remote("r1"), [])
-        },
-    );
-    let summary = f.collect(false).await.expect("first");
-    assert_eq!(summary.messages_read, 1);
-    assert_eq!(*f.source.message_requests.lock().unwrap(), ["r1"]);
-    {
-        let stored = f.store.messages.lock().unwrap();
-        assert_eq!(stored["r1"].tool_calls, 5);
-        assert_eq!(stored["r1"].refusals, [refusal(3)]);
-        assert!(!stored.contains_key("r2"), "an in-flight run is not read");
-    }
-
-    // A full collection fetches the issue again, never the messages of a run already stored.
-    f.collect(true).await.expect("full");
-    assert_eq!(*f.source.message_requests.lock().unwrap(), ["r1"]);
-
-    // The run ends: only it is read.
-    f.serve(
-        vec![issue("i1", "FOGO-1", 11)],
-        vec![
-            run("r1", "i1", (Some("agent-dev"), "completed"), 100, 10),
-            run("r2", "i1", (None, "completed"), 200, 20),
-        ],
-    );
-    let summary = f.collect(false).await.expect("third");
-    assert_eq!(summary.messages_read, 1);
-    assert_eq!(*f.source.message_requests.lock().unwrap(), ["r1", "r2"]);
-}
-
-#[tokio::test]
-async fn s6_a_run_whose_messages_are_gone_is_kept_unreadable_and_not_asked_again() {
-    let f = Fixture::new(true).await;
-    f.serve(
-        vec![issue("i1", "FOGO-1", 10)],
-        vec![run("r1", "i1", (None, "completed"), 100, 10)],
-    );
-    f.source
-        .messages
-        .lock()
-        .unwrap()
-        .insert("r1".into(), RunMessages::unreadable(remote("r1")));
-    f.collect(false).await.expect("first");
-    assert!(!f.store.messages.lock().unwrap()["r1"].readable);
-    f.collect(true).await.expect("full");
-    assert_eq!(f.source.message_requests.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn s6_runs_stored_before_messages_were_read_are_read_though_their_issue_is_unchanged() {
-    let f = Fixture::new(true).await;
-    f.serve(
-        vec![issue("i1", "FOGO-1", 10)],
-        vec![run("r1", "i1", (None, "completed"), 100, 10)],
-    );
-    f.collect(false).await.expect("first");
-    // The state of an older version: the run is stored, its messages are not.
-    f.store.messages.lock().unwrap().clear();
-    f.source.message_requests.lock().unwrap().clear();
-    let summary = f.collect(false).await.expect("second");
-    assert_eq!((summary.issues_fetched, summary.messages_read), (1, 1));
-    assert_eq!(*f.source.message_requests.lock().unwrap(), ["r1"]);
-    // And once stored, an unchanged issue is not fetched again.
-    let summary = f.collect(false).await.expect("third");
-    assert_eq!((summary.issues_fetched, summary.messages_read), (0, 0));
-}
-
-fn recipe_of(commit: &str) -> Recipe {
-    Recipe::new("developer", commit, (None, None), Some("sonnet"), "{}").expect("recipe")
-}
-
-#[tokio::test]
-async fn s6_the_recipe_of_a_run_is_stored_when_the_run_is_first_stored() {
-    let f = Fixture::new(true).await;
-    f.serve(
-        vec![issue("i1", "FOGO-1", 10)],
-        vec![run("r1", "i1", (None, "completed"), 100, 10)],
-    );
-    f.recipes
-        .files
-        .lock()
-        .unwrap()
-        .insert("r1".into(), recipe_of("aaaaaaa"));
-    let summary = f.collect(false).await.expect("collect");
-    assert_eq!(summary.recipes_joined, 1);
-    assert_eq!(f.store.recipes.lock().unwrap()["r1"], recipe_of("aaaaaaa"));
-}
-
-#[tokio::test]
-async fn s6_a_run_without_a_readable_recipe_stays_unknown_and_never_stops_collection() {
-    let f = Fixture::new(true).await;
-    f.serve(
-        vec![issue("i1", "FOGO-1", 10)],
-        vec![run("r1", "i1", (None, "completed"), 100, 10)],
-    );
-    let summary = f.collect(false).await.expect("collect");
-    assert_eq!(summary.recipes_joined, 0);
-    assert!(f.store.recipes.lock().unwrap().is_empty());
-    assert_eq!(summary.runs_added, 1);
-}
-
-#[tokio::test]
-async fn s6_a_recipe_that_appears_later_is_joined_though_its_issue_is_unchanged() {
-    let f = Fixture::new(true).await;
-    f.serve(
-        vec![issue("i1", "FOGO-1", 10)],
-        vec![run("r1", "i1", (None, "completed"), 100, 10)],
-    );
-    f.collect(false).await.expect("first");
-    assert!(f.store.recipes.lock().unwrap().is_empty());
-    f.recipes
-        .files
-        .lock()
-        .unwrap()
-        .insert("r1".into(), recipe_of("bbbbbbb"));
-    let summary = f.collect(false).await.expect("second");
-    assert_eq!((summary.issues_fetched, summary.recipes_joined), (0, 1));
-    assert_eq!(f.store.recipes.lock().unwrap()["r1"], recipe_of("bbbbbbb"));
-    // Once stored it is never read again, nor replaced.
-    f.recipes.lookups.lock().unwrap().clear();
-    f.recipes
-        .files
-        .lock()
-        .unwrap()
-        .insert("r1".into(), recipe_of("ccccccc"));
-    let summary = f.collect(true).await.expect("third");
-    assert_eq!(summary.recipes_joined, 0);
-    assert!(f.recipes.lookups.lock().unwrap().is_empty());
-    assert_eq!(f.store.recipes.lock().unwrap()["r1"], recipe_of("bbbbbbb"));
-}
-
-#[tokio::test]
-async fn s6_a_new_run_is_looked_up_whatever_its_age_and_an_old_unknown_one_is_not_looked_up_again()
-{
-    let f = Fixture::new(true).await;
-    // The clock is at 1_000 ms: a run created 31 days earlier is out of the 30 days window.
-    let day = 24 * 3_600_000_i64;
-    let now = Fixed.now().0;
-    let mut old = run("old", "i1", (None, "completed"), now - 31 * day, 1);
-    old.created_at = Timestamp(now - 31 * day);
-    let mut recent = run("new", "i1", (None, "completed"), now - 29 * day, 1);
-    recent.created_at = Timestamp(now - 29 * day);
-    f.serve(vec![issue("i1", "FOGO-1", 10)], vec![old, recent]);
-    f.collect(false).await.expect("first");
-    let mut first = f.recipes.lookups.lock().unwrap().clone();
-    first.sort();
-    assert_eq!(
-        first,
-        ["new", "old"],
-        "a run just stored is looked up at any age"
-    );
-
-    f.recipes.lookups.lock().unwrap().clear();
-    f.collect(true).await.expect("second");
-    assert_eq!(*f.recipes.lookups.lock().unwrap(), ["new"]);
-    // The file of the old run appears too late: it stays unknown.
-    f.recipes
-        .files
-        .lock()
-        .unwrap()
-        .insert("old".into(), recipe_of("ccccccc"));
-    f.collect(true).await.expect("third");
-    assert!(!f.store.recipes.lock().unwrap().contains_key("old"));
 }

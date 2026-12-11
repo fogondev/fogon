@@ -31,7 +31,7 @@ describe("the shell", () => {
   it("renders the sidebar with the projects and the four sections", () => {
     renderAt("/service");
     const nav = screen.getByRole("navigation", { name: "Kitchen" });
-    for (const label of ["Service", "The line", "Activity", "Brigade"]) {
+    for (const label of ["Service", "Activity"]) {
       expect(within(nav).getByRole("link", { name: label })).toBeTruthy();
     }
     const projects = screen.getByRole("navigation", { name: "Projects" });
@@ -47,14 +47,9 @@ describe("the shell", () => {
 describe("routes", () => {
   const screens: [string, string][] = [
     ["/welcome", "Welcome to Fogón"],
-    ["/chat/fogon", "Chief of Staff"],
+    ["/chat/fogon", "Agent"],
     ["/service", "Service"],
-    ["/line", "The line"],
-    ["/line/developer", "Developer"],
     ["/activity", "Activity"],
-    ["/brigade", "Brigade"],
-    // The roster holds the screen's title; the picked station is its profile's heading beside it.
-    ["/brigade/architect", "Brigade"],
     ["/pass/FOGO-152", "The pass"],
   ];
 
@@ -65,9 +60,12 @@ describe("routes", () => {
     });
   }
 
-  it("/brigade/architect opens that station's profile beside the roster", () => {
-    renderAt("/brigade/architect");
-    expect(screen.getByRole("heading", { level: 2, name: "Architect" })).toBeTruthy();
+  it("has no routes for the role screens of the old brigade", () => {
+    for (const path of ["/line", "/line/developer", "/brigade", "/brigade/architect"]) {
+      cleanup();
+      renderAt(path);
+      expect(screen.getByTestId("not-found"), path).toBeTruthy();
+    }
   });
 
   it("renders not-found for an unknown route", () => {
@@ -76,13 +74,7 @@ describe("routes", () => {
   });
 
   it("renders not-found for a route parameter that fails validation", () => {
-    for (const path of [
-      "/chat/Bad_Name",
-      "/line/-x",
-      "/brigade/a..b",
-      "/pass/fogo-1",
-      "/pass/FOGO-1%2F2",
-    ]) {
+    for (const path of ["/chat/Bad_Name", "/pass/fogo-1", "/pass/FOGO-1%2F2"]) {
       cleanup();
       renderAt(path);
       expect(screen.getByTestId("not-found"), path).toBeTruthy();

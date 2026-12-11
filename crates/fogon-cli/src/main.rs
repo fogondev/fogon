@@ -3,16 +3,16 @@
 //! Driving adapter. In the MVP it runs the use cases of `fogon-core` in process (D41).
 
 mod build_info;
+mod check;
 mod config;
 mod doctor;
 mod doctor_host;
 mod eval;
+mod eval_compare;
 mod eval_judge;
 mod eval_run;
 mod eval_setup;
-mod gate;
 mod guard;
-mod handoff;
 mod init;
 mod init_project;
 mod login;
@@ -33,6 +33,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use fogon_core::factory::application::{AdoptTarget, CredentialStore, Environment, ForgetTarget};
+use fogon_core::factory::domain::Limits;
 
 /// Fogón command line: init, sync, doctor and login.
 #[derive(Debug, Parser)]
@@ -53,6 +54,28 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// The final check of a pull request (D102): the one verification, at the end.
+    ///
+    /// Judges the pull request of the current branch (or `--pr`) of the project in
+    /// `.fogon/project.yaml`: its required checks are green on the head, it has no conflict with
+    /// the base, and every criterion of the task (`AC1`, ...) and every default done criterion of
+    /// the project (`DC1`, ... in the order of `done_criteria`) maps to evidence: a test that
+    /// passed in a required check, a CI check that passed, or a `not_run` reason for the human.
+    /// The criteria are listed in a fenced `criteria` block of the pull request description:
+    ///
+    /// ```criteria
+    /// - ac: AC1
+    ///   test: fogon-core check::verdict::all_green
+    /// - ac: DC1
+    ///   check: lint
+    /// ```
+    ///
+    /// Prints a table, or the verdict as JSON with `--json`. With `--wait <SECONDS>` it reads
+    /// again every few seconds while checks are pending, up to that limit. Exit code 0 only when
+    /// everything passes, 1 when something fails, 3 when it is still pending, 4 when it could not
+    /// be checked (no `gh`, no project file, GitHub unreachable, no pull request), 2 on a usage
+    /// error.
+    Check(check::CheckArgs),
     /// Check that Fogón can work with Multica: it is reachable, accepts the credentials and
     /// reports its version.
     ///
@@ -63,14 +86,14 @@ enum Command {
     ///
     /// It also checks that every runtime of `factory.yaml` maps to an online Multica daemon. With
     /// `--host <RUNTIME>`, run on that runtime's machine as the agents' user, it also checks that
-    /// the provider CLI is installed and that every role is logged in. It never sends a prompt and
+    /// the provider CLI is installed and that every project agent is logged in. It never sends a prompt and
     /// never prints a credential.
     Doctor {
         /// Also check, from this machine, the provider CLIs and the logins of the agents of this
         /// runtime (of type host).
         #[arg(long, value_name = "RUNTIME")]
         host: Option<String>,
-        /// The Fogón directory whose `roles/<role>/claude` are the role config dirs (default
+        /// The Fogón directory whose `stations/<station>/claude` are the agents' config dirs (default
         /// `$HOME/.fogon`).
         #[arg(long, value_name = "PATH", requires = "host")]
         dir: Option<PathBuf>,
@@ -88,18 +111,13 @@ enum Command {
         #[arg(long, value_name = "URL")]
         url: Option<String>,
     },
-    /// Brigade evals (D48): cases graded by the effects of a role's turn. These commands spend no
+    /// Evals (D48): cases graded by the effects of an agent's turn. These commands spend no
     /// tokens.
     #[command(subcommand)]
     Eval(eval::EvalCommand),
     /// The QA runner (D53): scenarios run against binaries built from the reviewed commit.
     #[command(subcommand)]
     Qa(qa::QaCommand),
-    /// Post a handoff, verdict, question or note whose header the command writes (E-001).
-    ///
-    /// Writes the fenced `yaml` header from typed fields, refuses one the guard would not read,
-    /// and posts it with `multica issue comment add`.
-    Handoff(handoff::HandoffArgs),
     /// Set up Fogón on this machine: log in to Multica, write `~/.fogon/factory.yaml` and run the
     /// doctor.
     ///
@@ -114,12 +132,12 @@ enum Command {
     ///
     /// Anything it cannot read or understand blocks, including a missing or unreadable policy.
     Guard {
-        /// The role policy to enforce (`policy.json`).
+        /// The agent's policy to enforce (`policy.json`).
         #[arg(long, value_name = "PATH")]
         policy: Option<PathBuf>,
     },
     /// The `UserPromptSubmit` hook of an agent (D70): reads the hook event as JSON on stdin and
-    /// clones each `--repo` its working directory lacks, outside the role's sandbox.
+    /// clones each `--repo` its working directory lacks, outside the agent's sandbox.
     ///
     /// Never touches a path that exists and never fails the turn: problems go to stderr, exit 0.
     PrepareRun {
@@ -132,28 +150,25 @@ enum Command {
     /// the tokens used so far and the time since the run started, all read from the session
     /// transcript.
     ///
-    /// Never fails a turn: anything it cannot read prints nothing and exits 0.
-    TurnMeter,
-    /// The `UserPromptSubmit` hook of the mechanical `ci-gate` agent (D76): `fogon gate integration
-    /// --gh <PATH> --chief-of-staff <ID> --project <ID>=<URL>@<BASE>...`.
+    /// With `--tokens` and `--minutes` (the limits of the agent's profile, D103) the line shows
+    /// what was used against them, speaks on a cadence, and past a fifth over a limit stops the run.
     ///
-    /// Reads the hook event on stdin, decides the run's issue in `integration` from the required
-    /// checks of the handed-off commit, writes the verdict to Multica and prints one
-    /// `{"decision":"block"}` object, so the model never runs. Always exits 0: a bad option or an
-    /// unreadable run also blocks, with the reason.
-    #[command(disable_help_flag = true)]
-    Gate {
-        /// `integration` and its options (parsed by the command, so a mistake never exits 2).
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
-        args: Vec<String>,
+    /// Never fails a turn: anything it cannot read prints nothing and exits 0.
+    TurnMeter {
+        /// The token budget of the run.
+        #[arg(long)]
+        tokens: Option<u64>,
+        /// The deadline of the run, in minutes.
+        #[arg(long)]
+        minutes: Option<u64>,
     },
-    /// The permissions of the roles of the brigade, for the user that runs the command.
+    /// The permissions of the project agents, for the user that runs the command.
     ///
     /// Run them as the agent user (`sudo -u <agent> -H fogon permissions ...`): Fogón never runs
     /// `sudo` itself.
     #[command(subcommand)]
     Permissions(PermissionsCommand),
-    /// See and manage what the brigade has learned (Brasa).
+    /// See and manage what the agents have learned (Brasa).
     ///
     /// Uses `$HOME/.fogon/brasa/memory.db` unless `--db` or `$FOGON_MEMORY_PATH` names another
     /// database. Exit code 0 when done, 1 when the command failed, 2 on a usage error.
@@ -164,9 +179,9 @@ enum Command {
     /// listed in `~/.fogon/folders.yaml`. Run `fogon sync` afterwards.
     #[command(subcommand)]
     Project(project::ProjectCommand),
-    /// Run the brigade in Docker Sandboxes: one microVM per role (D82).
+    /// Run the agents in Docker Sandboxes: one microVM per project agent (D82).
     ///
-    /// `build` makes the template, `up` creates the sandboxes and installs the roles' settings,
+    /// `build` makes the template, `up` creates the sandboxes and installs the agents' settings,
     /// `serve` runs the memory bridge and the Multica daemon, `status` and `down` manage them.
     /// Settings in `~/.fogon/sandbox.yaml` (every key optional). Exit code 0 when done, 1 when it
     /// failed, 2 on a usage or configuration error.
@@ -186,8 +201,8 @@ enum Command {
         #[arg(long, requires = "apply")]
         confirm_deletes: bool,
     },
-    /// Collect the token usage of the brigade's runs from Multica into the state, then report the
-    /// runs and tokens of a period by role, model and issue (text tables, or `--json`).
+    /// Collect the token usage of the agents' runs from Multica into the state, then report the
+    /// runs and tokens of a period by project, model and issue (text tables, or `--json`).
     /// `--no-collect` reports from the state alone.
     ///
     /// `<WHEN>` is an RFC 3339 timestamp (`2026-12-01T00:00:00Z`), a date (`2026-12-01`, 00:00 UTC)
@@ -249,7 +264,7 @@ enum InitCommand {
 
 #[derive(Debug, Subcommand)]
 enum PermissionsCommand {
-    /// Generate `policy.json` and `settings.json` of every role, and a manifest, into the
+    /// Generate `policy.json` and `settings.json` of every project's agent, and a manifest, into the
     /// `.fogon` directory of the user that runs the command.
     ///
     /// Everything is validated before the first write. Exit code 0 when written, 1 when refused
@@ -258,7 +273,7 @@ enum PermissionsCommand {
         /// Where to write (absolute; default `$HOME/.fogon`).
         #[arg(long, value_name = "PATH")]
         dir: Option<PathBuf>,
-        /// Toolchain commands for the roles that ask for them, comma-separated (`node,npm,cargo`).
+        /// Toolchain commands added to every agent's commands, comma-separated (`node,npm,cargo`).
         #[arg(long, value_name = "LIST")]
         stack_commands: Option<String>,
         /// The program the hook runs (absolute; default: this executable). It must not be owned
@@ -268,11 +283,11 @@ enum PermissionsCommand {
         /// Accept a guard, or a directory above it, that is writable by its group.
         #[arg(long)]
         allow_group_writable_guard: bool,
-        /// Leave Claude Code's OS sandbox off in every role's settings: only where each role runs
+        /// Leave Claude Code's OS sandbox off in every agent's settings: only where each agent runs
         /// inside its own microVM, as `fogon sandbox up` does (D82).
         #[arg(long)]
         no_os_sandbox: bool,
-        /// Open every role's command allow-list: any command may run, while the guard keeps the
+        /// Open every agent's command allow-list: any command may run, while the guard keeps the
         /// write, credential, git and GitHub rules. Only inside a microVM, as `fogon sandbox up`
         /// does (D83).
         #[arg(long)]
@@ -281,6 +296,11 @@ enum PermissionsCommand {
         /// `$HOME/.fogon/brasa/memory.db`). It must resolve to a place under `$HOME/.fogon/`.
         #[arg(long, value_name = "PATH")]
         memory: Option<PathBuf>,
+        /// The state database the agents' `report_problem` tool writes to (default
+        /// `$FOGON_STATE_PATH`, then `$HOME/.fogon/state.db`): the file `fogond` reads. Point
+        /// it at the daemon's file when the daemon and the agents run as different users.
+        #[arg(long, value_name = "PATH")]
+        state: Option<PathBuf>,
         /// The `fogon-mcp` executable (default: next to this executable).
         #[arg(long, value_name = "PATH")]
         mcp_server: Option<PathBuf>,
@@ -323,7 +343,7 @@ fn permissions_command(
     out: &mut dyn Write,
     err: &mut dyn Write,
     command: PermissionsCommand,
-    (config, state): (&std::path::Path, Option<PathBuf>),
+    config: &std::path::Path,
 ) -> ExitCode {
     let home = std::env::var("HOME").ok();
     match command {
@@ -335,6 +355,7 @@ fn permissions_command(
             no_os_sandbox,
             open_commands,
             memory,
+            state,
             mcp_server,
         } => {
             let args = permissions::InstallArgs {
@@ -343,8 +364,8 @@ fn permissions_command(
                 guard,
                 allow_group_writable_guard,
                 memory,
-                mcp_server,
                 state,
+                mcp_server,
                 no_os_sandbox,
                 open_commands,
             };
@@ -392,10 +413,6 @@ fn init_command(
 }
 
 /// The arguments of `fogon stats`.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent command-line switches, each its own option"
-)]
 #[derive(Debug, clap::Args)]
 struct StatsArgs {
     /// Start of the period (default: 7d).
@@ -407,36 +424,12 @@ struct StatsArgs {
     /// Fetch every issue again, not only the ones that changed.
     #[arg(long)]
     full: bool,
-    /// Print one JSON object (`fogon.stats/v1`) instead of tables.
+    /// Print one JSON object (`fogon.stats/v2`) instead of tables.
     #[arg(long)]
     json: bool,
     /// Report from the state only: no request to Multica, no token needed.
     #[arg(long)]
     no_collect: bool,
-    /// The sheet of one issue (`FOGO-30`), whole life, instead of the period's report:
-    /// tokens and cost by role, time in each state, runs, gate rejections, human
-    /// interventions, agents' messages by kind, comments with an unreadable header, tool
-    /// calls and the guard's refusals by rule and by role (read from the messages of each
-    /// run that is over; only the refusal lines are kept, never other output).
-    /// It lists the role recipes its runs used (role, key, commit, model, runs).
-    /// With `--json` it prints `fogon.issue-sheet/v1`.
-    #[arg(long, value_name = "KEY", conflicts_with = "rates")]
-    issue: Option<String>,
-    /// Per-event rates of the period (malformed headers per 100 agent messages and per 100
-    /// handoffs, human interventions per issue, gate rejections per 100 gate visits, failed
-    /// runs per 100 runs, guard refusals per 100 tool calls, per 100 runs and by rule), each
-    /// with its numerator and denominator, instead of the usage
-    /// report. They are grouped by brigade recipe (the commit and the toggles the runs were made
-    /// with): a run's figures go to its recipe's group, an issue's figures (human interventions,
-    /// agents' comments, gate visits and rejections) to the group of the issue's first run, and
-    /// what has no recipe to `unknown`. With `--json` it prints `fogon.rates/v1`. Rates
-    /// describe real use; quality and cost are never compared across different features (D85).
-    #[arg(long)]
-    rates: bool,
-    /// With `--rates`: only the group of this brigade recipe key (the `Recipe:` line of the
-    /// rates, `recipe` in the JSON), or `unknown` for the runs that have no recipe.
-    #[arg(long, value_name = "KEY", requires = "rates")]
-    recipe: Option<String>,
 }
 
 /// `fogon stats`.
@@ -446,19 +439,12 @@ fn stats_command(
     setup: sync::Setup<'_>,
     typed: &StatsArgs,
 ) -> ExitCode {
-    let view = match (typed.issue.as_deref(), typed.rates) {
-        (Some(key), _) => stats::View::Issue(key),
-        (None, true) => stats::View::Rates,
-        (None, false) => stats::View::Usage,
-    };
     let args = stats::Args {
         since: &typed.since,
         until: typed.until.as_deref(),
         full: typed.full,
         json: typed.json,
         no_collect: typed.no_collect,
-        recipe: typed.recipe.as_deref(),
-        view,
     };
     stats::command(out, err, setup, &args)
 }
@@ -484,7 +470,6 @@ fn main() -> ExitCode {
             );
         }
         Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, &*keychain, command),
-        Some(Command::Handoff(args)) => return handoff::run(&mut out, &mut err, &args),
         Some(Command::Qa(c)) => return qa::run(&mut out, &mut err, c, (&cli.config, &cli.state)),
         Some(Command::Init(init)) => {
             let streams = (&mut out as &mut dyn Write, &mut err as &mut dyn Write);
@@ -506,9 +491,9 @@ fn main() -> ExitCode {
             return memory::run(&mut out, &mut err, args, home_dir.as_deref());
         }
         Some(Command::Permissions(command)) => {
-            return permissions_command(&mut out, &mut err, command, (&config, cli.state));
+            return permissions_command(&mut out, &mut err, command, &config);
         }
-        Some(Command::Gate { .. } | Command::Sandbox(_) | Command::TurnMeter) | None => {
+        Some(Command::Sandbox(_) | Command::TurnMeter { .. } | Command::Check(_)) | None => {
             return ExitCode::SUCCESS;
         }
         Some(Command::Stats(args)) => {
@@ -573,18 +558,18 @@ fn prepare_run_command(repos: &[String]) -> ExitCode {
 }
 
 /// Writes a line, ignoring a closed pipe: there is nobody left to tell.
-/// The commands that never open the keychain: the `ci-gate` hook (D76: needs no configuration and
-/// must never fail before it blocks), and `fogon sandbox` (`exec`
-/// starts every brigade turn, `relay` runs inside a sandbox).
+/// The commands that never open the keychain: `fogon sandbox` (`exec` starts every agent turn,
+/// `relay` runs inside a sandbox) and the turn meter hook.
 fn before_keychain(cli: &mut Cli, config: &Path, home: Option<&Path>) -> Option<ExitCode> {
     let (out, err) = (&mut std::io::stdout(), &mut std::io::stderr());
     match cli.command.take() {
-        Some(Command::Gate { args }) => Some(gate::run(out, err, &args, home)),
         Some(Command::Sandbox(args)) => Some(sandbox::run(out, err, args, config, home)),
-        Some(Command::TurnMeter) => Some(turn_meter::run(
+        Some(Command::Check(args)) => Some(check::run(out, err, &args)),
+        Some(Command::TurnMeter { tokens, minutes }) => Some(turn_meter::run(
             out,
             &mut std::io::stdin().lock(),
             turn_meter::clock(),
+            (tokens.is_some() || minutes.is_some()).then_some(Limits { tokens, minutes }),
         )),
         other => {
             cli.command = other;

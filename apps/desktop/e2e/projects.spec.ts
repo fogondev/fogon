@@ -31,13 +31,13 @@ test("opening a folder without .fogon/ creates the project, syncs it and opens i
     await expect(dialog.getByText(/^Synced:/)).toBeVisible();
 
     await dialog.getByRole("button", { name: "Open chat" }).click();
-    expect(new URL(page.url()).pathname).toBe("/chat/alpha");
+    await expect(page).toHaveURL(/\/chat\/alpha(\/|$)/);
     await expect(projects.getByRole("link", { name: /alpha/ })).toHaveAttribute(
       "aria-current",
       "page",
     );
-    await expect(page.getByRole("heading", { name: "Chief of Staff" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Start the conversation" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Agent" })).toBeVisible();
+    await expect(page.getByLabel("Message")).toBeVisible({ timeout: 20_000 });
 
     // The declutter pass screenshots: two projects, the open one lit, the pointer on it (its remove action shows).
     for (const theme of ["dark", "light"] as const) {

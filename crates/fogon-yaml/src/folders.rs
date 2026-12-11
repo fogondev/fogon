@@ -71,14 +71,14 @@ pub fn render_project(project: &ProjectDraft) -> String {
             let _ = writeln!(out, "    home: {home}");
         }
     }
-    if !project.team.is_empty() {
-        out.push_str("team:\n");
-        for member in &project.team {
-            let _ = writeln!(out, "  - {}", quoted(member));
-        }
+    if let Some(profile) = &project.agent_profile {
+        let _ = writeln!(out, "agent_profile: {}", quoted(profile));
     }
-    if let Some(gate) = &project.integration_gate {
-        let _ = writeln!(out, "integration_gate: {}", quoted(gate));
+    if !project.done_criteria.is_empty() {
+        out.push_str("done_criteria:\n");
+        for criterion in &project.done_criteria {
+            let _ = writeln!(out, "  - {}", quoted(criterion));
+        }
     }
     if let Some(base) = &project.base_branch {
         let _ = writeln!(out, "base_branch: {}", quoted(base));

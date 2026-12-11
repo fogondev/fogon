@@ -41,7 +41,7 @@ function pageWidths(width: PageWidth, align: PageAlign): { column: string; measu
 }
 
 /**
- * The bar's inset (`--fogon-page-inset`, read by `PageHeader` and `ProfileHeader`): the gutter, or on a framed page
+ * The bar's inset (`--fogon-page-inset`, read by `PageHeader`): the gutter, or on a framed page
  * (focus, or a centred reading column) the margin around its frame plus the gutter, so the bar's first word sits
  * over the content's left edge. The percentage resolves on the bar, against the pane's width.
  */

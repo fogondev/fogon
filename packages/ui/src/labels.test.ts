@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   billingLabel,
+  checkStateLabel,
   ciLabel,
+  criterionLabel,
   formatAbsoluteTime,
   formatClockTime,
   formatCost,
@@ -12,9 +14,9 @@ import {
   githubProblem,
   issueStatus,
   issueStatusLabel,
-  levelLabel,
+  mergeabilityLabel,
   mergeLabel,
-  permissionSourceLabel,
+  problemKindLabel,
   prStateLabel,
   pullRequests,
   refusalReasonLabel,
@@ -23,19 +25,18 @@ import {
   stationCharacterState,
   stationName,
   stationStatus,
-  tierLabel,
   verdictLabel,
 } from "./labels.ts";
 
 describe("stationName", () => {
-  it("names the five stations and the known extras as people read them", () => {
-    expect(stationName("chief-of-staff")).toBe("Chief of Staff");
-    expect(stationName("architect")).toBe("Architect");
-    expect(stationName("developer")).toBe("Developer");
-    expect(stationName("devops")).toBe("DevOps");
-    expect(stationName("ciso")).toBe("CISO");
+  it("names the perspectives as people read them", () => {
+    expect(stationName("agent")).toBe("Agent");
+    expect(stationName("architecture")).toBe("Architecture");
+    expect(stationName("frontend")).toBe("Frontend");
+    expect(stationName("backend")).toBe("Backend");
+    expect(stationName("infra")).toBe("Infra");
+    expect(stationName("security")).toBe("Security");
     expect(stationName("qa")).toBe("QA");
-    expect(stationName("ci-gate")).toBe("CI gate");
   });
 
   it("never shows `unmapped` or an empty name: the run has no known station", () => {
@@ -52,7 +53,7 @@ describe("stationName", () => {
 });
 
 describe("issue statuses", () => {
-  it("labels every status key of the brigade workflow", () => {
+  it("labels every status key of the issue workflow", () => {
     expect(issueStatusLabel("backlog")).toBe("Backlog");
     expect(issueStatusLabel("todo")).toBe("To do");
     expect(issueStatusLabel("in_dev")).toBe("In development");
@@ -232,24 +233,28 @@ describe("pass labels", () => {
     expect(prStateLabel("draft")).toEqual({ label: "Not open", status: "idle" });
   });
 
-  it("names a gate's verdict and a merge's result, an unknown one as words", () => {
-    expect(verdictLabel("rejected")).toEqual({ label: "Rejected", status: "failed" });
-    expect(verdictLabel("something")).toEqual({ label: "Unclear", status: "waiting" });
+  it("names the final check's verdict, checks, criteria and conflict, and a merge's result", () => {
+    expect(verdictLabel("pass")).toEqual({ label: "Check passed", status: "done" });
+    expect(verdictLabel("fail")).toEqual({ label: "Needs a fix", status: "failed" });
+    expect(verdictLabel("pending")).toEqual({ label: "Check running", status: "cooking" });
+    expect(verdictLabel("something")).toEqual({ label: "Unclear", status: "idle" });
+    expect(checkStateLabel("failing")).toEqual({ label: "Failing", status: "failed" });
+    expect(checkStateLabel("missing")).toEqual({ label: "Not reported", status: "waiting" });
+    expect(checkStateLabel("odd")).toEqual({ label: "Unknown", status: "idle" });
+    expect(criterionLabel("passed")).toEqual({ label: "Passed", status: "done" });
+    expect(criterionLabel("not_run")).toEqual({ label: "You confirm", status: "waiting" });
+    expect(criterionLabel("invalid")).toEqual({ label: "No evidence", status: "failed" });
+    expect(criterionLabel("odd")).toEqual({ label: "Unknown", status: "idle" });
+    expect(mergeabilityLabel("conflict")).toEqual({
+      label: "Conflict with the base",
+      status: "failed",
+    });
+    expect(mergeabilityLabel("clean").status).toBe("done");
+    expect(mergeabilityLabel("odd")).toEqual({ label: "Unknown", status: "idle" });
     expect(mergeLabel("already_merged")).toEqual({ label: "Already merged", status: "done" });
     expect(mergeLabel("nope")).toEqual({ label: "Unknown", status: "idle" });
     expect(pullRequests(1)).toBe("1 pull request");
     expect(pullRequests(2)).toBe("2 pull requests");
-  });
-});
-
-describe("brigade labels", () => {
-  it("names a personality level, a memory tier and a permission's source", () => {
-    expect(levelLabel(null)).toBe("Default");
-    expect(levelLabel("very_high")).toBe("Very high");
-    expect(tierLabel("semantic")).toBe("Semantic");
-    expect(permissionSourceLabel("factory")).toBe("factory.yaml");
-    expect(permissionSourceLabel("stack_commands")).toBe("Stack commands");
-    expect(permissionSourceLabel("team_policy")).toBe("Team policy");
   });
 });
 
@@ -264,5 +269,15 @@ describe("guard and billing labels", () => {
     expect(billingLabel("api")).toBe("API");
     expect(billingLabel("subscription")).toBe("Subscription");
     expect(billingLabel("enterprise_plan")).toBe("Enterprise plan");
+  });
+});
+
+describe("problemKindLabel", () => {
+  it("names the kinds an agent can report, an unknown one as its words", () => {
+    expect(problemKindLabel("credential")).toBe("Credential");
+    expect(problemKindLabel("missing_file")).toBe("Missing file");
+    expect(problemKindLabel("tool_failure")).toBe("Tool failing");
+    expect(problemKindLabel("task_unclear")).toBe("Task unclear");
+    expect(problemKindLabel("disk_full")).toBe("Disk full");
   });
 });

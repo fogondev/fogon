@@ -9,8 +9,8 @@ use std::str::FromStr;
 use fogon_core::factory::application::{StateError, StateStore};
 use fogon_core::factory::domain::{
     ChangeAction, EntityKind, FogonId, NewAgent, NewProject, NewRegistryRepo, NewRuntime,
-    NewSyncRun, NewWorkflow, Provider, RemoteId, Role, RuntimeKind, RuntimeState, StateScope,
-    SyncChange, SyncOutcome, Timestamp, WorkflowState,
+    NewSyncRun, NewWorkflow, Provider, RemoteId, RuntimeKind, RuntimeState, StateScope, SyncChange,
+    SyncOutcome, Timestamp, WorkflowState,
 };
 use fogon_core::shared::domain::Name;
 use fogon_sqlite::SqliteStateStore;
@@ -59,18 +59,17 @@ fn new_runtime(n: &str) -> NewRuntime {
 fn new_agent(n: &str, runtime: &FogonId) -> NewAgent {
     NewAgent {
         name: name(n),
-        role: Role::Developer,
+        project: None,
         provider: Provider::ClaudeCode,
         runtime: runtime.clone(),
         remote_id: remote(&format!("ag-{n}")),
     }
 }
 
-fn new_project(n: &str, team: Vec<FogonId>) -> NewProject {
+fn new_project(n: &str) -> NewProject {
     NewProject {
         name: name(n),
         home_repo: "https://github.com/fogondev/fogon".into(),
-        team,
         remote_id: remote(&format!("pr-{n}")),
     }
 }
@@ -100,7 +99,9 @@ async fn ac1_open_creates_file_and_directory_and_applies_migration_1() {
         .fetch_all(&mut conn)
         .await
         .expect("select");
-    assert_eq!(rows.len(), 15);
+    assert_eq!(rows.len(), 19);
+    assert_eq!(rows[18].get::<String, _>(1), "add_project_chats");
+    assert_eq!(rows[15].get::<String, _>(1), "add_agent_project");
     assert_eq!(rows[14].get::<String, _>(1), "add_approval_cards");
     assert_eq!(rows[13].get::<String, _>(1), "add_run_recipe_columns");
     assert_eq!(rows[12].get::<String, _>(1), "add_run_message_tables");
@@ -329,7 +330,7 @@ async fn ac8_agent_crud() {
     assert_eq!(listed.len(), 2);
 
     let mut changed = agent.clone();
-    changed.role = Role::Ciso;
+    changed.project = Some(name("site"));
     changed.provider = Provider::Codex;
     changed.remote_id = remote("other");
     f.store
@@ -352,28 +353,12 @@ async fn ac8_agent_crud() {
 }
 
 #[tokio::test]
-async fn ac8_project_crud_and_ac9_team_order() {
+async fn ac8_project_crud() {
     let f = fixture().await;
     let s = &f.scope;
-    let rt = f
-        .store
-        .insert_runtime(s, new_runtime("host"))
-        .await
-        .expect("rt");
-    let a1 = f
-        .store
-        .insert_agent(s, new_agent("one", &rt.id))
-        .await
-        .expect("a1");
-    let a2 = f
-        .store
-        .insert_agent(s, new_agent("two", &rt.id))
-        .await
-        .expect("a2");
-    let team = vec![a2.id.clone(), a1.id.clone()];
     let project = f
         .store
-        .insert_project(s, new_project("site", team.clone()))
+        .insert_project(s, new_project("site"))
         .await
         .expect("project");
     assert_uuid_v7(&project.id);
@@ -383,8 +368,7 @@ async fn ac8_project_crud_and_ac9_team_order() {
         .await
         .expect("get")
         .expect("some");
-    assert_eq!(got.team, team, "team order is preserved");
-    let again = f.store.insert_project(s, new_project("site", vec![])).await;
+    let again = f.store.insert_project(s, new_project("site")).await;
     assert!(matches!(again, Err(StateError::AlreadyExists { .. })));
     assert_eq!(f.store.projects(s).await.expect("list").len(), 1);
     assert_eq!(
@@ -397,7 +381,6 @@ async fn ac8_project_crud_and_ac9_team_order() {
     );
 
     let mut changed = got.clone();
-    changed.team = vec![a1.id.clone()];
     changed.home_repo = "https://example.com/r".into();
     f.store
         .update_project(s, changed.clone())
@@ -407,23 +390,11 @@ async fn ac8_project_crud_and_ac9_team_order() {
         f.store.project(s, &name("site")).await.expect("get"),
         Some(changed)
     );
-
-    // An agent in a team cannot be removed; removing the project frees it and keeps the agents.
-    let in_use = f.store.remove_agent(s, &a1.id).await;
-    assert!(matches!(
-        in_use,
-        Err(StateError::InUse {
-            kind: EntityKind::Agent,
-            ..
-        })
-    ));
     f.store
         .remove_project(s, &project.id)
         .await
         .expect("remove");
     assert_eq!(f.store.project(s, &name("site")).await.expect("get"), None);
-    assert_eq!(f.store.agents(s).await.expect("agents").len(), 2);
-    f.store.remove_agent(s, &a1.id).await.expect("now free");
 }
 
 #[tokio::test]
@@ -453,8 +424,7 @@ async fn ac9_references_are_checked() {
             })
         ));
     }
-    let agent = f
-        .store
+    f.store
         .insert_agent(s, new_agent("dev", &rt.id))
         .await
         .expect("agent");
@@ -466,31 +436,6 @@ async fn ac9_references_are_checked() {
             ..
         })
     ));
-
-    let missing = f
-        .store
-        .insert_project(s, new_project("p", vec![unknown]))
-        .await;
-    assert!(matches!(
-        missing,
-        Err(StateError::NotFound {
-            kind: EntityKind::Agent,
-            ..
-        })
-    ));
-    let twice = f
-        .store
-        .insert_project(
-            s,
-            new_project("p", vec![agent.id.clone(), agent.id.clone()]),
-        )
-        .await;
-    assert!(matches!(twice, Err(StateError::Invalid(_))));
-    assert_eq!(
-        f.store.project(s, &name("p")).await.expect("get"),
-        None,
-        "rolled back"
-    );
 }
 
 #[tokio::test]
@@ -554,7 +499,7 @@ fn change(action: ChangeAction, n: &str, fogon_id: Option<FogonId>) -> SyncChang
 
 async fn project_row(f: &Fixture, scope: &StateScope, n: &str) -> FogonId {
     f.store
-        .insert_project(scope, new_project(n, vec![]))
+        .insert_project(scope, new_project(n))
         .await
         .expect("project")
         .id
@@ -756,7 +701,7 @@ async fn sync_changes_hold_a_subject_and_the_new_actions_and_kinds() {
             EntityKind::Repo,
             "https://github.com/fogondev/a",
         ),
-        (ChangeAction::Adopted, EntityKind::Agent, "architect"),
+        (ChangeAction::Adopted, EntityKind::Agent, "web"),
         (ChangeAction::Forgotten, EntityKind::Workflow, "fogon"),
     ];
     let changes: Vec<SyncChange> = subjects
@@ -871,15 +816,7 @@ async fn ac13_an_invalid_stored_row_is_corrupt_not_a_panic() {
         .await
         .expect("agent");
     let mut conn = raw(&f.path).await;
-    sqlx::query("UPDATE agents SET role = 'wizard'")
-        .execute(&mut conn)
-        .await
-        .expect("update");
-    assert!(matches!(
-        f.store.agents(s).await,
-        Err(StateError::Corrupt(_))
-    ));
-    sqlx::query("UPDATE agents SET role = 'developer', name = 'Bad Name'")
+    sqlx::query("UPDATE agents SET name = 'Bad Name'")
         .execute(&mut conn)
         .await
         .expect("update");

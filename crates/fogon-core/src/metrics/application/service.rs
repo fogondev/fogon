@@ -2,7 +2,7 @@ use super::collect::MetricsError;
 use super::ports::MetricsStore;
 use crate::factory::application::StateStore;
 use crate::factory::domain::{StateScope, Timestamp};
-use crate::metrics::domain::{BOARD_WINDOW_MILLIS, Board, BoardInput, Gate, Snapshot, build_board};
+use crate::metrics::domain::{BOARD_WINDOW_MILLIS, Board, BoardInput, Snapshot, build_board};
 use crate::shared::domain::Name;
 
 /// What [`service_board`] reads besides the ports.
@@ -13,8 +13,6 @@ pub struct BoardContext<'a> {
     pub store: &'a dyn MetricsStore,
     /// The factory's scope.
     pub scope: &'a StateScope,
-    /// The steps work can be sent back from.
-    pub gates: &'a [Gate],
     /// The current time.
     pub now: Timestamp,
     /// The local day, `[start, end)`.
@@ -56,7 +54,6 @@ pub async fn service_board(
         agents: &agents,
         issues: &issues,
         timelines: &timelines,
-        gates: ctx.gates,
         now: ctx.now,
         day: ctx.day,
         project: wanted.as_ref(),
@@ -79,7 +76,6 @@ pub async fn service_snapshot(ctx: &BoardContext<'_>) -> Result<Snapshot, Metric
         agents: &agents,
         issues: &issues,
         timelines: &timelines,
-        gates: ctx.gates,
         now: ctx.now,
         day: ctx.day,
         project: None,

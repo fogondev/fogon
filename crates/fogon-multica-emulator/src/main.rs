@@ -10,7 +10,7 @@ use fogon_multica_emulator::{Emulator, Seed};
 /// A standalone, in-memory Multica for end-to-end verification (D48). Dev and test tool.
 ///
 /// The seed format is described in `.fogon/contracts/multica-emulator.yaml`; see
-/// `crates/fogon-multica-emulator/examples/handmade-brigade.json` for an example. The endpoints
+/// `crates/fogon-multica-emulator/examples/handmade-project.json` for an example. The endpoints
 /// are those of `.fogon/contracts/multica.yaml`. It binds `127.0.0.1` only and prints one line,
 /// `listening on http://127.0.0.1:<port>`, when it is ready; with `--socket <PATH>` it listens on
 /// a Unix socket instead and prints `listening on unix:<PATH>`.

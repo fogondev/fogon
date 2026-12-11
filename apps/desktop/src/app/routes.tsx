@@ -1,10 +1,8 @@
 import type { ReactNode } from "react";
 import { Navigate, type RouteObject, useParams } from "react-router";
 import { Activity } from "../screens/activity/Activity.tsx";
-import { Brigade } from "../screens/brigade/Brigade.tsx";
 import { Chat } from "../screens/chat/Chat.tsx";
 import { ChatHome } from "../screens/chat/ChatHome.tsx";
-import { Line } from "../screens/line/Line.tsx";
 import { Pass } from "../screens/pass/Pass.tsx";
 import { Service } from "../screens/service/Service.tsx";
 import { Welcome } from "../screens/welcome/Welcome.tsx";
@@ -63,27 +61,16 @@ export function appRoutes({ gallery }: { gallery: boolean }): RouteObject[] {
             </Guard>
           ),
         },
+        {
+          path: "chat/:project/:chat",
+          element: (
+            <Guard param="project" kind="name">
+              <Chat />
+            </Guard>
+          ),
+        },
         { path: "service", element: <Service /> },
-        { path: "line", element: <Line /> },
-        {
-          path: "line/:agent",
-          element: (
-            <Guard param="agent" kind="name">
-              <Line />
-            </Guard>
-          ),
-        },
         { path: "activity", element: <Activity /> },
-        {
-          // One route for the roster and a picked station, so picking another one keeps the roster mounted
-          // (its focus, its scroll and its characters' motion) instead of rebuilding the screen.
-          path: "brigade/:agent?",
-          element: (
-            <Guard param="agent" kind="name" optional>
-              <Brigade />
-            </Guard>
-          ),
-        },
         {
           path: "pass/:key",
           element: (

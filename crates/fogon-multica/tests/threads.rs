@@ -7,8 +7,8 @@ mod support;
 
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::{RemoteId, Timestamp};
-use fogon_core::workflow::application::IssueThreads;
-use fogon_core::workflow::domain::AuthorKind;
+use fogon_core::issue_thread::application::IssueThreads;
+use fogon_core::issue_thread::domain::AuthorKind;
 use fogon_multica::{MulticaOrchestrator, Timeouts};
 use support::{Reply, Server};
 
@@ -68,7 +68,7 @@ fn multica(request: &support::Recorded) -> Reply {
     if request.path == format!("/api/agents/{AGENT}") {
         return Reply::json(
             200,
-            "{\"id\":\"x\",\"instructions\":\"---\\nid: ciso\\nname: CISO\\n---\\n# CISO\"}",
+            "{\"id\":\"x\",\"instructions\":\"---\\nid: web\\nname: Web\\n---\\n# Web\"}",
         );
     }
     Reply::status(404)
@@ -163,13 +163,6 @@ async fn a_cut_comment_list_is_reported() {
     });
     let thread = adapter(&server.url).thread(&id(ISSUE)).await.unwrap();
     assert!(thread.truncated);
-}
-
-#[tokio::test]
-async fn the_agent_role_comes_from_its_role_pack() {
-    let server = Server::start(multica);
-    let role = adapter(&server.url).agent_role(&id(AGENT)).await.unwrap();
-    assert_eq!(role.as_deref(), Some("ciso"));
 }
 
 #[tokio::test]

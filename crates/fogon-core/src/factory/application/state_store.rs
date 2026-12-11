@@ -79,14 +79,13 @@ pub trait StateStore: Send + Sync {
     /// Removes an agent.
     ///
     /// # Errors
-    /// `NotFound` when absent; `InUse` when a project team contains it.
+    /// `NotFound` when absent.
     async fn remove_agent(&self, scope: &StateScope, id: &FogonId) -> Result<(), StateError>;
 
     /// Stores a project and gives it a new ID.
     ///
     /// # Errors
-    /// `AlreadyExists` on a taken name; `NotFound` (kind agent) for a team member that is not an
-    /// agent of the scope; `Invalid` for duplicate team members.
+    /// `AlreadyExists` on a taken name.
     async fn insert_project(
         &self,
         scope: &StateScope,
@@ -115,7 +114,7 @@ pub trait StateStore: Send + Sync {
         scope: &StateScope,
         project: ProjectState,
     ) -> Result<(), StateError>;
-    /// Removes a project, its team rows and its workflow row.
+    /// Removes a project and its workflow row.
     ///
     /// # Errors
     /// `NotFound` when absent.

@@ -16,10 +16,10 @@ export type ClientState =
   | { kind: "incompatible"; contractVersion: string }
   | { kind: "connected"; setupMode: boolean };
 
-/** The oldest contract the app speaks: `1.MIN_MINOR`. A lower minor, or another major, is incompatible. */
-export const CONTRACT_MAJOR = 1;
+/** The oldest contract the app speaks: `2.MIN_MINOR`. A lower minor, or another major, is incompatible. */
+export const CONTRACT_MAJOR = 2;
 /** See `CONTRACT_MAJOR`. */
-export const CONTRACT_MIN_MINOR = 2;
+export const CONTRACT_MIN_MINOR = 0;
 
 /**
  * An error of a request. Its enumerable fields are the error `code` and the HTTP status only (0 when there was no
@@ -89,7 +89,7 @@ interface Connection {
   token: string;
 }
 
-/** Whether `version` is `1.x` with x at least the minimum. */
+/** Whether `version` is `2.x` with x at least the minimum. */
 export function isSupportedContract(version: string): boolean {
   const match = /^(\d+)\.(\d+)\.\d+/.exec(version);
   return (

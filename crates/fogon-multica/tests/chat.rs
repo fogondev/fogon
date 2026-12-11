@@ -5,7 +5,7 @@
 
 mod support;
 
-use fogon_core::chat::application::{ChatError, ChatPort, CosState, PageToken};
+use fogon_core::chat::application::{AgentState, ChatError, ChatPort, PageToken};
 use fogon_core::chat::domain::RemoteRole;
 use fogon_core::factory::domain::RemoteId;
 use fogon_multica::MulticaOrchestrator;
@@ -239,20 +239,23 @@ async fn pending_task_is_thinking_only_with_a_task_id_and_a_status() {
             "{\"task_id\":\"t1\",\"status\":\"running\",\"supports_queue\":true}",
         )
     });
-    assert_eq!(
-        adapter(&busy.url).pending_task(&id(SESSION)).await,
-        Ok(CosState::Thinking)
-    );
+    let pending = adapter(&busy.url)
+        .pending_task(&id(SESSION))
+        .await
+        .expect("pending");
+    assert_eq!(pending.state, AgentState::Thinking);
+    assert_eq!(pending.task, Some(id("t1")));
     for idle in [
         "{\"supports_queue\":true,\"can_supplement\":false}",
         "null",
         "{\"task_id\":\"t1\"}",
     ] {
         let server = Server::start(move |_| Reply::json(200, idle));
-        assert_eq!(
-            adapter(&server.url).pending_task(&id(SESSION)).await,
-            Ok(CosState::Idle)
-        );
+        let pending = adapter(&server.url)
+            .pending_task(&id(SESSION))
+            .await
+            .expect("pending");
+        assert_eq!((pending.state, pending.task), (AgentState::Idle, None));
     }
     assert_eq!(
         busy.requests()[0].path,
@@ -271,7 +274,7 @@ async fn the_guard_reads_the_user_every_runtime_owner_and_each_agents_runtime() 
         ),
         "/api/agents" => Reply::json(
             200,
-            "[{\"id\":\"a1\",\"name\":\"cos\",\"runtime_id\":\"r1\",\"archived_at\":null},\
+            "[{\"id\":\"a1\",\"name\":\"agent-one\",\"runtime_id\":\"r1\",\"archived_at\":null},\
               {\"id\":\"a2\",\"name\":\"ghost\",\"runtime_id\":\"missing\",\"archived_at\":null},\
               {\"id\":\"a3\",\"name\":\"old\",\"runtime_id\":\"r3\",\"archived_at\":\"2026-01-01T00:00:00Z\"}]",
         ),
@@ -291,7 +294,7 @@ async fn the_guard_reads_the_user_every_runtime_owner_and_each_agents_runtime() 
         .iter()
         .map(|a| (a.name.as_str(), a.runtime_owner.as_deref()))
         .collect();
-    assert_eq!(owners, vec![("cos", Some("bot-1")), ("ghost", None)]);
+    assert_eq!(owners, vec![("agent-one", Some("bot-1")), ("ghost", None)]);
 }
 
 #[tokio::test]
@@ -318,14 +321,14 @@ async fn a_failed_or_capped_guard_read_is_an_error_never_a_short_list() {
 const SUBMISSION: &str = "0190f2a4-1b2c-8d3e-8f40-0123456789ee";
 
 #[tokio::test]
-async fn send_posts_the_content_steer_and_submission_id_and_reads_only_the_message_id() {
+async fn send_posts_the_content_steer_and_submission_id_and_reads_the_message_and_task_ids() {
     let server = Server::start(|_| {
         Reply::json(
             201,
             &format!("{{\"message_id\":\"{M1}\",\"task_id\":\"t\",\"queued\":true,\"extra\":[1]}}"),
         )
     });
-    let message_id = adapter(&server.url)
+    let accepted = adapter(&server.url)
         .send(
             &id(SESSION),
             "```yaml\nfogon: note\n```\nhola",
@@ -334,7 +337,8 @@ async fn send_posts_the_content_steer_and_submission_id_and_reads_only_the_messa
         )
         .await
         .expect("sent");
-    assert_eq!(message_id.as_str(), M1);
+    assert_eq!(accepted.message.as_str(), M1);
+    assert_eq!(accepted.task, Some(id("t")));
     let sent = &server.requests()[0];
     assert_eq!(
         (sent.method.as_str(), sent.path.as_str()),

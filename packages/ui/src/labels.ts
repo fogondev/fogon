@@ -5,6 +5,7 @@
  * The inputs are the daemon's raw strings and numbers; nothing here imports the daemon's types, so a value the
  * daemon adds later still gets a readable label (its words) instead of breaking the screen.
  */
+import { PERSPECTIVE_NAMES, type PerspectiveKey } from "@fogon/ui-tokens/perspectives";
 import { STATUSES, type StatusKey } from "@fogon/ui-tokens/status";
 
 /** `release-manager` or `design_review` as words: "Release manager", "Design review". */
@@ -13,22 +14,12 @@ function words(key: string): string {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
-const STATION_NAMES: Readonly<Record<string, string>> = {
-  "chief-of-staff": "Chief of Staff",
-  architect: "Architect",
-  developer: "Developer",
-  devops: "DevOps",
-  ciso: "CISO",
-  qa: "QA",
-  "ci-gate": "CI gate",
-};
-
-/** A station's display name from its slug. A run the daemon could not map to a station has "No station". */
+/** A perspective's display name from its slug. A run the daemon could not map to a station has "No station". */
 export function stationName(slug: string | null | undefined): string {
   if (slug === null || slug === undefined || slug === "" || slug === "unmapped") {
     return "No station";
   }
-  return STATION_NAMES[slug] ?? words(slug);
+  return slug in PERSPECTIVE_NAMES ? PERSPECTIVE_NAMES[slug as PerspectiveKey] : words(slug);
 }
 
 const ISSUE_STATUSES: Readonly<Record<string, { label: string; status: StatusKey }>> = {
@@ -389,14 +380,52 @@ export function prStateLabel(state: string): Labeled | null {
 }
 
 const VERDICTS: Readonly<Record<string, Labeled>> = {
-  approved: { label: "Approved", status: "done" },
-  rejected: { label: "Rejected", status: "failed" },
-  unknown: { label: "Unclear", status: "waiting" },
+  pass: { label: "Check passed", status: "done" },
+  fail: { label: "Needs a fix", status: "failed" },
+  pending: { label: "Check running", status: "cooking" },
 };
 
-/** A gate's newest verdict. `unknown` is a result Fogón cannot read, or a thread that may miss a newer one. */
+/** The final check's verdict of a pull request (`fogon check`, D102): `pass`, `fail` or `pending`. */
 export function verdictLabel(verdict: string): Labeled {
-  return VERDICTS[verdict] ?? VERDICTS.unknown ?? unknown("Unclear");
+  return VERDICTS[verdict] ?? unknown("Unclear");
+}
+
+const CHECK_STATES: Readonly<Record<string, Labeled>> = {
+  passing: { label: "Passing", status: "done" },
+  failing: { label: "Failing", status: "failed" },
+  pending: { label: "Running", status: "cooking" },
+  missing: { label: "Not reported", status: "waiting" },
+};
+
+/** One required check of the head in the final check. */
+export function checkStateLabel(state: string): Labeled {
+  return CHECK_STATES[state] ?? unknown("Unknown");
+}
+
+const CRITERIA: Readonly<Record<string, Labeled>> = {
+  passed: { label: "Passed", status: "done" },
+  failed: { label: "Failed", status: "failed" },
+  missing: { label: "Did not run", status: "failed" },
+  pending: { label: "Waiting", status: "cooking" },
+  unverified: { label: "Not verified", status: "blocked" },
+  not_run: { label: "You confirm", status: "waiting" },
+  invalid: { label: "No evidence", status: "failed" },
+};
+
+/** What the evidence of one criterion showed in the final check. */
+export function criterionLabel(result: string): Labeled {
+  return CRITERIA[result] ?? unknown("Unknown");
+}
+
+const MERGEABILITY: Readonly<Record<string, Labeled>> = {
+  clean: { label: "No conflict", status: "done" },
+  conflict: { label: "Conflict with the base", status: "failed" },
+  unknown: { label: "GitHub is checking", status: "cooking" },
+};
+
+/** Whether the head merges cleanly into the base. */
+export function mergeabilityLabel(state: string): Labeled {
+  return MERGEABILITY[state] ?? unknown("Unknown");
 }
 
 const MERGES: Readonly<Record<string, Labeled>> = {
@@ -414,29 +443,6 @@ export function mergeLabel(result: string): Labeled {
 /** `2 pull requests`, `1 pull request`. */
 export function pullRequests(count: number): string {
   return `${count} pull request${count === 1 ? "" : "s"}`;
-}
-
-// The brigade: a station's personality, its memory and its permissions.
-
-/** A personality knob (`low`, `medium`, `high`); a knob the factory leaves unset is "Default". */
-export function levelLabel(level: string | null): string {
-  return level === null ? "Default" : words(level);
-}
-
-/** A memory entry's tier: "Semantic" (what it knows) or "Episodic" (what happened). */
-export function tierLabel(tier: string): string {
-  return words(tier);
-}
-
-const PERMISSION_SOURCES: Readonly<Record<string, string>> = {
-  role: "Role",
-  stack_commands: "Stack commands",
-  factory: "factory.yaml",
-};
-
-/** Where a permission rule comes from: the role's pack, the stack's commands, or factory.yaml. */
-export function permissionSourceLabel(source: string): string {
-  return PERMISSION_SOURCES[source] ?? words(source);
 }
 
 // Approvals: why a station's guard refused a command.
@@ -462,4 +468,20 @@ const BILLINGS: Readonly<Record<string, string>> = {
 /** How a model's use is billed: "API" (per token) or "Subscription". */
 export function billingLabel(billing: string): string {
   return BILLINGS[billing] ?? words(billing);
+}
+
+// Problems: what an unattended agent reported as broken.
+
+const PROBLEM_KINDS: Readonly<Record<string, string>> = {
+  credential: "Credential",
+  missing_file: "Missing file",
+  tool_failure: "Tool failing",
+  environment: "Environment",
+  task_unclear: "Task unclear",
+  other: "Other",
+};
+
+/** The kind of a problem an agent reported, in words; an unknown kind reads as its words. */
+export function problemKindLabel(kind: string): string {
+  return PROBLEM_KINDS[kind] ?? words(kind);
 }

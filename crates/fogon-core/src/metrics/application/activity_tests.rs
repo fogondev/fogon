@@ -9,12 +9,11 @@ use super::{ActivityContext, ActivityFilter, MetricsStore, activity_page};
 use crate::factory::application::test_support::FakeState;
 use crate::factory::application::{StateError, StateStore};
 use crate::factory::domain::{
-    NewAgent, NewProject, NewRuntime, Provider, RemoteId, Role, RuntimeKind, StateScope, Timestamp,
+    NewAgent, NewProject, NewRuntime, Provider, RemoteId, RuntimeKind, StateScope, Timestamp,
 };
 use crate::metrics::domain::{
-    ActivityIssue, ActivityQuery, ActivityRecord, ActivityStatus, BoardIssue, BoardRun,
-    ChangeActor, IssueBatch, IssueCursor, IssueKey, IssueTimeline, Recipe, RunStatus, RunTokens,
-    StatusKey, StoreOutcome, StoredComment, StoredRecipe, StoredRun,
+    ActivityIssue, ActivityQuery, ActivityRecord, ActivityStatus, BoardIssue, BoardRun, IssueBatch,
+    IssueCursor, IssueKey, IssueTimeline, RunStatus, RunTokens, StatusKey, StoreOutcome, StoredRun,
 };
 use crate::shared::domain::Name;
 
@@ -30,31 +29,6 @@ struct Canned {
 
 #[async_trait]
 impl MetricsStore for Canned {
-    async fn runs_without_recipe(
-        &self,
-        _: &StateScope,
-        _: Timestamp,
-    ) -> Result<Vec<RemoteId>, StateError> {
-        Ok(vec![])
-    }
-
-    async fn store_recipes(
-        &self,
-        _: &StateScope,
-        _: &[(RemoteId, Recipe)],
-    ) -> Result<u64, StateError> {
-        Ok(0)
-    }
-
-    async fn recipes_between(
-        &self,
-        _: &StateScope,
-        _: Timestamp,
-        _: Timestamp,
-    ) -> Result<Vec<StoredRecipe>, StateError> {
-        Ok(vec![])
-    }
-
     async fn activity(
         &self,
         _: &StateScope,
@@ -72,50 +46,12 @@ impl MetricsStore for Canned {
         Ok(StoreOutcome::default())
     }
 
-    async fn assign_role(&self, _: &StateScope, _: &RemoteId, _: Role) -> Result<u64, StateError> {
-        Ok(0)
-    }
-
-    async fn change_actors(&self, _: &StateScope) -> Result<Vec<ChangeActor>, StateError> {
-        Ok(vec![])
-    }
-
-    async fn comments_between(
-        &self,
-        _: &StateScope,
-        _: Timestamp,
-        _: Timestamp,
-    ) -> Result<Vec<StoredComment>, StateError> {
-        Ok(vec![])
-    }
-
     async fn runs_between(
         &self,
         _: &StateScope,
         _: Timestamp,
         _: Timestamp,
     ) -> Result<Vec<StoredRun>, StateError> {
-        Ok(vec![])
-    }
-
-    async fn message_runs(
-        &self,
-        _: &StateScope,
-        _: &RemoteId,
-    ) -> Result<std::collections::HashSet<RemoteId>, StateError> {
-        Ok(std::collections::HashSet::new())
-    }
-
-    async fn run_messages_between(
-        &self,
-        _: &StateScope,
-        _: Timestamp,
-        _: Timestamp,
-    ) -> Result<Vec<crate::metrics::domain::StoredRunMessages>, StateError> {
-        Ok(vec![])
-    }
-
-    async fn timelines(&self, _: &StateScope) -> Result<Vec<IssueTimeline>, StateError> {
         Ok(vec![])
     }
 
@@ -132,15 +68,14 @@ impl MetricsStore for Canned {
     }
 }
 
-fn record(n: i64, status: &str, issue_status: &str, role: Option<Role>) -> ActivityRecord {
+fn record(n: i64, status: &str, issue_status: &str, agent: Option<&str>) -> ActivityRecord {
     ActivityRecord {
         row_id: format!("01a253e9-f3b4-7042-a50c-6c74af0994f{n}"),
         latest_of_issue: true,
         run: BoardRun {
             id: remote(&format!("run-{n}")),
-            role,
             tokens: RunTokens::default(),
-            agent: role.map(|_| remote("agent-dev")),
+            agent: agent.map(remote),
             status: RunStatus::new(status).expect("status"),
             created_at: Timestamp(1_000 - n),
             started_at: Some(Timestamp(1_000)),
@@ -174,7 +109,7 @@ async fn world() -> (FakeState, StateScope) {
             &scope,
             NewAgent {
                 name: Name::from_str("dev").expect("name"),
-                role: Role::Developer,
+                project: None,
                 provider: Provider::ClaudeCode,
                 runtime: runtime.id,
                 remote_id: remote("agent-dev"),
@@ -188,7 +123,6 @@ async fn world() -> (FakeState, StateScope) {
             NewProject {
                 name: Name::from_str("fogon").expect("name"),
                 home_repo: "https://github.com/o/r".into(),
-                team: vec![],
                 remote_id: remote("project"),
             },
         )
@@ -200,6 +134,7 @@ async fn world() -> (FakeState, StateScope) {
 fn filter(agent: Option<&str>, limit: usize) -> ActivityFilter {
     ActivityFilter {
         agent: agent.map(|name| Name::from_str(name).expect("name")),
+        project: None,
         issue: None,
         status: None,
         since: None,
@@ -214,7 +149,7 @@ async fn a_page_names_the_agent_and_project_and_derives_the_rest() {
     let (state, scope) = world().await;
     let store = Canned {
         records: vec![
-            record(1, "completed", "ready_for_human", Some(Role::Developer)),
+            record(1, "completed", "ready_for_human", Some("agent-dev")),
             record(2, "running", "in_dev", None),
         ],
         asked: Mutex::new(vec![]),
@@ -232,14 +167,14 @@ async fn a_page_names_the_agent_and_project_and_derives_the_rest() {
     let [first, second] = page.runs.as_slice() else {
         panic!("two runs");
     };
-    assert_eq!(first.description, "developer on FOGO-9");
+    assert_eq!(first.description, "fogon on FOGO-9");
     assert_eq!(first.status, ActivityStatus::WaitingOnYou);
     assert_eq!(first.duration_seconds, Some(3));
     assert_eq!(
         (first.issue.project.as_str(), first.run.agent.as_deref()),
         ("fogon", Some("dev"))
     );
-    assert_eq!(second.description, "unmapped on FOGO-9");
+    assert_eq!(second.description, "fogon on FOGO-9");
     assert_eq!(second.status, ActivityStatus::Running);
     assert_eq!(second.duration_seconds, Some(8));
     let asked = store.asked.lock().expect("lock");
@@ -288,4 +223,35 @@ async fn an_agent_outside_this_factory_gives_an_empty_page_without_reading() {
         .expect("page");
     assert!(page.runs.is_empty() && page.next_cursor.is_none());
     assert!(store.asked.lock().expect("lock").is_empty());
+}
+
+#[tokio::test]
+async fn a_project_filter_reads_only_that_project_and_an_unknown_one_gives_an_empty_page() {
+    let (state, scope) = world().await;
+    let store = Canned {
+        records: vec![record(1, "completed", "in_dev", None)],
+        asked: Mutex::new(vec![]),
+    };
+    let ctx = ActivityContext {
+        state: &state,
+        store: &store,
+        scope: &scope,
+        now: Timestamp(0),
+    };
+    let mut wanted = filter(None, 5);
+    wanted.project = Some(Name::from_str("fogon").expect("name"));
+    let page = activity_page(&ctx, &wanted).await.expect("page");
+    assert_eq!(page.runs.len(), 1);
+    assert_eq!(
+        store.asked.lock().expect("lock")[0].projects,
+        vec![remote("project")]
+    );
+    wanted.project = Some(Name::from_str("elsewhere").expect("name"));
+    let page = activity_page(&ctx, &wanted).await.expect("page");
+    assert!(page.runs.is_empty() && page.next_cursor.is_none());
+    assert_eq!(
+        store.asked.lock().expect("lock").len(),
+        1,
+        "nothing was read"
+    );
 }

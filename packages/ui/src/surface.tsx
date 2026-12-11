@@ -55,25 +55,32 @@ export function Chip({ tone = "neutral", size = "default", className, ...props }
   );
 }
 
-/** The tag tones: `neutral`, `hot` (what can write: the fire's tint and edge), `role` (a station's tint and edge). */
-export type TagTone = "neutral" | "hot" | "role";
+/** The tag tones: `neutral`, `hot` (what can write: the fire's tint and edge), `perspective` (a perspective's tint and edge). */
+export type TagTone = "neutral" | "hot" | "perspective";
 
 /** Every tag tone, in the order the gallery shows them. */
-export const TAG_TONES: readonly TagTone[] = ["neutral", "hot", "role"];
+export const TAG_TONES: readonly TagTone[] = ["neutral", "hot", "perspective"];
 
-/** The roles a `role` tag can wear (`--fogon-color-role-*`); an unknown role reads neutral. */
-type TagRole = "chief-of-staff" | "developer" | "qa" | "ci-gate" | "architect" | "devops" | "ciso";
+/** The perspectives a `perspective` tag can wear (`--fogon-color-perspective-*`); an unknown one reads neutral. */
+type TagPerspective =
+  | "agent"
+  | "security"
+  | "architecture"
+  | "infra"
+  | "frontend"
+  | "backend"
+  | "qa";
 
-// Static class names per role, so Tailwind finds them: the colour at 10 % for the fill, 28 % for the edge.
-const TAG_ROLE: Record<TagRole, string> = {
-  "chief-of-staff":
-    "border-role-chief-of-staff/28 bg-role-chief-of-staff/10 text-role-chief-of-staff",
-  developer: "border-role-developer/28 bg-role-developer/10 text-role-developer",
-  qa: "border-role-qa/28 bg-role-qa/10 text-role-qa",
-  "ci-gate": "border-role-ci-gate/28 bg-role-ci-gate/10 text-role-ci-gate",
-  architect: "border-role-architect/28 bg-role-architect/10 text-role-architect",
-  devops: "border-role-devops/28 bg-role-devops/10 text-role-devops",
-  ciso: "border-role-ciso/28 bg-role-ciso/10 text-role-ciso",
+// Static class names per perspective, so Tailwind finds them: the colour at 10 % for the fill, 28 % for the edge.
+const TAG_PERSPECTIVE: Record<TagPerspective, string> = {
+  agent: "border-perspective-agent/28 bg-perspective-agent/10 text-perspective-agent",
+  security: "border-perspective-security/28 bg-perspective-security/10 text-perspective-security",
+  architecture:
+    "border-perspective-architecture/28 bg-perspective-architecture/10 text-perspective-architecture",
+  infra: "border-perspective-infra/28 bg-perspective-infra/10 text-perspective-infra",
+  frontend: "border-perspective-frontend/28 bg-perspective-frontend/10 text-perspective-frontend",
+  backend: "border-perspective-backend/28 bg-perspective-backend/10 text-perspective-backend",
+  qa: "border-perspective-qa/28 bg-perspective-qa/10 text-perspective-qa",
 };
 
 const TAG_NEUTRAL = "border-surface-border bg-surface-card text-ink-foreground";
@@ -81,20 +88,20 @@ const TAG_NEUTRAL = "border-surface-border bg-surface-card text-ink-foreground";
 /** Props of {@link Tag}. */
 export interface TagProps extends HTMLAttributes<HTMLSpanElement> {
   tone?: TagTone;
-  /** With `tone="role"`: the station's role slug, whose colour the tag wears. */
-  station?: string;
+  /** With `tone="perspective"`: the perspective, whose colour the tag wears. */
+  perspective?: string;
 }
 
 /**
  * A mono chip for a path, a glob, a command or a key: the reference's chip (radius 8, padding 6 × 10, mono 12 px).
  * It never wraps or shrinks. Words that are not code are a `Chip`; a state is a `StatusBadge`.
  */
-export function Tag({ tone = "neutral", station, className, ...props }: TagProps) {
+export function Tag({ tone = "neutral", perspective, className, ...props }: TagProps) {
   const look =
     tone === "hot"
       ? "border-line-hot bg-fire-tint text-fire-highlight"
-      : tone === "role"
-        ? (TAG_ROLE[station as TagRole] ?? TAG_NEUTRAL)
+      : tone === "perspective"
+        ? (TAG_PERSPECTIVE[perspective as TagPerspective] ?? TAG_NEUTRAL)
         : TAG_NEUTRAL;
   return (
     <span

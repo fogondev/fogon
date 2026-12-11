@@ -24,85 +24,60 @@ test("in setup mode the chat route sends the human to setup and asks for no chat
   }
 });
 
-test("a message sent in the chat gets the scripted Chief of Staff reply without a reload (AC35)", async ({
+test("a message sent in the chat gets the scripted agent reply without a reload (AC35)", async ({
   page,
 }) => {
-  const reply = "Hola, soy el Chief of Staff. Ya estoy en eso.";
+  const reply = "Hola, soy el agente. Ya estoy en eso.";
   const kitchen = new Kitchen([reply]);
   try {
     await kitchen.start();
     await kitchen.daemon.provideTo(page);
     await page.goto("/chat/fogon");
-    await page.getByRole("button", { name: "Start the conversation" }).click();
     const thread = page.getByRole("list", { name: "Conversation" });
-    await expect(page.getByText("Say hello to your Chief of Staff")).toBeVisible();
+    await expect(page.getByText("Say hello to your agent")).toBeVisible();
     // The daemon's poller takes its baseline of the new session before the human writes (as in a real session).
     await kitchen.waitForFirstPoll();
 
-    await page.getByLabel("Message").fill("hola Chief");
+    await page.getByLabel("Message").fill("hola agente");
     await page.getByRole("button", { name: "Send" }).click();
-    await expect(thread.getByText("hola Chief")).toBeVisible();
-    await expect(page.getByRole("status").getByText("Chief of Staff is thinking…")).toBeVisible();
+    await expect(thread.getByText("hola agente")).toBeVisible();
+    await expect(page.getByRole("status").getByText("The agent is thinking…")).toBeVisible();
 
     await kitchen.finishTurn();
     // No `page.reload()` or `page.goto()` after the send: the reply arrives over the stream.
     await expect(thread.getByText(reply)).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText("Chief of Staff is thinking…")).toBeHidden();
+    await expect(page.getByText("The agent is thinking…")).toBeHidden();
   } finally {
     kitchen.stop();
   }
 });
 
-test("a note the Chief of Staff left on an issue is in the thread and answering its card comments there (CH4)", async ({
+test("a project has several chats: New chat opens another one, listed in the sidebar and above the thread (S1)", async ({
   page,
 }) => {
-  const issue = "00000000-0000-4000-8000-000000000102";
-  const chief = "00000000-0000-4000-8000-00000000000a";
-  const note = [
-    "```yaml",
-    "fogon: note",
-    "from: chief-of-staff",
-    "to: [human]",
-    "card:",
-    "  type: question",
-    "  id: ship",
-    "  prompt: Ship the waitlist?",
-    "  options:",
-    "    - { id: go, label: Go ahead }",
-    "    - { id: hold, label: Hold }",
-    "  free_text: true",
-    "```",
-    "The waitlist is ready for you.",
-  ].join("\n");
-  const kitchen = new Kitchen([], {
-    [issue]: [
-      {
-        id: "00000000-0000-4000-8000-00000000c001",
-        issue_id: issue,
-        author_type: "agent",
-        author_id: chief,
-        content: note,
-        created_at: "2026-12-09T10:00:00Z",
-      },
-    ],
-  });
+  const kitchen = new Kitchen([]);
   try {
     await kitchen.start();
     await kitchen.daemon.provideTo(page);
-    await kitchen.waitForNote();
     await page.goto("/chat/fogon");
-    await page.getByRole("button", { name: "Start the conversation" }).click();
-    const thread = page.getByRole("list", { name: "Conversation" });
-    await expect(thread.getByText("The waitlist is ready for you.")).toBeVisible();
-    await expect(thread.getByText("FOGO-2").first()).toBeVisible();
+    await expect(page.getByLabel("Message")).toBeVisible();
+    await expect(page).toHaveURL(/\/chat\/fogon\/[^/]+$/);
+    const first = new URL(page.url()).pathname;
+    // One chat: no list of chats yet, and every perspective is dim.
+    await expect(page.getByRole("navigation", { name: "Chats" })).toBeHidden();
+    const row = page.getByRole("list", { name: "Perspectives" });
+    await expect(row.locator('[data-lit="true"]')).toHaveCount(0);
 
-    await thread.getByRole("button", { name: "Go ahead" }).click();
-    await expect(thread.getByText("Answered: Go ahead")).toBeVisible();
-    const posted = await kitchen.postedComments();
-    expect(posted).toHaveLength(1);
-    expect(posted[0]?.path).toBe(`/api/issues/${issue}/comments`);
-    expect(posted[0]?.body.parent_id).toBe("00000000-0000-4000-8000-00000000c001");
-    expect(String(posted[0]?.body.content)).toContain("reply_to: ship\nchoice: go\n");
+    await page.getByRole("button", { name: "New chat" }).click();
+    await expect(page).not.toHaveURL(first);
+    await expect(page.getByLabel("Message")).toBeVisible();
+    const chats = page.getByRole("navigation", { name: "Chats" });
+    await expect(chats.getByRole("link")).toHaveText(["Chat 1", "Chat 2"]);
+    // The open chat is the one marked, whatever its place in the list.
+    const here = new URL(page.url()).pathname;
+    await expect(chats.locator('[aria-current="page"]')).toHaveAttribute("href", here);
+    await expect(page.getByRole("list", { name: "Chats of fogon" })).toBeVisible();
+    await page.screenshot({ path: "e2e/screenshots/chat-two-chats.png" });
   } finally {
     kitchen.stop();
   }
@@ -114,8 +89,7 @@ function message(id: string, at: string, over: Record<string, unknown>): Record<
     id,
     at,
     source: "chat",
-    issue: null,
-    author: "chief_of_staff",
+    author: "agent",
     quick_actions: [],
     failure: null,
     text: "",
@@ -138,7 +112,7 @@ function longThread(): Record<string, unknown>[] {
       text: "Plan the waitlist for the landing page.",
     }),
     message("chat:2", yesterday(38), {
-      text: "Here is the plan. The developer takes the API first, then DevOps wires the deploy.",
+      text: "Here is the plan. The API comes first, then the deploy.",
       card: {
         type: "plan",
         id: "p1",
@@ -187,40 +161,12 @@ function longThread(): Record<string, unknown>[] {
         "  --> crates/fogon-waitlist/src/infrastructure/postgres/waitlist_store_repository.rs:118:14",
         "```",
         "",
-        "The file is crates/fogon-waitlist/src/infrastructure/postgres/waitlist_store_repository.rs. DevOps is retrying it now.",
+        "The file is crates/fogon-waitlist/src/infrastructure/postgres/waitlist_store_repository.rs. The agent is retrying it now.",
       ].join("\n"),
     }),
     message("chat:5", at(18), {
       text: "",
       failure: "the runner timed out after 600 s waiting for the database container",
-    }),
-    message("issue:c1", at(10), {
-      source: "issue",
-      issue: {
-        key: "FOGO-3",
-        title: "Deploy pipeline for the devlog with a much longer title than usual",
-      },
-      text: "The developer has one question before the fix.",
-      card: {
-        type: "relayed_question",
-        id: "rq",
-        from_role: "developer",
-        issue: "FOGO-3",
-        prompt: "Retry the migration with the old schema, or wait for the new one?",
-        options: [
-          {
-            id: "retry",
-            label: "Retry now",
-            detail: "The devlog is back in a few minutes; the new columns stay empty.",
-          },
-          {
-            id: "wait",
-            label: "Wait for the new schema",
-            detail: "One more day down, no second migration.",
-          },
-        ],
-        free_text: true,
-      },
     }),
     message("chat:6", at(2), {
       text: "Ready when you are.",
@@ -237,18 +183,24 @@ test("a long thread stays in its reading column and the composer stays pinned an
   try {
     await kitchen.start();
     await kitchen.daemon.provideTo(page);
-    // The thread and the Chief of Staff's state come from fixtures: what is drawn, not how it is fetched.
+    // The thread and the agent's state come from fixtures: what is drawn, not how it is fetched.
     await page.route("**/v1/chat/fogon", (route) =>
       route.fulfill({
         json: {
           project: "fogon",
-          session: { id: "s1", created_at: new Date().toISOString() },
-          cos_agent: "chief-of-staff",
-          cos_state: "thinking",
+          agent: "fogon",
+          chats: [
+            {
+              id: "s1",
+              created_at: new Date().toISOString(),
+              agent_state: "thinking",
+              perspectives: [],
+            },
+          ],
         },
       }),
     );
-    await page.route("**/v1/chat/fogon/messages?*", (route) =>
+    await page.route("**/v1/chat/fogon/chats/s1/messages?*", (route) =>
       route.fulfill({ json: { messages: longThread(), next_cursor: null } }),
     );
     await page.goto("/chat/fogon");

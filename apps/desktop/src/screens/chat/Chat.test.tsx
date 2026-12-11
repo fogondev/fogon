@@ -20,7 +20,12 @@ afterEach(() => {
 });
 
 const enc = new TextEncoder();
-const SESSION = { id: "s1", created_at: "2026-12-09T12:00:00Z" };
+const CHAT = {
+  id: "s1",
+  created_at: "2026-12-09T12:00:00Z",
+  agent_state: "idle",
+  perspectives: [],
+};
 
 type Msg = Record<string, unknown>;
 
@@ -31,7 +36,7 @@ function msg(id: string, at: string, over: Msg = {}): Msg {
     at,
     source: "chat",
     issue: null,
-    author: "chief_of_staff",
+    author: "agent",
     quick_actions: [],
     failure: null,
     text: `text of ${id}`,
@@ -48,14 +53,14 @@ const error = (status: number, code: string) =>
 
 interface Setup {
   chat?: Response | (() => Response);
-  session?: unknown;
-  cosState?: "thinking" | "idle";
+  chats?: unknown[];
+  perspectives?: string[];
+  agentState?: "thinking" | "idle";
   newest?: Msg[];
   older?: Msg[];
   send?: (body: Record<string, unknown>, headers: Headers) => Response | Promise<Response>;
   startSession?: () => Response;
   health?: Record<string, unknown>;
-  line?: unknown;
 }
 
 /** A fake daemon routed by URL, with an event stream the test pushes into. */
@@ -71,7 +76,7 @@ function mount(setup: Setup = {}) {
     calls.push({ method, path, body, headers });
     if (url.pathname === "/v1/health") {
       return Response.json({
-        contract_version: "1.4.0",
+        contract_version: "2.0.0",
         setup_mode: false,
         chat: { refused: null },
         ...setup.health,
@@ -95,24 +100,21 @@ function mount(setup: Setup = {}) {
         setup.chat ??
         Response.json({
           project: "fogon",
-          session: "session" in setup ? setup.session : SESSION,
-          cos_agent: "chief-of-staff",
-          cos_state: setup.cosState ?? "idle",
+          agent: "fogon",
+          chats: setup.chats ?? [
+            {
+              ...CHAT,
+              agent_state: setup.agentState ?? "idle",
+              perspectives: setup.perspectives ?? [],
+            },
+          ],
         })
       );
     }
-    if (url.pathname === "/v1/chat/fogon/session" && method === "POST") {
-      return (
-        setup.startSession?.() ??
-        Response.json({
-          project: "fogon",
-          session: SESSION,
-          cos_agent: "chief-of-staff",
-          cos_state: "idle",
-        })
-      );
+    if (url.pathname === "/v1/chat/fogon/chats" && method === "POST") {
+      return setup.startSession?.() ?? Response.json(CHAT, { status: 201 });
     }
-    if (url.pathname === "/v1/chat/fogon/messages" && method === "GET") {
+    if (url.pathname === "/v1/chat/fogon/chats/s1/messages" && method === "GET") {
       if (url.searchParams.has("cursor")) {
         return Response.json({ messages: setup.older ?? [], next_cursor: null });
       }
@@ -121,10 +123,7 @@ function mount(setup: Setup = {}) {
         next_cursor: setup.older ? "a1b2c3d4-c1" : null,
       });
     }
-    if (url.pathname === "/v1/line" && setup.line !== undefined) {
-      return Response.json(setup.line);
-    }
-    if (url.pathname === "/v1/chat/fogon/messages" && method === "POST") {
+    if (url.pathname === "/v1/chat/fogon/chats/s1/messages" && method === "POST") {
       return (
         setup.send?.(body, headers) ??
         Response.json(msg("chat:new", "2026-12-09T12:10:00Z", { author: "human" }), {
@@ -179,14 +178,60 @@ function mount(setup: Setup = {}) {
 const T = (n: number) => `2026-12-09T12:0${n}:00Z`;
 
 describe("the chat screen", () => {
-  it("starts the conversation once when the project has no session", async () => {
-    const user = userEvent.setup();
-    const { calls } = mount({ session: null });
-    await user.click(await screen.findByRole("button", { name: "Start the conversation" }));
-    expect(await screen.findByRole("textbox", { name: "Message" })).toBeTruthy();
-    const posts = calls.filter((c) => c.method === "POST" && c.path.endsWith("/session"));
+  it("opens the first chat once when the project has none, and the newest one otherwise", async () => {
+    const { calls, router } = mount({ chats: [] });
+    await screen.findByRole("textbox", { name: "Message" }).catch(() => null);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/fogon/s1"));
+    const posts = calls.filter((c) => c.method === "POST" && c.path === "/v1/chat/fogon/chats");
     expect(posts).toHaveLength(1);
-    expect(posts[0]?.body).toEqual({});
+    cleanup();
+    const second = mount({ chats: [CHAT, { ...CHAT, id: "s2" }] });
+    await waitFor(() => expect(second.router.state.location.pathname).toBe("/chat/fogon/s2"));
+    expect(second.calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("starts a new chat of the project from its header and goes to it", async () => {
+    const user = userEvent.setup();
+    const { calls, router } = mount({
+      startSession: () => Response.json({ ...CHAT, id: "s3" }, { status: 201 }),
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/fogon/s1"));
+    await user.click(await screen.findByRole("button", { name: "New chat" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/fogon/s3"));
+    expect(
+      calls.filter((c) => c.method === "POST" && c.path === "/v1/chat/fogon/chats"),
+    ).toHaveLength(1);
+  });
+
+  it("names the project in the header and links the chats of a project that has several", async () => {
+    mount({ chats: [CHAT, { ...CHAT, id: "s2" }] });
+    expect(await screen.findByText("fogon")).toBeTruthy();
+    const nav = await screen.findByRole("navigation", { name: "Chats" });
+    expect(
+      within(nav)
+        .getAllByRole("link")
+        .map((l) => l.textContent),
+    ).toEqual(["Chat 1", "Chat 2"]);
+    expect(within(nav).getByRole("link", { name: "Chat 2" }).getAttribute("aria-current")).toBe(
+      "page",
+    );
+  });
+
+  it("lights the perspectives the agent loaded in this chat, and one more when the event arrives", async () => {
+    const { push } = mount({ perspectives: ["security"] });
+    await screen.findByRole("list", { name: "Perspectives" });
+    // The page remounts when `/chat/fogon` redirects to the chat: read the row fresh every time.
+    const lit = () =>
+      within(screen.getByRole("list", { name: "Perspectives" }))
+        .getAllByRole("listitem")
+        .filter((li) => li.getAttribute("data-lit") === "true")
+        .map((li) => li.getAttribute("data-perspective"));
+    await waitFor(() => expect(lit()).toEqual(["security"]));
+    await push("chat.perspective", { project: "fogon", chat: "s1", skill: "qa" });
+    await waitFor(() => expect(lit()).toEqual(["security", "qa"]));
+    // Another chat's perspective does not light this one.
+    await push("chat.perspective", { project: "fogon", chat: "other", skill: "infra" });
+    expect(lit()).toEqual(["security", "qa"]);
   });
 
   it("shows the history oldest to newest and loads older messages", async () => {
@@ -239,8 +284,8 @@ describe("the chat screen", () => {
     });
     const thread = await screen.findByRole("list", { name: "Conversation" });
     await within(thread).findByText("text of chat:6");
-    // Two runs of the Chief of Staff on the first day, and a new run on the next day.
-    expect(within(thread).getAllByText("Chief of Staff")).toHaveLength(3);
+    // Two runs of the agent on the first day, and a new run on the next day.
+    expect(within(thread).getAllByText("Agent")).toHaveLength(3);
     expect(within(thread).getAllByText("You")).toHaveLength(1);
     const days = within(thread).getAllByRole("separator");
     expect(days.map((separator) => separator.textContent)).toEqual(["Mar 1, 2025", "Mar 2, 2025"]);
@@ -254,7 +299,7 @@ describe("the chat screen", () => {
     });
     await user.type(await screen.findByRole("textbox", { name: "Message" }), "Build the waitlist");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    expect(await screen.findByText("Chief of Staff is thinking…")).toBeTruthy();
+    expect(await screen.findByText("The agent is thinking…")).toBeTruthy();
     const post = calls.find((c) => c.method === "POST" && c.path.endsWith("/messages"));
     expect(post?.body).toEqual({ text: "Build the waitlist" });
     expect(post?.headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
@@ -264,44 +309,41 @@ describe("the chat screen", () => {
       }),
     );
     expect(await screen.findByText("Build the waitlist")).toBeTruthy();
-    await waitFor(() => expect(screen.queryByText("Chief of Staff is thinking…")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("The agent is thinking…")).toBeNull());
     expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe(
       "",
     );
   });
 
-  it("shows the thinking line while the Chief of Staff is in a turn", async () => {
-    mount({ cosState: "thinking" });
-    expect(await screen.findByText("Chief of Staff is thinking…")).toBeTruthy();
+  it("shows the thinking line while the agent is in a turn", async () => {
+    mount({ agentState: "thinking" });
+    expect(await screen.findByText("The agent is thinking…")).toBeTruthy();
   });
 
   it("shows a message that arrives as an event, without asking for the history again", async () => {
     const { calls, push } = mount({ newest: [msg("chat:1", T(1))] });
     await screen.findByText("text of chat:1");
-    const before = calls.filter((c) => c.path.startsWith("/v1/chat/fogon/messages")).length;
-    await push("chat.message", { project: "fogon", message: msg("chat:2", T(2)) });
+    const before = calls.filter((c) =>
+      c.path.startsWith("/v1/chat/fogon/chats/s1/messages"),
+    ).length;
+    await push("chat.message", { project: "fogon", chat: "s1", message: msg("chat:2", T(2)) });
     expect(await screen.findByText("text of chat:2")).toBeTruthy();
-    await push("chat.message", { project: "fogon", message: msg("chat:2", T(2)) });
+    await push("chat.message", { project: "fogon", chat: "s1", message: msg("chat:2", T(2)) });
     expect(screen.getAllByText("text of chat:2")).toHaveLength(1);
-    expect(calls.filter((c) => c.path.startsWith("/v1/chat/fogon/messages")).length).toBe(before);
+    expect(calls.filter((c) => c.path.startsWith("/v1/chat/fogon/chats/s1/messages")).length).toBe(
+      before,
+    );
   });
 
-  it("renders the human, the Chief of Staff, the issue notes and fogond notices", async () => {
+  it("renders the human, the agent and fogond notices", async () => {
     mount({
       newest: [
         msg("chat:1", T(1), { author: "human", text: "hello" }),
-        msg("issue:c1", T(2), {
-          source: "issue",
-          issue: { key: "FOGO-12", title: "Waitlist" },
-          text: "a note",
-        }),
         msg("fogond:1", T(3), { source: "fogond", author: "fogond", text: "a notice" }),
       ],
     });
     expect(await screen.findByText("hello")).toBeTruthy();
     expect(screen.getByText("You")).toBeTruthy();
-    const link = screen.getByRole("link", { name: /FOGO-12/ });
-    expect(link.getAttribute("href")).toBe("/pass/FOGO-12");
     expect(screen.getByText("a notice")).toBeTruthy();
     expect(
       within(screen.getByRole("list", { name: "Conversation" })).getByText("Fogón"),
@@ -322,7 +364,7 @@ describe("the chat screen", () => {
     expect(screen.getByText("An agent runs as you.")).toBeTruthy();
     cleanup();
     mount({ chat: error(404, "not_found") });
-    expect(await screen.findByText("Fogón does not know this project")).toBeTruthy();
+    expect(await screen.findByText("Fogón does not know this chat")).toBeTruthy();
     cleanup();
     mount({
       send: () => error(502, "orchestrator_unavailable"),
@@ -375,7 +417,7 @@ describe("the chat screen", () => {
     expect(evil.textContent).toContain("github.com/o/r/pull/1");
     await user.click(evil);
     expect(openUrl).toHaveBeenCalledWith("https://evil.example/x");
-    expect(router.state.location.pathname).toBe("/chat/fogon");
+    expect(router.state.location.pathname).toBe("/chat/fogon/s1");
     await user.click(screen.getByRole("link", { name: /github\.com\/o\/r\/pull\/2/ }));
     expect(openUrl).toHaveBeenLastCalledWith("https://github.com/o/r/pull/2");
   });
@@ -401,7 +443,7 @@ describe("the chat screen", () => {
     expect(screen.getByRole("link", { name: /github\.com\/o\/r\/pull\/2/ })).toBeTruthy();
   });
 
-  it("shows quick-action chips only on the newest Chief of Staff message and sends the label", async () => {
+  it("shows quick-action chips only on the newest agent message and sends the label", async () => {
     const user = userEvent.setup();
     const chips = (...labels: string[]) => labels.map((label) => ({ label }));
     const { calls } = mount({
@@ -469,17 +511,6 @@ describe("the chat screen", () => {
             issues: ["FOGO-7"],
           },
         }),
-        msg("chat:3", T(3), {
-          card: {
-            type: "relayed_question",
-            id: "rq",
-            from_role: "developer",
-            issue: "FOGO-7",
-            prompt: "Which table?",
-            options: [],
-            free_text: true,
-          },
-        }),
         msg("fogond:1", T(4), {
           source: "fogond",
           author: "fogond",
@@ -496,7 +527,6 @@ describe("the chat screen", () => {
             type: "approval",
             id: "11111111-1111-1111-1111-111111111111",
             station: "developer",
-            role: "developer",
             issue: "FOGO-7",
             run: "r1",
             kind: "command",
@@ -532,7 +562,6 @@ describe("the chat screen", () => {
     expect(screen.getAllByRole("link", { name: "FOGO-7" })[0]?.getAttribute("href")).toBe(
       "/pass/FOGO-7",
     );
-    expect(screen.getByText("Which table?")).toBeTruthy();
     expect(screen.getByText(/cargo/)).toBeTruthy();
     const approval = screen.getByText(/cargo/).closest("[data-card]") as HTMLElement;
     expect(within(approval).queryAllByRole("button")).toHaveLength(0);
@@ -548,70 +577,19 @@ describe("the chat screen", () => {
       }),
     );
   });
-  it("answers a note on an issue with its message id and the option, and shows the answer after", async () => {
-    const user = userEvent.setup();
-    const note = (answer: unknown) =>
-      msg("issue:c1", T(1), {
-        source: "issue",
-        issue: { key: "FOGO-7", title: "Waitlist" },
-        card: {
-          type: "question",
-          id: "ship",
-          prompt: "Ship it?",
-          options: [
-            { id: "go", label: "Go" },
-            { id: "hold", label: "Hold" },
-          ],
-          free_text: false,
-        },
-        answer,
-      });
-    let answered = false;
-    const { calls } = mount({
-      newest: [note(null)],
-      send: () => {
-        answered = true;
-        return Response.json(
-          msg("issue:c2", T(2), {
-            source: "issue",
-            author: "human",
-            in_reply_to: "issue:c1",
-            text: "Go",
-          }),
-          { status: 201 },
-        );
-      },
-    });
-    await user.click(await screen.findByRole("button", { name: /^Go\b/ }));
-    await waitFor(() => {
-      const post = calls.find((c) => c.method === "POST" && c.path.endsWith("/messages"));
-      expect(post?.body).toEqual({ text: "Go", in_reply_to: "issue:c1", choice: "go" });
-      expect(post?.body).not.toHaveProperty("steer");
-    });
-    expect(answered).toBe(true);
-    // The thread is read again, so the card's own `answer` shows.
-    await waitFor(() =>
-      expect(
-        calls.filter((c) => c.method === "GET" && c.path.startsWith("/v1/chat/fogon/messages"))
-          .length,
-      ).toBeGreaterThan(1),
-    );
-  });
 });
 
 describe("the chat in Andrew's shape", () => {
-  it("says what the Chief of Staff is under its name, with the project beside the name", async () => {
+  it("says what the agent is under its name, with the project beside the name", async () => {
     mount({ newest: [msg("chat:1", T(1), { text: "Morning." })] });
     const bar = await screen.findByRole("banner");
     expect(
-      within(bar).getByText(
-        "Your single point of contact. The rest of the brigade talks to you through me.",
-      ),
+      within(bar).getByText("This project's agent: ask it for a change, a status, or a decision."),
     ).toBeTruthy();
     expect(within(bar).getByText("fogon")).toBeTruthy();
   });
 
-  it("puts the human in the bubble and names the Chief of Staff in its colour", async () => {
+  it("puts the human in the bubble and names the agent in its colour", async () => {
     mount({
       newest: [
         msg("chat:1", T(1), { text: "Morning." }),
@@ -621,8 +599,8 @@ describe("the chat in Andrew's shape", () => {
     const mine = (await screen.findByText("Add Google sign-in")).closest("[data-bubble]");
     expect(mine?.className).toContain("bg-surface-bubble");
     expect(screen.getByText("Morning.").closest("[data-bubble]")).toBeNull();
-    expect(screen.getByText("Chief of Staff", { selector: "span" }).className).toContain(
-      "text-role-chief-of-staff",
+    expect(screen.getByText("Agent", { selector: "span" }).className).toContain(
+      "text-ink-foreground",
     );
   });
 
@@ -656,74 +634,5 @@ describe("the chat in Andrew's shape", () => {
     await screen.findByRole("textbox", { name: "Message" });
     const send = screen.getByRole("button", { name: "Send" });
     expect(send.textContent).toBe("Send");
-  });
-});
-
-describe("live from the line, beside the chat on a very wide window", () => {
-  const saved = window.matchMedia;
-  afterEach(() => {
-    window.matchMedia = saved;
-  });
-
-  function windowOf(width: number) {
-    window.matchMedia = ((query: string) => {
-      const min = /min-width:\s*([\d.]+)px/.exec(query);
-      const max = /max-width:\s*([\d.]+)px/.exec(query);
-      return {
-        matches:
-          (min === null || width >= Number(min[1])) && (max === null || width <= Number(max[1])),
-        media: query,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      };
-    }) as unknown as typeof window.matchMedia;
-  }
-
-  const LINE = {
-    stations: [
-      {
-        agent: "architect",
-        role: "architect",
-        state: "idle",
-        issue: null,
-        branch: null,
-        last_actions: [{ seq: 1, at: T(1), text: "Wrote the contract", failed: false }],
-      },
-      {
-        agent: "developer",
-        role: "developer",
-        state: "cooking",
-        issue: { key: "FOGO-7", title: "Waitlist", project: "fogon", status: "in_dev" },
-        branch: "fogo-7",
-        last_actions: [
-          { seq: 1, at: T(1), text: "Read the issue", failed: false },
-          { seq: 2, at: T(2), text: "Running pnpm test", failed: false },
-        ],
-      },
-    ],
-  };
-
-  it("lists each station's last action, the cooking ones first, and the way to the line", async () => {
-    windowOf(1920);
-    mount({ line: LINE });
-    const aside = await screen.findByRole("complementary", { name: "Live from the line" });
-    const rows = await within(aside).findAllByRole("listitem");
-    // The avatars fall back to initials here (no character provider): the text after them is the row.
-    expect(rows.map((row) => row.textContent?.slice(1))).toEqual([
-      "DeveloperRunning pnpm test",
-      "ArchitectWrote the contract",
-    ]);
-    expect(rows[0]?.getAttribute("data-cooking")).toBe("true");
-    expect(within(aside).getByRole("link", { name: "Watch the line" }).getAttribute("href")).toBe(
-      "/line",
-    );
-  });
-
-  it("is not there below 1600 px, and the line is not read", async () => {
-    windowOf(1440);
-    const { calls } = mount({ line: LINE });
-    await screen.findByRole("textbox", { name: "Message" });
-    expect(screen.queryByRole("complementary", { name: "Live from the line" })).toBeNull();
-    expect(calls.some((c) => c.path === "/v1/line")).toBe(false);
   });
 });

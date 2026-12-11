@@ -1,4 +1,5 @@
-//! `fogon-mcp serve` speaks Brasa's memory tools over stdio for one role and one agent (step 2e).
+//! `fogon-mcp serve` speaks Brasa's memory tools over stdio for one project and one agent (step 2e; memory is per
+//! project since harness v2, S2).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
 
@@ -10,9 +11,11 @@ use brasa_core::Brasa;
 use brasa_core::application::ports::{NoEvidence, SystemClock};
 use brasa_core::domain::{PORTABLE_VERSION, Policy, PortableEntry, ProfileId, SpaceId, Tier};
 use brasa_sqlite::SqliteStore;
+use fogon_brasa::PROJECT_PROFILE;
 use serde_json::{Value, json};
 
-/// A database holding one rule for `architect` and one for `ciso`, imported by a person.
+/// A database holding one rule for the project `fogon` and one for the project `other`, imported
+/// by a person.
 fn seeded() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("memory.db");
@@ -23,31 +26,35 @@ fn seeded() -> (tempfile::TempDir, PathBuf) {
     runtime.block_on(async {
         let store = SqliteStore::open(&db).await.unwrap();
         let brasa = Brasa::new(store, NoEvidence, SystemClock, Policy::default());
-        let rule = |profile: &str, text: &str| {
+        let rule = |text: &str| {
             (
                 1,
                 PortableEntry {
                     brasa: PORTABLE_VERSION,
-                    profile: ProfileId::new(profile).unwrap(),
+                    profile: ProfileId::new(PROJECT_PROFILE).unwrap(),
                     tier: Tier::Semantic,
                     text: text.to_owned(),
                     pinned: false,
                 },
             )
         };
-        let space = SpaceId::new("default").unwrap();
-        let records = vec![
-            rule(
-                "architect",
+        for (project, text) in [
+            (
+                "fogon",
                 "Count carried review findings in every size estimate.",
             ),
-            rule(
-                "ciso",
+            (
+                "other",
                 "Check every spec sentence about a bound against the code.",
             ),
-        ];
-        let imported = brasa.import(&space, records, "test").await.unwrap();
-        assert_eq!(imported.written.len(), 2);
+        ] {
+            let space = SpaceId::new(project).unwrap();
+            let imported = brasa
+                .import(&space, vec![rule(text)], "test")
+                .await
+                .unwrap();
+            assert_eq!(imported.written.len(), 1);
+        }
     });
     (dir, db)
 }
@@ -62,10 +69,16 @@ struct Session {
 }
 
 /// The server, with no Multica run in its environment: every run is untrusted (D66).
-fn command(role: &str, db: &Path) -> Command {
+fn command(project: &str, db: &Path) -> Command {
+    command_as(project, "fogon-1", db)
+}
+
+/// The same, for the agent named `agent`.
+fn command_as(project: &str, agent: &str, db: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"));
     command
-        .args(["serve", "--role", role, "--agent", "arch-1", "--db"])
+        .args(["serve", "--project", project])
+        .args(["--agent", agent, "--db"])
         .arg(db);
     for key in [
         "MULTICA_TASK_ENV_FILE",
@@ -82,8 +95,12 @@ fn command(role: &str, db: &Path) -> Command {
 }
 
 impl Session {
-    fn start(role: &str, db: &Path) -> Self {
-        let mut child = command(role, db)
+    fn start(project: &str, db: &Path) -> Self {
+        Self::start_as(project, "fogon-1", db)
+    }
+
+    fn start_as(project: &str, agent: &str, db: &Path) -> Self {
+        let mut child = command_as(project, agent, db)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -160,7 +177,7 @@ fn text(result: &Value) -> String {
 #[test]
 fn it_is_the_fogon_memory_server_with_brasas_tools() {
     let (_dir, db) = seeded();
-    let mut session = Session::start("architect", &db);
+    let mut session = Session::start("fogon", &db);
     assert_eq!(
         session.hello["result"]["serverInfo"]["name"],
         "fogon-memory"
@@ -181,15 +198,108 @@ fn it_is_the_fogon_memory_server_with_brasas_tools() {
             "outcomes",
             "recall",
             "reflect",
-            "remember"
+            "remember",
+            "report_problem"
         ]
     );
 }
 
+/// The server for `project`, with the state database `state` for the problem reports.
+fn start_with_state(project: &str, db: &Path, state: &Path) -> Session {
+    let mut child = command(project, db)
+        .arg("--state-db")
+        .arg(state)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("the server starts");
+    let stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut session = Session {
+        child,
+        stdin,
+        stdout,
+        next_id: 1,
+        hello: Value::Null,
+    };
+    session.hello = session.initialize();
+    session
+}
+
+fn problems_of(state: &Path) -> Vec<(String, String, u32)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        use fogon_core::problem::application::ProblemStore;
+        let store = fogon_sqlite::SqliteStateStore::open(state).await.unwrap();
+        store
+            .problems(None, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.project, p.summary, p.count))
+            .collect()
+    })
+}
+
 #[test]
-fn a_role_sees_its_own_rules_and_never_another_roles() {
+fn report_problem_answers_a_fixed_text_stores_for_the_servers_project_and_groups_repeats() {
+    let (dir, db) = seeded();
+    let state = dir.path().join("state.db");
+    let mut session = start_with_state("fogon", &db, &state);
+    let tools = session.request("tools/list", &json!({}));
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "report_problem")
+        .expect("the tool is listed")
+        .clone();
+    let description = tool["description"].as_str().unwrap();
+    assert!(
+        description.contains("Never include secret values"),
+        "{description}"
+    );
+    let first = session.call(
+        "report_problem",
+        &json!({"kind": "credential", "summary": "GitHub token expired"}),
+    );
+    let again = session.call(
+        "report_problem",
+        &json!({"kind": "credential", "summary": "github token expired."}),
+    );
+    assert_eq!(text(&first), fogon_core::problem::domain::ACK);
+    assert_eq!(text(&first), text(&again));
+    assert_ne!(first["isError"], json!(true));
+    assert_eq!(
+        problems_of(&state),
+        [("fogon".to_owned(), "GitHub token expired".to_owned(), 2)]
+    );
+    // An argument that names another project is refused: the project is the server's.
+    let other = session.call(
+        "report_problem",
+        &json!({"kind": "other", "summary": "x", "project": "other"}),
+    );
+    assert_eq!(other["isError"], json!(true));
+    assert_eq!(problems_of(&state).len(), 1);
+}
+
+#[test]
+fn report_problem_without_a_state_database_says_nothing_was_kept() {
     let (_dir, db) = seeded();
-    let mut session = Session::start("architect", &db);
+    let mut session = Session::start("fogon", &db);
+    let result = session.call("report_problem", &json!({"kind": "other", "summary": "x"}));
+    assert_eq!(result["isError"], json!(true));
+    assert!(text(&result).contains("final message"), "{result}");
+}
+
+#[test]
+fn a_project_sees_its_own_rules_and_never_another_projects() {
+    let (_dir, db) = seeded();
+    let mut session = Session::start("fogon", &db);
     let found = session.call("recall", &json!({"query": "review findings estimate"}));
     assert!(
         text(&found).contains("Count carried review findings"),
@@ -202,10 +312,30 @@ fn a_role_sees_its_own_rules_and_never_another_roles() {
     );
 }
 
+/// S2: the agent is not the memory key; every session of the project reads the same rules.
+#[test]
+fn every_session_of_a_project_reads_the_same_rules() {
+    let (_dir, db) = seeded();
+    for agent in ["fogon-1", "fogon-2", "session-3"] {
+        let mut session = Session::start_as("fogon", agent, &db);
+        let found = session.call("recall", &json!({"query": "review findings estimate"}));
+        assert!(
+            text(&found).contains("Count carried review findings"),
+            "{agent}: {found}"
+        );
+    }
+    let mut other = Session::start("other", &db);
+    let found = other.call("recall", &json!({"query": "review findings estimate"}));
+    assert!(
+        !text(&found).contains("Count carried review findings"),
+        "{found}"
+    );
+}
+
 #[test]
 fn without_a_multica_run_the_run_is_untrusted() {
     let (_dir, db) = seeded();
-    let mut session = Session::start("architect", &db);
+    let mut session = Session::start("fogon", &db);
     let refused = session.call(
         "consolidate",
         &json!({"replaces": ["e1"], "text": "One merged rule."}),
@@ -219,7 +349,7 @@ fn a_missing_database_is_created_private() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("memory.db");
-    let mut session = Session::start("architect", &db);
+    let mut session = Session::start("fogon", &db);
     let found = session.call("recall", &json!({"query": "anything"}));
     assert_ne!(found["isError"], true, "{found}");
     let mode = std::fs::metadata(&db).unwrap().permissions().mode() & 0o777;
@@ -230,18 +360,14 @@ fn a_missing_database_is_created_private() {
 fn bad_flags_exit_2_with_one_stderr_line_and_nothing_on_stdout() {
     let (dir, db) = seeded();
     let missing = dir.path().join("no-such-dir").join("memory.db");
-    let cases: [(&str, &[&str], &Path); 3] = [
-        ("Bad Role", &[], &db),
-        ("architect", &["--outside-role", "Bad Role"], &db),
-        ("architect", &[], &missing),
-    ];
-    for (role, extra, path) in cases {
-        let output = command(role, path)
+    let cases: [(&str, &[&str], &Path); 2] = [("Bad Project", &[], &db), ("fogon", &[], &missing)];
+    for (project, extra, path) in cases {
+        let output = command(project, path)
             .args(extra)
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(2), "{role} {extra:?}");
+        assert_eq!(output.status.code(), Some(2), "{project} {extra:?}");
         assert_eq!(output.stdout, b"");
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
@@ -254,7 +380,7 @@ fn bad_flags_exit_2_with_one_stderr_line_and_nothing_on_stdout() {
 #[cfg(target_os = "linux")]
 fn the_process_opens_no_listening_socket() {
     let (_dir, db) = seeded();
-    let session = Session::start("architect", &db);
+    let session = Session::start("fogon", &db);
     let mut inodes = Vec::new();
     for fd in std::fs::read_dir(format!("/proc/{}/fd", session.child.id())).unwrap() {
         let target = std::fs::read_link(fd.unwrap().path()).unwrap();
@@ -308,7 +434,7 @@ fn pack(args: &[&str]) -> std::process::Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // The hook may exit before it reads stdin (no run, bad role), so a broken pipe is not a failure.
+    // The hook may exit before it reads stdin (no run, bad flags), so a broken pipe is not a failure.
     if let Err(error) = child
         .stdin
         .take()
@@ -320,20 +446,20 @@ fn pack(args: &[&str]) -> std::process::Output {
     child.wait_with_output().unwrap()
 }
 
-/// The turn hook (D64) never blocks the role's turn: without a run, with a bad role and with a
+/// The turn hook (D64) never blocks the agent's turn: without a run, with a bad project and with a
 /// budget out of range it prints nothing on stdout, one line on stderr, and exits 0.
 #[test]
 fn the_pack_hook_never_fails_the_turn() {
     let (_dir, db) = seeded();
     let db = db.to_str().unwrap();
     for args in [
-        vec!["--role", "developer", "--agent", "developer", "--db", db],
-        vec!["--role", "Bad Role", "--agent", "developer", "--db", db],
+        vec!["--project", "fogon", "--agent", "fogon", "--db", db],
+        vec!["--project", "Bad Project", "--agent", "fogon", "--db", db],
         vec![
-            "--role",
-            "developer",
+            "--project",
+            "fogon",
             "--agent",
-            "developer",
+            "fogon",
             "--db",
             db,
             "--budget",
@@ -352,7 +478,7 @@ fn the_pack_hook_never_fails_the_turn() {
 #[test]
 fn a_budget_out_of_range_still_stops_the_server() {
     let (_dir, db) = seeded();
-    let out = command("developer", &db)
+    let out = command("fogon", &db)
         .args(["--budget", "0"])
         .stdin(Stdio::null())
         .output()
@@ -394,12 +520,12 @@ fn reflected(args: &[&str], event: &str) -> std::process::Output {
 fn the_reflection_hook_never_traps_a_run() {
     let (_dir, db) = seeded();
     let db = db.to_str().unwrap();
-    let good = ["--role", "developer", "--agent", "developer", "--db", db];
+    let good = ["--project", "fogon", "--agent", "fogon", "--db", db];
     let fresh = r#"{"hook_event_name":"Stop","stop_hook_active":false}"#;
     for (args, event, stderr_lines) in [
         (good.to_vec(), fresh, 1),
         (
-            vec!["--role", "Bad Role", "--agent", "d", "--db", db],
+            vec!["--project", "Bad Project", "--agent", "d", "--db", db],
             fresh,
             1,
         ),

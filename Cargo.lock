@@ -881,10 +881,8 @@ dependencies = [
 name = "fogon-cli"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "brasa-cli",
  "clap",
- "fogon-brasa",
  "fogon-claude-code",
  "fogon-core",
  "fogon-docker",
@@ -899,6 +897,7 @@ dependencies = [
  "fogon-sqlite",
  "fogon-yaml",
  "rpassword",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -922,8 +921,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
- "brasa-core",
- "brasa-sqlite",
  "clap",
  "fogon-claude-code",
  "fogon-core",
@@ -932,7 +929,6 @@ dependencies = [
  "fogon-keyring",
  "fogon-multica",
  "fogon-multica-emulator",
- "fogon-sandbox",
  "fogon-sqlite",
  "fogon-yaml",
  "getrandom 0.4.3",
@@ -1005,9 +1001,13 @@ dependencies = [
  "brasa-sqlite",
  "clap",
  "fogon-brasa",
+ "fogon-claude-code",
+ "fogon-core",
  "fogon-multica",
  "fogon-multica-emulator",
+ "fogon-sqlite",
  "rmcp",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1059,11 +1059,9 @@ dependencies = [
 name = "fogon-sandbox"
 version = "0.1.0"
 dependencies = [
- "fogon-core",
  "serde",
  "serde-saphyr",
  "serde_json",
- "sha2",
  "tempfile",
 ]
 

@@ -6,12 +6,39 @@ outside the list, an empty diff, or an error (the job fails, and it is a require
 Usage: git diff --name-only BASE...HEAD | python3 scripts/ci_scope.py   -> prints code=true or code=false
 """
 
+import re
 import sys
 from pathlib import Path
 
-from check_experiment import matches, parse_patterns
-
 LIST = Path(__file__).resolve().parent.parent / ".github" / "no-rust-paths.txt"
+
+
+def glob_to_regex(glob: str) -> re.Pattern:
+    out = []
+    i = 0
+    while i < len(glob):
+        if glob.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif glob[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif glob[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(glob[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def parse_patterns(text: str) -> list:
+    lines = (line.split("#", 1)[0].strip() for line in text.splitlines())
+    return [glob_to_regex(line) for line in lines if line]
+
+
+def matches(path: str, patterns: list) -> bool:
+    return any(p.match(path) for p in patterns)
 
 
 def load_patterns(path: Path) -> list:

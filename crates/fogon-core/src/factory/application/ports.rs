@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use super::sync_port::LiveRuntime;
 use crate::factory::domain::FactoryDraft;
 
-/// Port to the orchestrator that runs the brigade (D5): issues, agents and
+/// Port to the orchestrator that runs the agents (D5): issues, agents and
 /// their states. Multica is one implementation (`fogon-multica`).
 ///
 /// Methods are added as the use cases need them.

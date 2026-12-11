@@ -11,14 +11,14 @@ pub struct Factory {
     pub(crate) billing: Vec<Billing>,
     pub(crate) pricing: Vec<(String, Price)>,
     pub(crate) runtimes: Vec<Runtime>,
-    pub(crate) agents: Vec<Agent>,
+    pub(crate) allow: Vec<(Name, Vec<AllowRule>)>,
+    pub(crate) agent_profiles: Vec<AgentProfile>,
     pub(crate) projects: Vec<Project>,
     pub(crate) human: Human,
     pub(crate) memory_repo: Option<String>,
     pub(crate) attribution: bool,
     pub(crate) stack_commands: StackCommands,
     pub(crate) telemetry: Option<bool>,
-    pub(crate) routing: bool,
 }
 
 impl Factory {
@@ -57,10 +57,45 @@ impl Factory {
         &self.runtimes
     }
 
-    /// Agents, in file order.
+    /// The agent profiles (D104), in file order.
     #[must_use]
-    pub fn agents(&self) -> &[Agent] {
-        &self.agents
+    pub fn agent_profiles(&self) -> &[AgentProfile] {
+        &self.agent_profiles
+    }
+
+    /// The providers whose agents run on `runtime`: the declared agent profiles' (D105).
+    #[must_use]
+    pub fn providers_on(&self, runtime: &Name) -> Vec<Provider> {
+        let mut providers: Vec<Provider> = Vec::new();
+        for profile in self.agent_profiles.iter().filter(|p| &p.runtime == runtime) {
+            if !providers.contains(&profile.provider) {
+                providers.push(profile.provider);
+            }
+        }
+        providers
+    }
+
+    /// What the human allowed for a project's agent from an approval card (D59), in file order.
+    #[must_use]
+    pub fn allow_of(&self, project: &Name) -> &[AllowRule] {
+        self.allow
+            .iter()
+            .find(|(name, _)| name == project)
+            .map_or(&[], |(_, rules)| rules.as_slice())
+    }
+
+    /// Every project's allow list, in file order.
+    #[must_use]
+    pub fn allow(&self) -> &[(Name, Vec<AllowRule>)] {
+        &self.allow
+    }
+
+    /// The profile a project's agent runs with.
+    #[must_use]
+    pub fn profile_of(&self, project: &Project) -> Option<&AgentProfile> {
+        self.agent_profiles
+            .iter()
+            .find(|profile| profile.name == project.agent_profile)
     }
 
     /// Projects, in file order.
@@ -99,13 +134,6 @@ impl Factory {
     #[must_use]
     pub fn telemetry(&self) -> Option<bool> {
         self.telemetry
-    }
-
-    /// Whether the daemon routes the runs that ended (`routing: on`, the default): `off` records
-    /// nothing and writes nothing.
-    #[must_use]
-    pub fn routing(&self) -> bool {
-        self.routing
     }
 }
 
@@ -197,6 +225,13 @@ impl Provider {
             Self::Gemini => "gemini",
         }
     }
+
+    /// Whether the provider loads a skill from its own directory when the task needs it. One that
+    /// does not gets the skills inlined in the `guided` prompt (D104).
+    #[must_use]
+    pub fn loads_skills_on_demand(self) -> bool {
+        matches!(self, Self::ClaudeCode)
+    }
 }
 
 /// Kind of runtime.
@@ -236,67 +271,6 @@ pub struct Runtime {
     pub machine: Option<String>,
 }
 
-/// A role of the default pack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    /// Chief of Staff.
-    ChiefOfStaff,
-    /// Architect.
-    Architect,
-    /// Developer.
-    Developer,
-    /// `DevOps`.
-    DevOps,
-    /// CISO.
-    Ciso,
-    /// QA (D53, D77).
-    Qa,
-    /// The mechanical CI gate (D76): a hook decides, no model runs.
-    CiGate,
-}
-
-impl Role {
-    /// Every role of the brigade, in the order the pack lists them.
-    pub const ALL: [Self; 7] = [
-        Self::ChiefOfStaff,
-        Self::Architect,
-        Self::Developer,
-        Self::DevOps,
-        Self::Ciso,
-        Self::Qa,
-        Self::CiGate,
-    ];
-
-    /// Parses the id used in `factory.yaml`.
-    #[must_use]
-    pub fn parse(id: &str) -> Option<Self> {
-        match id {
-            "chief-of-staff" => Some(Self::ChiefOfStaff),
-            "architect" => Some(Self::Architect),
-            "developer" => Some(Self::Developer),
-            "devops" => Some(Self::DevOps),
-            "ciso" => Some(Self::Ciso),
-            "qa" => Some(Self::Qa),
-            "ci-gate" => Some(Self::CiGate),
-            _ => None,
-        }
-    }
-
-    /// The id used in `factory.yaml`.
-    #[must_use]
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::ChiefOfStaff => "chief-of-staff",
-            Self::Architect => "architect",
-            Self::Developer => "developer",
-            Self::DevOps => "devops",
-            Self::Ciso => "ciso",
-            Self::Qa => "qa",
-            Self::CiGate => "ci-gate",
-        }
-    }
-}
-
 /// A low/medium/high setting of an agent (D18).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Level {
@@ -332,31 +306,130 @@ impl Level {
     }
 }
 
-/// An agent of the brigade.
+/// How much structure the base prompt of an agent carries (D104).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HarnessProfile {
+    /// Goal, reasons and done criteria, no fixed process: for frontier models (the default).
+    #[default]
+    Lean,
+    /// A little more structure, for small models (a local Qwen, for example).
+    Guided,
+}
+
+impl HarnessProfile {
+    /// The profile an agent profile gets when it does not say `harness` (D104): `lean` when the
+    /// model is a frontier model of a provider Fogón knows, `guided` for anything else (a local
+    /// or unknown model, such as a Qwen behind a gateway). No `model` means the provider's own
+    /// default, which is a frontier model. An explicit `harness` always wins over this rule.
+    #[must_use]
+    pub fn default_for(provider: Provider, model: Option<&str>) -> Self {
+        let Some(model) = model else {
+            return Self::Lean;
+        };
+        let model = model.trim().to_ascii_lowercase();
+        let starts = |prefixes: &[&str]| prefixes.iter().any(|p| model.starts_with(p));
+        let frontier = match provider {
+            Provider::ClaudeCode => starts(&[
+                "claude-", "opus", "sonnet", "haiku", "fable", "best", "default",
+            ]),
+            Provider::Codex => starts(&["gpt-", "codex-", "o1", "o3", "o4"]),
+            Provider::Gemini => starts(&["gemini-"]),
+        };
+        if frontier { Self::Lean } else { Self::Guided }
+    }
+
+    /// Parses `lean` or `guided`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "lean" => Some(Self::Lean),
+            "guided" => Some(Self::Guided),
+            _ => None,
+        }
+    }
+
+    /// The word used in `factory.yaml`.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Lean => "lean",
+            Self::Guided => "guided",
+        }
+    }
+}
+
+/// An agent profile (D104): what runs a project's agent. Declared once per machine or factory;
+/// each project picks one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Agent {
+pub struct AgentProfile {
     /// Unique name.
     pub name: Name,
-    /// Name of the agent in the orchestrator; the agent name when absent.
-    pub display_name: Option<String>,
-    /// Role.
-    pub role: Role,
     /// Provider that runs it.
     pub provider: Provider,
     /// Name of the runtime it runs on.
     pub runtime: Name,
-    /// Free text about its personality (untrusted prompt content).
-    pub personality: Option<String>,
-    /// Autonomy.
-    pub autonomy: Level,
-    /// Verbosity.
-    pub verbosity: Level,
-    /// Strictness.
-    pub strictness: Level,
-    /// What the human allowed for this agent from an approval card (D59), in file order. The
-    /// shape is checked on load; `fogon permissions install` re-checks every entry against the
-    /// lists of `shared::domain::commands`.
-    pub allow: Vec<AllowRule>,
+    /// Model id; the runtime's own default when absent.
+    pub model: Option<String>,
+    /// Reasoning effort; the provider's own default when absent.
+    pub effort: Option<Level>,
+    /// How much structure the base prompt carries.
+    pub harness: HarnessProfile,
+    /// The real limits of a run, shown to the agent (D103); none when the profile sets none.
+    pub limits: Option<Limits>,
+    /// What the agent does with its limits (only said when there are limits).
+    pub pace: Pace,
+}
+
+/// The smallest token budget `limits.tokens` accepts. The meter counts every message of the
+/// session, cache reads included, so a smaller visible budget is spent in a handful of calls and
+/// makes the model stop early and write hand-off notes nobody reads (D103).
+pub const MIN_LIMIT_TOKENS: u64 = 100_000;
+/// The largest token budget `limits.tokens` accepts (a typo guard, not a policy).
+pub const MAX_LIMIT_TOKENS: u64 = 1_000_000_000;
+/// The smallest deadline `limits.minutes` accepts, for the same reason as [`MIN_LIMIT_TOKENS`].
+pub const MIN_LIMIT_MINUTES: u64 = 5;
+/// The largest deadline `limits.minutes` accepts: one day.
+pub const MAX_LIMIT_MINUTES: u64 = 1_440;
+
+/// The limits of one run of a project's agent (D103): a token budget and a wall-clock deadline,
+/// each optional. They are real: the turn meter shows them to the agent against what it used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Tokens per task run (the count `fogon eval run` records); none for no limit.
+    pub tokens: Option<u64>,
+    /// Minutes of wall-clock per run, from the first entry of its session; none for no limit.
+    pub minutes: Option<u64>,
+}
+
+/// What the agent does with the limits it can see (D103).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pace {
+    /// Finish as soon as the done criteria hold; do not spend the budget for its own sake.
+    FinishFast,
+    /// Use what the task needs, checking the work instead of stopping early (the default).
+    #[default]
+    UseBudget,
+}
+
+impl Pace {
+    /// Parses `finish_fast` or `use_budget`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "finish_fast" => Some(Self::FinishFast),
+            "use_budget" => Some(Self::UseBudget),
+            _ => None,
+        }
+    }
+
+    /// The word used in `factory.yaml`.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::FinishFast => "finish_fast",
+            Self::UseBudget => "use_budget",
+        }
+    }
 }
 
 /// A repository of a project.
@@ -368,59 +441,19 @@ pub struct Repo {
     pub home: bool,
 }
 
-/// A project the brigade works on.
+/// A project the factory works on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
     /// Unique name.
     pub name: Name,
     /// Repositories; exactly one is the home repo.
     pub repos: Vec<Repo>,
-    /// Agents on the team, each one defined in `agents`.
-    pub team: Vec<Name>,
-    /// Who decides the `integration` step (D76).
-    pub integration_gate: IntegrationGate,
-    /// The branch the CI gate pins (`develop` unless the file says otherwise).
+    /// The agent profile of the project's one agent (D105).
+    pub agent_profile: Name,
+    /// What "done" means for the project's tasks unless a task says otherwise (S5).
+    pub done_criteria: Vec<String>,
+    /// The branch pull requests target and the check reads required checks of (`develop` unless the file says otherwise).
     pub base_branch: String,
-}
-
-/// Who runs the `integration` gate of a project (D76).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum IntegrationGate {
-    /// The mechanical `ci-gate` agent (the default).
-    #[default]
-    Ci,
-    /// The `devops` agent, for projects with services of their own.
-    DevOps,
-}
-
-impl IntegrationGate {
-    /// Parses `ci` or `devops`.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "ci" => Some(Self::Ci),
-            "devops" => Some(Self::DevOps),
-            _ => None,
-        }
-    }
-
-    /// The word used in `factory.yaml` and in the workflow template.
-    #[must_use]
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Ci => "ci",
-            Self::DevOps => "devops",
-        }
-    }
-
-    /// The role that decides the gate.
-    #[must_use]
-    pub fn role(self) -> Role {
-        match self {
-            Self::Ci => Role::CiGate,
-            Self::DevOps => Role::DevOps,
-        }
-    }
 }
 
 /// A language tag such as `es`, `es-AR` or `en`.
@@ -539,21 +572,44 @@ mod tests {
         for id in ["claude-code", "codex", "gemini"] {
             assert_eq!(Provider::parse(id).map(Provider::id), Some(id));
         }
-        for id in [
-            "chief-of-staff",
-            "architect",
-            "developer",
-            "devops",
-            "ciso",
-            "qa",
-        ] {
-            assert_eq!(Role::parse(id).map(Role::id), Some(id));
-        }
-        assert_eq!(Role::ALL.last(), Some(&Role::CiGate));
         assert_eq!(Provider::parse("x"), None);
-        assert_eq!(Role::parse("x"), None);
         assert_eq!(Level::parse("high"), Some(Level::High));
         assert_eq!(Level::parse("low"), Some(Level::Low));
         assert_eq!(Level::parse("x"), None);
+    }
+
+    #[test]
+    fn the_default_harness_is_lean_for_frontier_models_and_guided_for_the_rest() {
+        use HarnessProfile::{Guided, Lean};
+        let table = [
+            // No model: the provider's own default, a frontier model.
+            (Provider::ClaudeCode, None, Lean),
+            (Provider::Codex, None, Lean),
+            (Provider::Gemini, None, Lean),
+            (Provider::ClaudeCode, Some("opus"), Lean),
+            (Provider::ClaudeCode, Some("Sonnet"), Lean),
+            (Provider::ClaudeCode, Some("claude-opus-4-7"), Lean),
+            (Provider::Codex, Some("gpt-5-codex"), Lean),
+            (Provider::Gemini, Some("gemini-2.5-pro"), Lean),
+            // A local or unknown model behind the provider's CLI.
+            (Provider::ClaudeCode, Some("qwen3-coder:30b"), Guided),
+            (Provider::ClaudeCode, Some("my-finetune"), Guided),
+            (Provider::Codex, Some("qwen2.5-coder"), Guided),
+            (Provider::Gemini, Some("gemma-3"), Guided),
+        ];
+        for (provider, model, want) in table {
+            assert_eq!(
+                HarnessProfile::default_for(provider, model),
+                want,
+                "{provider:?} {model:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_claude_code_loads_skills_on_demand() {
+        assert!(Provider::ClaudeCode.loads_skills_on_demand());
+        assert!(!Provider::Codex.loads_skills_on_demand());
+        assert!(!Provider::Gemini.loads_skills_on_demand());
     }
 }

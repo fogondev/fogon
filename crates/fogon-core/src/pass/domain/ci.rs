@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::workflow::domain::ci_gate::CheckRun;
+use crate::check::domain::CheckRun;
 
 /// The state of a commit's checks, reduced to four values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

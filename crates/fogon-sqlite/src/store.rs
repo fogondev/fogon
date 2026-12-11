@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use fogon_core::factory::application::{StateError, StateStore};
 use fogon_core::factory::domain::{
     AgentState, ChangeAction, EntityKind, FogonId, NewAgent, NewProject, NewRegistryRepo,
-    NewRuntime, NewSyncRun, NewWorkflow, ProjectState, Provider, RegistryRepoState, RemoteId, Role,
+    NewRuntime, NewSyncRun, NewWorkflow, ProjectState, Provider, RegistryRepoState, RemoteId,
     RuntimeKind, RuntimeState, StateScope, SyncChange, SyncOutcome, SyncRun, Timestamp,
     WorkflowState,
 };
@@ -18,9 +18,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePo
 use crate::db::{driver_error, exec, fetch, int, opt_text, text};
 use crate::inspect;
 use crate::migrations::{Migration, migrate, migrations};
-use crate::schema::{
-    Agents, ProjectMembers, Projects, RegistryRepos, Runtimes, SyncChanges, SyncRuns, Workflows,
-};
+use crate::schema::{Agents, Projects, RegistryRepos, Runtimes, SyncChanges, SyncRuns, Workflows};
 
 /// How long a write waits for another process holding the file lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -212,12 +210,17 @@ fn runtime_from(row: &sqlx::sqlite::SqliteRow) -> Result<RuntimeState, StateErro
 }
 
 fn agent_from(row: &sqlx::sqlite::SqliteRow) -> Result<AgentState, StateError> {
-    let role = text(row, "role")?;
     let provider = text(row, "provider")?;
+    let project = opt_text(row, "project")?;
     Ok(AgentState {
         id: read_id(row, "id")?,
         name: read_name(row)?,
-        role: Role::parse(&role).ok_or_else(|| corrupt("role", &role, "unknown"))?,
+        project: project
+            .map(|name| {
+                name.parse::<Name>()
+                    .map_err(|e| corrupt("agent project", &name, e))
+            })
+            .transpose()?,
         provider: Provider::parse(&provider)
             .ok_or_else(|| corrupt("provider", &provider, "unknown"))?,
         runtime: read_id(row, "runtime_id")?,
@@ -358,62 +361,6 @@ async fn ensure_unreferenced(
     }
 }
 
-async fn replace_team(
-    conn: &mut SqliteConnection,
-    scope: &StateScope,
-    project: &FogonId,
-    team: &[FogonId],
-) -> Result<(), StateError> {
-    for (index, member) in team.iter().enumerate() {
-        if team[..index].contains(member) {
-            return Err(StateError::Invalid(format!(
-                "team member {} is listed twice",
-                quote(member.as_str())
-            )));
-        }
-        Entity::agent().name_of(conn, scope, member).await?;
-    }
-    let mut clear = Query::delete();
-    clear
-        .from_table(ProjectMembers::Table)
-        .and_where(Expr::col(ProjectMembers::ProjectId).eq(project.as_str()));
-    exec(conn, &clear).await?;
-    for (position, member) in team.iter().enumerate() {
-        let mut insert = Query::insert();
-        insert
-            .into_table(ProjectMembers::Table)
-            .columns([
-                ProjectMembers::ProjectId,
-                ProjectMembers::AgentId,
-                ProjectMembers::Position,
-            ])
-            .values_panic([
-                project.as_str().into(),
-                member.as_str().into(),
-                i64::try_from(position).unwrap_or(i64::MAX).into(),
-            ]);
-        exec(conn, &insert).await?;
-    }
-    Ok(())
-}
-
-async fn team_of(
-    conn: &mut SqliteConnection,
-    project: &FogonId,
-) -> Result<Vec<FogonId>, StateError> {
-    let mut select = Query::select();
-    select
-        .column(ProjectMembers::AgentId)
-        .from(ProjectMembers::Table)
-        .and_where(Expr::col(ProjectMembers::ProjectId).eq(project.as_str()))
-        .order_by(ProjectMembers::Position, Order::Asc);
-    fetch(conn, &select)
-        .await?
-        .iter()
-        .map(|row| read_id(row, "agent_id"))
-        .collect()
-}
-
 async fn load_projects(
     conn: &mut SqliteConnection,
     scope: &StateScope,
@@ -437,7 +384,6 @@ async fn load_projects(
     for row in fetch(conn, &select).await? {
         let id = read_id(&row, "id")?;
         projects.push(ProjectState {
-            team: team_of(conn, &id).await?,
             id,
             name: read_name(&row)?,
             home_repo: text(&row, "home_repo")?,
@@ -498,7 +444,7 @@ fn agent_select(scope: &StateScope) -> sea_query::SelectStatement {
         .columns([
             Agents::Id,
             Agents::Name,
-            Agents::Role,
+            Agents::Project,
             Agents::Provider,
             Agents::RuntimeId,
             Agents::RemoteId,
@@ -630,7 +576,7 @@ impl StateStore for SqliteStateStore {
                 Agents::Id,
                 Agents::Scope,
                 Agents::Name,
-                Agents::Role,
+                Agents::Project,
                 Agents::Provider,
                 Agents::RuntimeId,
                 Agents::RemoteId,
@@ -639,7 +585,7 @@ impl StateStore for SqliteStateStore {
                 id.as_str().into(),
                 scope.as_str().into(),
                 agent.name.as_str().into(),
-                agent.role.id().into(),
+                agent.project.as_ref().map(Name::as_str).into(),
                 agent.provider.id().into(),
                 agent.runtime.as_str().into(),
                 agent.remote_id.as_str().into(),
@@ -649,7 +595,7 @@ impl StateStore for SqliteStateStore {
         Ok(AgentState {
             id,
             name: agent.name,
-            role: agent.role,
+            project: agent.project,
             provider: agent.provider,
             runtime: agent.runtime,
             remote_id: agent.remote_id,
@@ -694,7 +640,7 @@ impl StateStore for SqliteStateStore {
         update
             .table(Agents::Table)
             .value(Agents::Name, agent.name.as_str())
-            .value(Agents::Role, agent.role.id())
+            .value(Agents::Project, agent.project.as_ref().map(Name::as_str))
             .value(Agents::Provider, agent.provider.id())
             .value(Agents::RuntimeId, agent.runtime.as_str())
             .value(Agents::RemoteId, agent.remote_id.as_str())
@@ -706,18 +652,7 @@ impl StateStore for SqliteStateStore {
     async fn remove_agent(&self, scope: &StateScope, id: &FogonId) -> Result<(), StateError> {
         let mut tx = self.write().await?;
         let entity = Entity::agent();
-        let name = entity.name_of(&mut tx, scope, id).await?;
-        ensure_unreferenced(
-            &mut tx,
-            (
-                ProjectMembers::Table.into_iden(),
-                ProjectMembers::AgentId.into_iden(),
-            ),
-            id,
-            EntityKind::Agent,
-            &name,
-        )
-        .await?;
+        entity.name_of(&mut tx, scope, id).await?;
         entity.delete(&mut tx, scope, id).await?;
         tx.commit().await.map_err(|e| driver_error(&e))
     }
@@ -750,13 +685,11 @@ impl StateStore for SqliteStateStore {
                 project.remote_id.as_str().into(),
             ]);
         exec(&mut tx, &insert).await?;
-        replace_team(&mut tx, scope, &id, &project.team).await?;
         tx.commit().await.map_err(|e| driver_error(&e))?;
         Ok(ProjectState {
             id,
             name: project.name,
             home_repo: project.home_repo,
-            team: project.team,
             remote_id: project.remote_id,
         })
     }
@@ -797,7 +730,6 @@ impl StateStore for SqliteStateStore {
             .value(Projects::RemoteId, project.remote_id.as_str())
             .and_where(Expr::col(Projects::Id).eq(project.id.as_str()));
         exec(&mut tx, &update).await?;
-        replace_team(&mut tx, scope, &project.id, &project.team).await?;
         tx.commit().await.map_err(|e| driver_error(&e))
     }
 
@@ -805,11 +737,6 @@ impl StateStore for SqliteStateStore {
         let mut tx = self.write().await?;
         let entity = Entity::project();
         entity.name_of(&mut tx, scope, id).await?;
-        let mut clear = Query::delete();
-        clear
-            .from_table(ProjectMembers::Table)
-            .and_where(Expr::col(ProjectMembers::ProjectId).eq(id.as_str()));
-        exec(&mut tx, &clear).await?;
         let mut workflow = Query::delete();
         workflow
             .from_table(Workflows::Table)

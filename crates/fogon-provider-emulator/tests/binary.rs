@@ -48,7 +48,7 @@ fn env_conditions_and_first_match_wins() {
     let s = script(
         &dir,
         r#"{"version":1,"rules":[
-        {"args":["a"],"env":{"CLAUDE_CONFIG_DIR":{"suffix":"/ciso/claude"}},"stderr":"no\n","exit":1},
+        {"args":["a"],"env":{"CLAUDE_CONFIG_DIR":{"suffix":"/web/claude"}},"stderr":"no\n","exit":1},
         {"args":["a"],"env":{"CLAUDE_CONFIG_DIR":{"equals":"/x"}},"stdout":"eq\n","exit":0},
         {"args":["a"],"env":{"CLAUDE_CONFIG_DIR":{"unset":true}},"stdout":"unset\n","exit":3},
         {"args":["a"],"stdout":"any\n","exit":0}]}"#,
@@ -57,7 +57,7 @@ fn env_conditions_and_first_match_wins() {
         BIN,
         Some(&s),
         &["a"],
-        &[("CLAUDE_CONFIG_DIR", "/r/ciso/claude")],
+        &[("CLAUDE_CONFIG_DIR", "/r/web/claude")],
     );
     assert_eq!((o.status.code(), text(&o.stderr)), (Some(1), "no\n".into()));
     let o = run(BIN, Some(&s), &["a"], &[("CLAUDE_CONFIG_DIR", "/x")]);
@@ -218,21 +218,21 @@ fn the_script_is_found_next_to_the_invoked_path() {
 #[test]
 fn example_scripts_answer_like_the_real_cli() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    let brigade = examples.join("claude-brigade.json");
-    let o = run(BIN, Some(&brigade), &["--version"], &[]);
+    let project = examples.join("claude-project.json");
+    let o = run(BIN, Some(&project), &["--version"], &[]);
     assert_eq!(text(&o.stdout), "2.1.337 (Claude Code)\n");
-    let dir = [("CLAUDE_CONFIG_DIR", "/t/roles/ciso/claude")];
+    let dir = [("CLAUDE_CONFIG_DIR", "/t/stations/web/claude")];
     let with_token = [dir[0], ("CLAUDE_CODE_OAUTH_TOKEN", "t")];
-    let o = run(BIN, Some(&brigade), &["auth", "status"], &with_token);
+    let o = run(BIN, Some(&project), &["auth", "status"], &with_token);
     assert_eq!(o.status.code(), Some(0));
     assert!(text(&o.stdout).contains(r#""authMethod": "oauth_token""#));
-    let o = run(BIN, Some(&brigade), &["auth", "status"], &dir);
+    let o = run(BIN, Some(&project), &["auth", "status"], &dir);
     assert_eq!(o.status.code(), Some(1));
     assert!(text(&o.stdout).contains(r#""loggedIn": false"#));
 
     let mixed = examples.join("claude-mixed.json");
     let status = |role: &str, token: bool| {
-        let config = format!("/t/roles/{role}/claude");
+        let config = format!("/t/stations/{role}/claude");
         let mut envs = vec![("CLAUDE_CONFIG_DIR", config.as_str())];
         if token {
             envs.push(("CLAUDE_CODE_OAUTH_TOKEN", "t"));
@@ -240,12 +240,12 @@ fn example_scripts_answer_like_the_real_cli() {
         let o = run(BIN, Some(&mixed), &["auth", "status"], &envs);
         (o.status.code(), text(&o.stdout))
     };
-    assert_eq!(status("ciso", true).0, Some(1));
-    assert_eq!(status("developer", true).0, Some(0));
-    let (code, stdout) = status("developer", false);
+    assert_eq!(status("web", true).0, Some(1));
+    assert_eq!(status("fogon", true).0, Some(0));
+    let (code, stdout) = status("fogon", false);
     assert_eq!(code, Some(0));
     assert!(stdout.contains("claude.ai"));
-    assert_eq!(status("architect", false).0, Some(1));
+    assert_eq!(status("docs", false).0, Some(1));
 }
 
 /// The test emulators: dev and test tools, never part of a product binary (D48).

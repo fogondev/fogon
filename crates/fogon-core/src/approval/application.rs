@@ -88,10 +88,8 @@ impl Status {
 /// A verified refusal, ready to become a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewRefusal {
-    /// The agent of the run.
+    /// The agent of the run: its station id, the project's name.
     pub station: String,
-    /// The agent's role id.
-    pub role: String,
     /// The issue key of the run, when known.
     pub issue: Option<String>,
     /// The run.
@@ -111,10 +109,8 @@ pub struct NewRefusal {
 pub struct StoredCard {
     /// The card's UUID.
     pub id: String,
-    /// The agent of the run.
+    /// The agent of the run: its station id, the project's name.
     pub station: String,
-    /// The agent's role id.
-    pub role: String,
     /// The issue key of the run, when known.
     pub issue: Option<String>,
     /// The run of the last refusal.

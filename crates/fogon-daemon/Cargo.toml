@@ -15,8 +15,6 @@ path = "src/main.rs"
 
 [dependencies]
 axum.workspace = true
-brasa-core = { path = "../brasa/brasa-core" }
-brasa-sqlite = { path = "../brasa/brasa-sqlite" }
 clap.workspace = true
 fogon-claude-code = { path = "../fogon-claude-code" }
 fogon-core = { path = "../fogon-core" }
@@ -24,7 +22,6 @@ fogon-github = { path = "../fogon-github" }
 fogon-host-runtime = { path = "../fogon-host-runtime" }
 fogon-keyring = { path = "../fogon-keyring" }
 fogon-multica = { path = "../fogon-multica" }
-fogon-sandbox = { path = "../fogon-sandbox" }
 fogon-sqlite = { path = "../fogon-sqlite" }
 fogon-yaml = { path = "../fogon-yaml" }
 getrandom.workspace = true

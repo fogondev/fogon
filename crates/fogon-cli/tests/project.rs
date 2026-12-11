@@ -11,16 +11,6 @@ use fogon_multica_emulator::{Emulator, Seed};
 use serde_json::json;
 
 const TOKEN: &str = "mul_s3cr3t_t0k3n";
-const ROLES: [&str; 7] = [
-    "ci-gate",
-    "chief-of-staff",
-    "architect",
-    "developer",
-    "devops",
-    "ciso",
-    "qa",
-];
-
 struct Run {
     code: Option<i32>,
     stdout: String,
@@ -50,18 +40,7 @@ impl Machine {
 
     /// A factory that lists one project, `listed`.
     fn write_factory(&self) {
-        let mut text = String::from(
-            "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/acme/brigade-memory\nagents:\n",
-        );
-        for role in ROLES {
-            text.push_str(&format!(
-                "  - name: {role}\n    role: {role}\n    provider: claude-code\n    runtime: local\n"
-            ));
-        }
-        text.push_str("projects:\n  - name: listed\n    integration_gate: devops\n    repos:\n      - url: https://github.com/acme/listed\n        home: true\n    team:\n");
-        for role in ROLES {
-            text.push_str(&format!("      - {role}\n"));
-        }
+        let text = "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/acme/project-memory\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\nprojects:\n  - name: listed\n    repos:\n      - url: https://github.com/acme/listed\n        home: true\n";
         std::fs::write(self.config(), text).unwrap();
     }
 
@@ -282,6 +261,9 @@ fn empty_multica() -> Emulator {
         "runtimes": [{
             "id": uuid(0xa1), "daemon_id": uuid(0xd1), "name": "Claude (m1)", "custom_name": null,
             "provider": "claude", "runtime_mode": "local", "status": "online"
+        }],
+        "workflows": [{
+            "id": uuid(2), "name": "Default", "description": "", "is_default": true, "steps": []
         }]
     });
     Emulator::start(Seed::from_json(&seed.to_string()).unwrap()).unwrap()

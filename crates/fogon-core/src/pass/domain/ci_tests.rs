@@ -1,7 +1,7 @@
 //! `AC35a`: the CI roll-up.
 
 use super::*;
-use crate::workflow::domain::ci_gate::CheckRun;
+use crate::check::domain::CheckRun;
 
 fn run(id: u64, app: u64, name: &str, status: &str, conclusion: Option<&str>) -> CheckRun {
     CheckRun {

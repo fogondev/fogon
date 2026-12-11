@@ -7,7 +7,7 @@
 //! with the same reason. The card holds only the validated subject and fixed strings.
 //!
 //! AP2: "Always allow" derives the rule from the card (never from the request), adds it to the
-//! station's `allow` in `factory.yaml` through [`crate::factory_file`], and answers the command
+//! project agent's `allow` in `factory.yaml` through [`crate::factory_file`], and answers the command
 //! the human runs to reinstall the policy. `fogond` never runs it (D32).
 
 use std::collections::{HashMap, VecDeque};
@@ -21,16 +21,17 @@ use fogon_core::approval::application::{
 };
 use fogon_core::approval::domain::{Kind, Refusal, guard_reason, names_subject};
 use fogon_core::factory::application::{MachinePaths, install_inputs, station_config};
-use fogon_core::factory::domain::{AllowDraft, AllowRule, Factory, RemoteId, StateScope};
+use fogon_core::factory::domain::{
+    AllowDraft, AllowRule, Factory, FactoryDraft, ProjectAllowDraft, RemoteId, StateScope,
+};
 use fogon_core::line::application::LineError;
 use fogon_core::shared::domain::format_rfc3339;
 use fogon_sqlite::SqliteStateStore;
-use fogon_yaml::EmbeddedBrigadePack;
 use serde_json::{Value, json};
 
 use crate::events::EventLog;
 use crate::factory_file::{EditError, edit};
-use crate::line::Live;
+use crate::runs::Live;
 
 /// How long an `Idempotency-Key` keeps its stored answer, and how many are kept.
 const IDEMPOTENT_FOR: Duration = Duration::from_hours(24);
@@ -42,7 +43,7 @@ const WATERMARKS_MAX: usize = 500;
 
 /// Where the agents' machine paths and user come from: the values the generated `settings.json`
 /// of every station uses, which the guard's error text names. Flags of `fogond`; the placeholders
-/// of the brigade view when not given (then no real line matches and no card is made).
+/// when not given (then no real line matches and no card is made).
 #[derive(Debug, Clone)]
 pub(crate) struct AgentsSetup {
     /// The install directory of the agents' user (`<agents-home>/.fogon`).
@@ -64,10 +65,11 @@ impl Default for AgentsSetup {
     }
 }
 
-/// What the checks need to know of one station.
+/// What the checks need to know of one project agent's station.
 struct Station {
-    role: String,
-    /// `<guard> guard --policy <dir>/roles/<role>/policy.json`
+    /// The station id: the project's name.
+    name: String,
+    /// `<guard> guard --policy <dir>/stations/<station>/policy.json`
     hook: String,
     /// The station's computed `policy.json`.
     policy: String,
@@ -203,8 +205,7 @@ impl Approvals {
                     continue;
                 };
                 let new = NewRefusal {
-                    station: run.agent.clone(),
-                    role: station.role.clone(),
+                    station: station.name.clone(),
                     issue: issue_key(&run.issue_key),
                     run: run.run.clone(),
                     kind: refusal.kind,
@@ -328,12 +329,12 @@ impl Approvals {
         if card.station != station {
             return Err(Failure::NotAllowed("the card is about another station"));
         }
-        let same_role = self
+        if !self
             .factory
-            .agents()
+            .projects()
             .iter()
-            .any(|agent| agent.name.as_str() == station && agent.role.id() == card.role);
-        if !same_role {
+            .any(|project| project.name.as_str() == station)
+        {
             return Err(Failure::NotAllowed("the station is not in the factory"));
         }
         let path = self.factory_path.clone();
@@ -399,12 +400,9 @@ impl Approvals {
     }
 }
 
-/// Adds `rule` to the `allow` of the agent called `station`: nothing changes when it is there.
-fn add_rule(
-    draft: &mut fogon_core::factory::domain::FactoryDraft,
-    station: &str,
-    rule: &AllowRule,
-) -> Result<(), &'static str> {
+/// Adds `rule` to the `allow` of the project called `station`: nothing changes when it is there.
+/// The agent of a project is installed with its project's rules (D59).
+fn add_rule(draft: &mut FactoryDraft, station: &str, rule: &AllowRule) -> Result<(), &'static str> {
     let entry = match rule {
         AllowRule::Command(program) => AllowDraft {
             command: Some(program.clone()),
@@ -415,19 +413,31 @@ fn add_rule(
             multica: Some(words.clone()),
         },
     };
-    let agent = draft
-        .agents
-        .iter_mut()
-        .find(|agent| agent.name == station)
-        .ok_or("the station is not in factory.yaml")?;
-    if !agent.allow.contains(&entry) {
-        agent.allow.push(entry);
+    if !draft.projects.iter().any(|project| project.name == station) {
+        return Err("the station is not in factory.yaml");
+    }
+    let at = if let Some(at) = draft
+        .allow
+        .iter()
+        .position(|entry| entry.project == station)
+    {
+        at
+    } else {
+        draft.allow.push(ProjectAllowDraft {
+            project: station.to_owned(),
+            rules: Vec::new(),
+        });
+        draft.allow.len() - 1
+    };
+    let rules = &mut draft.allow[at].rules;
+    if !rules.contains(&entry) {
+        rules.push(entry);
     }
     Ok(())
 }
 
-/// The computed policy and hook of every agent of the factory. Empty when the install would
-/// refuse the brigade (two agents in a role, an entry that can never be allowed).
+/// The computed policy and hook of every project's agent. Empty when the install would refuse
+/// the factory (an entry that can never be allowed).
 fn stations_of(factory: &Factory, agents: &AgentsSetup) -> HashMap<String, Station> {
     let machine = MachinePaths {
         dir: PathBuf::from(&agents.dir),
@@ -438,20 +448,16 @@ fn stations_of(factory: &Factory, agents: &AgentsSetup) -> HashMap<String, Stati
         return HashMap::new();
     };
     let mut stations = HashMap::new();
-    for agent in factory.agents() {
-        let Ok(config) = station_config(
-            &EmbeddedBrigadePack,
-            &FsPermissionsInstaller,
-            &options,
-            agent.role,
-        ) else {
+    for project in factory.projects() {
+        let name = project.name.as_str();
+        let Ok(config) = station_config(&FsPermissionsInstaller, &options, name) else {
             return HashMap::new();
         };
         stations.insert(
-            agent.name.as_str().to_owned(),
+            name.to_owned(),
             Station {
-                role: agent.role.id().to_owned(),
-                hook: guard_hook_command(&agents.guard, &agents.dir, agent.role.id()),
+                name: name.to_owned(),
+                hook: guard_hook_command(&agents.guard, &agents.dir, name),
                 policy: config.policy,
             },
         );
@@ -467,7 +473,7 @@ async fn verified(
     command: &str,
     work_dir: Option<&str>,
 ) -> Option<Refusal> {
-    let reason = guard_reason(output, &station.hook, &station.role)?;
+    let reason = guard_reason(output, &station.hook, &station.name)?;
     let refusal = Refusal::parse(reason);
     if refusal.kind != Kind::Structural && !names_subject(&refusal, command) {
         return None;
@@ -518,7 +524,6 @@ pub(crate) fn card_json(card: &StoredCard) -> Value {
         "type": "approval",
         "id": card.id,
         "station": card.station,
-        "role": card.role,
         "issue": card.issue,
         "run": card.run,
         "kind": card.kind.id(),
@@ -536,8 +541,81 @@ pub(crate) fn card_json(card: &StoredCard) -> Value {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
 mod tests {
+    use fogon_core::factory::application::{
+        Environment, FactorySource, FactorySourceError, load_factory,
+    };
+    use fogon_core::factory::domain::FactoryDraft;
+    use fogon_yaml::parse_factory;
+
     use super::*;
+
+    const FACTORY: &str = "orchestrator:
+  type: multica
+  url: https://multica.example.invalid
+  workspace: fogondev
+providers: [claude-code]
+runtimes:
+  - name: local
+    type: host
+    machine: mac-mini
+agent_profiles:
+  - name: frontier
+    provider: claude-code
+    runtime: local
+projects:
+  - name: demo
+    agent_profile: frontier
+    repos:
+      - url: https://github.com/example/demo
+        home: true
+  - name: other
+    agent_profile: frontier
+    repos:
+      - url: https://github.com/example/other
+        home: true
+";
+
+    struct Draft(FactoryDraft);
+
+    impl FactorySource for Draft {
+        fn load(&self) -> Result<FactoryDraft, FactorySourceError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    struct NoEnv;
+
+    impl Environment for NoEnv {
+        fn var(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    fn agents() -> AgentsSetup {
+        AgentsSetup {
+            dir: "/agents/.fogon".to_owned(),
+            guard: "/usr/local/bin/fogon".to_owned(),
+            user: "fogon".to_owned(),
+        }
+    }
+
+    fn draft() -> FactoryDraft {
+        parse_factory("factory.yaml", FACTORY).unwrap()
+    }
+
+    fn factory_of(draft: FactoryDraft) -> Factory {
+        load_factory(&Draft(draft), &NoEnv).unwrap()
+    }
+
+    /// The exact line the guard's error result holds for a refusal of `station`.
+    fn line(station: &Station, reason: &str) -> String {
+        format!(
+            "PreToolUse:Bash hook error: [{}]: fogon policy ({}): {reason}",
+            station.hook, station.name
+        )
+    }
 
     #[test]
     fn uuids_are_lowercase_hyphenated_hex() {
@@ -558,5 +636,103 @@ mod tests {
         for bad in ["fogo-1", "FOGO-", "FOGO-12345678", "FOGO12", "1A-1", ""] {
             assert_eq!(issue_key(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn every_project_agent_is_a_station_with_its_own_hook_and_policy() {
+        let stations = stations_of(&factory_of(draft()), &agents());
+        let mut names: Vec<&str> = stations.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["demo", "other"]);
+        let demo = &stations["demo"];
+        assert_eq!(demo.name, "demo");
+        assert!(
+            demo.hook.ends_with("/stations/demo/policy.json"),
+            "{}",
+            demo.hook
+        );
+        assert!(demo.policy.contains("\"cargo\"") || demo.policy.contains("\"git\""));
+    }
+
+    #[tokio::test]
+    async fn a_refused_command_of_a_project_agent_is_a_card_for_that_station() {
+        let stations = stations_of(&factory_of(draft()), &agents());
+        let demo = &stations["demo"];
+        let output = line(demo, "command not allowed for this agent: pnpm");
+        let refusal = verified(demo, &output, "pnpm install", None)
+            .await
+            .expect("a card");
+        assert_eq!(refusal.kind, Kind::Command);
+        assert_eq!(refusal.subject.as_deref(), Some("pnpm"));
+        assert!(refusal.allowable);
+        // The same line from another project's agent is not this station's refusal.
+        assert!(
+            verified(&stations["other"], &output, "pnpm install", None)
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_write_to_a_protected_gate_file_is_a_card_that_cannot_be_allowed() {
+        let stations = stations_of(&factory_of(draft()), &agents());
+        let demo = &stations["demo"];
+        let command = "echo x > .github/workflows/ci.yml";
+        let cwd = std::env::temp_dir();
+        let Verdict::Block { reason, .. } =
+            evaluate_bash(demo.policy.as_bytes(), command, &cwd, None)
+        else {
+            panic!("the guard must refuse a write to a gate file");
+        };
+        let output = line(demo, &reason);
+        let refusal = verified(demo, &output, command, cwd.to_str())
+            .await
+            .expect("a card");
+        assert_eq!(refusal.kind, Kind::Structural);
+        assert!(!refusal.allowable);
+    }
+
+    #[test]
+    fn allowing_a_command_adds_it_to_the_project_agents_allow_and_to_its_policy() {
+        let mut changed = draft();
+        add_rule(&mut changed, "demo", &AllowRule::Command("pnpm".to_owned())).unwrap();
+        // Twice changes nothing more.
+        let once = changed.clone();
+        add_rule(&mut changed, "demo", &AllowRule::Command("pnpm".to_owned())).unwrap();
+        assert_eq!(changed, once);
+        assert_eq!(changed.allow.len(), 1);
+        assert_eq!(changed.allow[0].project, "demo");
+
+        let before = stations_of(&factory_of(draft()), &agents());
+        let after = stations_of(&factory_of(changed), &agents());
+        let commands = |station: &Station| -> Vec<String> {
+            let policy: Value = serde_json::from_str(&station.policy).unwrap();
+            policy["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c.as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert!(!commands(&before["demo"]).contains(&"pnpm".to_owned()));
+        assert!(commands(&after["demo"]).contains(&"pnpm".to_owned()));
+        assert!(
+            !commands(&after["other"]).contains(&"pnpm".to_owned()),
+            "another project's agent keeps its own rules"
+        );
+    }
+
+    #[test]
+    fn allowing_for_a_station_that_is_not_a_project_is_refused() {
+        let mut changed = draft();
+        assert_eq!(
+            add_rule(
+                &mut changed,
+                "ghost",
+                &AllowRule::Command("pnpm".to_owned())
+            ),
+            Err("the station is not in factory.yaml")
+        );
+        assert_eq!(changed.allow.len(), 0);
     }
 }

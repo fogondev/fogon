@@ -1,6 +1,6 @@
 //! `run_real`: real provider turns in the eval container (FOGO-59 E1–E5, E7 outcomes, E12 kill).
 //!
-//! It decides what runs (selection, reuse, plan), asks before spending, and stops spending at the
+//! It decides what runs (selection, plan), asks before spending, and stops spending at the
 //! cap: the stream is counted line by line and the container is killed when the invocation's total
 //! reaches [`EVAL_TOKEN_CAP`], when the turn's own clock runs out, or when the run root grows past
 //! its limit. Every kill goes through [`ContainerEngine::kill`].
@@ -17,8 +17,8 @@ use super::{
     Terminal, run_case,
 };
 use crate::evals::domain::{
-    Case, ContainerSpec, DEFAULT_CASE_BUDGET, EVAL_TOKEN_CAP, Inputs, MAX_LINE_BYTES,
-    MAX_RUN_ROOT_BYTES, RunRecord, StreamEvent, Turn, TurnMeter, printable,
+    Case, ContainerSpec, DEFAULT_CASE_BUDGET, EVAL_TOKEN_CAP, MAX_LINE_BYTES, MAX_RUN_ROOT_BYTES,
+    RunRecord, StreamEvent, Turn, TurnMeter, printable,
 };
 use crate::shared::domain::Secret;
 
@@ -68,34 +68,22 @@ pub trait AgentProvider {
     fn result_text(&self, line: &str) -> Option<String>;
 }
 
-/// What the agent is given, on one side of the change.
+/// What the agent is given for a case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentInputs {
-    /// The role's `ROLE.md`, body and permissions.
-    pub role: String,
-    /// The per-turn message rendered from the workflow template.
+    /// The per-turn message.
     pub message: String,
-    /// The model of the role on this side (`defaults.model` of its `ROLE.md`); the run passes it
-    /// to the provider. `None` leaves the provider's own default.
+    /// The model the run passes to the provider. `None` leaves the provider's own default.
     pub model: Option<String>,
 }
 
-/// A [`CaseWorkspace`] for real runs, one per side of the change.
+/// A [`CaseWorkspace`] for real runs.
 pub trait RealWorkspace: CaseWorkspace {
-    /// What the agent would receive for the case on this side.
+    /// What the agent receives for the case.
     ///
     /// # Errors
     /// A one-line reason when it cannot be rendered.
     fn agent_inputs(&self, case: &Case) -> Result<AgentInputs, String>;
-
-    /// The inputs a record of this case would have on this side, for reuse (E3). They include
-    /// `Inputs::image`: the engine's content id of the image (`docker image inspect --format
-    /// '{{.Id}}'`), not its tag, which a rebuild from the same context keeps (CISO S4, D2). The
-    /// container must run by that id, so that what was recorded is what ran.
-    ///
-    /// # Errors
-    /// A one-line reason when they cannot be told.
-    fn expected_inputs(&self, case: &Case) -> Result<Inputs, String>;
 
     /// The `docker run` of the turn, with the provider's `args` after the entrypoint.
     ///
@@ -117,24 +105,6 @@ pub trait RealWorkspace: CaseWorkspace {
     fn free_bytes(&self) -> u64;
 }
 
-/// Which brigade a run belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunSide {
-    /// The brigade before the change.
-    Baseline,
-    /// The brigade with the change.
-    Candidate,
-}
-
-impl RunSide {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Baseline => "baseline",
-            Self::Candidate => "candidate",
-        }
-    }
-}
-
 /// What `run_real` is asked.
 #[derive(Debug)]
 pub struct RealRequest<'a> {
@@ -142,10 +112,8 @@ pub struct RealRequest<'a> {
     pub cases: &'a [Case],
     /// The cases to narrow to (`--case`); empty for all.
     pub only: &'a [String],
-    /// Runs per case and side.
+    /// Runs per case.
     pub repeat: u32,
-    /// Baseline records that may be reused (`--reuse`).
-    pub reuse: &'a [RunRecord],
     /// Rubric version and keep; the label and secrets are set per run.
     pub options: RunOptions,
     /// The token the container's client gets; never printed or recorded.
@@ -165,10 +133,8 @@ pub struct RealRequest<'a> {
 
 /// What `run_real` talks to.
 pub struct RealPorts<'a, W, E, P> {
-    /// The baseline brigade's workspaces.
-    pub baseline: &'a W,
-    /// The candidate brigade's workspaces.
-    pub candidate: &'a W,
+    /// The workspaces of the runs.
+    pub workspace: &'a W,
     /// The engine.
     pub engine: &'a E,
     /// The provider.
@@ -191,8 +157,6 @@ fn refuse<T>(message: impl Into<String>) -> Result<T, RealError> {
 /// One run that happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RealRunReport {
-    /// Which side it was.
-    pub side: RunSide,
     /// Which repeat (from 0).
     pub repeat: u32,
     /// The stored record.
@@ -205,7 +169,7 @@ pub struct RealRunReport {
 
 impl RealRunReport {
     /// The turn ended badly and used no tokens: the model never answered, so the run says nothing
-    /// about the roles it was meant to compare.
+    /// about the agent.
     #[must_use]
     pub fn failed_before_model(&self) -> bool {
         self.record.turns.first().is_none_or(|t| {
@@ -217,15 +181,9 @@ impl RealRunReport {
 /// What an invocation did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RealReport {
-    /// No case's inputs changed: nothing was planned.
-    pub nothing_to_evaluate: bool,
-    /// Cases named by `--case` whose inputs are the same on both sides.
-    pub skipped_unchanged: Vec<String>,
-    /// Baseline records reused instead of run.
-    pub reused: Vec<RunRecord>,
     /// The runs, in order.
     pub runs: Vec<RealRunReport>,
-    /// Runs that did not start, with why: `<case> <side>: not run (budget)`.
+    /// Runs that did not start, with why: `<case>: not run (budget)`.
     pub not_run: Vec<String>,
     /// Tokens spent by the whole invocation.
     pub tokens: u64,
@@ -235,7 +193,6 @@ pub struct RealReport {
 
 struct Planned<'a> {
     case: &'a Case,
-    side: RunSide,
     repeat: u32,
 }
 
@@ -256,36 +213,29 @@ where
     P: AgentProvider + Sync,
 {
     let RealPorts {
-        baseline,
-        candidate,
+        workspace,
         engine,
         provider,
         sink,
         terminal,
     } = ports;
     let mut report = RealReport::default();
-    let selected = select(baseline, candidate, request, &mut report, out)?;
+    let selected = select(request)?;
     if selected.is_empty() {
-        report.nothing_to_evaluate = true;
-        let _ = writeln!(out, "nothing to evaluate: no case's inputs changed");
+        let _ = writeln!(out, "nothing to evaluate: the suite has no case");
         return Ok(report);
     }
-    let planned = plan(baseline, provider, request, &selected, &mut report)?;
+    let planned = plan(request, &selected);
     // Saturating: a huge `budget.tokens` must fail the check, not wrap past it (CISO S3).
     let estimate = planned.iter().fold(0u64, |sum, p| {
         sum.saturating_add(p.case.budget.tokens.unwrap_or(DEFAULT_CASE_BUDGET))
     });
     if estimate > EVAL_TOKEN_CAP {
         return refuse(format!(
-            "plan needs about {estimate} tokens, over the {EVAL_TOKEN_CAP} cap: narrow it with --case or --reuse"
+            "plan needs about {estimate} tokens, over the {EVAL_TOKEN_CAP} cap: narrow it with --case"
         ));
     }
-    let _ = writeln!(
-        out,
-        "plan: {} runs, {} reused, about {estimate} tokens",
-        planned.len(),
-        report.reused.len()
-    );
+    let _ = writeln!(out, "plan: {} runs, about {estimate} tokens", planned.len());
     if !terminal.available() {
         return refuse("eval run needs an interactive terminal to confirm spending");
     }
@@ -301,13 +251,9 @@ where
         Ok(false) => return refuse("not confirmed: nothing was run"),
         Err(error) => return refuse(format!("cannot read the answer: {}", error.kind())),
     }
-    for record in &report.reused {
-        sink.store(record).map_err(RealError)?;
-    }
     execute(
         &Exec {
-            baseline,
-            candidate,
+            workspace,
             engine,
             provider,
             sink,
@@ -320,13 +266,7 @@ where
     Ok(report)
 }
 
-fn select<'a, W: RealWorkspace>(
-    baseline: &W,
-    candidate: &W,
-    request: &RealRequest<'a>,
-    report: &mut RealReport,
-    out: &mut dyn Write,
-) -> Result<Vec<&'a Case>, RealError> {
+fn select<'a>(request: &RealRequest<'a>) -> Result<Vec<&'a Case>, RealError> {
     if let Some(unknown) = request
         .only
         .iter()
@@ -334,74 +274,24 @@ fn select<'a, W: RealWorkspace>(
     {
         return refuse(format!("no such case: {}", printable(unknown)));
     }
-    let mut selected = Vec::new();
-    for case in request.cases {
-        if !request.only.is_empty() && !request.only.contains(&case.id) {
-            continue;
-        }
-        let side = |ws: &W| {
-            ws.agent_inputs(case)
-                .map_err(|e| RealError(format!("{}: {e}", printable(&case.id))))
-        };
-        if side(baseline)? == side(candidate)? {
-            // Only a case the user named is worth a line; the rest were never asked for.
-            if !request.only.is_empty() {
-                let _ = writeln!(out, "skipped (unchanged): {}", printable(&case.id));
-                report.skipped_unchanged.push(case.id.clone());
-            }
-        } else {
-            selected.push(case);
-        }
-    }
-    Ok(selected)
+    Ok(request
+        .cases
+        .iter()
+        .filter(|case| request.only.is_empty() || request.only.contains(&case.id))
+        .collect())
 }
 
-fn plan<'a, W: RealWorkspace, P: AgentProvider>(
-    baseline: &W,
-    provider: &P,
-    request: &RealRequest<'_>,
-    selected: &[&'a Case],
-    report: &mut RealReport,
-) -> Result<Vec<Planned<'a>>, RealError> {
+fn plan<'a>(request: &RealRequest<'_>, selected: &[&'a Case]) -> Vec<Planned<'a>> {
     let repeat = request.repeat.max(1);
-    let mut planned = Vec::new();
-    for case in selected {
-        let mut expected = baseline
-            .expected_inputs(case)
-            .map_err(|e| RealError(format!("{}: {e}", printable(&case.id))))?;
-        expected.rubric_version = request.options.rubric_version;
-        provider.name().clone_into(&mut expected.runner);
-        let found: Vec<&RunRecord> = request
-            .reuse
-            .iter()
-            // A record without an image id is never reused, whatever the workspace says (E3).
-            .filter(|r| r.case == case.id && r.inputs.image.is_some() && r.inputs == expected)
-            .take(repeat as usize)
-            .collect();
-        let reused = u32::try_from(found.len()).unwrap_or(repeat);
-        report.reused.extend(found.into_iter().cloned());
-        for n in 0..repeat {
-            if n >= reused {
-                planned.push(Planned {
-                    case,
-                    side: RunSide::Baseline,
-                    repeat: n,
-                });
-            }
-            planned.push(Planned {
-                case,
-                side: RunSide::Candidate,
-                repeat: n,
-            });
-        }
-    }
-    Ok(planned)
+    selected
+        .iter()
+        .flat_map(|case| (0..repeat).map(move |n| Planned { case, repeat: n }))
+        .collect()
 }
 
 /// What the loop shares.
 struct Exec<'a, W, E, P> {
-    baseline: &'a W,
-    candidate: &'a W,
+    workspace: &'a W,
     engine: &'a E,
     provider: &'a P,
     sink: &'a (dyn RecordSink + Sync),
@@ -500,7 +390,7 @@ impl Schedule {
         while let Some(slot) = self.slots.remove(&self.printed) {
             let run = &planned[self.printed];
             self.printed += 1;
-            let name = format!("{} {}", printable(&run.case.id), run.side.label());
+            let name = printable(&run.case.id);
             match slot {
                 Slot::Skipped(line) => {
                     let _ = writeln!(out, "{line}");
@@ -590,15 +480,12 @@ where
                     .stopped
                     .or((!fits && state.in_flight == 0).then_some("budget"));
                 if let Some(reason) = skip {
-                    let name = format!("{} {}", printable(&run.case.id), run.side.label());
+                    let name = printable(&run.case.id);
                     let skipped = format!("{name}: not run ({reason})");
                     state.slots.insert(next, Slot::Skipped(skipped));
                     next += 1;
                 } else if fits && state.in_flight < jobs {
-                    let workspace = match run.side {
-                        RunSide::Baseline => exec.baseline,
-                        RunSide::Candidate => exec.candidate,
-                    };
+                    let workspace = exec.workspace;
                     if workspace.free_bytes() < MIN_FREE_BYTES {
                         state.failure = Some(RealError("not enough free disk space to run".into()));
                     } else {
@@ -656,7 +543,6 @@ where
         notes: RefCell::default(),
     };
     let mut options = request.options.clone();
-    options.label = Some(run.side.label().to_owned());
     options.secrets.push(request.token.expose().to_owned());
     let outcome = run_case(workspace, &runner, exec.sink, run.case, &options).map_err(|e| {
         RealError(format!(
@@ -675,7 +561,6 @@ where
 /// What the report keeps of a run that happened.
 fn finished(run: &Planned<'_>, record: RunRecord, notes: Notes) -> RealRunReport {
     RealRunReport {
-        side: run.side,
         repeat: run.repeat,
         record,
         finding: if notes.interrupted {
@@ -747,7 +632,6 @@ where
     fn run(&self, handle: &W::Handle, case: &Case) -> Turn {
         let started = Instant::now();
         let turn = |outcome: &str, exit_code: Option<i32>, meter: &TurnMeter| Turn {
-            role: case.role.clone(),
             outcome: outcome.to_owned(),
             exit_code,
             duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),

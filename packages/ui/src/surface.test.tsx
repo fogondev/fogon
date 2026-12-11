@@ -37,22 +37,22 @@ describe("Tag", () => {
     expect(tag.className).toContain("bg-surface-card");
   });
 
-  it("burns hot for what can write, and wears a role's tint and edge for what a station asks", () => {
+  it("burns hot for what can write, and wears a perspective's tint and edge", () => {
     const { rerender } = render(<Tag tone="hot">src/**</Tag>);
     let tag = screen.getByText("src/**");
     expect(tag.className).toContain("bg-fire-tint");
     expect(tag.className).toContain("border-line-hot");
     expect(tag.className).toContain("text-fire-highlight");
     rerender(
-      <Tag tone="role" station="chief-of-staff">
-        asks: chief-of-staff
+      <Tag tone="perspective" perspective="agent">
+        asks: agent
       </Tag>,
     );
-    tag = screen.getByText("asks: chief-of-staff");
-    expect(tag.className).toContain("bg-role-chief-of-staff/10");
-    expect(tag.className).toContain("border-role-chief-of-staff/28");
-    expect(tag.className).toContain("text-role-chief-of-staff");
-    expect(TAG_TONES).toEqual(["neutral", "hot", "role"]);
+    tag = screen.getByText("asks: agent");
+    expect(tag.className).toContain("bg-perspective-agent/10");
+    expect(tag.className).toContain("border-perspective-agent/28");
+    expect(tag.className).toContain("text-perspective-agent");
+    expect(TAG_TONES).toEqual(["neutral", "hot", "perspective"]);
   });
 });
 

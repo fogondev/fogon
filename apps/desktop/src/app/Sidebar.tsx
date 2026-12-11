@@ -1,9 +1,9 @@
 import { FogonMark, Wordmark } from "@fogon/brand";
+import { buildPath, keys } from "@fogon/fogond-client";
 import { IconButton, Tooltip } from "@fogon/ui";
+import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
-  ChefHat,
-  Flame,
   FolderPlus,
   PanelLeftClose,
   PanelLeftOpen,
@@ -22,10 +22,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { NavLink, useLocation } from "react-router";
-import { useKitchenClosed } from "./connection.tsx";
+import { NavLink, useLocation, useMatch } from "react-router";
+import { useConnectionState, useFogond, useKitchenClosed } from "./connection.tsx";
 import { KitchenEmber, useKitchenState } from "./KitchenEmber.tsx";
 import { OpenFolderButton } from "./OpenFolder.tsx";
+import { useOpenProblems } from "./problems.tsx";
 import { type ProjectEntry, useProjects } from "./projects.tsx";
 import { RemoveProjectDialog } from "./RemoveProject.tsx";
 import { ScrollFade } from "./ScrollFade.tsx";
@@ -41,9 +42,7 @@ const ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 
 const SECTIONS: { to: string; label: string; icon: ReactNode }[] = [
   { to: "/service", label: "Service", icon: <Soup {...ICON} /> },
-  { to: "/line", label: "The line", icon: <Flame {...ICON} /> },
   { to: "/activity", label: "Activity", icon: <Activity {...ICON} /> },
-  { to: "/brigade", label: "Brigade", icon: <ChefHat {...ICON} /> },
 ];
 
 // The icons sit 28 px from the window's edge in every mode (10 px of panel, 8 px of row, half of the 20 px box), the
@@ -141,6 +140,36 @@ function Monogram({ name, active, flag }: { name: string; active: boolean; flag:
 
 const NOT_SYNCED = "Not synced with Multica yet: it has no chat";
 
+/** The open project's chats under its row, newest last; the open chat is the current page. */
+function ChatLinks({ project }: { project: string }) {
+  const client = useFogond();
+  const connection = useConnectionState();
+  const ready = connection.kind === "connected" && !connection.setupMode;
+  const list = useQuery({
+    queryKey: keys.chat(project),
+    queryFn: () => client.get<{ chats: { id: string }[] }>(buildPath(["chat", project])),
+    enabled: ready,
+  });
+  const chats = list.data?.chats ?? [];
+  if (chats.length < 2) {
+    return null;
+  }
+  return (
+    <ul aria-label={`Chats of ${project}`} className="mt-0.5 mb-1 flex flex-col gap-0.5 pl-9">
+      {chats.map((chat, index) => (
+        <li key={chat.id}>
+          <NavLink
+            to={`/chat/${project}/${chat.id}`}
+            className="block truncate rounded-control px-2 py-1 text-body-sm text-ink-muted aria-[current=page]:text-ink"
+          >
+            {`Chat ${index + 1}`}
+          </NavLink>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function ProjectRow({
   project,
   rail,
@@ -152,6 +181,7 @@ function ProjectRow({
 }) {
   const removable = project.source === "folder" && !rail;
   const synced = project.chat;
+  const open = useMatch({ path: `/chat/${project.name}`, end: false }) !== null;
   return (
     <li className="group/row relative">
       <RailTip
@@ -183,6 +213,7 @@ function ProjectRow({
           )}
         </NavLink>
       </RailTip>
+      {rail || !open || !synced ? null : <ChatLinks project={project.name} />}
       {removable ? (
         <IconButton
           label={`Remove project ${project.name}`}
@@ -358,10 +389,34 @@ function PassSignal({ rail }: { rail: boolean }) {
   );
 }
 
+/**
+ * Open problems the agents reported, on Service's row: a count in the warning color at the row's end, a dot on the
+ * icon's corner on the rail.
+ */
+function ProblemsSignal({ rail, count }: { rail: boolean; count: number }) {
+  return (
+    <>
+      <span
+        aria-hidden
+        className={
+          rail
+            ? "absolute bottom-2 right-2 size-2 rounded-full bg-status-warning ring-2 ring-surface-sidebar"
+            : "ml-auto shrink-0 font-semibold text-status-warning tabular-nums"
+        }
+      >
+        {rail ? null : count}
+      </span>
+      <span className="sr-only">{`, ${count} open ${count === 1 ? "problem" : "problems"} reported by the agents`}</span>
+    </>
+  );
+}
+
 /** The kitchen's four destinations; while the kitchen is closed they are off, with the reason in a tooltip. */
 function KitchenNav({ rail, closed }: { rail: boolean; closed: string | null }) {
   const kitchen = useKitchenState();
   const orderUp = closed === null && kitchen.data?.waiting_at_pass === true;
+  const problems = useOpenProblems();
+  const open = closed === null ? (problems.data?.open ?? 0) : 0;
   return (
     <nav aria-label="Kitchen" className="flex shrink-0 flex-col px-2.5 pt-2">
       <ul className="flex flex-col gap-0.5">
@@ -370,6 +425,9 @@ function KitchenNav({ rail, closed }: { rail: boolean; closed: string | null }) 
             <>
               <span className={ROW_ICON}>{section.icon}</span>
               <span className={rail ? "sr-only" : "min-w-0 truncate"}>{section.label}</span>
+              {open > 0 && section.to === "/service" ? (
+                <ProblemsSignal rail={rail} count={open} />
+              ) : null}
               {orderUp && section.to === "/service" ? <PassSignal rail={rail} /> : null}
             </>
           );

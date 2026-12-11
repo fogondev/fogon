@@ -13,14 +13,8 @@ use serde_json::Value;
 
 const TOKEN: &str = "mul_placeholder_token";
 const SENTINEL: &str = "sentinel_real_token_do_not_leak";
-const ROLES: [(&str, &str); 6] = [
-    ("qa", "0f"),
-    ("chief-of-staff", "0a"),
-    ("architect", "0b"),
-    ("developer", "0c"),
-    ("devops", "0d"),
-    ("ciso", "0e"),
-];
+/// The hand-made agent that does the job of the project's agent.
+const HAND_AGENT: &str = "00000000-0000-4000-8000-00000000000a";
 const PROJECT: &str = "00000000-0000-4000-8000-00000000001e";
 
 fn examples() -> PathBuf {
@@ -41,7 +35,7 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        let seed = Seed::from_file(&examples().join("handmade-brigade.json")).unwrap();
+        let seed = Seed::from_file(&examples().join("handmade-project.json")).unwrap();
         Self {
             emulator: Emulator::start(seed).unwrap(),
             dir: tempfile::tempdir().unwrap(),
@@ -103,14 +97,15 @@ fn ac15_doctor_reaches_the_emulator_and_reports_its_version() {
 #[test]
 fn ac16_adopting_the_handmade_brigade_only_reads() {
     let world = World::new();
-    for (role, id) in ROLES {
-        let id = format!("00000000-0000-4000-8000-0000000000{id}");
-        let run = world.fogon(&["adopt", "agent", role, &id]);
-        assert_eq!(run.code, Some(0), "{}", say(&run));
-    }
+    let run = world.fogon(&["adopt", "agent", "fogon", HAND_AGENT]);
+    assert_eq!(run.code, Some(0), "{}", say(&run));
     let run = world.fogon(&["adopt", "project", "fogon", PROJECT]);
     assert_eq!(run.code, Some(0), "{}", say(&run));
-    assert!(run.stdout.contains("and its workflow"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("adopted project fogon"),
+        "{}",
+        run.stdout
+    );
     let log = world.log();
     let requests = log["requests"].as_array().unwrap();
     assert!(requests.len() > 5, "the commands must have read something");
@@ -124,10 +119,10 @@ fn ac16_adopting_the_handmade_brigade_only_reads() {
 #[test]
 fn ac17_the_plan_after_adopting_has_updates_and_changes_nothing() {
     let world = World::new();
-    for (role, id) in ROLES {
-        let id = format!("00000000-0000-4000-8000-0000000000{id}");
-        assert_eq!(world.fogon(&["adopt", "agent", role, &id]).code, Some(0));
-    }
+    assert_eq!(
+        world.fogon(&["adopt", "agent", "fogon", HAND_AGENT]).code,
+        Some(0)
+    );
     assert_eq!(
         world.fogon(&["adopt", "project", "fogon", PROJECT]).code,
         Some(0)
@@ -135,19 +130,9 @@ fn ac17_the_plan_after_adopting_has_updates_and_changes_nothing() {
     let before = world.emulator.state();
     let run = world.fogon(&["sync"]);
     assert_eq!(run.code, Some(0), "{}", say(&run));
-    assert!(
-        run.stdout.contains("~ update chief-of-staff"),
-        "{}",
-        run.stdout
-    );
-    // The hand-made catalog lacks only the status the v1 brigade added (D91).
-    let creates: Vec<&str> = run
-        .stdout
-        .lines()
-        .filter(|l| l.contains("+ create"))
-        .collect();
-    assert_eq!(creates.len(), 1, "{creates:?}");
-    assert!(creates[0].contains("qa_review"), "{creates:?}");
+    assert!(run.stdout.contains("~ update fogon"), "{}", run.stdout);
+    // Everything Multica needs already exists: the plan only updates the adopted agent.
+    assert!(!run.stdout.contains("+ create"), "{}", run.stdout);
     assert!(!run.stdout.contains("DELETES"), "{}", run.stdout);
     assert!(run.stdout.contains("Plan fingerprint: "), "{}", run.stdout);
     let log = world.log();
@@ -165,10 +150,10 @@ fn ac17_the_plan_after_adopting_has_updates_and_changes_nothing() {
 #[test]
 fn ac18_ac19_apply_changes_multica_and_the_next_sync_finds_nothing_to_do() {
     let world = World::new();
-    for (role, id) in ROLES {
-        let id = format!("00000000-0000-4000-8000-0000000000{id}");
-        assert_eq!(world.fogon(&["adopt", "agent", role, &id]).code, Some(0));
-    }
+    assert_eq!(
+        world.fogon(&["adopt", "agent", "fogon", HAND_AGENT]).code,
+        Some(0)
+    );
     assert_eq!(
         world.fogon(&["adopt", "project", "fogon", PROJECT]).code,
         Some(0)
@@ -185,19 +170,16 @@ fn ac18_ac19_apply_changes_multica_and_the_next_sync_finds_nothing_to_do() {
     let applied = world.fogon(&["sync", "--apply", fingerprint]);
     assert_eq!(applied.code, Some(0), "{}", say(&applied));
     let state = world.emulator.state();
+    // Only the adopted agent is Fogón's: it gets the base prompt, the others stay as they are.
     for agent in state["agents"].as_array().unwrap() {
-        assert_ne!(agent["instructions"], "by hand", "{agent}");
-        // The model is owned by the role since D89 (`defaults.model`); the other fields survive.
-        let model = if ["architect", "ciso"].contains(&agent["name"].as_str().unwrap_or_default()) {
-            "opus"
+        if agent["id"] == HAND_AGENT {
+            assert_ne!(agent["instructions"], "by hand", "{agent}");
+            assert_eq!(agent["model"], "opus", "{agent}");
         } else {
-            "sonnet"
-        };
-        assert_eq!(agent["model"], model, "{agent}");
+            assert_eq!(agent["instructions"], "by hand", "{agent}");
+        }
         assert_eq!(agent["custom_env"]["EXAMPLE_PLACEHOLDER"], "keep-me");
     }
-    let steps = state["workflows"][0]["steps"].as_array().unwrap();
-    assert!(!steps.is_empty(), "the workflow carries the rendered steps");
 
     let again = world.fogon(&["sync"]);
     assert_eq!(again.code, Some(0), "{}", say(&again));
@@ -308,28 +290,28 @@ fn ac24_the_demo_script_stays_inside_its_sandbox_in_a_hostile_environment() {
         .lines()
         .filter(|l| l.starts_with("$ fogon "))
         .collect();
-    assert_eq!(commands.len(), 13, "{}", run.stdout);
+    assert_eq!(commands.len(), 8, "{}", run.stdout);
     assert_eq!(commands[0], "$ fogon doctor");
-    assert_eq!(commands[8], "$ fogon sync");
+    assert_eq!(commands[3], "$ fogon sync");
     assert!(
-        commands[9].starts_with("$ fogon sync --apply "),
+        commands[4].starts_with("$ fogon sync --apply "),
         "{commands:?}"
     );
-    assert_eq!(commands[10], "$ fogon sync");
+    assert_eq!(commands[5], "$ fogon sync");
     assert_eq!(
-        commands[11],
+        commands[6],
         "$ fogon stats --since 2026-01-01 --until 2026-02-01"
     );
     assert_eq!(
-        commands[12],
+        commands[7],
         "$ fogon stats --since 2026-01-01 --until 2026-02-01 --json"
     );
     // With nothing to do `fogon sync` prints no fingerprint, so "No changes" is its last line,
     // right before the two `fogon stats` commands.
     let (_, after_sync) = run.stdout.rsplit_once("$ fogon sync\n").unwrap();
     let (finale, stats) = after_sync.split_once("$ fogon stats").unwrap();
-    assert!(stats.contains("By stage"), "{stats}");
-    assert!(stats.contains("\"schema\":\"fogon.stats/v1\""), "{stats}");
+    assert!(stats.contains("By project"), "{stats}");
+    assert!(stats.contains("\"schema\":\"fogon.stats/v2\""), "{stats}");
     assert!(
         !stats.contains("warning:"),
         "the adapter skipped an entry: {stats}"
@@ -368,26 +350,16 @@ fn ac24_the_demo_script_stays_inside_its_sandbox_in_a_hostile_environment() {
 }
 
 #[test]
-fn e9_stats_reads_stage_times_gates_and_human_wait_from_the_emulator() {
+fn e9_stats_reports_usage_by_project_model_and_issue_from_the_emulator() {
     let world = World::new();
-    for (role, id) in ROLES {
-        let id = format!("00000000-0000-4000-8000-0000000000{id}");
-        assert_eq!(world.fogon(&["adopt", "agent", role, &id]).code, Some(0));
-    }
+    assert_eq!(
+        world.fogon(&["adopt", "agent", "fogon", HAND_AGENT]).code,
+        Some(0)
+    );
     assert_eq!(
         world.fogon(&["adopt", "project", "fogon", PROJECT]).code,
         Some(0)
     );
-    // The seed's history is the hand-made brigade's; stats reads the stages of the shipped v1
-    // workflow, so the history is told in its statuses: `qa_review` is the gate, `in_dev` its back.
-    world.emulator.with_state(|state| {
-        let renamed = state["timelines"]
-            .to_string()
-            .replace("spec_ready", "in_dev")
-            .replace("design_review", "qa_review")
-            .replace("security_review", "qa_review");
-        state["timelines"] = serde_json::from_str(&renamed).unwrap();
-    });
     let run = world.fogon(&[
         "stats",
         "--since",
@@ -399,22 +371,12 @@ fn e9_stats_reads_stage_times_gates_and_human_wait_from_the_emulator() {
     assert_eq!(run.code, Some(0), "{}", say(&run));
     assert!(!run.stderr.contains("warning:"), "{}", run.stderr);
     let report: Value = serde_json::from_str(&run.stdout).expect("JSON on stdout");
-    let stages = report["by_stage"].as_array().unwrap();
-    assert!(stages.len() > 3, "{stages:?}");
-    let rejected = |name: &str| {
-        stages
-            .iter()
-            .find(|s| s["stage"] == name)
-            .map(|s| s["rejections"].clone())
-    };
-    // FOGO-1 went back twice and FOGO-2 once from `qa_review` to `in_dev`.
-    assert_eq!(rejected("qa_review"), Some(serde_json::json!(3)));
-    assert_eq!(report["human_wait"]["stage"], "ready_for_human");
-    assert!(report["human_wait"]["issues"].as_u64().unwrap() >= 1);
-    assert_eq!(
-        report["incomplete_timelines"],
-        serde_json::json!(["FOGO-3"])
-    );
-    assert_eq!(report["collection"]["status_changes_added"], 16);
+    assert_eq!(report["schema"], "fogon.stats/v2");
+    for table in ["by_project", "by_model", "by_issue"] {
+        assert!(report[table].is_array(), "{table}: {report}");
+    }
+    for gone in ["by_role", "by_stage", "human_wait"] {
+        assert!(report.get(gone).is_none(), "{gone}: {report}");
+    }
     assert_eq!(world.log()["unexpected"], serde_json::json!([]));
 }

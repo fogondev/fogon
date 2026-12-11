@@ -1,4 +1,4 @@
-//! `~/.fogon/sandbox.yaml`: how the brigade's sandboxes are built and started (D82).
+//! `~/.fogon/sandbox.yaml`: how the agents' sandboxes are built and started (D82).
 //!
 //! Every key is optional; a missing file means the defaults. Paths may start with `~/`.
 
@@ -16,10 +16,10 @@ pub const DEFAULT_TEMPLATE: &str = "fogon-sandbox:dev";
 /// The host port of the memory bridge.
 pub const DEFAULT_BRIDGE_PORT: u16 = 47_820;
 
-/// The settings of one role's sandbox; unset values fall back to the top-level ones.
+/// The settings of one station's sandbox; unset values fall back to the top-level ones.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RoleSettings {
+pub struct StationSettings {
     /// Memory limit of the microVM (`sbx create -m`), for example `8g`.
     #[serde(default)]
     pub memory: Option<String>,
@@ -32,7 +32,7 @@ pub struct RoleSettings {
     /// Extra host paths mounted at the same path, `PATH` or `PATH:ro`.
     #[serde(default)]
     pub mounts: Vec<String>,
-    /// Extra network allow rules for this role (`sbx policy allow network`).
+    /// Extra network allow rules for this station (`sbx policy allow network`).
     #[serde(default)]
     pub network: Vec<String>,
 }
@@ -63,7 +63,7 @@ struct Raw {
     #[serde(default)]
     agents: BTreeMap<String, String>,
     #[serde(default)]
-    roles: BTreeMap<String, RoleSettings>,
+    stations: BTreeMap<String, StationSettings>,
 }
 
 /// The resolved configuration.
@@ -73,12 +73,12 @@ pub struct SandboxConfig {
     pub template: String,
     /// The file with `CLAUDE_CODE_OAUTH_TOKEN` (and any other secret env), passed with `--env-file`.
     pub env_file: PathBuf,
-    /// The brigade's GitHub token, handed to each sandbox's credential proxy (`sbx secret set
+    /// The agents' GitHub token, handed to each sandbox's credential proxy (`sbx secret set
     /// github --sandbox`): the token never enters the microVM.
     pub github_token_file: PathBuf,
     /// The root of the Multica run directories, mounted read-write at the same path.
     pub workspaces: PathBuf,
-    /// Sandbox name = prefix + role.
+    /// Sandbox name = prefix + station.
     pub prefix: String,
     /// Default memory limit.
     pub memory: String,
@@ -86,12 +86,12 @@ pub struct SandboxConfig {
     pub cpus: Option<u32>,
     /// Port of the memory bridge on the host.
     pub bridge_port: u16,
-    /// The Multica CLI profile of the brigade's daemon.
+    /// The Multica CLI profile of the agents' daemon.
     pub multica_profile: String,
-    /// `MULTICA_DAEMON_ID` for the daemon: the id of the runtime the brigade's agents already use,
+    /// `MULTICA_DAEMON_ID` for the daemon: the id of the runtime the agents' agents already use,
     /// so moving to sandboxes keeps their runtime. Unset: the profile's own `daemon.id`.
     pub daemon_id: Option<String>,
-    /// The toolchain commands the roles' guard allows (`fogon permissions install --stack-commands`).
+    /// The toolchain commands the stations' guard allows (`fogon permissions install --stack-commands`).
     pub stack_commands: String,
     /// `git config user.name` inside every sandbox, when set.
     pub git_name: Option<String>,
@@ -103,10 +103,10 @@ pub struct SandboxConfig {
     pub network: Vec<String>,
     /// Extra mounts for every sandbox.
     pub mounts: Vec<String>,
-    /// Multica agent name → role, for names that do not slug to their role.
+    /// Multica agent name → station, for names that do not slug to their station.
     pub agents: BTreeMap<String, String>,
-    /// Per-role settings.
-    pub roles: BTreeMap<String, RoleSettings>,
+    /// Per-station settings.
+    pub stations: BTreeMap<String, StationSettings>,
 }
 
 /// Why the file was refused.
@@ -168,14 +168,14 @@ impl SandboxConfig {
                 "prefix {prefix:?}: letters, digits, - and _ only"
             )));
         }
-        for role in raw.roles.keys().chain(raw.agents.values()) {
-            if !is_role_name(role) {
+        for station in raw.stations.keys().chain(raw.agents.values()) {
+            if !is_station_name(station) {
                 return Err(ConfigError(format!(
-                    "role {role:?}: lowercase letters, digits and - only"
+                    "station {station:?}: lowercase letters, digits and - only"
                 )));
             }
         }
-        for port in raw.roles.values().flat_map(|role| &role.ports) {
+        for port in raw.stations.values().flat_map(|station| &station.ports) {
             if !is_port_mapping(port) {
                 return Err(ConfigError(format!(
                     "port {port:?}: write HOST:SANDBOX, for example 14201:1420"
@@ -219,32 +219,32 @@ impl SandboxConfig {
                 .map(|mount| expand_mount(mount, home))
                 .collect(),
             agents: raw.agents,
-            roles: raw
-                .roles
+            stations: raw
+                .stations
                 .into_iter()
-                .map(|(role, mut settings)| {
+                .map(|(station, mut settings)| {
                     settings.mounts = settings
                         .mounts
                         .iter()
                         .map(|m| expand_mount(m, home))
                         .collect();
-                    (role, settings)
+                    (station, settings)
                 })
                 .collect(),
         })
     }
 
-    /// The sandbox of `role`.
+    /// The sandbox of `station`.
     #[must_use]
-    pub fn sandbox_name(&self, role: &str) -> String {
-        format!("{}{role}", self.prefix)
+    pub fn sandbox_name(&self, station: &str) -> String {
+        format!("{}{station}", self.prefix)
     }
 
-    /// The settings of `role`, with the top-level defaults filled in.
+    /// The settings of `station`, with the top-level defaults filled in.
     #[must_use]
-    pub fn role(&self, role: &str) -> RoleSettings {
-        let own = self.roles.get(role).cloned().unwrap_or_default();
-        RoleSettings {
+    pub fn station(&self, station: &str) -> StationSettings {
+        let own = self.stations.get(station).cloned().unwrap_or_default();
+        StationSettings {
             memory: own.memory.or_else(|| Some(self.memory.clone())),
             cpus: own.cpus.or(self.cpus),
             ports: own.ports,
@@ -253,12 +253,12 @@ impl SandboxConfig {
         }
     }
 
-    /// The role of a Multica agent: the `agents` map, else its name as a slug
-    /// (`Chief of Staff` → `chief-of-staff`).
+    /// The station of a Multica agent: the `agents` map, else its name as a slug
+    /// (`Shop Agent` → `shop-agent`).
     #[must_use]
-    pub fn role_of_agent(&self, agent: &str) -> Option<String> {
-        if let Some(role) = self.agents.get(agent) {
-            return Some(role.clone());
+    pub fn station_of_agent(&self, agent: &str) -> Option<String> {
+        if let Some(station) = self.agents.get(agent) {
+            return Some(station.clone());
         }
         let slug = agent
             .trim()
@@ -266,13 +266,13 @@ impl SandboxConfig {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join("-");
-        is_role_name(&slug).then_some(slug)
+        is_station_name(&slug).then_some(slug)
     }
 }
 
-/// A role name: what a sandbox name and a directory may hold.
+/// A station name: what a sandbox name and a directory may hold.
 #[must_use]
-pub fn is_role_name(name: &str) -> bool {
+pub fn is_station_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
         && name

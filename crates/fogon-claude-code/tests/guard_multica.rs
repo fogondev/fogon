@@ -1,49 +1,44 @@
-//! FOGO-79: the guard allows only the `multica` subcommands of each role.
+//! FOGO-79: the guard allows only the `multica` subcommands of each station.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
 
 mod common;
 
-use common::{Harness, ROLES};
-use fogon_core::factory::application::BrigadePack;
-use fogon_yaml::EmbeddedBrigadePack;
+use common::{Harness, STATIONS};
+use fogon_core::factory::application::agent_policy;
+use fogon_core::factory::domain::StackCommands;
 use serde_json::json;
 
-const NOT_ALLOWED: &str = "multica subcommand not allowed for this role: ";
+const NOT_ALLOWED: &str = "multica subcommand not allowed for this agent: ";
 const OVERRIDE: &str = "multica: overriding the server, profile or workspace is not allowed";
 const EXTERNAL: &str = "multica: files outside the working directory are not allowed";
 
-fn listed(role: fogon_core::factory::domain::Role) -> Vec<String> {
-    EmbeddedBrigadePack
-        .role(role)
-        .unwrap()
-        .permissions
-        .multica
-        .names()
-        .to_vec()
+fn listed(station: &str) -> Vec<String> {
+    agent_policy(station, &StackCommands::new(Vec::new())).multica
 }
 
 #[test]
 fn every_listed_path_is_allowed_for_its_role() {
     let h = Harness::new();
-    for role in ROLES {
-        for path in listed(role) {
+    for station in STATIONS {
+        for path in listed(station) {
             // `attachment download` needs its confined destination (FOGO-74).
             let tail = if path == "attachment download" {
                 "X --output-dir .fogon/tmp/qa-import"
             } else {
                 "X"
             };
-            h.bash_allowed(role.id(), &format!("multica {path} {tail}"));
-            h.bash_allowed(role.id(), &format!("\"$MULTICA_CLI_PATH\" {path} {tail}"));
+            h.bash_allowed(station, &format!("multica {path} {tail}"));
+            h.bash_allowed(station, &format!("\"$MULTICA_CLI_PATH\" {path} {tail}"));
         }
     }
 }
 
 #[test]
-fn the_real_headers_match_the_spec() {
-    let common = [
+fn every_agent_gets_the_same_multica_paths() {
+    let expected = [
         "version",
+        "attachment download",
         "issue get",
         "issue list",
         "issue children",
@@ -56,37 +51,10 @@ fn the_real_headers_match_the_spec() {
         "issue metadata set",
         "issue status",
         "issue assign",
+        "issue timeline",
     ];
-    for role in ROLES {
-        let mut expected: Vec<&str> = common.to_vec();
-        if matches!(role.id(), "ciso" | "developer") {
-            expected.insert(1, "attachment download");
-        }
-        match role.id() {
-            "chief-of-staff" => expected.extend([
-                "issue create",
-                "issue update",
-                "issue wakeup create",
-                "issue wakeup list",
-                "issue wakeup get",
-                "issue wakeup disable",
-                "issue wakeup checkin",
-                "chat history",
-                "chat thread",
-                "chat wakeup create",
-                "chat wakeup list",
-                "chat wakeup get",
-                "chat wakeup cancel",
-                "chat wakeup checkin",
-                "chat wakeup finish",
-                "chat wakeup update",
-            ]),
-            "architect" => expected.extend(["issue create", "issue update"]),
-            // FOGO-173 (N9): the Developer reads the status history the guard rule relies on.
-            "developer" => expected.push("issue timeline"),
-            _ => {}
-        }
-        assert_eq!(listed(role), expected, "{}", role.id());
+    for station in STATIONS {
+        assert_eq!(listed(station), expected, "{station}");
     }
 }
 
@@ -94,9 +62,9 @@ fn the_real_headers_match_the_spec() {
 fn repo_checkout_is_refused_for_every_role() {
     // D70: its worktrees keep their git data where the daemon runs git outside the sandbox.
     let h = Harness::new();
-    for role in ROLES {
+    for station in STATIONS {
         h.bash_blocked(
-            role.id(),
+            station,
             "multica repo checkout https://github.com/fogondev/fogon",
             &format!("{NOT_ALLOWED}repo checkout"),
         );
@@ -133,9 +101,9 @@ fn other_subcommands_are_refused_for_every_role() {
         ("multica issue", "issue"),
         ("multica \"issue get\" X", "issue get"),
     ];
-    for role in ROLES {
+    for station in STATIONS {
         for (command, path) in cases {
-            h.bash_blocked(role.id(), command, &format!("{NOT_ALLOWED}{path}"));
+            h.bash_blocked(station, command, &format!("{NOT_ALLOWED}{path}"));
         }
     }
 }
@@ -144,15 +112,15 @@ fn other_subcommands_are_refused_for_every_role() {
 #[test]
 fn pull_request_links_cannot_be_written() {
     let h = Harness::new();
-    for role in ROLES {
-        h.bash_allowed(role.id(), "multica issue pull-requests X");
+    for station in STATIONS {
+        h.bash_allowed(station, "multica issue pull-requests X");
         for word in ["link", "unlink"] {
             for command in [
                 format!("multica issue pull-requests X {word} https://github.com/o/r/pull/1"),
                 format!("multica issue pull-requests {word} X"),
             ] {
                 h.bash_blocked(
-                    role.id(),
+                    station,
                     &command,
                     &format!("{NOT_ALLOWED}issue pull-requests {word}"),
                 );
@@ -165,32 +133,29 @@ fn pull_request_links_cannot_be_written() {
 fn the_exact_message_is_the_policy_line() {
     let h = Harness::new();
     let verdict = h.run(
-        "developer",
+        "fogon",
         "Bash",
         &json!({"command": "multica agent update ID --mcp-config-file /tmp/x.json"}),
     );
     assert_eq!(
         verdict.message().as_deref(),
         Some(
-            "fogon policy (developer): multica subcommand not allowed for this role: agent update ID"
+            "fogon policy (fogon): multica subcommand not allowed for this agent: agent update ID"
         )
     );
 }
 
 #[test]
-fn creating_and_updating_issues_depends_on_the_role() {
+fn creating_issues_and_wakeups_is_not_allowed() {
     let h = Harness::new();
-    for role in ["chief-of-staff", "architect"] {
-        h.bash_allowed(role, "multica issue create --title t");
-        h.bash_allowed(role, "multica issue update X --title t");
-    }
-    for role in ["developer", "devops", "ciso"] {
-        h.bash_blocked(role, "multica issue create --title t", "issue create");
-        h.bash_blocked(role, "multica issue update X --title t", "issue update");
-    }
-    h.bash_allowed("chief-of-staff", "multica issue wakeup create X --in 5m");
-    for role in ["architect", "developer", "devops", "ciso"] {
-        h.bash_blocked(role, "multica issue wakeup create X", "issue wakeup create");
+    for station in STATIONS {
+        h.bash_blocked(station, "multica issue create --title t", "issue create");
+        h.bash_blocked(station, "multica issue update X --title t", "issue update");
+        h.bash_blocked(
+            station,
+            "multica issue wakeup create X",
+            "issue wakeup create",
+        );
     }
 }
 
@@ -205,14 +170,14 @@ fn override_flags_are_refused_before_or_after_the_path() {
         "--workspace-id w",
         "--workspace-id=w",
     ];
-    for role in ROLES {
+    for station in STATIONS {
         for flag in flags {
-            h.bash_blocked(role.id(), &format!("multica issue get X {flag}"), OVERRIDE);
-            h.bash_blocked(role.id(), &format!("multica {flag} issue get X"), OVERRIDE);
+            h.bash_blocked(station, &format!("multica issue get X {flag}"), OVERRIDE);
+            h.bash_blocked(station, &format!("multica {flag} issue get X"), OVERRIDE);
         }
         for flag in ["--allow-external-file", "--allow-external-file=true"] {
             h.bash_blocked(
-                role.id(),
+                station,
                 &format!("multica issue comment add X --attachment /etc/hosts {flag}"),
                 EXTERNAL,
             );
@@ -283,9 +248,9 @@ fn bypass_forms_are_refused() {
             "gh aliases and extensions run other commands",
         ),
     ];
-    for role in ROLES {
+    for station in STATIONS {
         for (command, reason) in cases {
-            h.bash_blocked(role.id(), command, reason);
+            h.bash_blocked(station, command, reason);
         }
     }
 }
@@ -298,7 +263,7 @@ fn a_policy_cannot_grant_what_the_catalog_does_not_list() {
     std::fs::write(
         &path,
         json!({
-            "role": "developer", "write": ["**"], "deny_write": [], "commands": ["multica"],
+            "station": "fogon", "write": ["**"], "deny_write": [], "commands": ["multica"],
             "multica": ["agent update", "issue get"], "network": false,
         })
         .to_string(),
@@ -321,7 +286,7 @@ fn an_old_policy_without_the_key_loads_and_refuses_multica_only() {
     std::fs::write(
         &path,
         json!({
-            "role": "developer", "write": ["**"], "deny_write": [], "commands": ["multica"],
+            "station": "fogon", "write": ["**"], "deny_write": [], "commands": ["multica"],
             "network": false,
         })
         .to_string(),

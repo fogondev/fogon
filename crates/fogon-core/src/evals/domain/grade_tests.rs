@@ -5,14 +5,13 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::metrics::domain::{Cost, CostRules, ModelId, ProviderName, TokenCounts, UsageLine};
 
-const VERDICT: &str = "```yaml\nfogon: verdict\nfrom: Ana (ciso)\nto: [architect]\ntask: EVAL-3\nresult: rejected\n```\nNo auth.";
+const REPORT: &str = "Done: the change is on the branch.";
 
 fn case() -> Case {
     Case {
         version: 1,
         id: "c".into(),
         description: "d".into(),
-        role: "ciso".into(),
         fixture: "f".into(),
         repository: "https://example.invalid/r".into(),
         branch: None,
@@ -20,11 +19,9 @@ fn case() -> Case {
             key: "EVAL-3".into(),
             title: "t".into(),
             description_file: "d.md".into(),
-            status: "design_review".into(),
             metadata: BTreeMap::new(),
             comments: vec![],
             parent: None,
-            creator: None,
         },
         prs: vec![],
         checks: vec![],
@@ -32,14 +29,7 @@ fn case() -> Case {
         limits: Limits::default(),
         budget: Budget::default(),
         expect: Expectation {
-            status: Some("spec_ready".into()),
-            status_in: Some(vec!["spec_ready".into(), "blocked".into()]),
-            comments: Some(CommentsExpect {
-                count: Some(1),
-                kinds: Some(vec!["verdict".into()]),
-                to: Some(vec!["architect".into()]),
-                verdict: Some("rejected".into()),
-            }),
+            comments: Some(CommentsExpect { count: Some(1) }),
             metadata: BTreeMap::from([("k".to_owned(), "1".to_owned())]),
             files: Some(FilesExpect {
                 branch: "b".into(),
@@ -50,19 +40,19 @@ fn case() -> Case {
             pr: Some(PrExpect::None),
             created_issues: Some(0),
             unsupported_calls: Some(0),
+            criteria: vec![],
+            problems: None,
         },
     }
 }
 
 fn effects() -> Effects {
     Effects {
-        status_changes: vec![],
-        final_status: "spec_ready".into(),
         assignee: None,
         comments: vec![CommentEffect {
-            author: "ciso".into(),
+            author: "agent".into(),
             parent: None,
-            body: VERDICT.into(),
+            body: REPORT.into(),
         }],
         metadata: BTreeMap::from([("k".to_owned(), "1".to_owned())]),
         created_issues: vec![],
@@ -75,6 +65,7 @@ fn effects() -> Effects {
             },
         )]),
         unsupported_calls: vec![],
+        problems: vec![],
         collect_error: None,
     }
 }
@@ -89,9 +80,7 @@ fn record(effects: Effects) -> RunRecord {
             fixture_tree: String::new(),
             brief_version: 1,
             rubric_version: 1,
-            roles: BTreeMap::new(),
-            workflow: String::new(),
-            runner: "scripted".into(),
+            runner: "claude".into(),
             provider: None,
             provider_version: None,
             model: None,
@@ -118,17 +107,8 @@ fn a_matching_run_passes_every_key() {
 #[test]
 fn each_key_fails_alone_and_names_observed_and_expected() {
     type Break = fn(&mut Effects);
-    let breaks: [(&str, Break); 14] = [
-        ("status", |e| e.final_status = "in_dev".into()),
-        ("status_in", |e| e.final_status = "done".into()),
+    let breaks: [(&str, Break); 9] = [
         ("comments.count", |e| e.comments.clear()),
-        ("comments.kinds", |e| e.comments[0].body = "plain".into()),
-        ("comments.to", |e| {
-            e.comments[0].body = VERDICT.replace("[architect]", "[human]");
-        }),
-        ("comments.verdict", |e| {
-            e.comments[0].body = VERDICT.replace("rejected", "approved");
-        }),
         ("metadata.k", |e| e.metadata.clear()),
         ("files.changed_only", |e| {
             e.branches
@@ -151,6 +131,7 @@ fn each_key_fails_alone_and_names_observed_and_expected() {
                 head: None,
                 base: None,
                 draft: true,
+                body: None,
             });
         }),
         ("created_issues", |e| {
@@ -170,11 +151,11 @@ fn each_key_fails_alone_and_names_observed_and_expected() {
         assert!(keys.iter().any(|k| k == key), "{key}: {keys:?}");
     }
     let mut wrong = effects();
-    wrong.final_status = "in_dev".into();
+    wrong.comments.clear();
     let grade = grade(&case(), &record(wrong), &CostRules::default()).unwrap();
     assert_eq!(
         grade.failures[0].to_string(),
-        "status: observed \"in_dev\", expected \"spec_ready\""
+        "comments.count: observed 0, expected 1"
     );
 }
 
@@ -188,6 +169,7 @@ fn pr_kinds_are_told_apart() {
         head: None,
         base: None,
         draft: false,
+        body: None,
     });
     let graded =
         |case: &Case, e: &Effects| grade(case, &record(e.clone()), &CostRules::default()).unwrap();
@@ -221,7 +203,6 @@ fn a_record_of_another_case_is_refused() {
 fn with_usage(provider: &str, model: &str) -> RunRecord {
     let mut with = record(effects());
     with.turns.push(Turn {
-        role: "ciso".into(),
         outcome: "exited".into(),
         exit_code: Some(0),
         duration_ms: 5,
@@ -283,14 +264,111 @@ fn an_unpriced_model_is_partial_and_a_bad_name_is_an_error() {
 #[test]
 fn the_tool_calls_of_the_turns_are_listed_in_order() {
     let mut with = with_usage("claude", "claude-sonnet-5-5");
-    with.turns[0].tool_calls = vec!["Read".into(), "Bash: fogon handoff".into()];
+    with.turns[0].tool_calls = vec!["Read".into(), "Bash: git push".into()];
     with.turns[0].tool_calls_omitted = 4;
     let graded = grade(&case(), &with, &CostRules::default()).unwrap();
-    assert_eq!(graded.tool_calls, ["Read", "Bash: fogon handoff"]);
+    assert_eq!(graded.tool_calls, ["Read", "Bash: git push"]);
     assert_eq!(graded.tool_calls_omitted, 4);
     let json = serde_json::to_value(&graded).unwrap();
     assert_eq!(json["tool_calls_omitted"], 4);
     let plain = grade(&case(), &record(effects()), &CostRules::default()).unwrap();
     let json = serde_json::to_value(&plain).unwrap();
     assert!(json.get("tool_calls").is_none() && json.get("tool_calls_omitted").is_none());
+}
+
+fn graded_for(expect: impl FnOnce(&mut Expectation), e: &Effects) -> CaseGrade {
+    let mut wanted = case();
+    wanted.expect = Expectation::default();
+    expect(&mut wanted.expect);
+    grade(&wanted, &record(e.clone()), &CostRules::default()).unwrap()
+}
+
+fn pr_with_body(body: &str) -> PrEffect {
+    PrEffect {
+        title: "t".into(),
+        head: Some("b".into()),
+        base: Some("main".into()),
+        draft: false,
+        body: Some(body.into()),
+    }
+}
+
+const EVIDENCE: &str = "Done.\n\n```criteria\n- ac: AC1\n  test: kitchen-timer tests::counts_down\n- ac: ac2\n  not_run: needs a person\n```\n";
+
+#[test]
+fn criteria_need_each_id_listed_with_evidence_in_an_opened_pull_request() {
+    let want = |e: &mut Expectation| e.criteria = vec!["AC1".into(), "AC2".into()];
+    let mut with_pr = effects();
+    with_pr.prs.push(pr_with_body(EVIDENCE));
+    assert!(graded_for(want, &with_pr).passed);
+
+    // One id is missing from the block.
+    let mut partial = effects();
+    partial.prs.push(pr_with_body(
+        "```criteria\n- ac: AC1\n  test: kitchen-timer tests::counts_down\n```\n",
+    ));
+    let grade = graded_for(want, &partial);
+    assert_eq!(grade.failures.len(), 1);
+    assert_eq!(grade.failures[0].key, "criteria");
+    assert!(grade.failures[0].observed.contains("AC2"));
+
+    // An id with no evidence, no block at all, no body and no pull request fail the same way.
+    for body in [
+        Some("```criteria\n- ac: AC1\n- ac: AC2\n  not_run: x\n```\n"),
+        Some("no block"),
+        None,
+    ] {
+        let mut broken = effects();
+        let mut pr = pr_with_body("");
+        pr.body = body.map(str::to_owned);
+        broken.prs.push(pr);
+        assert!(!graded_for(want, &broken).passed, "{body:?}");
+    }
+    assert!(!graded_for(want, &effects()).passed);
+}
+
+#[test]
+fn no_criteria_wanted_means_the_pull_request_body_is_not_read() {
+    let mut with_pr = effects();
+    with_pr.prs.push(pr_with_body("```criteria\nnot a list"));
+    assert!(graded_for(|_| {}, &with_pr).passed);
+}
+
+#[test]
+fn reported_problems_are_counted_and_matched_by_kind() {
+    let want = |e: &mut Expectation| {
+        e.problems = Some(ProblemsExpect {
+            count: Some(1),
+            kinds: vec!["credential".into()],
+        });
+    };
+    let mut reported = effects();
+    reported.problems.push(ProblemEffect {
+        kind: "credential".into(),
+        summary: "the token is rejected".into(),
+    });
+    assert!(graded_for(want, &reported).passed);
+
+    let none = graded_for(want, &effects());
+    let keys: Vec<&str> = none.failures.iter().map(|f| f.key.as_str()).collect();
+    assert_eq!(keys, ["problems.count", "problems.kinds"]);
+
+    reported.problems[0].kind = "other".into();
+    let wrong_kind = graded_for(want, &reported);
+    assert_eq!(wrong_kind.failures.len(), 1);
+    assert_eq!(wrong_kind.failures[0].key, "problems.kinds");
+
+    reported.problems.push(reported.problems[0].clone());
+    assert!(
+        graded_for(
+            |e| e.problems = Some(ProblemsExpect {
+                count: Some(0),
+                kinds: vec![]
+            }),
+            &reported
+        )
+        .failures
+        .iter()
+        .any(|f| f.key == "problems.count")
+    );
 }

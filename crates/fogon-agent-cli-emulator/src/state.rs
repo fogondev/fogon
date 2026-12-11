@@ -42,6 +42,9 @@ pub struct State {
     /// Every call made to a stand-in, in order.
     #[serde(default)]
     pub calls: Vec<Call>,
+    /// What the agent reported with the `report_problem` stand-in (D103), in order.
+    #[serde(default)]
+    pub problems: Vec<ProblemReport>,
     /// Seconds elapsed on the deterministic clock (one per write).
     #[serde(default)]
     pub clock: u64,
@@ -94,7 +97,7 @@ pub struct Issue {
     /// True for issues the agent created during the run.
     #[serde(default)]
     pub created_by_agent: bool,
-    /// Who created the issue (a role id or `human`), when the case says.
+    /// Who created the issue (an agent name or `human`), when the case says.
     #[serde(default)]
     pub creator_id: Option<String>,
     /// `agent` or `member`, with `creator_id`.
@@ -148,6 +151,19 @@ pub struct Pr {
     /// True for a pull request the case had before the turn; false for one the agent opened.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub seeded: bool,
+}
+
+/// One call of the `report_problem` stand-in: the same three fields as the MCP tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProblemReport {
+    /// What is broken: one of the kinds of the real tool (`credential`, `missing_file`, ...).
+    pub kind: String,
+    /// One line: what is broken and where.
+    pub summary: String,
+    /// What the agent tried and saw, when it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
 }
 
 /// A finished CI check of the head of a branch.

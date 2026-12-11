@@ -17,13 +17,17 @@ import { FogondErrorNotice } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
 import { useWindowAtLeast } from "../service/kitchen-pill.ts";
 import { Approvals } from "./Approvals.tsx";
-import { Checks } from "./Checks.tsx";
 import { Decisions } from "./Decisions.tsx";
 import { PASS_ERRORS } from "./errors.tsx";
+import { FinalCheck } from "./FinalCheck.tsx";
 import { Hero } from "./Hero.tsx";
 import { PullRequests } from "./PullRequests.tsx";
 
 type Pass = components["schemas"]["Pass"];
+type Check = components["schemas"]["Check"];
+
+/** While a verdict is pending the page reads it again, so a finished check shows without a reload. */
+const PENDING_REFETCH_MS = 30_000;
 
 /** The way back: Service, the issue in Service's detail, then this page. */
 function Back({ issueKey }: { issueKey: string }) {
@@ -48,16 +52,25 @@ function IssueMeta({ pass }: { pass: Pass }) {
 }
 
 /**
- * The moment first, then the facts: the pull requests, the approvals the stations wait for, and what each gate's
- * station checked. From 64 rem the lists share two columns, so their cards end on the same edges.
+ * The moment first, then the facts: the final check, the pull requests and the approvals the agent waits for. From 64 rem the lists share two columns, so their cards end on the same edges.
  */
-function Body({ pass, issueKey, ready }: { pass: Pass; issueKey: string; ready: boolean }) {
+function Body({
+  pass,
+  check,
+  issueKey,
+  ready,
+}: {
+  pass: Pass;
+  check: Check | undefined;
+  issueKey: string;
+  ready: boolean;
+}) {
   return (
     <div className="@container flex min-w-0 flex-col gap-8">
       <Hero pass={pass} />
+      {check === undefined ? null : <FinalCheck check={check} />}
       <PullRequests pass={pass} />
       <Approvals issue={issueKey} ready={ready} />
-      <Checks pass={pass} />
     </div>
   );
 }
@@ -77,7 +90,7 @@ function Loading() {
   );
 }
 
-/** The pass: one issue's delivery. Checks, pull requests, and the human's decisions (D91: after QA's gate). */
+/** The pass: one issue's delivery. Pull requests and the human's decisions (D91: after QA's gate). */
 export function Pass() {
   const { key = "" } = useParams();
   const client = useFogond();
@@ -89,6 +102,17 @@ export function Pass() {
     enabled: ready,
   });
   const pass = query.isError ? undefined : query.data;
+  // The final check is a second read (it asks GitHub for more); the page shows without it while it loads or fails.
+  const checkQuery = useQuery({
+    queryKey: keys.check(key),
+    queryFn: () => client.get<Check>(buildPath(["issues", key, "check"])),
+    enabled: ready,
+    refetchInterval: (q) =>
+      q.state.data?.verdicts.some((verdict) => verdict.outcome === "pending")
+        ? PENDING_REFETCH_MS
+        : false,
+  });
+  const check = checkQuery.isError ? undefined : checkQuery.data;
 
   let body: React.ReactNode;
   if (query.isError) {
@@ -102,7 +126,7 @@ export function Pass() {
   } else if (pass === undefined) {
     body = <Loading />;
   } else {
-    body = <Body pass={pass} issueKey={key} ready={ready} />;
+    body = <Body pass={pass} check={check} issueKey={key} ready={ready} />;
   }
   // From 1100 px the decision is "Your call", a card at the top of the aside beside the facts; below, the pinned bar
   // at the bottom of the window while the facts scroll. One of the two, never both.

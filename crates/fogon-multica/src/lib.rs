@@ -11,17 +11,13 @@
 
 mod chat;
 mod config;
-mod gate;
+mod issue;
 mod line;
-mod moves;
-mod notes;
 mod pulls;
 mod refusals;
-mod routing;
 mod sync;
 mod threads;
 mod usage;
-mod wakeups;
 
 use std::collections::HashMap;
 use std::fmt;

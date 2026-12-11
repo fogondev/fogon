@@ -6,7 +6,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BrigadeCharacters } from "../../app/characters.tsx";
+import { PerspectiveCharacters } from "../../app/characters.tsx";
 import { FogondProvider } from "../../app/connection.tsx";
 import { EventStreamProvider } from "../../app/events.tsx";
 import { appRoutes } from "../../app/routes.tsx";
@@ -72,8 +72,7 @@ const tokens = { input: 10, output: 20, cache_read: 0, cache_write: 0, total: 12
 
 const run = (id: string, over: Obj = {}): Obj => ({
   id,
-  agent: "developer",
-  role: "developer",
+  agent: "frontend",
   status: "completed",
   in_flight: false,
   created_at: "2026-12-09T10:00:00Z",
@@ -81,7 +80,7 @@ const run = (id: string, over: Obj = {}): Obj => ({
   completed_at: "2026-12-09T10:05:00Z",
   tokens,
   issue: issue("FOGO-12", "Waitlist", { status: "in_dev" }),
-  description: "developer on FOGO-12",
+  description: "agent on FOGO-12",
   activity_status: "completed",
   duration_seconds: 300,
   ...over,
@@ -96,15 +95,15 @@ function service(over: Obj = {}): Obj {
     ],
     burners: [
       {
-        agent: "developer",
-        role: "developer",
+        agent: "frontend",
+        project: "fogon",
         state: "cooking",
         issue: issue("FOGO-12", "Waitlist", { status: "in_dev" }),
         on_burner_seconds: 600,
       },
       {
-        agent: "architect",
-        role: "architect",
+        agent: "architecture",
+        project: "fogon",
         state: "idle",
         issue: null,
         on_burner_seconds: null,
@@ -117,7 +116,7 @@ function service(over: Obj = {}): Obj {
         waiting_seconds: 7200,
       },
     ],
-    today: { served: 3, sent_back: 1, burned: 0 },
+    today: { served: 3, burned: 0 },
     ...over,
   };
 }
@@ -130,19 +129,30 @@ interface Setup {
   activity?: (issue: string | null) => Response;
   kitchen?: Response;
   kitchenState?: Obj;
+  problems?: Obj[];
   path?: string;
 }
 
 function mount(setup: Setup = {}) {
   const calls: string[] = [];
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
-  const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
-    calls.push(url.pathname + url.search);
+    calls.push(`${init?.method === "POST" ? "POST " : ""}${url.pathname}${url.search}`);
+    const resolving = /^\/v1\/problems\/([^/]+)\/resolve$/.exec(url.pathname);
+    if (resolving !== null) {
+      const found = setup.problems?.find((p) => p.id === resolving[1]);
+      setup.problems = setup.problems?.filter((p) => p.id !== resolving[1]);
+      return Response.json({ ...found, status: "resolved" });
+    }
     switch (url.pathname) {
+      case "/v1/problems": {
+        const open = setup.problems ?? [];
+        return Response.json({ open: open.length, problems: open });
+      }
       case "/v1/health":
         return Response.json({
-          contract_version: "1.4.0",
+          contract_version: "2.0.0",
           setup_mode: false,
           chat: { refused: null },
         });
@@ -171,8 +181,8 @@ function mount(setup: Setup = {}) {
           Response.json({
             orchestrator: { kind: "multica", url: "x", workspace: "w" },
             projects: [
-              { name: "fogon", repos: [], team: [] },
-              { name: "other", repos: [], team: [] },
+              { name: "fogon", repos: [], agent_profile: "default" },
+              { name: "other", repos: [], agent_profile: "default" },
             ],
             agents: [],
             runtimes: [],
@@ -188,7 +198,6 @@ function mount(setup: Setup = {}) {
                 status: "failed",
                 activity_status: "failed",
                 agent: null,
-                role: null,
                 tokens: { ...tokens, total: null },
               }),
             ],
@@ -220,9 +229,9 @@ function mount(setup: Setup = {}) {
         }
       >
         <EventStreamProvider>
-          <BrigadeCharacters>
+          <PerspectiveCharacters>
             <RouterProvider router={router} />
-          </BrigadeCharacters>
+          </PerspectiveCharacters>
         </EventStreamProvider>
       </QueryClientProvider>
     </FogondProvider>,
@@ -243,6 +252,68 @@ function mount(setup: Setup = {}) {
   return { calls, push, router };
 }
 
+const problem = (id: string, over: Obj = {}): Obj => ({
+  type: "problem",
+  id,
+  project: "fogon",
+  kind: "credential",
+  summary: "GitHub token rejected by gh",
+  details: null,
+  run: null,
+  count: 3,
+  first_seen_at: "2026-12-09T09:00:00Z",
+  last_seen_at: "2026-12-09T11:55:00Z",
+  status: "open",
+  resolved_at: null,
+  ...over,
+});
+
+describe("the problems the agents reported", () => {
+  it("lists them on Service with kind, summary, count and last seen, and badges the sidebar", async () => {
+    mount({
+      problems: [
+        problem("p1"),
+        problem("p2", { kind: "missing_file", summary: "no .env", count: 1 }),
+      ],
+    });
+    const list = await screen.findByRole("list", { name: "Problems" });
+    const items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain("Credential");
+    expect(items[0]?.textContent).toContain("GitHub token rejected by gh");
+    expect(items[0]?.textContent).toContain("reported 3 times");
+    expect(items[0]?.textContent).toContain("5m ago");
+    expect(items[1]?.textContent).toContain("Missing file");
+    expect(items[1]?.textContent).toContain("reported once");
+    const nav = screen.getByRole("navigation", { name: "Kitchen" });
+    expect(within(nav).getByText(/2 open problems reported by the agents/)).toBeTruthy();
+  });
+
+  it("shows nothing when there are none", async () => {
+    mount();
+    await screen.findByRole("list", { name: "The rail" });
+    expect(screen.queryByRole("list", { name: "Problems" })).toBeNull();
+    expect(screen.queryByText(/open problem/)).toBeNull();
+  });
+
+  it("resolves one and takes it off the list", async () => {
+    const { calls } = mount({ problems: [problem("p1")] });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /Resolve: GitHub token/ }));
+    await waitFor(() => expect(calls).toContain("POST /v1/problems/p1/resolve"));
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Problems" })).toBeNull());
+  });
+
+  it("refreshes when a new problem is announced", async () => {
+    const setup: Setup = { problems: [] };
+    const { push } = mount(setup);
+    await screen.findByRole("list", { name: "The rail" });
+    setup.problems = [problem("p9", { summary: "disk full" })];
+    await push("problem.created", { id: "p9", project: "fogon", kind: "environment" });
+    expect(await screen.findByText("disk full")).toBeTruthy();
+  });
+});
+
 describe("the service screen", () => {
   it("shows the rail oldest first with key, title and age", async () => {
     mount();
@@ -261,7 +332,7 @@ describe("the service screen", () => {
     mount();
     const burners = await screen.findByRole("list", { name: "Burners" });
     const [dev, arch] = within(burners).getAllByRole("listitem");
-    expect(dev?.textContent).toContain("Developer");
+    expect(dev?.textContent).toContain("Frontend");
     expect(dev?.textContent).toContain("Cooking");
     expect(dev?.textContent).toContain("FOGO-12");
     expect(dev?.textContent).toContain("10m");
@@ -269,7 +340,7 @@ describe("the service screen", () => {
     expect(arch?.textContent).toContain("Nothing on the burner");
   });
 
-  it("lets the burners fill an ultrawide's row, up to 30 rem a card, so a small brigade is not stretched thin", async () => {
+  it("lets the burners fill an ultrawide's row, up to 30 rem a card, so a small service is not stretched thin", async () => {
     mount();
     const burners = await screen.findByRole("list", { name: "Burners" });
     const count = within(burners).getAllByRole("listitem").length;
@@ -282,9 +353,9 @@ describe("the service screen", () => {
     const burners = await screen.findByRole("list", { name: "Burners" });
     const [dev, arch] = within(burners).getAllByRole("listitem");
     // The character at 56 px, bare on the stove: big enough to read its gear and its face.
-    const avatar = dev?.querySelector('[data-station="developer"]');
+    const avatar = dev?.querySelector('[data-perspective="frontend"]');
     expect(avatar?.className).toContain("size-14");
-    expect(arch?.querySelector('[data-station="architect"]')).not.toBeNull();
+    expect(arch?.querySelector('[data-perspective="architecture"]')).not.toBeNull();
     // Ember stays for the brand moments: no burner draws it; each draws its station's character instead.
     expect(burners.querySelector("svg[data-ember]")).toBeNull();
     expect(dev?.querySelector("svg[data-character]")?.getAttribute("data-state")).toBe("cooking");
@@ -293,8 +364,8 @@ describe("the service screen", () => {
     expect(dev?.querySelector("[data-burner]")?.getAttribute("data-lit")).toBe("8");
     expect(arch?.querySelector("[data-burner]")?.getAttribute("data-lit")).toBe("0");
     // The station's name wears its role's colour.
-    expect(within(dev as HTMLElement).getByText("Developer").className).toContain(
-      "text-role-developer",
+    expect(within(dev as HTMLElement).getByText("Frontend").className).toContain(
+      "text-perspective-frontend",
     );
   });
 
@@ -362,9 +433,9 @@ describe("the service screen", () => {
     expect(document.querySelector("[data-pass-lamp]")?.getAttribute("data-lit")).toBe("false");
   });
 
-  it("offers the chat of the Chief of Staff in the header, the filtered project's when one is picked", async () => {
+  it("offers the chat of the agent in the header, the filtered project's when one is picked", async () => {
     mount({ path: "/service?project=other" });
-    const talk = await screen.findByRole("link", { name: "Talk to the Chief of Staff" });
+    const talk = await screen.findByRole("link", { name: "Talk to the agent" });
     expect(talk.getAttribute("href")).toBe("/chat/other");
   });
 
@@ -386,7 +457,6 @@ describe("the service screen", () => {
     const today = await screen.findByRole("group", { name: "Today" });
     expect(today.textContent).toContain("3");
     expect(today.textContent).toContain("Served");
-    expect(today.textContent).toContain("Sent back");
     expect(today.textContent).toContain("Burned");
   });
 
@@ -398,7 +468,7 @@ describe("the service screen", () => {
             rail: [],
             burners: [],
             pass: [],
-            today: { served: 0, sent_back: 0, burned: 0 },
+            today: { served: 0, burned: 0 },
           }),
         ),
     });
@@ -425,7 +495,7 @@ describe("the service screen", () => {
     // The ticket's log: each run is a station's turn, how it went, how long and how many tokens.
     const runs = await within(detail).findByRole("list", { name: "Runs" });
     const [first, second] = within(runs).getAllByRole("listitem");
-    expect(first?.textContent).toContain("Developer");
+    expect(first?.textContent).toContain("Frontend");
     expect(first?.textContent).toContain("Done");
     expect(first?.textContent).toContain("5m · 1.2k tokens");
     expect(second?.textContent).toContain("Failed");
@@ -467,7 +537,7 @@ describe("the service screen", () => {
     const heading = await within(detail).findByRole("heading", { name: "On the burner" });
     const section = heading.closest("section") as HTMLElement;
     expect(section.querySelector('[data-burner][data-burner-state="cooking"]')).not.toBeNull();
-    expect(within(section).getByText("Developer").className).toContain("text-role-developer");
+    expect(within(section).getByText("Frontend").className).toContain("text-perspective-frontend");
     expect(within(section).getByText("Cooking")).toBeTruthy();
     expect((detail.querySelector("[data-ticket-paper]") as HTMLElement).textContent).toContain(
       "lit",
@@ -566,15 +636,15 @@ describe("the service screen", () => {
           service({
             burners: [
               {
-                agent: "architect",
-                role: "architect",
+                agent: "architecture",
+                project: "fogon",
                 state: "idle",
                 issue: null,
                 on_burner_seconds: null,
               },
               {
-                agent: "developer",
-                role: "developer",
+                agent: "frontend",
+                project: "fogon",
                 state: "cooking",
                 issue: issue("FOGO-12", "Waitlist", { status: "in_dev" }),
                 on_burner_seconds: 600,
@@ -587,8 +657,8 @@ describe("the service screen", () => {
     const names = within(burners)
       .getAllByRole("listitem")
       .map((li) => li.textContent);
-    expect(names[0]).toContain("Developer");
-    expect(names[1]).toContain("Architect");
+    expect(names[0]).toContain("Frontend");
+    expect(names[1]).toContain("Architecture");
   });
 
   it("shows no PR count at the pass when no pull request is linked", async () => {
@@ -614,7 +684,11 @@ describe("the service screen", () => {
     mount({
       kitchen: Response.json({
         orchestrator: { kind: "multica", url: "x", workspace: "w" },
-        projects: ["fogon", "one", "two", "three"].map((name) => ({ name, repos: [], team: [] })),
+        projects: ["fogon", "one", "two", "three"].map((name) => ({
+          name,
+          repos: [],
+          agent_profile: "default",
+        })),
         agents: [],
         runtimes: [],
       }),
@@ -656,9 +730,9 @@ describe("the service screen", () => {
 
   it("marks the burner whose state just changed, and only that one", async () => {
     let n = 0;
-    const architect = (state: string) => ({
-      agent: "architect",
-      role: "architect",
+    const second = (state: string) => ({
+      agent: "architecture",
+      project: "fogon",
       state,
       issue: null,
       on_burner_seconds: null,
@@ -666,37 +740,35 @@ describe("the service screen", () => {
     const { push } = mount({
       service: () => {
         const base = service() as { burners: Obj[] };
-        const [developer] = base.burners;
-        return Response.json(
-          service({ burners: [developer, architect(n++ === 0 ? "idle" : "blocked")] }),
-        );
+        const [first] = base.burners;
+        return Response.json(service({ burners: [first, second(n++ === 0 ? "idle" : "blocked")] }));
       },
     });
     const burners = await screen.findByRole("list", { name: "Burners" });
     const row = (name: string) => within(burners).getByText(name).closest("li") as HTMLElement;
-    expect(row("Architect").hasAttribute("data-changed")).toBe(false);
-    await push("station.changed", { agent: "architect" });
-    await waitFor(() => expect(row("Architect").getAttribute("data-changed")).toBe("1"));
-    expect(row("Developer").hasAttribute("data-changed")).toBe(false);
+    expect(row("Architecture").hasAttribute("data-changed")).toBe(false);
+    await push("station.changed", { agent: "architecture" });
+    await waitFor(() => expect(row("Architecture").getAttribute("data-changed")).toBe("1"));
+    expect(row("Frontend").hasAttribute("data-changed")).toBe(false);
   });
 
   it("walks a ticket from the rail onto a burner and up to the pass, moving only what moved", async () => {
     let n = 0;
     const { push } = mount({
       service: () => {
-        const first = n++ === 0;
+        const firstCall = n++ === 0;
         const base = service() as { burners: Obj[]; pass: Obj[] };
-        const [developer, architect] = base.burners;
-        // Then: the architect takes FOGO-10 off the rail, and FOGO-12 goes up to the pass.
+        const [first, second] = base.burners;
+        // Then: the second takes FOGO-10 off the rail, and FOGO-12 goes up to the pass.
         return Response.json(
-          first
+          firstCall
             ? base
             : service({
                 rail: [rail("FOGO-20", "Newer", "2026-12-09T11:00:00Z")],
                 burners: [
-                  developer,
+                  first,
                   {
-                    ...architect,
+                    ...second,
                     state: "cooking",
                     issue: issue("FOGO-10", "Older"),
                     on_burner_seconds: 5,
@@ -725,8 +797,8 @@ describe("the service screen", () => {
       return landed as HTMLElement;
     });
     expect(card.dataset.landing).toBe("FOGO-10");
-    expect(within(card).getByText("Architect")).toBeTruthy();
-    // The developer kept its ticket: its burner does not move.
+    expect(within(card).getByText("Architecture")).toBeTruthy();
+    // The first kept its ticket: its burner does not move.
     expect(burners.querySelectorAll("[data-landing]")).toHaveLength(1);
     const pass = screen.getByRole("list", { name: "The pass" });
     const risen = [...pass.querySelectorAll(".fogon-rise-up")].map((el) => el.textContent);

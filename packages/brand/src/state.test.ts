@@ -87,13 +87,13 @@ describe("faces", () => {
   });
 
   it("a station that handed off wears its resting face; a working one the face of its state", () => {
-    expect(stationEmberFace("handed_off", "architect")).toBe("curious");
-    expect(stationEmberFace("handed_off", "developer")).toBe("focused");
-    expect(stationEmberFace("handed_off", "ciso")).toBe("focused");
-    expect(stationEmberFace("handed_off", "devops")).toBe("neutral");
-    expect(stationEmberFace("handed_off", "chief-of-staff")).toBe("neutral");
+    expect(stationEmberFace("handed_off", "architecture")).toBe("curious");
+    expect(stationEmberFace("handed_off", "frontend")).toBe("focused");
+    expect(stationEmberFace("handed_off", "security")).toBe("focused");
+    expect(stationEmberFace("handed_off", "infra")).toBe("neutral");
+    expect(stationEmberFace("handed_off", "agent")).toBe("neutral");
     expect(stationEmberFace("handed_off", "qa")).toBe("neutral");
-    expect(stationEmberFace("cooking", "architect")).toBe("focused");
-    expect(stationEmberFace("idle", "architect")).toBe("sleepy");
+    expect(stationEmberFace("cooking", "architecture")).toBe("focused");
+    expect(stationEmberFace("idle", "architecture")).toBe("sleepy");
   });
 });

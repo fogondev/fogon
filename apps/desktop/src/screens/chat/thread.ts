@@ -20,15 +20,14 @@ function dayOf(ms: number): string {
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 }
 
-/** Who a run belongs to: the author and, for a note on an issue, the issue (its header names it). */
+/** Who a run belongs to: the author and the source. */
 function speaker(message: ChatMessage): string {
-  return `${message.author}|${message.source}|${message.issue?.key ?? ""}`;
+  return `${message.author}|${message.source}`;
 }
 
 /**
  * The thread's rows, in the order the API gives the messages (never re-sorted: a clock can disagree with the
- * order). A day separator goes before the first message of each day; a message opens a run when its author, its
- * issue or its day changes, or when it comes more than a few minutes after the one before.
+ * order). A day separator goes before the first message of each day; a message opens a run when its author or its day changes, or when it comes more than a few minutes after the one before.
  */
 export function threadRows(
   messages: readonly ChatMessage[],

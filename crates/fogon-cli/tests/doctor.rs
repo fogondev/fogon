@@ -378,7 +378,7 @@ fn the_keychain_hint_also_follows_sync_and_never_a_file_that_fails_for_another_r
 fn an_invalid_file_reports_every_problem_and_sends_no_request() {
     let server = Server::healthy("fogondev", "{}");
     let text = format!(
-        "{FILE}providers: [claude-code]\nruntimes:\n  - name: local\nagents:\n  - name: a\n    role: developer\n    provider: claude-code\n    runtime: remote\nprojects:\n  - name: p\n    repos:\n      - url: https://example.com/p\n"
+        "{FILE}providers: [claude-code]\nruntimes:\n  - name: local\nagent_profiles:\n  - name: a\n    provider: claude-code\n    runtime: remote\nprojects:\n  - name: p\n    agent_profile: a\n    repos:\n      - url: https://example.com/p\n        home: true\n"
     );
     let workspace = Workspace::with_file(&text);
     let run = doctor(&workspace, &server.url);
@@ -387,13 +387,15 @@ fn an_invalid_file_reports_every_problem_and_sends_no_request() {
     let lines: Vec<&str> = run.stderr.lines().collect();
     assert_eq!(lines.len(), 2, "{}", run.stderr);
     assert!(
-        lines[0]
-            .ends_with("agents[0].runtime: unknown runtime \"remote\" (declared runtimes: local)"),
+        lines[0].ends_with(
+            "agent_profiles[0].runtime: unknown runtime \"remote\" (declared runtimes: local)"
+        ),
         "{}",
         lines[0]
     );
     assert!(
-        lines[1].ends_with("projects[0].repos: exactly one repo must have `home: true`, found 0"),
+        lines[1]
+            .ends_with("projects[0].agent_profile: unknown agent profile \"a\" (declared: none)"),
         "{}",
         lines[1]
     );
@@ -494,7 +496,7 @@ fn parser_errors_never_echo_values_from_the_file() {
 #[test]
 fn control_characters_from_the_file_never_reach_the_terminal() {
     let text = format!(
-        "{FILE}providers: [claude-code]\nruntimes:\n  - name: local\nagents:\n  - name: \"evil\\e[31m\\nname\"\n    role: developer\n    provider: claude-code\n    runtime: local\n  - name: ok\n    role: \"{}\"\n    provider: claude-code\n    runtime: local\n",
+        "{FILE}providers: [claude-code]\nruntimes:\n  - name: local\nagent_profiles:\n  - name: \"evil\\e[31m\\nname\"\n    provider: claude-code\n    runtime: local\n  - name: ok\n    provider: claude-code\n    runtime: \"{}\"\n",
         "r".repeat(200)
     );
     let workspace = Workspace::with_file(&text);

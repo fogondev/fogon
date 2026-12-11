@@ -127,7 +127,7 @@ function Hearth() {
           <Wordmark size={186} />
         </span>
         <p className="text-body-lg text-balance text-ink-muted rail:text-body-lg">
-          Your AI dev brigade. Cooking on your machine.
+          One agent per project. Cooking on your machine.
         </p>
       </div>
     </div>
@@ -286,7 +286,7 @@ export function Welcome() {
   if (state.kind === "connected") {
     return (
       <Frame
-        media={<Ember station="chief-of-staff" face="sleepy" size={72} />}
+        media={<Ember perspective="agent" face="sleepy" size={72} />}
         title="Fogón has no kitchen set up yet"
         description={
           <InlineCode text="One command connects Multica, signs you in and writes `factory.yaml`." />
@@ -308,8 +308,8 @@ export function Welcome() {
   if (state.kind === "incompatible") {
     return (
       <Frame
-        media={<Ember station="chief-of-staff" face="worried" size={72} />}
-        title={`This fogond speaks API ${state.contractVersion}; this app needs 1.x`}
+        media={<Ember perspective="agent" face="worried" size={72} />}
+        title={`This fogond speaks API ${state.contractVersion}; this app needs 2.x`}
         description="Update Fogón and its daemon to matching versions."
         checks={[
           {
@@ -335,7 +335,7 @@ export function Welcome() {
   if (state.kind === "not_running") {
     return (
       <Frame
-        media={<Ember station="chief-of-staff" face="worried" size={72} />}
+        media={<Ember perspective="agent" face="worried" size={72} />}
         title="Fogón needs its daemon"
         description={
           startReason === null && SAID_BY_THE_TITLE.has(state.reason) ? undefined : (

@@ -1,24 +1,25 @@
-use std::collections::HashMap;
 use std::fmt;
 
 use super::ports::{Environment, FactorySource, FactorySourceError};
 use super::substitution::{self, Piece, TemplateError};
 use crate::factory::domain::{
-    Agent, AgentDraft, AllowDraft, AllowRule, Billing, Factory, FactoryDraft, Human,
-    IntegrationGate, LanguageTag, Level, Orchestrator, OrchestratorDraft, OrchestratorKind, Price,
-    PriceDraft, Project, ProjectDraft, Provider, Repo, Role, Runtime, RuntimeKind, StackCommands,
-    StackCommandsError, TokenSource, parse_micro_usd,
+    AgentProfile, AgentProfileDraft, AllowDraft, AllowRule, Billing, Factory, FactoryDraft,
+    HarnessProfile, Human, LanguageTag, Level, Limits, LimitsDraft, MAX_LIMIT_MINUTES,
+    MAX_LIMIT_TOKENS, MIN_LIMIT_MINUTES, MIN_LIMIT_TOKENS, Orchestrator, OrchestratorDraft,
+    OrchestratorKind, Pace, Price, PriceDraft, Project, ProjectAllowDraft, ProjectDraft, Provider,
+    Repo, Runtime, RuntimeKind, StackCommands, StackCommandsError, TokenSource, parse_micro_usd,
 };
 use crate::shared::domain::{
     InvalidName, Name, Secret, check_repo_url, is_multica_words, is_program_name, quote,
     valid_branch,
 };
 
-/// Most characters of an agent's personality.
-const MAX_PERSONALITY: usize = 1000;
-
 const PROVIDERS: &str = "claude-code, codex, gemini";
-const ROLES: &str = "chief-of-staff, architect, developer, devops, ciso, qa, ci-gate";
+/// Most characters of a model id.
+const MAX_MODEL: usize = 100;
+/// Most done criteria of a project, and most characters of one.
+const MAX_DONE_CRITERIA: usize = 20;
+const MAX_CRITERION: usize = 300;
 
 /// One problem found in the configuration: where, and what.
 ///
@@ -89,17 +90,12 @@ pub(super) fn validate(
         .iter()
         .map(|runtime| runtime.name.as_str())
         .collect();
-    let agents = v.agents(&draft, &providers, &runtime_names);
-    let declared: Vec<&str> = draft
-        .agents
-        .iter()
-        .map(|agent| agent.name.as_str())
-        .collect();
-    let projects = v.projects(&draft.projects, &declared, &agents);
+    let agent_profiles = v.agent_profiles(&draft.agent_profiles, &providers, &runtime_names);
+    let projects = v.projects(&draft.projects, &agent_profiles);
+    let allow = v.project_allow(&draft.allow);
     let human = v.human(draft.human.and_then(|human| human.language));
     let memory_repo = v.memory_repo(draft.memory_repo.as_deref());
     let stack_commands = v.stack_commands(draft.stack_commands.as_deref());
-    let routing = v.routing(draft.routing.as_deref());
     match (orchestrator, human) {
         (Some(orchestrator), Some(human)) if v.issues.is_empty() => Ok(Factory {
             orchestrator,
@@ -107,14 +103,14 @@ pub(super) fn validate(
             billing,
             pricing,
             runtimes,
-            agents,
+            allow,
+            agent_profiles,
             projects,
             human,
             memory_repo,
             attribution: draft.attribution.unwrap_or(true),
             stack_commands,
             telemetry: draft.telemetry,
-            routing,
         }),
         _ => Err(v.issues),
     }
@@ -422,25 +418,6 @@ impl Validator<'_> {
         valid
     }
 
-    /// Whether the display name (when present) is valid; reports why not.
-    fn display_name_ok(&mut self, path: &str, raw: Option<&str>) -> bool {
-        let Some(raw) = raw else { return true };
-        if !self.plain(path, raw) {
-            return false;
-        }
-        let trimmed = raw.trim();
-        let valid = !trimmed.is_empty()
-            && trimmed.chars().count() <= 64
-            && !trimmed.chars().any(char::is_control);
-        if !valid {
-            self.issue(
-                path,
-                "must have 1 to 64 characters after trimming, without control characters",
-            );
-        }
-        valid
-    }
-
     fn repo_url(&mut self, path: &str, raw: &str) -> bool {
         match check_repo_url(raw) {
             Ok(()) => true,
@@ -455,18 +432,6 @@ impl Validator<'_> {
         const PATH: &str = "memory.repo";
         let raw = raw?;
         (self.plain(PATH, raw) && self.repo_url(PATH, raw)).then(|| raw.to_owned())
-    }
-
-    /// `routing`: `on` or `off`; absent means `on`.
-    fn routing(&mut self, raw: Option<&str>) -> bool {
-        match raw {
-            None | Some("on") => true,
-            Some("off") => false,
-            Some(other) => {
-                self.issue("routing", format!("{} is not on or off", quote(other)));
-                true
-            }
-        }
     }
 
     /// `stack_commands`: each entry is one valid command name (the rules of `--stack-commands`).
@@ -487,7 +452,7 @@ impl Validator<'_> {
                 Err(error) => {
                     let reason = match error {
                         StackCommandsError::Invalid(_) => "is not a valid command name",
-                        StackCommandsError::NotAllowed(_) => "may never be granted to a role",
+                        StackCommandsError::NotAllowed(_) => "may never be granted to an agent",
                     };
                     self.issue(&path, format!("{} {reason}", quote(item)));
                 }
@@ -496,92 +461,27 @@ impl Validator<'_> {
         StackCommands::new(names)
     }
 
-    fn level(&mut self, path: &str, raw: Option<&str>) -> Option<Level> {
-        let Some(raw) = raw else {
-            return Some(Level::default());
-        };
-        if !self.plain(path, raw) {
-            return None;
-        }
-        let level = Level::parse(raw);
-        if level.is_none() {
-            self.issue(
-                path,
-                format!("{} is not one of low, medium, high", quote(raw)),
-            );
-        }
-        level
-    }
-
-    fn agents(
-        &mut self,
-        draft: &FactoryDraft,
-        providers: &[Provider],
-        runtimes: &[&str],
-    ) -> Vec<Agent> {
-        let mut out: Vec<Agent> = Vec::new();
-        let mut seen: HashMap<Name, usize> = HashMap::new();
-        for (index, raw) in draft.agents.iter().enumerate() {
-            if let Some(agent) = self.agent(index, raw, providers, runtimes) {
-                if let Some(first) = seen.get(&agent.name) {
-                    self.issue(
-                        &format!("agents[{index}].name"),
-                        format!(
-                            "duplicate agent name '{}' (also agents[{first}])",
-                            agent.name
-                        ),
-                    );
-                } else {
-                    seen.insert(agent.name.clone(), index);
-                    out.push(agent);
+    /// The `allow` map: a valid project name and a valid list each. Repeats of a project merge.
+    fn project_allow(&mut self, raw: &[ProjectAllowDraft]) -> Vec<(Name, Vec<AllowRule>)> {
+        let mut out: Vec<(Name, Vec<AllowRule>)> = Vec::new();
+        for (index, entry) in raw.iter().enumerate() {
+            let name = self.name(&format!("allow[{index}].project"), &entry.project);
+            let rules = self.allow(&format!("allow[{index}].rules"), &entry.rules);
+            let (Some(name), Some(rules)) = (name, rules) else {
+                continue;
+            };
+            match out.iter_mut().find(|(existing, _)| *existing == name) {
+                Some((_, known)) => {
+                    for rule in rules {
+                        if !known.contains(&rule) {
+                            known.push(rule);
+                        }
+                    }
                 }
+                None => out.push((name, rules)),
             }
         }
         out
-    }
-
-    fn agent(
-        &mut self,
-        index: usize,
-        raw: &AgentDraft,
-        providers: &[Provider],
-        runtimes: &[&str],
-    ) -> Option<Agent> {
-        let at = |field: &str| format!("agents[{index}].{field}");
-        let name = self.name(&at("name"), &raw.name);
-        let display_name_ok =
-            self.display_name_ok(&at("display_name"), raw.display_name.as_deref());
-        let role = self.role(&at("role"), &raw.role);
-        let provider = self.agent_provider(&at("provider"), &raw.provider, providers);
-        if role == Some(Role::CiGate) && provider.is_some_and(|p| p != Provider::ClaudeCode) {
-            self.issue(
-                &at("provider"),
-                "the ci-gate role needs the claude-code provider (its hook is a Claude Code hook)",
-            );
-            return None;
-        }
-        let runtime = self.agent_runtime(&at("runtime"), &raw.runtime, runtimes);
-        let personality_ok = self.personality_ok(&at("personality"), raw.personality.as_deref());
-        let autonomy = self.level(&at("autonomy"), raw.autonomy.as_deref());
-        let verbosity = self.level(&at("verbosity"), raw.verbosity.as_deref());
-        let strictness = self.level(&at("strictness"), raw.strictness.as_deref());
-        let allow = self.allow(&at("allow"), &raw.allow);
-        Some(Agent {
-            name: name?,
-            display_name: display_name_ok.then(|| {
-                raw.display_name
-                    .as_deref()
-                    .map(|text| text.trim().to_owned())
-            })?,
-            role: role?,
-            provider: provider?,
-            runtime: runtime?,
-            personality: personality_ok.then(|| raw.personality.clone()).flatten(),
-            autonomy: autonomy?,
-            verbosity: verbosity?,
-            strictness: strictness?,
-            allow: allow?,
-        })
     }
 
     /// The shape of an `allow` list: each entry has exactly one of `command` (a program name) or
@@ -624,20 +524,6 @@ impl Validator<'_> {
             }
         }
         valid.then_some(rules)
-    }
-
-    fn role(&mut self, path: &str, raw: &str) -> Option<Role> {
-        if !self.plain(path, raw) {
-            return None;
-        }
-        let role = Role::parse(raw);
-        if role.is_none() {
-            self.issue(
-                path,
-                format!("unknown role {} (known: {ROLES})", quote(raw)),
-            );
-        }
-        role
     }
 
     fn agent_provider(
@@ -693,59 +579,299 @@ impl Validator<'_> {
         None
     }
 
-    /// Whether the personality (when present) is acceptable; reports why not.
-    fn personality_ok(&mut self, path: &str, raw: Option<&str>) -> bool {
+    fn agent_profiles(
+        &mut self,
+        raw: &[AgentProfileDraft],
+        providers: &[Provider],
+        runtimes: &[&str],
+    ) -> Vec<AgentProfile> {
+        let mut out: Vec<AgentProfile> = Vec::new();
+        for (index, profile) in raw.iter().enumerate() {
+            let at = |field: &str| format!("agent_profiles[{index}].{field}");
+            let name = self.name(&at("name"), &profile.name);
+            let provider = self.agent_provider(&at("provider"), &profile.provider, providers);
+            let runtime = self.agent_runtime(&at("runtime"), &profile.runtime, runtimes);
+            let model_ok = self.model_ok(&at("model"), profile.model.as_deref());
+            let effort = self.effort(&at("effort"), profile.effort.as_deref());
+            let harness = self.harness(&at("harness"), profile.harness.as_deref());
+            let limits = self.limits(&at("limits"), profile.limits.as_ref());
+            let pace = self.pace(&at("pace"), profile.pace.as_deref());
+            let (
+                Some(name),
+                Some(provider),
+                Some(runtime),
+                true,
+                Ok(effort),
+                Ok(harness),
+                Ok(limits),
+                Some(pace),
+            ) = (
+                name, provider, runtime, model_ok, effort, harness, limits, pace,
+            )
+            else {
+                continue;
+            };
+            if out.iter().any(|existing| existing.name == name) {
+                self.issue(
+                    &at("name"),
+                    format!("duplicate agent profile name '{name}'"),
+                );
+                continue;
+            }
+            let model = profile
+                .model
+                .as_deref()
+                .map(|model| model.trim().to_owned());
+            let harness =
+                harness.unwrap_or_else(|| HarnessProfile::default_for(provider, model.as_deref()));
+            out.push(AgentProfile {
+                name,
+                provider,
+                runtime,
+                model,
+                effort,
+                harness,
+                limits,
+                pace,
+            });
+        }
+        out
+    }
+
+    /// `Ok(None)` when absent, `Ok(Some(limits))` when valid, `Err` (with an issue) otherwise.
+    fn limits(&mut self, path: &str, raw: Option<&LimitsDraft>) -> Result<Option<Limits>, ()> {
+        let Some(raw) = raw else { return Ok(None) };
+        if raw.tokens.is_none() && raw.minutes.is_none() {
+            self.issue(
+                path,
+                "limits needs `tokens` (a budget per task run) or `minutes` (a deadline per run); remove it to set no limits",
+            );
+            return Err(());
+        }
+        let tokens = self.limit(
+            &format!("{path}.tokens"),
+            raw.tokens,
+            (MIN_LIMIT_TOKENS, MAX_LIMIT_TOKENS),
+            "a budget this small is used up in a handful of calls (the meter counts every message, cache reads included) and makes the agent stop early and write hand-off notes nobody reads; leave it out to set no limit",
+        );
+        let minutes = self.limit(
+            &format!("{path}.minutes"),
+            raw.minutes,
+            (MIN_LIMIT_MINUTES, MAX_LIMIT_MINUTES),
+            "a deadline this short makes the agent stop early and write hand-off notes nobody reads; leave it out to set no limit",
+        );
+        match (tokens, minutes) {
+            (Ok(tokens), Ok(minutes)) => Ok(Some(Limits { tokens, minutes })),
+            _ => Err(()),
+        }
+    }
+
+    fn limit(
+        &mut self,
+        path: &str,
+        raw: Option<i64>,
+        (min, max): (u64, u64),
+        why_not_smaller: &str,
+    ) -> Result<Option<u64>, ()> {
+        let Some(raw) = raw else { return Ok(None) };
+        match u64::try_from(raw) {
+            Ok(value) if value < min => {
+                self.issue(
+                    path,
+                    format!("{value} is too small: {why_not_smaller}. Use at least {min}"),
+                );
+                Err(())
+            }
+            Ok(value) if value > max => {
+                self.issue(
+                    path,
+                    format!("{value} is too large: the most it accepts is {max}"),
+                );
+                Err(())
+            }
+            Ok(value) => Ok(Some(value)),
+            Err(_) => {
+                self.issue(path, format!("{raw} is not a positive number"));
+                Err(())
+            }
+        }
+    }
+
+    fn pace(&mut self, path: &str, raw: Option<&str>) -> Option<Pace> {
+        let Some(text) = raw else {
+            return Some(Pace::default());
+        };
+        if !self.plain(path, text) {
+            return None;
+        }
+        let pace = Pace::parse(text);
+        if pace.is_none() {
+            self.issue(
+                path,
+                format!("{} is not one of: use_budget, finish_fast", quote(text)),
+            );
+        }
+        pace
+    }
+
+    fn model_ok(&mut self, path: &str, raw: Option<&str>) -> bool {
         let Some(text) = raw else { return true };
         if !self.plain(path, text) {
             return false;
         }
-        let len = text.chars().count();
-        if len > MAX_PERSONALITY {
+        let trimmed = text.trim();
+        let valid = !trimmed.is_empty()
+            && trimmed.chars().count() <= MAX_MODEL
+            && trimmed.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/' | '[' | ']')
+            });
+        if !valid {
             self.issue(
                 path,
-                format!("at most {MAX_PERSONALITY} characters, got {len}"),
+                format!(
+                    "{} is not a model id (letters, digits and - _ . : / [ ], at most {MAX_MODEL} characters)",
+                    quote(text)
+                ),
             );
-            return false;
         }
-        true
+        valid
     }
 
-    fn projects(
+    /// `Ok(None)` when absent, `Ok(Some(level))` when valid, `Err` (with an issue) otherwise.
+    fn effort(&mut self, path: &str, raw: Option<&str>) -> Result<Option<Level>, ()> {
+        let Some(text) = raw else { return Ok(None) };
+        if !self.plain(path, text) {
+            return Err(());
+        }
+        let level = Level::parse(text);
+        if level.is_none() {
+            self.issue(
+                path,
+                format!("{} is not one of: low, medium, high", quote(text)),
+            );
+        }
+        level.map(Some).ok_or(())
+    }
+
+    /// `Ok(None)` when absent (the default rule decides once provider and model are known),
+    /// `Ok(Some(profile))` when valid, `Err` (with an issue) otherwise.
+    fn harness(&mut self, path: &str, raw: Option<&str>) -> Result<Option<HarnessProfile>, ()> {
+        let Some(text) = raw else {
+            return Ok(None);
+        };
+        if !self.plain(path, text) {
+            return Err(());
+        }
+        let harness = HarnessProfile::parse(text);
+        if harness.is_none() {
+            self.issue(path, format!("{} is not one of: lean, guided", quote(text)));
+        }
+        harness.map(Some).ok_or(())
+    }
+
+    /// The profile a project names, or the factory's only profile when it names none; `Err` has
+    /// an issue.
+    fn agent_profile(
         &mut self,
-        raw: &[ProjectDraft],
-        declared: &[&str],
-        agents: &[Agent],
-    ) -> Vec<Project> {
+        index: usize,
+        project: &ProjectDraft,
+        profiles: &[AgentProfile],
+    ) -> Result<Name, ()> {
+        let path = format!("projects[{index}].agent_profile");
+        let known = || {
+            if profiles.is_empty() {
+                "none".to_owned()
+            } else {
+                profiles
+                    .iter()
+                    .map(|profile| profile.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        };
+        let Some(raw) = project.agent_profile.as_deref() else {
+            if let [only] = profiles {
+                return Ok(only.name.clone());
+            }
+            self.issue(
+                &path,
+                format!(
+                    "a project names the agent profile of its agent (declared: {})",
+                    known()
+                ),
+            );
+            return Err(());
+        };
+        if !self.plain(&path, raw) {
+            return Err(());
+        }
+        if let Some(profile) = profiles.iter().find(|profile| profile.name.as_str() == raw) {
+            return Ok(profile.name.clone());
+        }
+        self.issue(
+            &path,
+            format!(
+                "unknown agent profile {} (declared: {})",
+                quote(raw),
+                known()
+            ),
+        );
+        Err(())
+    }
+
+    fn done_criteria(&mut self, index: usize, project: &ProjectDraft) -> Option<Vec<String>> {
+        let path = format!("projects[{index}].done_criteria");
+        if project.done_criteria.len() > MAX_DONE_CRITERIA {
+            self.issue(
+                &path,
+                format!(
+                    "at most {MAX_DONE_CRITERIA} criteria, got {}",
+                    project.done_criteria.len()
+                ),
+            );
+            return None;
+        }
+        let mut out = Vec::new();
+        let before = self.issues.len();
+        for (position, criterion) in project.done_criteria.iter().enumerate() {
+            let at = format!("{path}[{position}]");
+            if !self.plain(&at, criterion) {
+                continue;
+            }
+            let text = criterion.trim();
+            if text.is_empty() || text.chars().count() > MAX_CRITERION {
+                self.issue(
+                    &at,
+                    format!("a criterion has 1 to {MAX_CRITERION} characters"),
+                );
+            } else if text.chars().any(char::is_control) {
+                self.issue(&at, "a criterion cannot have control characters");
+            } else {
+                out.push(text.to_owned());
+            }
+        }
+        (self.issues.len() == before).then_some(out)
+    }
+
+    fn projects(&mut self, raw: &[ProjectDraft], profiles: &[AgentProfile]) -> Vec<Project> {
         let mut out: Vec<Project> = Vec::new();
         for (index, project) in raw.iter().enumerate() {
             let name_path = format!("projects[{index}].name");
             let name = self.name(&name_path, &project.name);
             let repos = self.repos(index, project);
-            let team = self.team(index, project, declared);
-            let gate = self.integration_gate(index, project);
+            let agent_profile = self.agent_profile(index, project, profiles);
+            let done_criteria = self.done_criteria(index, project);
             let base_branch = self.base_branch(index, project);
-            let (Some(name), Some(repos), Some(team), Some(integration_gate), Some(base_branch)) =
-                (name, repos, team, gate, base_branch)
+            let (
+                Some(name),
+                Some(repos),
+                Ok(agent_profile),
+                Some(done_criteria),
+                Some(base_branch),
+            ) = (name, repos, agent_profile, done_criteria, base_branch)
             else {
                 continue;
             };
-            let wanted = integration_gate.role();
-            // Only when everything else is valid: a dropped agent would be reported twice.
-            if self.issues.is_empty()
-                && !team
-                    .iter()
-                    .any(|member| agents.iter().any(|a| a.name == *member && a.role == wanted))
-            {
-                self.issue(
-                    &format!("projects[{index}].team"),
-                    format!(
-                        "integration_gate {} needs an agent with role {} on the team",
-                        integration_gate.id(),
-                        wanted.id()
-                    ),
-                );
-                continue;
-            }
             if out.iter().any(|existing| existing.name == name) {
                 self.issue(&name_path, format!("duplicate project name '{name}'"));
                 continue;
@@ -753,31 +879,12 @@ impl Validator<'_> {
             out.push(Project {
                 name,
                 repos,
-                team,
-                integration_gate,
+                agent_profile,
+                done_criteria,
                 base_branch,
             });
         }
         out
-    }
-
-    fn integration_gate(
-        &mut self,
-        index: usize,
-        project: &ProjectDraft,
-    ) -> Option<IntegrationGate> {
-        let path = format!("projects[{index}].integration_gate");
-        let Some(raw) = project.integration_gate.as_deref() else {
-            return Some(IntegrationGate::default());
-        };
-        if !self.plain(&path, raw) {
-            return None;
-        }
-        let gate = IntegrationGate::parse(raw);
-        if gate.is_none() {
-            self.issue(&path, format!("{} is not one of: ci, devops", quote(raw)));
-        }
-        gate
     }
 
     fn base_branch(&mut self, index: usize, project: &ProjectDraft) -> Option<String> {
@@ -833,31 +940,6 @@ impl Validator<'_> {
             );
         }
         (self.issues.len() == before).then_some(repos)
-    }
-
-    fn team(&mut self, index: usize, project: &ProjectDraft, agents: &[&str]) -> Option<Vec<Name>> {
-        let before = self.issues.len();
-        let mut team: Vec<Name> = Vec::new();
-        for (position, member) in project.team.iter().enumerate() {
-            let path = format!("projects[{index}].team[{position}]");
-            if !self.plain(&path, member) {
-                continue;
-            }
-            if !agents.contains(&member.as_str()) {
-                self.issue(&path, format!("unknown agent {}", quote(member)));
-                continue;
-            }
-            // A declared agent whose own name is invalid was already reported under `agents`.
-            let Ok(name) = member.parse::<Name>() else {
-                continue;
-            };
-            if team.contains(&name) {
-                self.issue(&path, format!("duplicate team member '{name}'"));
-            } else {
-                team.push(name);
-            }
-        }
-        (self.issues.len() == before).then_some(team)
     }
 
     fn human(&mut self, language: Option<String>) -> Option<Human> {
