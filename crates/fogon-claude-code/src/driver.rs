@@ -4,14 +4,26 @@
 //! The command is `claude -p` (non-interactive) with `--output-format stream-json --verbose`
 //! (the stream needs `--verbose` under `-p`), the permission mode, the model and effort of the
 //! runtime's profile, the system prompt the orchestrator assembled, generated `--settings` and
-//! `--mcp-config` (inline JSON, never a hand-made file), and `--resume <session>` when the ticket
-//! has one. The turn's prompt goes on stdin. The environment holds `FOGON_*` only: the run, the
-//! ticket, the project and, when the runtime has a gateway, its URL and the run's secret.
+//! `--mcp-config`, and `--resume <session>` when the ticket has one. The turn's prompt goes on
+//! stdin. The environment holds `FOGON_*` only: the run, the ticket, the project and, when the
+//! runtime has a gateway, its URL.
+//!
+//! The run's secret is not in the agent's environment: any program the agent may run (a script,
+//! `node -e 'console.log(process.env)'`, a git hook) would read it. It travels only in the `env`
+//! of the MCP server definition, which `claude` hands to `fogon-mcp` alone. With a
+//! `mcp_config_dir` (the host launcher) that configuration is a file of mode 0600 in a private
+//! directory of mode 0700 outside the workspace, named with a token the guard refuses to read,
+//! and removed when the run ends (see [`ProviderDriver::release`]); `claude` and `fogon-mcp` run
+//! as the agent's user, so the guard, not the file mode, is what keeps the agent's tools out. In
+//! `sbx` and `docker` `fogon-mcp` runs inside the sandbox with the agent, where a file of the
+//! host does not exist, so without a directory the configuration goes inline (visible there to
+//! the process list of the sandbox only, never to the orchestrator or another run).
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use fogon_core::work::application::RunTask;
-use fogon_core::work::domain::Author;
+use fogon_core::work::domain::{Author, RunId};
 use fogon_core::work::runtime::{DriverError, Invocation, ProviderDriver, StreamDecoder, Turn};
 
 use crate::decoder::ClaudeStreamDecoder;
@@ -37,6 +49,10 @@ pub struct ClaudeCodeConfig {
     pub settings: Option<String>,
     /// `--mcp-config` as JSON (the work and memory tools), used with `--strict-mcp-config`.
     pub mcp_config: Option<String>,
+    /// Where a run's MCP configuration goes as a file (mode 0600 in a directory of mode 0700):
+    /// outside the workspace, on the machine that runs `claude`. With none, a run's
+    /// configuration, which holds its secret, is passed inline.
+    pub mcp_config_dir: Option<PathBuf>,
 }
 
 impl Default for ClaudeCodeConfig {
@@ -49,8 +65,76 @@ impl Default for ClaudeCodeConfig {
             disallowed_tools: vec!["Bash(claude:*)".to_owned()],
             settings: None,
             mcp_config: None,
+            mcp_config_dir: None,
         }
     }
+}
+
+/// The token the guard refuses in any path a tool reads (`protected::TOKENS`).
+const CONFIG_FILE_PREFIX: &str = "fogon-run-mcp-";
+
+/// The MCP configuration with the run's gateway in the `env` of every server: the only place
+/// the secret goes.
+fn with_run_access(
+    config: &str,
+    run: &RunId,
+    access: &fogon_core::work::runtime::ToolAccess,
+) -> Result<String, DriverError> {
+    let mut value: serde_json::Value = serde_json::from_str(config)
+        .map_err(|_| DriverError("the MCP configuration is not JSON".to_owned()))?;
+    let env = serde_json::json!({
+        "FOGON_GATEWAY_URL": access.url,
+        "FOGON_RUN_ID": run.to_string(),
+        "FOGON_RUN_SECRET": access.secret,
+    });
+    if let Some(servers) = value.get_mut("mcpServers").and_then(|s| s.as_object_mut()) {
+        for server in servers.values_mut().filter_map(|s| s.as_object_mut()) {
+            server.insert("env".to_owned(), env.clone());
+        }
+    }
+    Ok(value.to_string())
+}
+
+fn config_path(dir: &Path, run: &RunId) -> PathBuf {
+    let name: String = run
+        .to_string()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    dir.join(format!("{CONFIG_FILE_PREFIX}{name}.json"))
+}
+
+/// Writes `text` to `path` for its owner alone, in a directory for its owner alone.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    #[cfg(unix)]
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(dir)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    // A fresh file each time: never write through a link or into a file somebody else made.
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path)?;
+    file.write_all(text.as_bytes())
 }
 
 /// Drives `claude`.
@@ -158,8 +242,25 @@ impl ProviderDriver for ClaudeCodeDriver {
         let system = Some(&turn.task.prompt.system).filter(|text| !text.trim().is_empty());
         flag("--system-prompt", system);
         flag("--settings", config.settings.as_ref());
-        if config.mcp_config.is_some() {
-            flag("--mcp-config", config.mcp_config.as_ref());
+        if let Some(mcp) = config.mcp_config.as_ref() {
+            let mcp = match turn.access {
+                Some(access) => with_run_access(mcp, &turn.task.run.id, access)?,
+                None => mcp.clone(),
+            };
+            args.push("--mcp-config".to_owned());
+            match (&config.mcp_config_dir, turn.access) {
+                (Some(dir), Some(_)) => {
+                    let path = config_path(dir, &turn.task.run.id);
+                    write_private(&path, &mcp).map_err(|error| {
+                        DriverError(format!(
+                            "cannot write the MCP configuration: {}",
+                            error.kind()
+                        ))
+                    })?;
+                    args.push(path.display().to_string());
+                }
+                _ => args.push(mcp),
+            }
             args.push("--strict-mcp-config".to_owned());
         }
         if let Some(session) = turn.resume {
@@ -172,10 +273,10 @@ impl ProviderDriver for ClaudeCodeDriver {
             ("FOGON_TICKET".to_owned(), task.ticket.key.to_string()),
             ("FOGON_PROJECT".to_owned(), task.project.name.clone()),
         ]);
-        // How the agent's MCP server reaches the runtime's gateway (D122).
+        // Where the agent's MCP server finds the runtime's gateway (D122). Not the secret: that
+        // goes in the server's own `env`, never in the agent's.
         if let Some(access) = turn.access {
             env.insert("FOGON_GATEWAY_URL".to_owned(), access.url.clone());
-            env.insert("FOGON_RUN_SECRET".to_owned(), access.secret.clone());
         }
         let text = prompt(task, turn.session_lost);
         if text.trim().is_empty() {
@@ -190,6 +291,12 @@ impl ProviderDriver for ClaudeCodeDriver {
             cwd: turn.workdir.to_owned(),
             stdin: Some(text),
         })
+    }
+
+    fn release(&self, run: &RunId) {
+        if let Some(dir) = &self.config.mcp_config_dir {
+            let _ = std::fs::remove_file(config_path(dir, run));
+        }
     }
 
     fn decoder(&self) -> Box<dyn StreamDecoder> {

@@ -147,6 +147,7 @@ fn scene() -> Scene {
         claude: ClaudeCodeConfig {
             program: bin.join("claude").display().to_string(),
             mcp_config: Some(agent_mcp_config(&mcp.display().to_string())),
+            mcp_config_dir: Some(root.join("private")),
             ..ClaudeCodeConfig::default()
         },
         git_env: Vec::new(),
@@ -294,9 +295,27 @@ fn assert_delivery(scene: &Scene, ticket: &Ticket, run: &Run, events: &[(EventKi
             "FOGON_PROJECT",
             "FOGON_PROVIDER_EMULATOR_SCRIPT",
             "FOGON_RUN_ID",
-            "FOGON_RUN_SECRET",
             "FOGON_TICKET"
-        ]
+        ],
+        "the agent's environment holds no run secret"
+    );
+    // Its MCP server still got the secret (every tool above went through the gateway) from a
+    // private file that the end of the run removed; the command line names the file, not it.
+    assert!(
+        args.iter().any(|a| a.contains("fogon-run-mcp-")),
+        "{args:?}"
+    );
+    assert!(!args.iter().any(|a| a.contains("FOGON_RUN_SECRET")));
+    let private = scene.dir.path().canonicalize().unwrap().join("private");
+    let left: Vec<_> = std::fs::read_dir(&private)
+        .expect("the private directory exists")
+        .collect();
+    assert!(left.is_empty(), "the run's configuration was not removed");
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(&private).unwrap().permissions()
+        ) & 0o777,
+        0o700
     );
 
     // The run's events: the problem and the result come from the agent's own calls.

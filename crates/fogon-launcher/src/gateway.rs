@@ -8,10 +8,12 @@
 //! `X-Fogon-Run`, the secret as a bearer token and the tool's JSON arguments as the body; the
 //! answer is `{"content": "...", "is_error": false}`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use fogon_core::work::domain::RunId;
@@ -19,17 +21,24 @@ use fogon_core::work::runtime::{RuntimeLink, ToolAccess, ToolCall, ToolGateway};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
 
 /// The largest body of a tool call, in bytes.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 /// The largest request head (line and headers), in bytes.
 const MAX_HEAD_BYTES: usize = 16 * 1024;
-/// How many connections the gateway serves at once; one more is refused with 503.
+/// How many authenticated calls the gateway serves at once; one more is refused with 503.
 pub const MAX_CONNECTIONS: usize = 64;
-/// How long a client has to send its request.
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// How many connections may still be proving who they are at once. They are not counted with
+/// the calls: past this number the oldest one is dropped to make room for the new one, so a
+/// crowd of connections that never authenticate cannot keep the agent's own call out.
+pub const MAX_UNAUTHENTICATED: usize = 128;
+/// The total time from `accept` to a validated head (request line, `X-Fogon-Run` and
+/// `Authorization`); a connection that has not got there is closed, however it trickles.
+pub const HEAD_DEADLINE: Duration = Duration::from_secs(2);
+/// How long an authenticated client has to send its body.
+const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the orchestrator has to answer one tool call.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// The bytes of randomness of a run's secret.
@@ -41,6 +50,40 @@ struct Inner {
     runs: Mutex<HashMap<String, String>>,
     /// What the agent's machine calls this one (`127.0.0.1`, `host.docker.internal`).
     advertise: String,
+    /// The connections that have not authenticated yet, oldest first (by number).
+    pending: Mutex<Pending>,
+}
+
+#[derive(Default)]
+struct Pending {
+    next: u64,
+    open: BTreeMap<u64, Arc<Notify>>,
+}
+
+impl Inner {
+    /// Registers a new unauthenticated connection; at the cap the oldest one is told to go.
+    fn admit(&self) -> (u64, Arc<Notify>) {
+        let notify = Arc::new(Notify::new());
+        let Ok(mut pending) = self.pending.lock() else {
+            return (0, notify);
+        };
+        while pending.open.len() >= MAX_UNAUTHENTICATED {
+            let Some((_, oldest)) = pending.open.pop_first() else {
+                break;
+            };
+            oldest.notify_one();
+        }
+        pending.next += 1;
+        let id = pending.next;
+        pending.open.insert(id, notify.clone());
+        (id, notify)
+    }
+
+    fn settle(&self, id: u64) {
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.open.remove(&id);
+        }
+    }
 }
 
 /// The listener and the table of live runs.
@@ -92,34 +135,20 @@ impl Gateway {
             link,
             runs: Mutex::new(HashMap::new()),
             advertise: advertise.to_owned(),
+            pending: Mutex::new(Pending::default()),
         });
         let served = inner.clone();
         let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let task = tokio::spawn(async move {
             loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
+                let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
                 let inner = served.clone();
-                // Past the cap a client is told so at once; it never queues behind the others.
-                let Ok(slot) = slots.clone().try_acquire_owned() else {
-                    tokio::spawn(async move {
-                        let body = error_body("too many connections");
-                        let _ = tokio::time::timeout(
-                            Duration::from_secs(2),
-                            respond(&mut stream, "503 Service Unavailable", &body),
-                        )
-                        .await;
-                    });
-                    continue;
-                };
-                tokio::spawn(async move {
-                    // A client that fails or stalls costs nothing but its own connection.
-                    let _ =
-                        tokio::time::timeout(READ_TIMEOUT + CALL_TIMEOUT, handle(stream, &inner))
-                            .await;
-                    drop(slot);
-                });
+                let slots = slots.clone();
+                // Each connection lives in its own task: one that fails or stalls costs nothing
+                // but itself, and none waits for another.
+                tokio::spawn(async move { serve_one(stream, &inner, &slots).await });
             }
         });
         Ok(Self { inner, addr, task })
@@ -192,11 +221,12 @@ fn valid_tool(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-struct Request {
+/// The validated head of a request.
+struct Head {
     path: String,
     run: String,
     bearer: String,
-    body: Vec<u8>,
+    length: usize,
 }
 
 async fn respond(stream: &mut TcpStream, status: &str, body: &str) {
@@ -213,9 +243,10 @@ fn error_body(message: &str) -> String {
     json!({ "error": message }).to_string()
 }
 
-/// Reads one request; the error is the status line and message to answer.
-async fn read_request(stream: &mut TcpStream) -> Result<Request, (&'static str, &'static str)> {
-    let mut reader = BufReader::new(stream);
+type Refusal = (&'static str, &'static str);
+
+/// Reads the head: request line and headers. The caller bounds it with [`HEAD_DEADLINE`].
+async fn read_head(reader: &mut BufReader<&mut TcpStream>) -> Result<Head, Refusal> {
     let mut head = Vec::new();
     let mut length = 0_usize;
     let (mut path, mut run, mut bearer) = (String::new(), String::new(), String::new());
@@ -225,13 +256,11 @@ async fn read_request(stream: &mut TcpStream) -> Result<Request, (&'static str, 
         // overflow), so a line with no end never grows past the limit.
         let room = (MAX_HEAD_BYTES + 1).saturating_sub(head.len()) as u64;
         let mut raw = Vec::new();
-        let read = tokio::time::timeout(
-            READ_TIMEOUT,
-            (&mut reader).take(room).read_until(b'\n', &mut raw),
-        )
-        .await
-        .map_err(|_| ("408 Request Timeout", "the request took too long"))?
-        .map_err(|_| ("400 Bad Request", "unreadable request"))?;
+        let read = (&mut *reader)
+            .take(room)
+            .read_until(b'\n', &mut raw)
+            .await
+            .map_err(|_| ("400 Bad Request", "unreadable request"))?;
         if read == 0 {
             return Err(("400 Bad Request", "the request ended early"));
         }
@@ -278,47 +307,100 @@ async fn read_request(stream: &mut TcpStream) -> Result<Request, (&'static str, 
     if length > MAX_BODY_BYTES {
         return Err(("413 Payload Too Large", "the body is too large"));
     }
-    let mut body = vec![0_u8; length];
-    tokio::time::timeout(READ_TIMEOUT, reader.read_exact(&mut body))
-        .await
-        .map_err(|_| ("408 Request Timeout", "the body took too long"))?
-        .map_err(|_| ("400 Bad Request", "the body ended early"))?;
-    Ok(Request {
+    Ok(Head {
         path,
         run,
         bearer,
-        body,
+        length,
     })
 }
 
-async fn handle(mut stream: TcpStream, inner: &Inner) {
-    let request = match read_request(&mut stream).await {
-        Ok(request) => request,
-        Err((status, message)) => return respond(&mut stream, status, &error_body(message)).await,
-    };
-    // Authenticate before anything else: the run's secret, compared in full.
-    let authorized = inner.runs.lock().is_ok_and(|runs| {
-        runs.get(&request.run)
-            .is_some_and(|secret| constant_time_eq(secret.as_bytes(), request.bearer.as_bytes()))
+/// The output of `work` if it finishes before `stop` does; `None` when `stop` comes first.
+async fn first_of<T>(work: impl Future<Output = T>, stop: impl Future<Output = ()>) -> Option<T> {
+    let (mut work, mut stop) = (std::pin::pin!(work), std::pin::pin!(stop));
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(value) = work.as_mut().poll(cx) {
+            return Poll::Ready(Some(value));
+        }
+        stop.as_mut().poll(cx).map(|()| None)
+    })
+    .await
+}
+
+/// One connection, from `accept` to its answer.
+async fn serve_one(mut stream: TcpStream, inner: &Inner, slots: &Arc<Semaphore>) {
+    let (id, evicted) = inner.admit();
+    let mut reader = BufReader::new(&mut stream);
+    // The head, whole and authenticated, inside one short deadline that nothing resets.
+    let read = tokio::time::timeout(HEAD_DEADLINE, async {
+        let head = read_head(&mut reader).await?;
+        // Authenticate before anything else: the run's secret, compared in full.
+        let authorized = inner.runs.lock().is_ok_and(|runs| {
+            runs.get(&head.run)
+                .is_some_and(|secret| constant_time_eq(secret.as_bytes(), head.bearer.as_bytes()))
+        });
+        if authorized {
+            Ok(head)
+        } else {
+            Err(("401 Unauthorized", "unknown run or secret"))
+        }
     });
-    if !authorized {
-        return respond(
-            &mut stream,
-            "401 Unauthorized",
-            &error_body("unknown run or secret"),
+    let Some(head) = first_of(read, evicted.notified()).await else {
+        return;
+    };
+    let head = head.unwrap_or(Err(("408 Request Timeout", "the request took too long")));
+    inner.settle(id);
+    let head = match head {
+        Ok(head) => head,
+        Err((status, message)) => {
+            drop(reader);
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1),
+                respond(&mut stream, status, &error_body(message)),
+            )
+            .await;
+            return;
+        }
+    };
+    // Authenticated: now it counts as a call, and past the cap it is told so at once.
+    let Ok(_slot) = slots.clone().try_acquire_owned() else {
+        drop(reader);
+        let _ = tokio::time::timeout(
+            Duration::from_secs(1),
+            respond(
+                &mut stream,
+                "503 Service Unavailable",
+                &error_body("too many connections"),
+            ),
         )
         .await;
+        return;
+    };
+    let mut body = vec![0_u8; head.length];
+    let read = tokio::time::timeout(BODY_TIMEOUT, reader.read_exact(&mut body)).await;
+    drop(reader);
+    let refusal = match read {
+        Err(_) => Some(("408 Request Timeout", "the body took too long")),
+        Ok(Err(_)) => Some(("400 Bad Request", "the body ended early")),
+        Ok(Ok(_)) => None,
+    };
+    if let Some((status, message)) = refusal {
+        return respond(&mut stream, status, &error_body(message)).await;
     }
-    let Some(tool) = request
+    handle(&mut stream, inner, head, body).await;
+}
+
+async fn handle(stream: &mut TcpStream, inner: &Inner, head: Head, body: Vec<u8>) {
+    let Some(tool) = head
         .path
         .strip_prefix("/tools/")
         .filter(|name| valid_tool(name))
     else {
-        return respond(&mut stream, "404 Not Found", &error_body("unknown route")).await;
+        return respond(stream, "404 Not Found", &error_body("unknown route")).await;
     };
-    let Ok(arguments) = String::from_utf8(request.body) else {
+    let Ok(arguments) = String::from_utf8(body) else {
         return respond(
-            &mut stream,
+            stream,
             "400 Bad Request",
             &error_body("the body is not UTF-8"),
         )
@@ -328,11 +410,11 @@ async fn handle(mut stream: TcpStream, inner: &Inner) {
         tool: tool.to_owned(),
         arguments,
     };
-    let run = RunId::new(request.run);
+    let run = RunId::new(head.run);
     match tokio::time::timeout(CALL_TIMEOUT, inner.link.tool(&run, &call)).await {
         Ok(Ok(reply)) => {
             let body = json!({ "content": reply.content, "is_error": reply.is_error }).to_string();
-            respond(&mut stream, "200 OK", &body).await;
+            respond(stream, "200 OK", &body).await;
         }
         // The orchestrator refused or could not be reached: the agent reads a tool error, never
         // an internal message.
@@ -342,7 +424,7 @@ async fn handle(mut stream: TcpStream, inner: &Inner) {
                 "is_error": true,
             })
             .to_string();
-            respond(&mut stream, "200 OK", &body).await;
+            respond(stream, "200 OK", &body).await;
         }
         Err(_) => {
             let body = json!({
@@ -350,7 +432,7 @@ async fn handle(mut stream: TcpStream, inner: &Inner) {
                 "is_error": true,
             })
             .to_string();
-            respond(&mut stream, "200 OK", &body).await;
+            respond(stream, "200 OK", &body).await;
         }
     }
 }

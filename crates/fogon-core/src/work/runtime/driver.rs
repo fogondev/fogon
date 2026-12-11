@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::invocation::Invocation;
 use crate::work::application::RunTask;
-use crate::work::domain::{EventKind, RunUsage};
+use crate::work::domain::{EventKind, RunId, RunUsage};
 
 /// Why the driver cannot build an invocation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -90,6 +90,10 @@ pub trait ProviderDriver: Send + Sync {
     /// # Errors
     /// [`DriverError`] when the turn cannot be asked for.
     fn invocation(&self, turn: &Turn<'_>) -> Result<Invocation, DriverError>;
+
+    /// The run is over (or never started): the driver forgets what it kept for it, such as the
+    /// private file of a run's tool configuration. Idempotent; the default keeps nothing.
+    fn release(&self, _run: &RunId) {}
 
     /// A decoder for the output of one process.
     fn decoder(&self) -> Box<dyn StreamDecoder>;
