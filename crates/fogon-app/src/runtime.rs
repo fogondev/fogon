@@ -581,3 +581,136 @@ async fn close(run: &mut ActiveRun, report: &Arc<dyn Fn(&str) + Send + Sync>) ->
     }
     Finish::LeaseLost
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
+
+    use std::path::Path;
+
+    use fogon_core::work::application::{PostMessage, RunTask, WorkStore};
+    use fogon_core::work::domain::Origin;
+    use fogon_core::work::runtime::{LocalLink, Turn};
+    use fogon_core::work::testing::Harness;
+
+    use super::*;
+    use crate::local::NotifyWaker;
+
+    fn claim_request() -> ClaimRequest {
+        ClaimRequest {
+            runtime: "local".to_owned(),
+            free_slots: 1,
+            providers: vec!["claude-code".to_owned()],
+            labels: Vec::new(),
+        }
+    }
+
+    async fn claimed(harness: &Harness) -> RunTask {
+        harness
+            .plane
+            .post_message(PostMessage {
+                project: "fogon".to_owned(),
+                ticket: None,
+                text: "Fix it".to_owned(),
+                submission_id: None,
+                origin: Origin::Chat,
+            })
+            .await
+            .unwrap();
+        harness
+            .plane
+            .claim_once(&claim_request())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn turn(task: &RunTask) -> Turn<'_> {
+        Turn {
+            task,
+            workdir: Path::new("/work/fogon/FOGO-1"),
+            resume: None,
+            session_lost: false,
+            access: None,
+        }
+    }
+
+    fn args(driver: &ProfileDriver, task: &RunTask) -> Vec<String> {
+        driver.invocation(&turn(task)).unwrap().args
+    }
+
+    fn pair(args: &[String], flag: &str) -> Option<String> {
+        args.iter()
+            .position(|arg| arg == flag)
+            .and_then(|at| args.get(at + 1).cloned())
+    }
+
+    #[tokio::test]
+    async fn the_profile_model_and_effort_win_over_the_runtime_defaults() {
+        let harness = Harness::with_profile(|profile| {
+            profile.model = Some("opus".to_owned());
+            profile.effort = Some("high".to_owned());
+        });
+        let task = claimed(&harness).await;
+        let base = ClaudeCodeConfig {
+            model: Some("sonnet".to_owned()),
+            effort: Some("low".to_owned()),
+            ..ClaudeCodeConfig::default()
+        };
+        let args = args(&ProfileDriver::new(base), &task);
+        assert_eq!(pair(&args, "--model").as_deref(), Some("opus"));
+        assert_eq!(pair(&args, "--effort").as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_profile_without_a_model_keeps_the_runtime_default() {
+        let harness = Harness::new();
+        let task = claimed(&harness).await;
+        let base = ClaudeCodeConfig {
+            model: Some("sonnet".to_owned()),
+            ..ClaudeCodeConfig::default()
+        };
+        let args = args(&ProfileDriver::new(base), &task);
+        assert_eq!(pair(&args, "--model").as_deref(), Some("sonnet"));
+        assert_eq!(pair(&args, "--effort"), None);
+    }
+
+    #[tokio::test]
+    async fn a_claim_tells_the_workspace_the_repos_of_the_project() {
+        let harness = Harness::new();
+        let mut project = harness.store.project("fogon").await.unwrap().unwrap();
+        project.repos = vec![fogon_core::work::domain::Repo {
+            url: "https://github.com/fogondev/fogon".to_owned(),
+            home: true,
+        }];
+        harness.store.put_project(&project).await.unwrap();
+        let workspace = GitWorkspace::new(PathBuf::from("/nowhere"), BTreeMap::new());
+        let inner = Arc::new(LocalLink::new(
+            harness.plane.clone(),
+            "local",
+            Arc::new(NotifyWaker::default()),
+        ));
+        let link = RepoRecordingLink {
+            inner,
+            workspace: workspace.clone(),
+        };
+        assert_eq!(workspace.repos_of("fogon"), Vec::<String>::new());
+        harness
+            .plane
+            .post_message(PostMessage {
+                project: "fogon".to_owned(),
+                ticket: None,
+                text: "Fix it".to_owned(),
+                submission_id: None,
+                origin: Origin::Chat,
+            })
+            .await
+            .unwrap();
+        let task = link.claim(&claim_request()).await.unwrap();
+        assert!(task.is_some());
+        assert_eq!(
+            workspace.repos_of("fogon"),
+            ["https://github.com/fogondev/fogon"]
+        );
+    }
+}

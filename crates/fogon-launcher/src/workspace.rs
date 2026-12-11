@@ -153,6 +153,15 @@ impl GitWorkspace {
         }
     }
 
+    /// The repositories `project` clones now.
+    #[must_use]
+    pub fn repos_of(&self, project: &str) -> Vec<String> {
+        self.repos.lock().map_or_else(
+            |_| Vec::new(),
+            |repos| repos.get(project).cloned().unwrap_or_default(),
+        )
+    }
+
     /// Sets the repositories `project` clones; the next `prepare` uses them.
     pub fn set_repos(&self, project: &str, urls: Vec<String>) {
         if let Ok(mut repos) = self.repos.lock() {
