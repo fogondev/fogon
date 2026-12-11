@@ -16,7 +16,6 @@ use fogon_core::shared::domain::{format_rfc3339, parse_date, parse_rfc3339};
 use fogon_core::work::application::{TicketFilter, WorkError};
 use fogon_core::work::domain::{Run, TicketStatus};
 use fogon_orchestrator_client::RemoteControl;
-use serde_json::json;
 
 use crate::sync::{Setup, SystemClock, local_state_path};
 use crate::{config, say};

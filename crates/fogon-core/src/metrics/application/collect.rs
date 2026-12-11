@@ -55,7 +55,7 @@ impl CollectSummary {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MetricsError {
     /// The state has no project.
-    #[error("no projects in the state; run `fogon sync --apply` or `fogon adopt` first")]
+    #[error("no projects in the state; run `fogon sync` first")]
     NoProjects,
     /// The orchestrator failed; what was stored before stays stored.
     #[error("{0}")]
