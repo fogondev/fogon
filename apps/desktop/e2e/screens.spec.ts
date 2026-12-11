@@ -497,7 +497,7 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
     });
 
     // From the board, as a human gets there (the Watching title opens the whole log): the header shows the state
-    // and the issue's title the board holds. The capture ends at 820, where there is no Watching panel.
+    // and the issue's title the board holds. The full capture matrix ends at 820, where there is no Watching panel.
     await page.setViewportSize({ width: 1440, height: HEIGHT });
     await page
       .getByRole("complementary", { name: "Watching" })
