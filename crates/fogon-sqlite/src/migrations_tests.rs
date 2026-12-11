@@ -645,6 +645,16 @@ async fn migration_23_drops_the_collected_work_and_keeps_the_rest() {
     }
     // The copy is the v22 database, with the collected rows in it.
     assert!(backup.exists(), "the copy is next to the database");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&backup)
+            .expect("backup")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "the copy is private");
+    }
     let mut old = raw(&backup).await;
     let usage = sqlx::query("SELECT input_tokens FROM metric_usage WHERE id = 'u'")
         .fetch_one(&mut old)

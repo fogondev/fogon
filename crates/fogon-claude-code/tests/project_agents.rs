@@ -95,9 +95,9 @@ fn each_project_gets_its_own_config_dir_with_policy_guard_hook_and_no_other_stat
             .unwrap();
         assert!(
             guard.ends_with(&format!(
-                "guard --policy {}/stations/{station}/policy.json",
+                "guard --policy '{}/stations/{station}/policy.json'",
                 s.dir.display()
-            )),
+            )) && guard.contains("exit 2"),
             "{guard}"
         );
         assert_eq!(settings["sandbox"]["enabled"], true);

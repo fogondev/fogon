@@ -265,13 +265,14 @@ pub(crate) fn guard_hook_command(program: &str, policy_path: &str) -> String {
     let program = format!("'{}'", program.replace('\'', "'\\''"));
     let policy = format!("'{}'", policy_path.replace('\'', "'\\''"));
     format!(
-        "[ -x {program} ] || {{ echo 'fogon guard missing' >&2; exit 2; }}; exec {program} guard --policy {policy}"
+        "[ -f {program} ] && [ -x {program} ] || {{ echo 'fogon guard missing' >&2; exit 2; }}; exec {program} guard --policy {policy}"
     )
 }
 
-/// The command Claude Code runs before every tool call of the agent of `station`.
+/// The command Claude Code runs before every tool call of the agent of `station`: the same
+/// fail-closed command as a run's, over the station's installed policy.
 pub(super) fn hook_command(guard: &str, dir: &str, station: &str) -> String {
-    format!("{guard} guard --policy {dir}/stations/{station}/policy.json")
+    guard_hook_command(guard, &format!("{dir}/stations/{station}/policy.json"))
 }
 
 /// Claude Code deny rules for an agent's `deny_write` globs (FOGO-176).
@@ -651,7 +652,7 @@ mod tests {
         assert_eq!(names, ["PostToolUse", "PreToolUse"]);
         assert_eq!(
             hooks["PreToolUse"][0]["hooks"][0]["command"],
-            "[ -x '/opt/fogon/bin/fogon' ] || { echo 'fogon guard missing' >&2; exit 2; }; exec '/opt/fogon/bin/fogon' guard --policy '/run/policy.json'"
+            "[ -f '/opt/fogon/bin/fogon' ] && [ -x '/opt/fogon/bin/fogon' ] || { echo 'fogon guard missing' >&2; exit 2; }; exec '/opt/fogon/bin/fogon' guard --policy '/run/policy.json'"
         );
         assert!(!text.contains("prepare-run") && !text.contains("skill-loaded"));
     }
