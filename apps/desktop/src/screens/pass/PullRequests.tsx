@@ -6,8 +6,6 @@ import {
   EmptyState,
   githubProblem,
   InlineCode,
-  List,
-  ListRow,
   Notice,
   OutsideLink,
   prStateLabel,
@@ -32,52 +30,58 @@ function PullIcon({ state }: { state: string }) {
 }
 
 /**
- * One pull request: its title, where it lives and its head, then its state as badges and the way to GitHub; the
- * "changed after the checks" warning under it. The badges move under the title when the row is narrow.
+ * One pull request as a card (Andrew's pass): where it lives and its head in the top line, its title, then its state
+ * as badges and the way to GitHub; the "changed after the checks" warning at the bottom, inside the card.
  */
-function PullRequestRow({ pr }: { pr: PullRequest }) {
+function PullRequestCard({ pr }: { pr: PullRequest }) {
   const ci = ciLabel(pr.ci);
   const review = reviewLabel(pr.review_decision);
   const state = prStateLabel(pr.state);
   return (
-    <ListRow
-      leading={<PullIcon state={pr.state} />}
-      title={
-        <span className="font-medium">
-          <SafeText text={pr.title ?? "Untitled pull request"} />
+    <li className="flex min-w-0 flex-col gap-3 rounded-panel border border-surface-border bg-surface-card px-4.5 py-4">
+      <div className="flex min-w-0 items-start gap-3">
+        <span className="mt-0.5">
+          <PullIcon state={pr.state} />
         </span>
-      }
-      description={
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate tabular-nums">{`${pr.repo} #${pr.number}`}</span>
-          {pr.head_sha === null ? null : (
-            <>
-              <span aria-hidden className="text-ink-faint">
-                ·
-              </span>
-              <span className="font-mono" title={pr.head_sha}>
-                {pr.head_sha.slice(0, 7)}
-              </span>
-            </>
-          )}
-        </span>
-      }
-      trailing={
-        <>
-          {state === null ? null : (
-            <StatusBadge size="sm" status={state.status} label={state.label} />
-          )}
-          <StatusBadge size="sm" status={ci.status} label={ci.label} />
-          {review === null ? null : (
-            <StatusBadge size="sm" status={review.status} label={review.label} />
-          )}
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-1.5 text-body-sm text-ink-muted">
+            <span className="truncate tabular-nums">{`${pr.repo} #${pr.number}`}</span>
+            {pr.head_sha === null ? null : (
+              <>
+                <span aria-hidden className="text-ink-faint">
+                  ·
+                </span>
+                <span className="font-mono" title={pr.head_sha}>
+                  {pr.head_sha.slice(0, 7)}
+                </span>
+              </>
+            )}
+          </span>
+          <span className="text-body-lg font-semibold text-ink-foreground">
+            <SafeText text={pr.title ?? "Untitled pull request"} />
+          </span>
+        </div>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-2 pl-7">
+        {state === null ? null : (
+          <StatusBadge size="sm" status={state.status} label={state.label} />
+        )}
+        <StatusBadge size="sm" status={ci.status} label={ci.label} />
+        {review === null ? null : (
+          <StatusBadge size="sm" status={review.status} label={review.label} />
+        )}
+        <span className="ml-auto">
           <OutsideLink href={pr.url} onOpen={openOutside}>
             Open on GitHub
           </OutsideLink>
-        </>
-      }
-      body={pr.since_checks ? <SinceWarning since={pr.since_checks} /> : null}
-    />
+        </span>
+      </div>
+      {pr.since_checks ? (
+        <div className="pl-7">
+          <SinceWarning since={pr.since_checks} />
+        </div>
+      ) : null}
+    </li>
   );
 }
 
@@ -120,13 +124,14 @@ export function PullRequests({ pass }: { pass: Pass }) {
           />
         </Card>
       ) : (
-        <Card padding="list">
-          <List label="Pull requests">
-            {pass.prs.map((pr) => (
-              <PullRequestRow key={pr.url} pr={pr} />
-            ))}
-          </List>
-        </Card>
+        <ul
+          aria-label="Pull requests"
+          className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,26rem),1fr))] gap-3"
+        >
+          {pass.prs.map((pr) => (
+            <PullRequestCard key={pr.url} pr={pr} />
+          ))}
+        </ul>
       )}
       {pass.prs_ignored > 0 ? (
         <p className="text-body-sm text-ink-muted">
