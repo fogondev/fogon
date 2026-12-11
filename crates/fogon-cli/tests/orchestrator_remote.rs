@@ -313,7 +313,8 @@ async fn a_runtime_in_another_process_claims_runs_streams_events_resumes_cancels
         "the first turn is fresh and the second resumes: {calls}"
     );
 
-    // 4. The runtime opens no listening socket; the orchestrator, by contrast, does.
+    // 4. The runtime opens no public listening socket: its only one is the agent gateway (D132),
+    // on the loopback; the orchestrator, by contrast, listens for the network.
     match (listening(runtime_pid), listening(server.pid())) {
         (Some(runtime_ports), Some(server_ports)) => {
             assert!(
@@ -321,8 +322,11 @@ async fn a_runtime_in_another_process_claims_runs_streams_events_resumes_cancels
                 "lsof must see the server's socket for this check to mean anything: {server_ports:?}"
             );
             assert!(
-                runtime_ports.trim().is_empty(),
-                "the runtime listens on: {runtime_ports}"
+                runtime_ports
+                    .lines()
+                    .filter(|line| line.contains("LISTEN"))
+                    .all(|line| line.contains("127.0.0.1:") || line.contains("[::1]:")),
+                "the runtime listens beyond the loopback: {runtime_ports}"
             );
         }
         _ => eprintln!("skipping the listening-socket check: lsof is not installed"),
