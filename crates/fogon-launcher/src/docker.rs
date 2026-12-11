@@ -2,14 +2,15 @@
 //! run, for the servers where `sbx` has no KVM to use. The container runs as the image's non-root
 //! user with every capability dropped, `no-new-privileges`, a read-only root (writable `tmpfs`
 //! for `/tmp` and the home), CPU, memory and process limits, and no Docker socket. It sees two
-//! mounts: the ticket's workspace and the provider's login volume.
+//! mounts: the ticket's workspace and the project's own login volume (one per project, so a
+//! compromised run cannot read or plant the login of another project).
 //!
 //! The run's environment travels in a private env file, never on a command line. The runtime's
 //! tool gateway is reachable as `host.docker.internal` (`--add-host ...:host-gateway` makes the
 //! name work on Linux too). The network is Docker's default bridge for now; an egress proxy (a
 //! network of its own with an allow-list) is the follow-up, and `network` already names it.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use async_trait::async_trait;
 use fogon_core::work::runtime::{Invocation, LaunchError, Launcher, Process};
@@ -21,6 +22,8 @@ use crate::shim::{RunEnv, merge_env_lines};
 
 /// The variable that names the run, inside the container too.
 const RUN_ID_VAR: &str = "FOGON_RUN_ID";
+/// The variable that names the project of the run: it picks the login volume.
+const PROJECT_VAR: &str = "FOGON_PROJECT";
 /// The agent's home inside the container: a `tmpfs`, so the read-only root stays read-only.
 const HOME: &str = "/home/agent";
 /// Where the provider keeps its login (Claude Code's config directory), a named volume.
@@ -47,9 +50,15 @@ pub struct DockerLauncher {
     pub network: String,
     /// `--runtime` (`runsc` for gVisor); `None` is the daemon's default.
     pub runtime: Option<String>,
-    /// The named volume of the provider's login, mounted at `~/.claude`; `None` mounts none (the
-    /// credential then comes from `pass_env`).
+    /// The base name of the volumes of the provider's login, mounted at `~/.claude`: the volume
+    /// of a project is `<base>-<project>`. `None` mounts none (the credential then comes from
+    /// `pass_env`).
     pub login_volume: Option<String>,
+    /// The runtime's name: labels its containers (`dev.fogon.runtime`) so [`Self::reap`] removes
+    /// only the ones this runtime left behind on a shared engine.
+    pub runtime_name: Option<String>,
+    /// The runtime's workspace root: a run directory outside it is refused.
+    pub workspace_root: Option<PathBuf>,
     /// The private directory of the per-run env files.
     pub env_dir: PathBuf,
     /// The user's home, whose owner must own `env_dir`.
@@ -72,6 +81,8 @@ impl DockerLauncher {
             network: "bridge".to_owned(),
             runtime: None,
             login_volume: Some("fogon-agent-login".to_owned()),
+            runtime_name: None,
+            workspace_root: None,
             env_dir,
             home: home.to_path_buf(),
             pass_env: Vec::new(),
@@ -100,8 +111,9 @@ fn safe_id(raw: &str) -> String {
         .collect()
 }
 
-/// A workspace path `--mount` can carry: absolute, and nothing that splits its option list.
-fn check_workspace(cwd: &Path) -> Result<String, String> {
+/// A workspace path `--mount` can carry: absolute, with no `..`, under `root` when there is one,
+/// and nothing that splits its option list.
+fn check_workspace(cwd: &Path, root: Option<&Path>) -> Result<String, String> {
     let text = cwd.display().to_string();
     if !cwd.is_absolute() {
         return Err(format!("the run directory {text} is not an absolute path"));
@@ -109,10 +121,104 @@ fn check_workspace(cwd: &Path) -> Result<String, String> {
     if text.contains([',', '\n', '\r', '\0']) || text.contains("docker.sock") {
         return Err(format!("the run directory {text} cannot be mounted safely"));
     }
+    if cwd.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!("the run directory {text} has a `..` component"));
+    }
+    // The workspace may be reported through its canonical path (a link in the root's path).
+    if let Some(root) = root
+        && !cwd.starts_with(root)
+        && !root.canonicalize().is_ok_and(|real| cwd.starts_with(real))
+    {
+        return Err(format!(
+            "the run directory {text} is outside the runtime's root {}",
+            root.display()
+        ));
+    }
     Ok(text)
 }
 
+/// A name that is safe in a `--mount` option list, a label and a volume name.
+fn check_name(what: &str, value: &str) -> Result<(), String> {
+    let mut chars = value.chars();
+    let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
+    if first_ok && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} {value:?} must be letters, digits, `_`, `.` or `-`, starting with a letter or digit"
+        ))
+    }
+}
+
+/// `--user` as the launcher accepts it: `UID` or `UID:GID`, digits only.
+fn check_user(user: &str) -> Result<(), String> {
+    let digits = |s: &str| !s.is_empty() && s.len() <= 10 && s.chars().all(|c| c.is_ascii_digit());
+    let ok = match user.split_once(':') {
+        Some((uid, gid)) => digits(uid) && digits(gid),
+        None => digits(user),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "the docker user {user:?} must be UID or UID:GID (digits)"
+        ))
+    }
+}
+
 impl DockerLauncher {
+    /// Checks what the operator configured: no value may split a `--mount` option list or a flag.
+    ///
+    /// # Errors
+    /// A message naming the offending value.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(volume) = &self.login_volume {
+            check_name("the login volume", volume)?;
+        }
+        if let Some(name) = &self.runtime_name {
+            check_name("the runtime name", name)?;
+        }
+        if let Some(user) = &self.user {
+            check_user(user)?;
+        }
+        Ok(())
+    }
+
+    /// Removes the containers of this runtime that an earlier crash left running (`docker run
+    /// --rm` containers outlive their client). Only those labelled with this runtime's name: on
+    /// a shared engine the containers of another runtime stay. Does nothing without a name.
+    pub async fn reap(&self) {
+        let Some(name) = &self.runtime_name else {
+            return;
+        };
+        let Ok(listed) = Command::new(&self.program)
+            .args([
+                "ps",
+                "-aq",
+                "--filter",
+                "label=dev.fogon.run",
+                "--filter",
+                &format!("label=dev.fogon.runtime={name}"),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .await
+        else {
+            return;
+        };
+        let ids: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let mut args = vec!["rm", "-f"];
+        args.extend(ids.iter().map(String::as_str));
+        process::shell(&self.program, &args).await;
+    }
+
     /// The plan of one launch. `host_env` looks up a variable of `pass_env`. Pure: the caller
     /// does the I/O.
     ///
@@ -125,7 +231,18 @@ impl DockerLauncher {
         host_env: &dyn Fn(&str) -> Option<String>,
         fallback_id: &str,
     ) -> Result<DockerPlan, String> {
-        let workspace = check_workspace(&invocation.cwd)?;
+        self.validate()?;
+        let workspace = check_workspace(&invocation.cwd, self.workspace_root.as_deref())?;
+        let project = self
+            .login_volume
+            .is_some()
+            .then(|| safe_id(invocation.env.get(PROJECT_VAR).map_or("", String::as_str)))
+            .filter(|p| !p.is_empty());
+        if self.login_volume.is_some() && project.is_none() {
+            return Err(format!(
+                "the run names no project ({PROJECT_VAR}): no login volume"
+            ));
+        }
         let run_id = Some(safe_id(
             invocation.env.get(RUN_ID_VAR).map_or("", String::as_str),
         ))
@@ -160,8 +277,11 @@ impl DockerLauncher {
             "--label".to_owned(),
             format!("dev.fogon.run={run_id}"),
         ];
+        if let Some(name) = &self.runtime_name {
+            args.extend(["--label".to_owned(), format!("dev.fogon.runtime={name}")]);
+        }
         args.extend(self.confinement());
-        args.extend(self.mounts(&workspace));
+        args.extend(self.mounts(&workspace, project.as_deref()));
         args.extend(["-w".to_owned(), workspace]);
         args.extend(["--env-file".to_owned(), env_file.display().to_string()]);
         if let Some(user) = &self.user {
@@ -200,11 +320,13 @@ impl DockerLauncher {
         args.extend(pair("--network", &self.network));
         args.extend(pair("--add-host", &format!("{HOST_NAME}:host-gateway")));
         // A `tmpfs` of the agent's own user, so a configured `--user` can write its home.
-        let owner = self
-            .user
-            .as_deref()
-            .and_then(|user| user.split_once(':'))
-            .map_or_else(String::new, |(uid, gid)| format!(",uid={uid},gid={gid}"));
+        let owner =
+            self.user
+                .as_deref()
+                .map_or_else(String::new, |user| match user.split_once(':') {
+                    Some((uid, gid)) => format!(",uid={uid},gid={gid}"),
+                    None => format!(",uid={user}"),
+                });
         args.extend(pair("--tmpfs", "/tmp:rw,nosuid,size=2g"));
         args.extend(pair(
             "--tmpfs",
@@ -214,12 +336,12 @@ impl DockerLauncher {
     }
 
     /// The only two mounts: the provider's login volume and the ticket's workspace.
-    fn mounts(&self, workspace: &str) -> Vec<String> {
+    fn mounts(&self, workspace: &str, project: Option<&str>) -> Vec<String> {
         let mut args = Vec::new();
-        if let Some(volume) = &self.login_volume {
+        if let (Some(base), Some(project)) = (&self.login_volume, project) {
             args.extend([
                 "--mount".to_owned(),
-                format!("type=volume,src={volume},dst={LOGIN_DIR}"),
+                format!("type=volume,src={base}-{project},dst={LOGIN_DIR}"),
             ]);
         }
         args.extend([

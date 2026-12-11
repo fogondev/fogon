@@ -157,9 +157,15 @@ struct ServeArgs {
     /// `--launcher docker`: processes of each container.
     #[arg(long, value_name = "N", default_value_t = 512, value_parser = clap::value_parser!(u32).range(16..=65536))]
     docker_pids: u32,
-    /// `--launcher docker`: `uid:gid` of the agent inside (default: the image's own user).
-    #[arg(long, value_name = "UID:GID")]
+    /// `--launcher docker`: `UID` or `UID:GID` (digits) of the agent inside (default: the image's
+    /// own user).
+    #[arg(long, value_name = "UID[:GID]")]
     docker_user: Option<String>,
+    /// `--launcher docker`: base name of the login volumes; each project mounts its own,
+    /// `<BASE>-<project>`, at `~/.claude`. `none` mounts no login (use `--pass-env
+    /// ANTHROPIC_API_KEY`).
+    #[arg(long, value_name = "BASE", default_value = "fogon-agent-login")]
+    docker_login_volume: String,
 }
 
 /// The agent image `fogon runtime serve --launcher docker` runs when `--image` is not given.
@@ -376,7 +382,7 @@ fn serve(
         Ok(token) => token,
         Err(message) => return failed(err, &message),
     };
-    let parts = match parts(args, home, launcher) {
+    let parts = match parts(args, home, launcher, &name) {
         Ok(parts) => parts,
         Err(message) => return usage(err, &message),
     };
@@ -397,6 +403,12 @@ fn serve(
         return failed(err, "cannot start the async runtime");
     };
     tokio.block_on(async {
+        if launcher == Launcher::Docker
+            && let Ok(docker) = docker(args, home, &name, &args_root(args, home))
+        {
+            // Containers a crashed runtime left running under dockerd (`--rm` ends with the client).
+            docker.reap().await;
+        }
         let handle = match build_remote_runtime(&url, token.expose(), parts, settings) {
             Ok(handle) => handle,
             Err(error) => return usage(err, &error.to_string()),
@@ -425,11 +437,13 @@ fn runtime_token(store: &dyn CredentialStore, name: &str, url: &str) -> Result<S
 }
 
 /// The adapters the agents run with: the launcher, Claude Code and the workspace root.
-fn parts(args: &ServeArgs, home: &Path, launcher: Launcher) -> Result<RuntimeParts, String> {
-    let root = args
-        .root
-        .clone()
-        .unwrap_or_else(|| home.join(".fogon").join("work"));
+fn parts(
+    args: &ServeArgs,
+    home: &Path,
+    launcher: Launcher,
+    name: &str,
+) -> Result<RuntimeParts, String> {
+    let root = args_root(args, home);
     let kind = match launcher {
         Launcher::Host => LauncherKind::Host(HostLauncher {
             pass_env: args.pass_env.clone(),
@@ -445,22 +459,36 @@ fn parts(args: &ServeArgs, home: &Path, launcher: Launcher) -> Result<RuntimePar
         program.clone_into(&mut claude.program);
     }
     let mut parts = claude_code_parts(ClaudeCodeSetup {
-        root,
+        root: root.clone(),
         repos: std::collections::BTreeMap::new(),
         launcher: kind,
         claude,
         git_env: Vec::new(),
     });
     if launcher == Launcher::Docker {
-        parts.launcher = Arc::new(docker(args, home));
+        let docker = Arc::new(docker(args, home, name, &root)?);
+        parts.launcher = docker;
         // The agent's tools reach the runtime's gateway as `host.docker.internal`.
         parts = parts.with_gateway(0, true);
     }
     Ok(parts)
 }
 
-fn docker(args: &ServeArgs, home: &Path) -> DockerLauncher {
+fn args_root(args: &ServeArgs, home: &Path) -> PathBuf {
+    args.root
+        .clone()
+        .unwrap_or_else(|| home.join(".fogon").join("work"))
+}
+
+fn docker(
+    args: &ServeArgs,
+    home: &Path,
+    name: &str,
+    root: &Path,
+) -> Result<DockerLauncher, String> {
     let mut launcher = DockerLauncher::new(&args.image, home.join(".fogon/run/exec-env"), home);
+    launcher.runtime_name = Some(name.to_owned());
+    launcher.workspace_root = Some(root.to_path_buf());
     launcher.runtime.clone_from(&args.docker_runtime);
     launcher.user.clone_from(&args.docker_user);
     launcher.network.clone_from(&args.docker_network);
@@ -468,7 +496,10 @@ fn docker(args: &ServeArgs, home: &Path) -> DockerLauncher {
     launcher.memory.clone_from(&args.docker_memory);
     launcher.pids_limit = args.docker_pids;
     launcher.pass_env.clone_from(&args.pass_env);
-    launcher
+    launcher.login_volume =
+        Some(args.docker_login_volume.clone()).filter(|volume| volume != "none");
+    launcher.validate()?;
+    Ok(launcher)
 }
 
 fn sbx(args: &ServeArgs, home: &Path) -> Result<SbxLauncher, String> {

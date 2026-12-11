@@ -41,7 +41,8 @@ struct Scene {
 
 impl Drop for Scene {
     fn drop(&mut self) {
-        docker(&["volume", "rm", "-f", &self.volume]);
+        // The volume of the project `real` (`<base>-<project>`).
+        docker(&["volume", "rm", "-f", &format!("{}-real", self.volume)]);
     }
 }
 
@@ -71,10 +72,13 @@ fn sh(scene: &Scene, name: &str, script: &str, stdin: Option<&str>) -> Invocatio
     Invocation {
         program: "sh".to_owned(),
         args: vec!["-c".to_owned(), script.to_owned()],
-        env: BTreeMap::from([(
-            "FOGON_RUN_ID".to_owned(),
-            format!("{name}-{}", std::process::id()),
-        )]),
+        env: BTreeMap::from([
+            (
+                "FOGON_RUN_ID".to_owned(),
+                format!("{name}-{}", std::process::id()),
+            ),
+            ("FOGON_PROJECT".to_owned(), "real".to_owned()),
+        ]),
         cwd,
         stdin: stdin.map(str::to_owned),
     }

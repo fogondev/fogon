@@ -147,7 +147,82 @@ async fn a_runtime_with_the_docker_launcher_runs_the_agent_in_a_hardened_contain
         "--pids-limit 99",
         "--add-host host.docker.internal:host-gateway",
         "fogon-agent:fake claude",
+        // The login volume is the project's own; the container carries its runtime's label.
+        "src=fogon-agent-login-fogon,dst=/home/agent/.claude",
+        "--label dev.fogon.runtime=box",
     ] {
         assert!(run.contains(expected), "{expected:?} missing from: {run}");
+    }
+    // At start the runtime removed what an earlier crash left of its own, and only its own.
+    assert!(
+        calls.lines().any(
+            |l| l == "ps -aq --filter label=dev.fogon.run --filter label=dev.fogon.runtime=box"
+        ),
+        "{calls}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_docker_user_or_login_volume_that_splits_an_option_list_is_refused_at_start() {
+    let server_machine = Machine::new();
+    let runtime_machine = Machine::new();
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(&server_machine, dir.path(), &[]);
+    let made = server_machine.run(
+        &[
+            "orchestrator",
+            "token",
+            "create",
+            "--orchestrator",
+            &server.url,
+            "--kind",
+            "registration",
+            "--token-stdin",
+        ],
+        &format!("{}\n", server.admin),
+    );
+    let registered = runtime_machine.run(
+        &[
+            "runtime",
+            "register",
+            "--orchestrator",
+            &server.url,
+            "--name",
+            "box",
+            "--launcher",
+            "docker",
+            "--token-stdin",
+        ],
+        &text(&made.stdout),
+    );
+    assert_eq!(
+        registered.status.code(),
+        Some(0),
+        "{}",
+        text(&registered.stderr)
+    );
+    for flags in [
+        ["--docker-user", "root"],
+        ["--docker-user", "1000,uid=0"],
+        ["--docker-login-volume", "vol,dst=/etc"],
+    ] {
+        let out = runtime_machine
+            .command()
+            .args(["runtime", "serve", "--root"])
+            .arg(dir.path().join("work"))
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{flags:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(
+            text(&out.stderr).contains(flags[1]),
+            "{}",
+            text(&out.stderr)
+        );
     }
 }

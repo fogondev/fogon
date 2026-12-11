@@ -9,9 +9,12 @@
 #      (hardened container, tools gateway reached as host.docker.internal), then the same with
 #      the `host` launcher.
 #
-# Everything it creates (containers, volumes, images it built here, scratch directory, the test
-# keychain) is removed at the end; KEEP_IMAGES=1 (or --skip-build) keeps the built images. The provider is the
-# scripted emulator: no login, no tokens spent. Needs docker (compose v2), cargo, curl, jq.
+# It touches only what carries its own name: the compose project `fogon-smoke`, the images
+# `fogon-orchestrator:smoke` and `fogon-agent:smoke`, the login volumes `fogon-smoke-login-*`, and
+# the containers labelled with its runtimes' names. Your own images, volumes and containers (a real
+# runtime's included) are never listed, stopped or removed. Everything it created is removed at the
+# end; KEEP_IMAGES=1 (or --skip-build) keeps the built images. The provider is the scripted
+# emulator: no login, no tokens spent. Needs docker (compose v2), cargo, curl, jq.
 #
 #   deploy/smoke-local.sh [--skip-build]
 set -euo pipefail
@@ -21,6 +24,9 @@ ROOT=$(pwd -P)
 PORT=${FOGON_SMOKE_PORT:-17410}
 PROJECT=fogon-smoke
 URL="http://127.0.0.1:${PORT}"
+export FOGON_VERSION=smoke              # never the tag of a real install
+AGENT_IMAGE=fogon-agent:smoke
+LOGIN_BASE=fogon-smoke-login
 COMPOSE=(docker compose -p "$PROJECT" -f deploy/compose.yaml)
 SCRATCH=$(mktemp -d)
 SCRATCH=$(cd "$SCRATCH" && pwd -P)
@@ -40,9 +46,14 @@ cleanup() {
     echo "--- orchestrator log"; "${COMPOSE[@]}" logs --no-log-prefix --tail 30 orchestrator 2>&1 || true
   fi
   "${COMPOSE[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
-  docker volume rm -f fogon-agent-login >/dev/null 2>&1 || true
+  # Containers a runtime of this script left (labelled with its name), then its login volumes.
+  for runtime in smoke-docker smoke-host; do
+    ids=$(docker ps -aq --filter "label=dev.fogon.runtime=$runtime" 2>/dev/null || true)
+    [ -z "$ids" ] || docker rm -f $ids >/dev/null 2>&1 || true
+    docker volume rm -f "$LOGIN_BASE-$runtime" >/dev/null 2>&1 || true
+  done
   if [ "${KEEP_IMAGES:-0}" != 1 ] && [ "$SKIP_BUILD" = 0 ]; then
-    docker rmi -f fogon-orchestrator:local fogon-agent:emulator >/dev/null 2>&1 || true
+    docker rmi -f "fogon-orchestrator:$FOGON_VERSION" "$AGENT_IMAGE" >/dev/null 2>&1 || true
   fi
   rm -rf "$SCRATCH"
   [ "$status" -eq 0 ] && echo && echo "smoke OK (scratch removed)"
@@ -58,21 +69,19 @@ DOCKER_HOST_URL=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
 if [ "$SKIP_BUILD" = 0 ]; then
   say "build: orchestrator image, agent image (emulator target), fogon for this host"
   FOGON_PORT=$PORT "${COMPOSE[@]}" build orchestrator
-  docker build -q -f deploy/agent.Dockerfile --target agent-emulator -t fogon-agent:emulator .
+  docker build -q -f deploy/agent.Dockerfile --target agent-emulator -t "$AGENT_IMAGE" .
   cargo build -q -p fogon-cli --features test-credential-store -p fogon-provider-emulator
 fi
 FOGON="$ROOT/target/debug/fogon"
 EMULATOR="$ROOT/target/debug/fogon-provider-emulator"
 [ -x "$FOGON" ] && [ -x "$EMULATOR" ] || fail "target/debug/fogon and fogon-provider-emulator are not built"
-docker image inspect fogon-orchestrator:local fogon-agent:emulator --format '{{index .RepoTags 0}} {{.Size}} bytes' 
+docker image inspect "fogon-orchestrator:$FOGON_VERSION" "$AGENT_IMAGE" --format '{{index .RepoTags 0}} {{.Size}} bytes' 
 
-say "orchestrator: compose up on $URL, first start prints the admin token"
-FOGON_PORT=$PORT FOGON_INIT_TOKEN=1 "${COMPOSE[@]}" up -d --wait orchestrator
-ADMIN=$("${COMPOSE[@]}" logs --no-log-prefix orchestrator 2>/dev/null | grep -E '^[A-Za-z0-9_-]{32,}$' | head -n 1)
+say "orchestrator: the one-shot bootstrap prints the admin token, then compose up on $URL"
+ADMIN=$(FOGON_PORT=$PORT "${COMPOSE[@]}" --profile bootstrap run --rm -T bootstrap 2>/dev/null | grep -E '^[A-Za-z0-9_-]{32,}$' | head -n 1)
 [ -n "$ADMIN" ] || fail "the admin token was not printed"
 echo "admin token received (${#ADMIN} chars, not shown)"
-# Start again without the variable: the token leaves the logs and no new one is made.
-FOGON_PORT=$PORT "${COMPOSE[@]}" up -d --wait --force-recreate orchestrator
+FOGON_PORT=$PORT "${COMPOSE[@]}" up -d --wait orchestrator
 curl -fsS "$URL/v1/health" && echo
 curl -fsS "$URL/v1/version" && echo
 [ -z "$("${COMPOSE[@]}" logs --no-log-prefix orchestrator 2>/dev/null | grep -F "$ADMIN" || true)" ] || fail "the admin token is still in the logs"
@@ -101,7 +110,7 @@ run_phase() { # launcher name prefix key
   printf '%s\n' "$reg" | runtime_machine "$FOGON" runtime register --orchestrator "$URL" --name "$name" --launcher "$launcher" --token-stdin
   local extra=()
   if [ "$launcher" = docker ]; then
-    extra=(--image fogon-agent:emulator --root "$SCRATCH/work-docker")
+    extra=(--image "$AGENT_IMAGE" --root "$SCRATCH/work-docker" --docker-login-volume "$LOGIN_BASE")
   else
     extra=(--claude-program "$SCRATCH/bin/claude" --root "$SCRATCH/work-host" --pass-env FOGON_PROVIDER_EMULATOR_SCRIPT)
   fi
@@ -133,7 +142,7 @@ run_phase() { # launcher name prefix key
   api GET "/v1/runs/$run/events?after=0" | jq -r '.events[] | "\(.seq) \(.kind) \(.payload | tostring | .[0:70])"'
   api GET "/v1/tickets/$key" | jq -c '{key, status}'
   if [ "$launcher" = docker ]; then
-    [ -z "$(docker ps -aq --filter label=dev.fogon.run)" ] || fail "a container of the run is left behind"
+    [ -z "$(docker ps -aq --filter "label=dev.fogon.runtime=$name")" ] || fail "a container of the run is left behind"
     echo "no agent container left behind"
   fi
   kill "$RUNTIME_PID"; wait "$RUNTIME_PID" 2>/dev/null || true; RUNTIME_PID=""
