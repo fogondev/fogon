@@ -323,6 +323,8 @@ pub struct PromptPack {
     pub system: String,
     /// The memory pack, marked as data (D64).
     pub memory: Option<String>,
+    /// The profile's token limit (D103); the runtime stops the run at 120 % of it.
+    pub max_tokens: Option<u64>,
 }
 
 /// The seam where R4 assembles the prompt of a claimed run.

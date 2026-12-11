@@ -7,6 +7,7 @@ mod auth;
 mod control_plane;
 mod error;
 mod ports;
+mod prompts;
 pub mod wire;
 
 pub use auth::{
@@ -19,12 +20,18 @@ pub use control_plane::{
     ProjectStats, RunTask, SweepReport, TicketOutcome,
 };
 pub use error::WorkError;
+pub use prompts::{
+    HarnessCatalog, HarnessPromptSource, MemoryPacks, RenderedHarness, StaticHarnessCatalog,
+    task_name,
+};
 pub use ports::{
     Changes, Claimed, Clock, Committed, DomainEvent, EmptyPromptSource, EventBus, IdSource,
     NewTicket, NoTools, NoopEventBus, NoopQueueWaker, PromptPack, PromptSource, QueueWaker,
     TicketFilter, ToolHost, WorkStore,
 };
 
+#[cfg(test)]
+mod prompts_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
