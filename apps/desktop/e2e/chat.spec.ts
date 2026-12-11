@@ -52,6 +52,37 @@ test("a message sent in the chat gets the scripted agent reply without a reload 
   }
 });
 
+test("a project has several chats: New chat opens another one, listed in the sidebar and above the thread (S1)", async ({
+  page,
+}) => {
+  const kitchen = new Kitchen([]);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.goto("/chat/fogon");
+    await expect(page.getByLabel("Message")).toBeVisible();
+    await expect(page).toHaveURL(/\/chat\/fogon\/[^/]+$/);
+    const first = new URL(page.url()).pathname;
+    // One chat: no list of chats yet, and every perspective is dim.
+    await expect(page.getByRole("navigation", { name: "Chats" })).toBeHidden();
+    const row = page.getByRole("list", { name: "Perspectives" });
+    await expect(row.locator('[data-lit="true"]')).toHaveCount(0);
+
+    await page.getByRole("button", { name: "New chat" }).click();
+    await expect(page).not.toHaveURL(first);
+    await expect(page.getByLabel("Message")).toBeVisible();
+    const chats = page.getByRole("navigation", { name: "Chats" });
+    await expect(chats.getByRole("link")).toHaveText(["Chat 1", "Chat 2"]);
+    // The open chat is the one marked, whatever its place in the list.
+    const here = new URL(page.url()).pathname;
+    await expect(chats.locator('[aria-current="page"]')).toHaveAttribute("href", here);
+    await expect(page.getByRole("list", { name: "Chats of fogon" })).toBeVisible();
+    await page.screenshot({ path: "e2e/screenshots/chat-two-chats.png" });
+  } finally {
+    kitchen.stop();
+  }
+});
+
 /** A message of the thread, as the daemon serves it. */
 function message(id: string, at: string, over: Record<string, unknown>): Record<string, unknown> {
   return {

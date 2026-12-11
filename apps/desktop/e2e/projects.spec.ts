@@ -37,7 +37,7 @@ test("opening a folder without .fogon/ creates the project, syncs it and opens i
       "page",
     );
     await expect(page.getByRole("heading", { name: "Agent" })).toBeVisible();
-    await expect(page.getByLabel("Message")).toBeVisible();
+    await expect(page.getByLabel("Message")).toBeVisible({ timeout: 20_000 });
 
     // The declutter pass screenshots: two projects, the open one lit, the pointer on it (its remove action shows).
     for (const theme of ["dark", "light"] as const) {

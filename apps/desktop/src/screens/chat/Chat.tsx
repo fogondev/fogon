@@ -97,15 +97,16 @@ export function Chat() {
     },
   });
   // `/chat/:project` with no chat yet opens the first one, once.
-  const opened = useRef(false);
+  // The ref names the project it opened for: the page is reused when only the project changes.
+  const opened = useRef<string | null>(null);
   const { mutate: openFirst } = create;
   const wantsFirst = chat === "" && list.isSuccess && list.data.chats.length === 0;
   useEffect(() => {
-    if (wantsFirst && !opened.current) {
-      opened.current = true;
+    if (wantsFirst && opened.current !== project) {
+      opened.current = project;
       openFirst();
     }
-  }, [wantsFirst, openFirst]);
+  }, [wantsFirst, openFirst, project]);
 
   const history = useInfiniteQuery({
     queryKey: keys.chatMessages(project, chat),
