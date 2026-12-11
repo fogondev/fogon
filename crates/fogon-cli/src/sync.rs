@@ -104,6 +104,7 @@ pub(crate) fn run(
             orchestrator: &orchestrator,
             destination: &destination,
             scope: &scope,
+            skills: &fogon_yaml::EmbeddedSkillPack,
         };
         // The file chooses where the token goes: show the destination before any request.
         if !matches!(action, Action::Forget(_)) {

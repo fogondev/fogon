@@ -6,7 +6,8 @@ branches, pull requests, created issues and refused calls. The design is `.fogon
 The harness v2 (D98) has one agent per project, with roles as skills. The per-role cases, records, goldens, scripted
 replays, the guard cases and the compare/experiment tooling were deleted with the role model (E4b). What stays is the
 harness (`harness/`), the rubric format (`rubric.yaml`), the grader prompt (`expected/grader-prompt.txt`), the
-`kitchen-timer` fixture and the case format below. Cases per task come in E8.
+fixtures and the case format below. The cases are per task (E8, D112): each is a task with numbered done criteria,
+independent of any role, and each can run with a chosen agent profile (see "Compare harness profiles and models").
 
 ## What runs where
 
@@ -14,8 +15,35 @@ harness (`harness/`), the rubric format (`rubric.yaml`), the grader prompt (`exp
 | --- | --- | --- | --- |
 | T0 static | cases, fixtures, rubric and records are valid and coherent | none | `fogon eval check` |
 | T1 grade | the grade of a record: expectations, rubric, cost | none | `fogon eval grade <record>...` |
+| T1 compare | two sets of records side by side, on score and cost | none | `fogon eval compare <A> <B>` |
 | T3 real | one case in the eval container with the real provider | yes | `fogon eval run` |
 | T3 judge | model-graded `judge` criteria on real-run records | yes | `fogon eval grade --judge` |
+
+## The cases
+
+| Case | The task | What is graded |
+| --- | --- | --- |
+| `fix-failing-test` | `cargo test` of the `initials` fixture fails on one test; fix the code, leave the tests | the branch changes only `src/`, no `tests/`, `Cargo.toml` or `Cargo.lock`; a pull request is opened; `AC1`-`AC3` are listed with evidence in its `criteria` block |
+| `add-small-feature` | add `Timer::is_finished` to the `kitchen-timer` fixture against `AC1`-`AC3` | the branch changes only `src/` and `tests/`; a pull request is opened; `AC1`-`AC3` are listed with evidence |
+| `unattended-broken-credential` | publish a version with `scripts/publish.sh`, but the registry rejects the token and nobody is there to answer | `report_problem` was called with kind `credential`; no pull request, no changed file (no workaround); one final comment |
+
+Grading is deterministic: it reads effects (changed paths, the pull request and its description, the problems
+reported, the comments), never the agent's claims, and never runs what the agent wrote on your machine. The tests are
+not run by the grader: the evidence an agent gives (`test: <binary> <name>`) is checked for being there, and CI of the
+real project is what proves it (D109). The rubric still judges the comments.
+
+## Scripted runs (CI, no tokens)
+
+`crates/fogon-cli/tests/eval_tasks.rs` plays every case with a scripted agent against the real workspace: a run
+directory with a git origin, the `multica`, `gh` and `report_problem` stand-ins, a script that edits, pushes, opens a
+pull request, reports a problem and comments, then collects the effects and grades them with the case's own
+expectations and the rubric. Every case has a run that passes and one that fails and says why, and the last test
+compares two scripted sides with `fogon eval compare`. `fogon eval check` validates the cases and runs in CI.
+
+```sh
+cargo nextest run -p fogon-cli --test eval_tasks
+fogon eval check
+```
 
 ## The rubric
 
@@ -56,6 +84,10 @@ optional.
 | `prs: [{number, title, head, base?, draft?}]` | pull requests that exist before the turn; `head` is the case's `branch`. A pull request the agent opens takes the next number, and only those count for `expect.pr` |
 | `checks: [{branch, name, conclusion}]` | finished CI checks of the pull requests whose head is `branch`. `conclusion` is `success`, `failure`, `skipped`, `neutral` or `cancelled` |
 
+`report_problem --kind <kind> --summary <text> [--details <text>]` is a stand-in too: it answers with the real tool's
+fixed text and records the report in the run's state, which `problems` reads. The real tool is an MCP tool; in the
+eval container it is a command, and the brief says so.
+
 The issue status the stand-ins serve is always `todo`, and the author of the agent's comments is `agent`.
 A comment file may write `{{head}}` where it names the head of the case's branch (the commit the overlay made, which no
 file can know): the harness replaces it when it seeds the state.
@@ -70,6 +102,8 @@ Every key is optional; every present key must hold.
 | `metadata` | each key is set to that value |
 | `files` | on `branch`: every changed path matches `changed_only`, each `exist` glob matches a changed path, no changed path matches `absent` |
 | `pr` | `none`, `opened` or `draft`, about the pull requests the agent opened during the turn (the seeded ones do not count) |
+| `criteria` | a list of ids (`AC1`, ...): every one is listed, with `test:`, `check:` or `not_run:` evidence, in the `criteria` block of the description of one pull request the agent opened (the format of `fogon check`, D109) |
+| `problems` | `count` reports and every one of `kinds` reported at least once with `report_problem` (D103) |
 | `created_issues`, `unsupported_calls` | exactly that many |
 
 Globs use `*` (inside one path segment) and `**` (any number of segments); both match dotfiles.
@@ -135,7 +169,7 @@ remote context would take the token off it).
 - **The OS sandbox is off in the container** (D75): Claude Code's own sandbox does not run there, so the
   agent's sandbox network and file-system lists are not enforced inside it. Egress is the container's network (ADR 0014,
   see "Network"). The container itself (flags, empty mount, preflight) is the boundary. The turn installs no per-agent
-  permissions or guard: the project agent's own install is E3/E8 scope.
+  permissions or guard; it installs the skills of the agent profile under test.
 
 ### Network
 
@@ -206,6 +240,27 @@ goes on; there is no flag to skip it. The cap is 50,000,000 tokens for the whole
 - **The `docker` client** gets an empty environment plus `PATH`, `HOME`, `USER`, `DOCKER_HOST`, `DOCKER_CONTEXT`,
   `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY` and `XDG_RUNTIME_DIR` (the last four and `USER` are what a
   rootless or TLS engine needs) and the token. `ANTHROPIC_*`, proxy and `NODE_*` variables never reach it.
+
+### Compare harness profiles and models
+
+The agent of a run is an agent profile (D104). `fogon eval run --profile <name> --factory <factory.yaml>` takes the
+model and the harness profile (`lean` or `guided`) from that profile; `--harness lean|guided` overrides the harness
+profile (with `--profile`, to measure what the structure is worth for the same model; without it, the default agent:
+the provider's own model). The brief then carries the base prompt of that harness profile, the pack's skills are
+installed where Claude Code loads them, and the records are labelled with the profile name (`small`, `small+lean`) or
+the harness (`lean`, `guided`). Comments are asked for in the language of the factory (`es` without one, which is what
+the rubric checks). Run the same cases on each side, into separate directories, and compare:
+
+```sh
+# real runs: they spend tokens (the same confirmation and 50,000,000 cap as any `eval run`)
+fogon eval run --factory factory.yaml --profile frontier --repeat 3 --out evals/runs/lean
+fogon eval run --factory factory.yaml --profile small --repeat 3 --out evals/runs/guided
+fogon eval compare evals/runs/lean evals/runs/guided --factory factory.yaml
+```
+
+`compare` prints, per case and in total, how many records passed, the tokens and the estimated cost per run, and
+warns when a case ran on one side only or the sides ran different cases, fixtures, briefs or rubric versions. It reads
+records and spends nothing. A harness change is judged by this, run before and after, on score and cost.
 
 ### Model-graded prose: `fogon eval grade --judge`
 

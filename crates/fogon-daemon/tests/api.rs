@@ -6418,6 +6418,7 @@ fn core_plan(home: &Home, emulator: &Emulator) -> fogon_core::factory::applicati
             orchestrator: &orchestrator,
             destination: &destination,
             scope: &scope,
+            skills: &fogon_yaml::EmbeddedSkillPack,
         };
         plan_sync(&ctx).await.unwrap()
     })

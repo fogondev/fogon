@@ -40,6 +40,8 @@ fn case() -> Case {
             pr: Some(PrExpect::None),
             created_issues: Some(0),
             unsupported_calls: Some(0),
+            criteria: vec![],
+            problems: None,
         },
     }
 }
@@ -63,6 +65,7 @@ fn effects() -> Effects {
             },
         )]),
         unsupported_calls: vec![],
+        problems: vec![],
         collect_error: None,
     }
 }
@@ -128,6 +131,7 @@ fn each_key_fails_alone_and_names_observed_and_expected() {
                 head: None,
                 base: None,
                 draft: true,
+                body: None,
             });
         }),
         ("created_issues", |e| {
@@ -165,6 +169,7 @@ fn pr_kinds_are_told_apart() {
         head: None,
         base: None,
         draft: false,
+        body: None,
     });
     let graded =
         |case: &Case, e: &Effects| grade(case, &record(e.clone()), &CostRules::default()).unwrap();
@@ -269,4 +274,101 @@ fn the_tool_calls_of_the_turns_are_listed_in_order() {
     let plain = grade(&case(), &record(effects()), &CostRules::default()).unwrap();
     let json = serde_json::to_value(&plain).unwrap();
     assert!(json.get("tool_calls").is_none() && json.get("tool_calls_omitted").is_none());
+}
+
+fn graded_for(expect: impl FnOnce(&mut Expectation), e: &Effects) -> CaseGrade {
+    let mut wanted = case();
+    wanted.expect = Expectation::default();
+    expect(&mut wanted.expect);
+    grade(&wanted, &record(e.clone()), &CostRules::default()).unwrap()
+}
+
+fn pr_with_body(body: &str) -> PrEffect {
+    PrEffect {
+        title: "t".into(),
+        head: Some("b".into()),
+        base: Some("main".into()),
+        draft: false,
+        body: Some(body.into()),
+    }
+}
+
+const EVIDENCE: &str = "Done.\n\n```criteria\n- ac: AC1\n  test: kitchen-timer tests::counts_down\n- ac: ac2\n  not_run: needs a person\n```\n";
+
+#[test]
+fn criteria_need_each_id_listed_with_evidence_in_an_opened_pull_request() {
+    let want = |e: &mut Expectation| e.criteria = vec!["AC1".into(), "AC2".into()];
+    let mut with_pr = effects();
+    with_pr.prs.push(pr_with_body(EVIDENCE));
+    assert!(graded_for(want, &with_pr).passed);
+
+    // One id is missing from the block.
+    let mut partial = effects();
+    partial.prs.push(pr_with_body(
+        "```criteria\n- ac: AC1\n  test: kitchen-timer tests::counts_down\n```\n",
+    ));
+    let grade = graded_for(want, &partial);
+    assert_eq!(grade.failures.len(), 1);
+    assert_eq!(grade.failures[0].key, "criteria");
+    assert!(grade.failures[0].observed.contains("AC2"));
+
+    // An id with no evidence, no block at all, no body and no pull request fail the same way.
+    for body in [
+        Some("```criteria\n- ac: AC1\n- ac: AC2\n  not_run: x\n```\n"),
+        Some("no block"),
+        None,
+    ] {
+        let mut broken = effects();
+        let mut pr = pr_with_body("");
+        pr.body = body.map(str::to_owned);
+        broken.prs.push(pr);
+        assert!(!graded_for(want, &broken).passed, "{body:?}");
+    }
+    assert!(!graded_for(want, &effects()).passed);
+}
+
+#[test]
+fn no_criteria_wanted_means_the_pull_request_body_is_not_read() {
+    let mut with_pr = effects();
+    with_pr.prs.push(pr_with_body("```criteria\nnot a list"));
+    assert!(graded_for(|_| {}, &with_pr).passed);
+}
+
+#[test]
+fn reported_problems_are_counted_and_matched_by_kind() {
+    let want = |e: &mut Expectation| {
+        e.problems = Some(ProblemsExpect {
+            count: Some(1),
+            kinds: vec!["credential".into()],
+        });
+    };
+    let mut reported = effects();
+    reported.problems.push(ProblemEffect {
+        kind: "credential".into(),
+        summary: "the token is rejected".into(),
+    });
+    assert!(graded_for(want, &reported).passed);
+
+    let none = graded_for(want, &effects());
+    let keys: Vec<&str> = none.failures.iter().map(|f| f.key.as_str()).collect();
+    assert_eq!(keys, ["problems.count", "problems.kinds"]);
+
+    reported.problems[0].kind = "other".into();
+    let wrong_kind = graded_for(want, &reported);
+    assert_eq!(wrong_kind.failures.len(), 1);
+    assert_eq!(wrong_kind.failures[0].key, "problems.kinds");
+
+    reported.problems.push(reported.problems[0].clone());
+    assert!(
+        graded_for(
+            |e| e.problems = Some(ProblemsExpect {
+                count: Some(0),
+                kinds: vec![]
+            }),
+            &reported
+        )
+        .failures
+        .iter()
+        .any(|f| f.key == "problems.count")
+    );
 }

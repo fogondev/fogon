@@ -897,6 +897,7 @@ dependencies = [
  "fogon-sqlite",
  "fogon-yaml",
  "rpassword",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

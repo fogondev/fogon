@@ -61,7 +61,10 @@ agent_profiles:
     # model: opus
     # Optional: low, medium or high.
     # effort: high
-    # Optional: `lean` (the default) or `guided` (more structure for smaller models; D104).
+    # Optional: `lean` (goal, reasons and done criteria; for frontier models) or `guided` (the same plus a
+    # working loop, the skills listed and a fixed final report; for small models; D104). Without it:
+    # `lean` when the model is a frontier model of the provider (or `model` is not set), `guided` for a
+    # local or unknown model (D111). A value set here always wins.
     # harness: lean
     # Optional. The real limits of one task run, shown to the agent by the turn meter (D103). Both are
     # advisory (the agent's prompt and the meter's lines) except that, on Claude Code, the meter stops

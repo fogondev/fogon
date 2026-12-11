@@ -33,6 +33,7 @@ fn ctx(world: &World) -> SyncContext<'_> {
         orchestrator: &world.orchestrator,
         destination: "multica.example.com",
         scope: &world.scope,
+        skills: &super::plan_tests::TestPack,
     }
 }
 

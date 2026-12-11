@@ -18,10 +18,13 @@ use fogon_core::evals::application::{
 use fogon_core::evals::domain::{
     Case, EVAL_IMAGE, MIN_EVAL_CLI_VERSION, cli_version_is_enough, printable, refuse_agent_context,
 };
-use fogon_core::factory::application::CredentialStore;
+use fogon_core::factory::application::{CredentialStore, Skill, SkillPack};
+use fogon_core::factory::domain::{AgentProfile, HarnessProfile, LanguageTag, Pace, Provider};
 use fogon_core::metrics::domain::CostRules;
-use fogon_evals::{ContainerImage, ContainerWorkspace, FsRecordSink, FsSuite, FsWorkspace};
-use fogon_yaml::YamlCaseParser;
+use fogon_evals::{
+    AgentSetup, ContainerImage, ContainerWorkspace, FsRecordSink, FsSuite, FsWorkspace,
+};
+use fogon_yaml::{EmbeddedSkillPack, YamlCaseParser};
 
 use crate::eval_setup::{ProcessHost, engine, id, tag_of};
 use crate::say;
@@ -48,6 +51,15 @@ pub(crate) struct RunArgs {
     /// A `factory.yaml` whose prices the confirmation's estimate uses.
     #[arg(long, value_name = "FILE")]
     factory: Option<PathBuf>,
+    /// Run the cases with this agent profile of `--factory`: its model goes to the provider and its
+    /// harness profile (`lean` or `guided`, D104) decides the base prompt the agent gets. Without
+    /// it the cases run with the default profile: the provider's own model and the `lean` harness.
+    /// The records are labelled with it, so `fogon eval compare` can tell the sides apart.
+    #[arg(long, value_name = "NAME", requires = "factory")]
+    profile: Option<String>,
+    /// Use this harness profile instead of the one of the agent profile.
+    #[arg(long, value_name = "PROFILE", value_parser = ["lean", "guided"])]
+    harness: Option<String>,
     /// Where the records are written (default `evals/runs/<run id>`).
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
@@ -55,6 +67,93 @@ pub(crate) struct RunArgs {
     /// included when the agent managed to write it.
     #[arg(long)]
     keep: bool,
+}
+
+/// The language the agent talks in when no factory says: the one the rubric checks the comments for.
+const EVAL_LANGUAGE: &str = "es";
+
+/// The agent of a run (D104) and the label of its records: the profile `name` of `profiles`, or
+/// the default one (Claude Code, its own model, the default harness for it), with `harness`
+/// over the profile's own when given.
+pub(crate) fn resolve_agent(
+    profiles: &[AgentProfile],
+    name: Option<&str>,
+    harness: Option<&str>,
+    language: LanguageTag,
+    skills: Vec<Skill>,
+) -> Result<(AgentSetup, String), String> {
+    let mut profile = match name {
+        Some(wanted) => profiles
+            .iter()
+            .find(|p| p.name.as_str() == wanted)
+            .cloned()
+            .ok_or_else(|| {
+                let known: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
+                format!(
+                    "unknown agent profile {} (declared: {})",
+                    printable(wanted),
+                    known.join(", ")
+                )
+            })?,
+        None => AgentProfile {
+            name: "default"
+                .parse()
+                .map_err(|_| "no default name".to_owned())?,
+            provider: Provider::ClaudeCode,
+            runtime: "local".parse().map_err(|_| "no default name".to_owned())?,
+            model: None,
+            effort: None,
+            harness: HarnessProfile::default_for(Provider::ClaudeCode, None),
+            limits: None,
+            pace: Pace::default(),
+        },
+    };
+    let overridden = harness.and_then(HarnessProfile::parse);
+    if let Some(harness) = overridden {
+        profile.harness = harness;
+    }
+    let label = match (name, overridden) {
+        (Some(name), Some(harness)) => format!("{name}+{}", harness.id()),
+        (Some(name), None) => name.to_owned(),
+        (None, _) => profile.harness.id().to_owned(),
+    };
+    Ok((
+        AgentSetup {
+            profile,
+            language,
+            skills,
+        },
+        label,
+    ))
+}
+
+/// The agent the arguments name, read from `--factory` when a profile is asked for.
+fn agent_of(args: &RunArgs) -> Result<(AgentSetup, String), String> {
+    let skills = EmbeddedSkillPack
+        .skills()
+        .map_err(|error| error.to_string())?;
+    let (profiles, language) = match (&args.profile, &args.factory) {
+        (Some(_), Some(path)) => {
+            let mut sink = Vec::new();
+            let factory = crate::config::load(&mut sink, path, &crate::ProcessEnvironment)
+                .ok_or_else(|| String::from_utf8_lossy(&sink).trim().to_owned())?;
+            (
+                factory.agent_profiles().to_vec(),
+                factory.human().language.clone(),
+            )
+        }
+        _ => (
+            Vec::new(),
+            LanguageTag::parse(EVAL_LANGUAGE).ok_or("no language")?,
+        ),
+    };
+    resolve_agent(
+        &profiles,
+        args.profile.as_deref(),
+        args.harness.as_deref(),
+        language,
+        skills,
+    )
 }
 
 /// The run id: the random part of a UUID v7 as 16 lowercase hex digits. Never derived from an
@@ -335,7 +434,10 @@ fn run_inner(
         id("-g").and_then(|v| v.parse().ok()).unwrap_or(0),
     );
     let emulator = crate::eval::emulator()?;
-    let inner = FsWorkspace::new(&args.evals, &emulator)?.runs_under(&base);
+    let (agent, label) = agent_of(args)?;
+    let inner = FsWorkspace::new(&args.evals, &emulator)?
+        .runs_under(&base)
+        .with_agent(agent);
     let workspace = ContainerWorkspace::new(inner, image.clone(), user);
 
     private_dirs(&base).map_err(|e| format!("cannot create {}: {}", base.display(), e.kind()))?;
@@ -359,6 +461,7 @@ fn run_inner(
         options: RunOptions {
             rubric_version,
             keep: args.keep,
+            label: Some(label),
             ..RunOptions::default()
         },
         token: &token,
@@ -452,6 +555,65 @@ fn summarize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn profile(name: &str, model: Option<&str>, harness: HarnessProfile) -> AgentProfile {
+        AgentProfile {
+            name: name.parse().unwrap(),
+            provider: Provider::ClaudeCode,
+            runtime: "local".parse().unwrap(),
+            model: model.map(str::to_owned),
+            effort: None,
+            harness,
+            limits: None,
+            pace: Pace::default(),
+        }
+    }
+
+    fn resolve(
+        profiles: &[AgentProfile],
+        name: Option<&str>,
+        harness: Option<&str>,
+    ) -> Result<(AgentSetup, String), String> {
+        resolve_agent(
+            profiles,
+            name,
+            harness,
+            LanguageTag::parse("es").unwrap(),
+            vec![],
+        )
+    }
+
+    #[test]
+    fn without_a_profile_the_cases_run_with_the_default_agent_labelled_by_its_harness() {
+        let (agent, label) = resolve(&[], None, None).unwrap();
+        assert_eq!(agent.profile.harness, HarnessProfile::Lean);
+        assert_eq!(agent.profile.model, None);
+        assert_eq!(label, "lean");
+        let (agent, label) = resolve(&[], None, Some("guided")).unwrap();
+        assert_eq!(agent.profile.harness, HarnessProfile::Guided);
+        assert_eq!(label, "guided");
+    }
+
+    #[test]
+    fn a_named_profile_brings_its_model_and_harness_and_its_name_is_the_label() {
+        let profiles = [
+            profile("frontier", Some("opus"), HarnessProfile::Lean),
+            profile("small", Some("qwen3-coder"), HarnessProfile::Guided),
+        ];
+        let (agent, label) = resolve(&profiles, Some("small"), None).unwrap();
+        assert_eq!(agent.profile.model.as_deref(), Some("qwen3-coder"));
+        assert_eq!(agent.profile.harness, HarnessProfile::Guided);
+        assert_eq!(label, "small");
+        // The same model under the other harness: the way to measure what the structure is worth.
+        let (agent, label) = resolve(&profiles, Some("small"), Some("lean")).unwrap();
+        assert_eq!(agent.profile.harness, HarnessProfile::Lean);
+        assert_eq!(label, "small+lean");
+        let error = resolve(&profiles, Some("nope"), None).unwrap_err();
+        assert_eq!(
+            error,
+            "unknown agent profile nope (declared: frontier, small)"
+        );
+    }
 
     #[test]
     fn the_line_without_grades_names_the_failed_runs() {

@@ -130,6 +130,7 @@ fn unreadable(case: &Case, reason: String) -> Effects {
         prs: Vec::new(),
         branches: std::collections::BTreeMap::new(),
         unsupported_calls: Vec::new(),
+        problems: Vec::new(),
         collect_error: Some(reason),
     }
 }

@@ -18,6 +18,7 @@ fn effects(comments: Vec<(&str, Option<&str>, &str)>) -> Effects {
             .collect(),
         metadata: BTreeMap::new(),
         created_issues: vec![],
+        problems: vec![],
         prs: vec![],
         branches: BTreeMap::from([(
             "fogon/EVAL-1".to_owned(),

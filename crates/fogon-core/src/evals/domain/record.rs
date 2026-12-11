@@ -122,6 +122,19 @@ pub struct PrEffect {
     pub base: Option<String>,
     /// Whether it is a draft.
     pub draft: bool,
+    /// The description, where the `criteria` block of the agent's evidence is (D109).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
+/// A problem the run reported with `report_problem` (D103).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProblemEffect {
+    /// What kind of problem: `credential`, `missing_file`, ...
+    pub kind: String,
+    /// The one-line summary the agent gave.
+    pub summary: String,
 }
 
 /// What a run changed on one branch of `origin`.
@@ -152,6 +165,9 @@ pub struct Effects {
     pub branches: BTreeMap<String, BranchEffect>,
     /// The calls the stand-ins refused.
     pub unsupported_calls: Vec<String>,
+    /// What the agent reported with `report_problem`, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<ProblemEffect>,
     /// Why effects could not be collected, when they could not.
     pub collect_error: Option<String>,
 }

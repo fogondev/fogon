@@ -10,7 +10,9 @@ use fogon_core::evals::domain::{
     BranchSpec, Budget, Case, CheckConclusion, CheckSpec, Expectation, IssueSpec, Limits,
     ParentSpec, PrSpec,
 };
-use fogon_evals::{AGENT_ENV_KEYS, FsWorkspace, RunDir};
+use fogon_core::factory::application::Skill;
+use fogon_core::factory::domain::{AgentProfile, HarnessProfile, LanguageTag, Pace, Provider};
+use fogon_evals::{AGENT_ENV_KEYS, AgentSetup, FsWorkspace, RunDir};
 
 /// An evals directory and an emulator stand-in, all temporary.
 struct Suite {
@@ -127,7 +129,7 @@ fn materialize_builds_the_run_directory_from_the_case() {
     for empty in [&dirs.home, &dirs.config] {
         assert_eq!(std::fs::read_dir(empty).unwrap().count(), 0);
     }
-    for stand_in in ["multica", "gh"] {
+    for stand_in in ["multica", "gh", "report_problem"] {
         let link = dirs.bin.join(stand_in);
         assert!(link.is_symlink(), "{stand_in}");
     }
@@ -148,7 +150,7 @@ fn materialize_builds_the_run_directory_from_the_case() {
         dirs.origin.to_string_lossy().as_ref()
     );
     let inputs = &prepared.inputs;
-    assert_eq!(inputs.brief_version, 2);
+    assert_eq!(inputs.brief_version, 3);
     assert_eq!(inputs.case_blob.len(), 40);
 
     // The fixture and the overlay are on origin, with the fixed identity and dates.
@@ -556,4 +558,86 @@ fn collect_counts_only_the_pull_requests_the_agent_opened() {
     let effects = suite.workspace().collect(dir, &seeded).unwrap();
     assert_eq!(effects.prs.len(), 1);
     assert_eq!(effects.prs[0].title, "Mine");
+}
+
+fn agent(harness: HarnessProfile) -> AgentSetup {
+    AgentSetup {
+        profile: AgentProfile {
+            name: "small".parse().unwrap(),
+            provider: Provider::ClaudeCode,
+            runtime: "local".parse().unwrap(),
+            model: Some("qwen3-coder".into()),
+            effort: None,
+            harness,
+            limits: None,
+            pace: Pace::default(),
+        },
+        language: LanguageTag::parse("en").unwrap(),
+        skills: vec![Skill {
+            name: "qa".into(),
+            description: "Load when a task needs proof.".into(),
+            content: "---\nname: qa\ndescription: Load when a task needs proof.\n---\nbody\n"
+                .into(),
+        }],
+    }
+}
+
+fn brief_of(suite: &Suite, workspace: &FsWorkspace) -> String {
+    let prepared = workspace.materialize(&case(30)).unwrap();
+    let _ = suite;
+    std::fs::read_to_string(prepared.handle.dirs().run.join("CLAUDE.md")).unwrap()
+}
+
+#[test]
+fn the_brief_carries_the_base_prompt_of_the_harness_profile_under_test() {
+    let suite = Suite::new();
+    write(
+        &suite.path("evals/harness/brief.md"),
+        "Repo {repository}\n{harness}",
+    );
+    let plain = brief_of(&suite, &suite.workspace());
+    assert_eq!(plain, "Repo https://github.com/example/f\n");
+
+    let guided = brief_of(
+        &suite,
+        &suite.workspace().with_agent(agent(HarnessProfile::Guided)),
+    );
+    assert!(guided.contains("## Your harness"));
+    assert!(
+        guided.contains("project \"f\""),
+        "the fixture names the project"
+    );
+    assert!(guided.contains("- https://github.com/example/f (home"));
+    assert!(guided.contains("## How to work") && guided.contains("Do not start sub-agents"));
+    assert!(guided.contains("- qa: Load when a task needs proof."));
+    assert!(guided.contains("no `fogon check`") && guided.contains("`report_problem"));
+
+    let lean = brief_of(
+        &suite,
+        &suite.workspace().with_agent(agent(HarnessProfile::Lean)),
+    );
+    assert!(lean.contains("## Your harness") && lean.contains("## Delegation"));
+    assert!(!lean.contains("## How to work") && !lean.contains("Final report"));
+}
+
+#[test]
+fn collect_reports_the_description_of_the_pull_request_and_the_problems_reported() {
+    let suite = Suite::new();
+    let prepared = suite.workspace().materialize(&case(30)).unwrap();
+    let dir = &prepared.handle;
+    let mut state = read_state(dir);
+    state["prs"].as_array_mut().unwrap().push(serde_json::json!(
+        {"number": 1, "title": "Mine", "body": "```criteria\n- ac: AC1\n  not_run: x\n```", "base": "main", "head": "x", "draft": false}
+    ));
+    state["problems"] = serde_json::json!([
+        {"kind": "credential", "summary": "the token is rejected", "details": "secret details"}
+    ]);
+    std::fs::write(&dir.dirs().state, state.to_string()).unwrap();
+    let effects = suite.workspace().collect(dir, &case(30)).unwrap();
+    assert!(effects.prs[0].body.as_deref().unwrap().contains("ac: AC1"));
+    assert_eq!(effects.problems.len(), 1);
+    assert_eq!(effects.problems[0].kind, "credential");
+    assert_eq!(effects.problems[0].summary, "the token is rejected");
+    // The details stay in the state: a record keeps what the grader needs and nothing more.
+    assert!(!format!("{:?}", effects.problems).contains("secret details"));
 }

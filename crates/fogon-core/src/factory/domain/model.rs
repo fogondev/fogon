@@ -225,6 +225,13 @@ impl Provider {
             Self::Gemini => "gemini",
         }
     }
+
+    /// Whether the provider loads a skill from its own directory when the task needs it. One that
+    /// does not gets the skills inlined in the `guided` prompt (D104).
+    #[must_use]
+    pub fn loads_skills_on_demand(self) -> bool {
+        matches!(self, Self::ClaudeCode)
+    }
 }
 
 /// Kind of runtime.
@@ -310,6 +317,27 @@ pub enum HarnessProfile {
 }
 
 impl HarnessProfile {
+    /// The profile an agent profile gets when it does not say `harness` (D104): `lean` when the
+    /// model is a frontier model of a provider Fogón knows, `guided` for anything else (a local
+    /// or unknown model, such as a Qwen behind a gateway). No `model` means the provider's own
+    /// default, which is a frontier model. An explicit `harness` always wins over this rule.
+    #[must_use]
+    pub fn default_for(provider: Provider, model: Option<&str>) -> Self {
+        let Some(model) = model else {
+            return Self::Lean;
+        };
+        let model = model.trim().to_ascii_lowercase();
+        let starts = |prefixes: &[&str]| prefixes.iter().any(|p| model.starts_with(p));
+        let frontier = match provider {
+            Provider::ClaudeCode => starts(&[
+                "claude-", "opus", "sonnet", "haiku", "fable", "best", "default",
+            ]),
+            Provider::Codex => starts(&["gpt-", "codex-", "o1", "o3", "o4"]),
+            Provider::Gemini => starts(&["gemini-"]),
+        };
+        if frontier { Self::Lean } else { Self::Guided }
+    }
+
     /// Parses `lean` or `guided`.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
@@ -548,5 +576,40 @@ mod tests {
         assert_eq!(Level::parse("high"), Some(Level::High));
         assert_eq!(Level::parse("low"), Some(Level::Low));
         assert_eq!(Level::parse("x"), None);
+    }
+
+    #[test]
+    fn the_default_harness_is_lean_for_frontier_models_and_guided_for_the_rest() {
+        use HarnessProfile::{Guided, Lean};
+        let table = [
+            // No model: the provider's own default, a frontier model.
+            (Provider::ClaudeCode, None, Lean),
+            (Provider::Codex, None, Lean),
+            (Provider::Gemini, None, Lean),
+            (Provider::ClaudeCode, Some("opus"), Lean),
+            (Provider::ClaudeCode, Some("Sonnet"), Lean),
+            (Provider::ClaudeCode, Some("claude-opus-4-7"), Lean),
+            (Provider::Codex, Some("gpt-5-codex"), Lean),
+            (Provider::Gemini, Some("gemini-2.5-pro"), Lean),
+            // A local or unknown model behind the provider's CLI.
+            (Provider::ClaudeCode, Some("qwen3-coder:30b"), Guided),
+            (Provider::ClaudeCode, Some("my-finetune"), Guided),
+            (Provider::Codex, Some("qwen2.5-coder"), Guided),
+            (Provider::Gemini, Some("gemma-3"), Guided),
+        ];
+        for (provider, model, want) in table {
+            assert_eq!(
+                HarnessProfile::default_for(provider, model),
+                want,
+                "{provider:?} {model:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_claude_code_loads_skills_on_demand() {
+        assert!(Provider::ClaudeCode.loads_skills_on_demand());
+        assert!(!Provider::Codex.loads_skills_on_demand());
+        assert!(!Provider::Gemini.loads_skills_on_demand());
     }
 }

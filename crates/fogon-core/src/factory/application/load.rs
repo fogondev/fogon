@@ -602,7 +602,7 @@ impl Validator<'_> {
                 Some(runtime),
                 true,
                 Ok(effort),
-                Some(harness),
+                Ok(harness),
                 Ok(limits),
                 Some(pace),
             ) = (
@@ -618,14 +618,17 @@ impl Validator<'_> {
                 );
                 continue;
             }
+            let model = profile
+                .model
+                .as_deref()
+                .map(|model| model.trim().to_owned());
+            let harness =
+                harness.unwrap_or_else(|| HarnessProfile::default_for(provider, model.as_deref()));
             out.push(AgentProfile {
                 name,
                 provider,
                 runtime,
-                model: profile
-                    .model
-                    .as_deref()
-                    .map(|model| model.trim().to_owned()),
+                model,
                 effort,
                 harness,
                 limits,
@@ -750,18 +753,20 @@ impl Validator<'_> {
         level.map(Some).ok_or(())
     }
 
-    fn harness(&mut self, path: &str, raw: Option<&str>) -> Option<HarnessProfile> {
+    /// `Ok(None)` when absent (the default rule decides once provider and model are known),
+    /// `Ok(Some(profile))` when valid, `Err` (with an issue) otherwise.
+    fn harness(&mut self, path: &str, raw: Option<&str>) -> Result<Option<HarnessProfile>, ()> {
         let Some(text) = raw else {
-            return Some(HarnessProfile::default());
+            return Ok(None);
         };
         if !self.plain(path, text) {
-            return None;
+            return Err(());
         }
         let harness = HarnessProfile::parse(text);
         if harness.is_none() {
             self.issue(path, format!("{} is not one of: lean, guided", quote(text)));
         }
-        harness
+        harness.map(Some).ok_or(())
     }
 
     /// The profile a project names, or the factory's only profile when it names none; `Err` has

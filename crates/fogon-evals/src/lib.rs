@@ -24,7 +24,7 @@ pub use env::{AGENT_ENV_KEYS, RunDirs, agent_env};
 pub use grader::{FsGraderWorkspace, GRADER_CONFIG_DIR, GraderRun};
 pub use image::{DOCKERFILE, DOCKERIGNORE, image_context};
 pub use sink::FsRecordSink;
-pub use workspace::{FsWorkspace, RunDir};
+pub use workspace::{AgentSetup, FsWorkspace, RunDir};
 
 /// Largest suite file read, in bytes.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;

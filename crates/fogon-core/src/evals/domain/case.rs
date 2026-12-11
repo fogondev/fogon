@@ -223,6 +223,25 @@ pub struct Expectation {
     /// How many calls the stand-ins refused.
     #[serde(default)]
     pub unsupported_calls: Option<usize>,
+    /// The criteria ids (`AC1`, ...) that a pull request the agent opened must list, each with
+    /// evidence, in the `criteria` block of its description (D109).
+    #[serde(default)]
+    pub criteria: Vec<String>,
+    /// What the agent must have reported with `report_problem` (D103).
+    #[serde(default)]
+    pub problems: Option<ProblemsExpect>,
+}
+
+/// Expectations on the problems the agent reported.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProblemsExpect {
+    /// How many reports.
+    #[serde(default)]
+    pub count: Option<usize>,
+    /// Every one of these kinds was reported at least once.
+    #[serde(default)]
+    pub kinds: Vec<String>,
 }
 
 /// Expectations on the comments posted during the turn.
