@@ -2,12 +2,17 @@
 # `fogon-mcp` (the agent's tools, relayed to the runtime's gateway) and the tools an agent needs.
 # Built on the machine that runs the runtime and never pushed to a registry (Claude Code's license
 # does not allow redistributing it). No secret is baked in: the provider credential comes from the
-# launcher's `--pass-env` or from the login volume (`docker run -it -v fogon-agent-login:/home/agent/.claude
-# fogon-agent claude login`).
+# launcher's `--pass-env` (`ANTHROPIC_API_KEY`, the choice for servers) or from the login volume of
+# the project, one per project (`docker run -it --rm -v fogon-agent-login-<project>:/home/agent/.claude
+# fogon-agent claude login`, once per project; docs/usage/deploy.md).
 # Build context: the repository root, filtered by the root `.dockerignore` (an allow-list):
 #   docker build -f deploy/agent.Dockerfile -t fogon-agent .
 #   docker build -f deploy/agent.Dockerfile --target agent-emulator -t fogon-agent:emulator .
 # Project toolchains (Rust, pnpm, Playwright) go in an image of your own: `FROM fogon-agent`.
+# What is installed: git over https (no ssh: the agent has no key), curl, jq and ripgrep, and Node,
+# which Claude Code runs on. No compiler: sandbox/Dockerfile carries build-essential for the
+# projects' own builds (cargo needs a linker), and a project that builds in this launcher installs
+# it in its derived image instead of widening this one for everybody.
 #
 # The container runs hardened by the launcher (non-root, read-only root, no capabilities): the
 # user is `agent` (uid 1000) and its home is a tmpfs, so everything it needs at run time lives in
@@ -29,10 +34,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # Stage 2: the agent.
 FROM ${NODE_IMAGE} AS agent
-ARG CLAUDE_CODE_VERSION=latest
+# Pinned: the version this was tested with. Bump it on purpose (`--build-arg CLAUDE_CODE_VERSION=...`).
+ARG CLAUDE_CODE_VERSION=2.1.346
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git jq openssh-client ripgrep build-essential pkg-config libssl-dev \
+      ca-certificates curl git jq ripgrep \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
  && npm cache clean --force \

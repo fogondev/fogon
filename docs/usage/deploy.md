@@ -20,7 +20,9 @@ Nothing to deploy: `fogond` runs the orchestrator and a runtime in one process a
 
 Try it first on your own machine: `deploy/smoke-local.sh` builds the image, starts it with compose, registers a runtime
 over `http://127.0.0.1:<port>` and runs a ticket with the `docker` and then the `host` launcher. It touches no
-other machine and removes what it created.
+other machine and only what carries its own name (compose project `fogon-smoke`, images `*:smoke`, volumes
+`fogon-smoke-login-*`, containers labelled with its runtimes); it removes what it created and leaves your own images,
+volumes and containers alone.
 
 ### On the server
 
@@ -29,15 +31,14 @@ You need Docker with compose v2 and a name that points at the server (for TLS).
 ```sh
 git clone https://github.com/fogondev/fogon && cd fogon
 docker compose -f deploy/compose.yaml build
-FOGON_INIT_TOKEN=1 docker compose -f deploy/compose.yaml up -d
-docker compose -f deploy/compose.yaml logs --no-log-prefix orchestrator   # the admin token, once
-docker compose -f deploy/compose.yaml up -d --force-recreate              # again, without the variable
+docker compose -f deploy/compose.yaml --profile bootstrap run --rm -T bootstrap   # the admin token, once
+docker compose -f deploy/compose.yaml up -d
 ```
 
-The first start with `FOGON_INIT_TOKEN=1` runs `fogon orchestrator serve --init-token`: it prints an **admin token**
-alone on stdout and keeps only its hash. Copy it somewhere safe (a password manager), then recreate the container
-without the variable so the token leaves the logs and no new one is made at every restart. To get back in later,
-start once more with `FOGON_INIT_TOKEN=1` (every start with it adds a token).
+The one-shot `bootstrap` service creates an **admin token**, prints it alone on stdout and exits; only its hash is kept.
+Copy it somewhere safe (a password manager). The server service never sees the bootstrap variable, so its logs hold no
+token and a restart (`restart: unless-stopped`) never adds one. To get back in later, stop the orchestrator and run
+the `bootstrap` service again (each run adds a token).
 
 The service publishes `127.0.0.1:7410` only (`FOGON_PORT`, `FOGON_PUBLISH`). The orchestrator speaks plain HTTP and
 runtimes and clients refuse plain `http` to anything but loopback, so put TLS in front of it:
@@ -73,16 +74,27 @@ For the users of the orchestrator (the app, the CLI) create a `user` token the s
 
 ## 3. Runtime on the same server
 
+> **Linux status:** the agent's tools (the MCP gateway) need the gateway bind fix, which is pending: on a Linux engine
+> the gateway listens on the host's loopback, which a container cannot reach as `host.docker.internal`. Until it lands
+> an agent in this topology runs but its Fogón tools do not work. Docker Desktop and OrbStack (macOS) are not affected.
+
 The runtime is **a host process managed by systemd**, next to the orchestrator container. It reaches the orchestrator
 on `http://127.0.0.1:7410` (loopback is allowed without TLS).
 
 ```sh
+# the unit starts ~/.local/bin/fogon: put the binary there
+install -D -m 0755 target/release/fogon ~/.local/bin/fogon
 fogon runtime register --orchestrator http://127.0.0.1:7410 --name server-1 --launcher docker --token-stdin
 # build the agent image once, on this machine (Claude Code is never pushed to a registry):
 docker build -f deploy/agent.Dockerfile -t fogon-agent:latest .
-cp deploy/fogon-runtime.service ~/.config/systemd/user/ && systemctl --user enable --now fogon-runtime
+mkdir -p ~/.config/systemd/user && cp deploy/fogon-runtime.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now fogon-runtime
 loginctl enable-linger "$USER"
 ```
+
+The unit sets only `NoNewPrivileges`, `LockPersonality`, `RestrictRealtime` and `RestrictSUIDSGID`: `ProtectSystem=`,
+`PrivateTmp=` and `ReadWritePaths=` need an unprivileged user namespace, which Ubuntu 24.04 refuses by default, so a user
+unit with them would not start. The agents are confined by their containers, not by the unit.
 
 - **Why not a container for the runtime?** To start agent containers it would need the Docker socket, and whoever can
   reach the socket is root on the machine: the agents' hardening would protect nothing. A host process under a
@@ -91,8 +103,10 @@ loginctl enable-linger "$USER"
 - **The token needs a keychain.** `fogon runtime register` keeps the runtime's token in the system keychain (D129), which
   on Linux is the Secret Service: the user running the runtime needs a session with a running keyring (for example
   `gnome-keyring-daemon`). A headless server without one cannot register today; a token file would be a new decision.
-- **The provider credential** (`CLAUDE_CODE_OAUTH_TOKEN`) is the runtime's own configuration, in
-  `~/.config/fogon/runtime.env` (mode 0600), passed with `--pass-env`; it never goes through the orchestrator.
+- **The provider credential** is the runtime's own configuration, in `~/.config/fogon/runtime.env` (mode 0600), passed
+  with `--pass-env`; it never goes through the orchestrator. On a server prefer an API key
+  (`ANTHROPIC_API_KEY=...` and `--pass-env ANTHROPIC_API_KEY`, with `--docker-login-volume none` so no login is mounted)
+  over a login volume.
 
 ### The `docker` launcher
 
@@ -101,13 +115,26 @@ loginctl enable-linger "$USER"
 - a non-root user, `--cap-drop ALL`, `--security-opt no-new-privileges`, a read-only root with `tmpfs` for `/tmp` and the
   home, `--init`;
 - CPU, memory (no swap beyond it) and process limits: `--docker-cpus 2`, `--docker-memory 4g`, `--docker-pids 512`;
-- no Docker socket and no other host path: only the ticket's workspace and a named volume with the provider login
-  (`fogon-agent-login`, mounted at `~/.claude`) are mounted;
+- no Docker socket and no other host path: only the ticket's workspace (which must sit under the runtime's `--root`,
+  with no `..`) and the **project's own** login volume (`fogon-agent-login-<project>`, mounted at `~/.claude`) are
+  mounted, so a compromised run cannot read or plant the login or the sessions of another project;
+- the containers carry the labels `dev.fogon.run` and `dev.fogon.runtime=<runtime name>`; when the runtime starts it
+  removes the containers of its own name that a crash left running (never another runtime's, on a shared engine);
+- `--docker-user` is `UID` or `UID:GID` (digits), and `--docker-login-volume` a plain name (letters, digits, `_.-`):
+  anything that could split a mount option is refused at start;
 - only the `FOGON_*` variables of the run and the names given with `--pass-env` reach the agent, through a private env
   file, never a command line;
 - `--docker-runtime runsc` runs it under gVisor when the daemon has it;
 - network: Docker's default bridge (`--docker-network` names another). Restricting egress to an allow-list through a
   proxy is the follow-up; until then the agent can reach the internet.
+
+**Login, once per project.** With a login volume (the default) log in once for each project, as that project's volume:
+
+```sh
+docker run -it --rm -v fogon-agent-login-<project>:/home/agent/.claude fogon-agent:latest claude login
+```
+
+`<project>` is the project's name (letters, digits and `-`). A server with an API key needs no login.
 
 The agent's tools reach the runtime's gateway as `host.docker.internal`. Today the gateway listens on the host's
 loopback, which Docker Desktop and OrbStack forward to; on a Linux engine the name resolves to the bridge address and

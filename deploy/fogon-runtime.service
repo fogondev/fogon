@@ -24,10 +24,13 @@ Restart=on-failure
 RestartSec=5
 # The runtime stops its agents on SIGTERM; give them time to end.
 TimeoutStopSec=30
+# Only options a user unit can apply without a user namespace. ProtectSystem=, PrivateTmp= and
+# ReadWritePaths= need one, and Ubuntu 24.04 refuses unprivileged user namespaces by default: the
+# unit would fail to start. The agents run in containers; this process only talks to Docker.
 NoNewPrivileges=true
-ProtectSystem=strict
-ReadWritePaths=%h/.fogon
-PrivateTmp=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
 
 [Install]
 WantedBy=default.target
