@@ -236,36 +236,6 @@ fn an_allowed_git_or_gh_keeps_the_guards_scoped_refusals() {
 }
 
 #[test]
-fn an_allowed_multica_subcommand_is_exactly_those_words() {
-    let Some(s) = setup() else { return };
-    // A project agent has no `issue update` today: the card for it names exactly those words.
-    let before = s.options(&[]);
-    install(&before).unwrap();
-    let refused = s
-        .reason("blog", "multica issue update FOGO-1 --title x")
-        .unwrap_or_default();
-    assert!(
-        refused.starts_with("multica subcommand not allowed for this agent: issue update"),
-        "{refused}"
-    );
-    fs::remove_dir_all(&s.dir).unwrap();
-    let rule = AllowRule::Multica("issue update".to_owned());
-    install(&s.options(&[("blog", rule)])).unwrap();
-    assert_eq!(
-        s.reason("blog", "multica issue update FOGO-1 --title x"),
-        None
-    );
-    let other = s
-        .reason("blog", "multica issue delete FOGO-1")
-        .unwrap_or_default();
-    assert!(
-        other.starts_with("multica subcommand not allowed for this agent: issue delete"),
-        "{other}"
-    );
-    assert!(s.reason("shop", "multica issue get FOGO-1").is_none());
-}
-
-#[test]
 fn an_entry_that_can_never_be_allowed_refuses_the_whole_install_and_writes_nothing() {
     let Some(s) = setup() else { return };
     let rules = [

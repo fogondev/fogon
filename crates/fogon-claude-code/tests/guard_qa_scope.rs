@@ -1,5 +1,5 @@
-//! FOGO-74 (acceptance criteria 31, 32, 33 and 38): `git_scope: workdir`, the `gh` list, writes
-//! into the system temp directory and the confined `multica attachment download`.
+//! FOGO-74 (acceptance criteria 31, 32 and 33): `git_scope: workdir`, the `gh` list and writes
+//! into the system temp directory.
 //!
 //! The project agent's policy has no `git_scope` or `gh` restriction, so the tests add a `qa`-shaped policy.
 
@@ -34,8 +34,7 @@ fn scene() -> Scene {
             "station": "qa",
             "write": [".fogon/tmp/**", ".fogon/reviews/**"],
             "deny_write": [],
-            "commands": ["multica", "git", "gh", "cargo"],
-            "multica": ["version", "attachment download", "issue get", "issue comment add"],
+            "commands": ["git", "gh", "cargo"],
             "network": false,
             "git_scope": "workdir",
             "gh": ["pr view", "pr diff", "pr checks", "pr list", "run view", "run list"],
@@ -289,125 +288,4 @@ fn ac33_writes_into_the_system_temp_directory_are_refused() {
         &json!({ "file_path": format!("{t}/a"), "content": "x" }),
     );
     assert_ne!(write, Verdict::Allow);
-}
-
-fn download(dest: &str) -> String {
-    format!("multica attachment download ID --output-dir {dest}")
-}
-
-#[test]
-fn ac38_the_destination_must_be_inside_the_write_globs() {
-    let s = scene();
-    let t = &s.t;
-    for station in ["qa"] {
-        s.h.run_in(&s.h.workdir, station, "Bash", &json!({"command": "true"}));
-        for command in [
-            download(".fogon/tmp/qa-import"),
-            "multica attachment download ID --output-dir=.fogon/tmp/qa-import".to_owned(),
-        ] {
-            let verdict = s.h.run_in(
-                &s.h.workdir,
-                station,
-                "Bash",
-                &json!({ "command": command }),
-            );
-            assert_eq!(verdict, Verdict::Allow, "{station}: {command}");
-        }
-        for dest in [
-            "/tmp/x",
-            "~/x",
-            "$HOME/x",
-            "../x",
-            ".fogon/specs/x",
-            t.as_str(),
-            "",
-        ] {
-            let verdict = s.h.run_in(
-                &s.h.workdir,
-                station,
-                "Bash",
-                &json!({ "command": download(dest) }),
-            );
-            assert_ne!(verdict, Verdict::Allow, "{station}: {dest}");
-        }
-    }
-    // The write globs of the `qa` policy do not include `crates/`.
-    let verdict = s.h.run_in(
-        &s.h.workdir,
-        "qa",
-        "Bash",
-        &json!({ "command": download("crates/x") }),
-    );
-    assert_ne!(verdict, Verdict::Allow);
-}
-
-#[test]
-fn ac38_a_symlink_in_the_destination_and_a_missing_option_are_refused() {
-    let s = scene();
-    std::fs::create_dir_all(s.h.workdir.join(".fogon/tmp")).unwrap();
-    std::os::unix::fs::symlink(&s.t, s.h.workdir.join(".fogon/tmp/l")).unwrap();
-    for station in ["qa"] {
-        for command in [
-            download(".fogon/tmp/l/x"),
-            "multica attachment download ID".to_owned(),
-            "multica attachment download ID --output-dir".to_owned(),
-            // The shorthand `-o` is a destination too; the CLI keeps the last one (review F2).
-            "multica attachment download ID --output-dir .fogon/tmp/qa-import -o /tmp/x".to_owned(),
-            "multica attachment download ID -o /tmp/x".to_owned(),
-            "multica attachment download ID -o=/tmp/x".to_owned(),
-            "multica attachment download ID -o/tmp/x".to_owned(),
-            "multica attachment download ID -o".to_owned(),
-            "multica attachment download ID -Xo /tmp/x".to_owned(),
-            "multica attachment list ID".to_owned(),
-            "multica attachment upload F".to_owned(),
-        ] {
-            let verdict = s.h.run_in(
-                &s.h.workdir,
-                station,
-                "Bash",
-                &json!({ "command": command }),
-            );
-            assert_ne!(verdict, Verdict::Allow, "{station}: {command}");
-        }
-    }
-}
-
-/// Human review of PR #59: a `cd` earlier on the line, with any separator, moves the relative
-/// destination of the download and the repository of `git`.
-#[test]
-fn a_directory_change_earlier_on_the_line_is_not_ignored_with_any_separator() {
-    let s = scene();
-    let t = &s.t;
-    for sep in [" && ", "; ", " || ", " | ", "\n", "\n\n"] {
-        for station in ["qa"] {
-            for dest in [
-                "-o .fogon/tmp/qa-import",
-                "--output-dir .fogon/tmp/qa-import",
-                "--output-dir=.fogon/tmp/qa-import",
-                "-o .fogon/reviews",
-            ] {
-                let command = format!("cd {t}{sep}multica attachment download abc {dest}");
-                let verdict = s.h.run_in(
-                    &s.h.workdir,
-                    station,
-                    "Bash",
-                    &json!({ "command": command }),
-                );
-                assert_ne!(verdict, Verdict::Allow, "{station}: {command:?}");
-            }
-        }
-        for git in ["git status", "git -C . status", "git fetch origin"] {
-            let command = format!("cd {t}{sep}{git}");
-            s.blocked("qa", &command, "outside the working directory");
-        }
-    }
-    // Without a `cd` the same download passes, and a `cd` after it does not matter.
-    for command in [
-        "multica attachment download abc -o .fogon/tmp/qa-import; cd /tmp",
-        "multica attachment download abc -o .fogon/tmp/qa-import",
-    ] {
-        let verdict =
-            s.h.run_in(&s.h.workdir, "qa", "Bash", &json!({ "command": command }));
-        assert_eq!(verdict, Verdict::Allow, "{command}");
-    }
 }

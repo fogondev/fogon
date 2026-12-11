@@ -5,7 +5,8 @@
 //! (the stream needs `--verbose` under `-p`), the permission mode, the model and effort of the
 //! runtime's profile, the system prompt the orchestrator assembled, generated `--settings` and
 //! `--mcp-config` (inline JSON, never a hand-made file), and `--resume <session>` when the ticket
-//! has one. The turn's prompt goes on stdin. The environment holds `FOGON_*` only.
+//! has one. The turn's prompt goes on stdin. The environment holds `FOGON_*` only: the run, the
+//! ticket, the project and, when the runtime has a gateway, its URL and the run's secret.
 
 use std::collections::BTreeMap;
 
@@ -145,11 +146,16 @@ impl ProviderDriver for ClaudeCodeDriver {
             args.push(session.to_owned());
         }
         let task = turn.task;
-        let env = BTreeMap::from([
+        let mut env = BTreeMap::from([
             ("FOGON_RUN_ID".to_owned(), task.run.id.to_string()),
             ("FOGON_TICKET".to_owned(), task.ticket.key.to_string()),
             ("FOGON_PROJECT".to_owned(), task.project.name.clone()),
         ]);
+        // How the agent's MCP server reaches the runtime's gateway (D122).
+        if let Some(access) = turn.access {
+            env.insert("FOGON_GATEWAY_URL".to_owned(), access.url.clone());
+            env.insert("FOGON_RUN_SECRET".to_owned(), access.secret.clone());
+        }
         let text = prompt(task, turn.session_lost);
         if text.trim().is_empty() {
             return Err(DriverError(

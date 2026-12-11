@@ -18,8 +18,8 @@ use fogon_core::factory::application::{
 use fogon_core::factory::domain::{AllowRule, Limits, StackCommands};
 
 use self::render::{
-    AllowRecord, LimitsRecord, MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks,
-    ProjectAgentRecord, hook_command, mcp_json, policy_json, settings_json,
+    AllowRecord, LimitsRecord, MANIFEST_FORMAT, Manifest, McpRecord, ProjectAgentRecord,
+    hook_command, mcp_json, policy_json, settings_json,
 };
 
 /// Largest manifest or generated file read back, in bytes.
@@ -31,6 +31,27 @@ const MANIFEST: &str = "permissions.json";
 #[must_use]
 pub fn guard_hook_command(guard: &str, dir: &str, station: &str) -> String {
     hook_command(guard, dir, station)
+}
+
+/// The `--mcp-config` of a run: `fogon-mcp serve` as the agent's only MCP server. Inline JSON,
+/// never a hand-made file (D106).
+#[must_use]
+pub fn agent_mcp_config(server: &str) -> String {
+    render::agent_mcp_json(server)
+}
+
+/// The `--settings` of a run: the guard before every tool call and the turn meter after it
+/// (with the profile's limits), and the deny rules of the policy. `guard` is the `fogon` program
+/// and `policy_path` the file [`agent_policy_file`] wrote, both as the agent's machine sees them.
+#[must_use]
+pub fn agent_settings(policy: &AgentPolicy, guard: &str, policy_path: &str) -> String {
+    render::run_settings_json(policy, guard, policy_path)
+}
+
+/// The content of the policy file the guard reads for a run.
+#[must_use]
+pub fn agent_policy_file(policy: &AgentPolicy) -> String {
+    render::run_policy_json(policy)
 }
 
 /// The installer that writes to the local filesystem.
@@ -136,24 +157,12 @@ fn layout_with(
             policy_json(policy, options.open_commands),
         ));
         // The agent's memory is its project's (D105): a station with no project has none.
-        let memory = mcp.and_then(|mcp| Some((mcp, mcp.project_of(&policy.station)?)));
-        if let Some((mcp, project)) = memory {
-            files.push((
-                station_dir.join("mcp.json"),
-                mcp_json(&policy.station, project, mcp, policy.network),
-            ));
+        if let Some(mcp) = mcp.filter(|mcp| mcp.project_of(&policy.station).is_some()) {
+            files.push((station_dir.join("mcp.json"), mcp_json(mcp)));
         }
-        let hooks = memory
-            .map(|(mcp, project)| MemoryHooks::new(&policy.station, project, mcp, policy.network));
         files.push((
             claude.join("settings.json"),
-            settings_json(
-                policy,
-                guard,
-                (dir_text, os_sandbox),
-                options,
-                hooks.as_ref(),
-            ),
+            settings_json(policy, guard, (dir_text, os_sandbox), options),
         ));
         dirs.push(station_dir);
         dirs.push(claude);

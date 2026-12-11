@@ -8,7 +8,6 @@ use regex::Regex;
 
 use super::arguments::check_arguments;
 use super::git_scope::Scope;
-use super::multica::check_multica;
 use super::open::{
     Directories, check_gh_api_read, check_opened_arguments, is_local_variable, is_plain_parameter,
 };
@@ -92,8 +91,8 @@ fn pattern(text: &str) -> Result<Matcher, regex::Error> {
 }
 
 fn build() -> Result<Rules, regex::Error> {
-    let tokens = r"CLAUDE_CODE_OAUTH_TOKEN|MULTICA_TOKEN|_API_TOKEN|GH_TOKEN|GITHUB_TOKEN|BRASA_DB";
-    let files = r"claude-oauth-token|github-token|\.netrc|(~|\$HOME|/Users/[^/]+)/(\.multica|\.ssh|\.config/gh|\.claude)(/|(?m:$))";
+    let tokens = r"CLAUDE_CODE_OAUTH_TOKEN|_API_TOKEN|GH_TOKEN|GITHUB_TOKEN|BRASA_DB";
+    let files = r"claude-oauth-token|github-token|\.netrc|(~|\$HOME|/Users/[^/]+)/(\.ssh|\.config/gh|\.claude)(/|(?m:$))";
     let forbidden = vec![
         (pattern(r"\$\(|`")?, "command substitution"),
         (pattern(tokens)?, "reading credentials"),
@@ -413,15 +412,14 @@ fn command_listed(name: &str, policy: &Policy) -> bool {
     name != "fogon" && policy.commands.iter().any(|c| c == name)
 }
 
-/// FOGO-79: the `multica` allow-list and the options that make a tool run another command.
+/// The options that make a tool run another command, and the scope of `git` and `gh`.
 fn check_command_arguments(
     name: &str,
     args: &[String],
-    (policy, ctx, moved): (&Policy, &Context, bool),
+    policy: &Policy,
     scope: Option<&mut Scope>,
 ) -> Check {
     match (name, scope) {
-        ("multica", _) => check_multica(args, (policy, ctx, moved))?,
         ("git", Some(scope)) => scope.check_git(args)?,
         ("cd" | "pushd", Some(scope)) => scope.change_directory(args),
         // The rules every agent has (aliases, extensions, `api`) are reported before the list.
@@ -450,14 +448,6 @@ fn directory_change_ranges(
         })
         .map(|(_, segment)| segment.range.clone())
         .collect()
-}
-
-/// Whether a `cd` or `pushd` came earlier on the line: it moves where relative paths point,
-/// whatever the separator.
-fn moved_before(directory_changes: &[Range<usize>], segment: &Segment) -> bool {
-    directory_changes
-        .iter()
-        .any(|r| r.start < segment.range.start)
 }
 
 /// FOGO-74: with a `gh` list, only a command whose first two words match an entry passes.
@@ -518,13 +508,7 @@ fn check_listed(
 /// Blocks a `Bash` command the agent may not run.
 pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check {
     let rules = rules()?;
-    let text = command
-        .replace("\"$MULTICA_CLI_PATH\"", "multica")
-        .replace("$MULTICA_CLI_PATH", "multica");
-    // S20: the variable is trusted above, so the agent must not be able to change it.
-    if text.contains("MULTICA_CLI_PATH") {
-        return Err(Blocked::new("changing MULTICA_CLI_PATH"));
-    }
+    let text = command.to_owned();
     let forbidden = |text: &str| {
         rules
             .forbidden
@@ -582,8 +566,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
             return Err(Blocked::new("inline interpreter"));
         }
         check_listed(words, policy, ctx, &mut directories)?;
-        let moved = moved_before(&directory_changes, segment);
-        check_command_arguments(name, &words[1..], (policy, ctx, moved), scope.as_mut())?;
+        check_command_arguments(name, &words[1..], policy, scope.as_mut())?;
         if writes_a_file(name, &words[1..]) {
             return Err(Blocked::new("writing through a read-only helper"));
         }

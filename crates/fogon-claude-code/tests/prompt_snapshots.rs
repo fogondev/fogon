@@ -123,7 +123,10 @@ fn check(name: &str, actual: &str) {
 
 #[test]
 fn lean_first_turn() {
-    check("lean_first_turn.txt", &render(&task(HarnessProfile::Lean, None)));
+    check(
+        "lean_first_turn.txt",
+        &render(&task(HarnessProfile::Lean, None)),
+    );
 }
 
 #[test]

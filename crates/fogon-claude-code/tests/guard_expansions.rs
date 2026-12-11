@@ -206,14 +206,6 @@ fn ac3_ordinary_commands_still_pass() {
 #[test]
 fn ac3_the_brief_commands_and_quoted_here_documents_pass() {
     let h = harness();
-    h.bash_allowed(
-        "web",
-        "\"$MULTICA_CLI_PATH\" issue get FOGO-30 --output json",
-    );
-    h.bash_allowed(
-        "web",
-        "multica issue comment add FOGO-30 --content-file .fogon/tmp/c.md",
-    );
     h.bash_allowed("web", "cat <<'EOF' > .fogon/tmp/a.md\n$x * ~root =gh\nEOF");
 }
 

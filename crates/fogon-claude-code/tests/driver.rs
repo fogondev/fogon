@@ -8,7 +8,7 @@ use std::path::Path;
 use fogon_claude_code::{ClaudeCodeConfig, ClaudeCodeDriver};
 use fogon_core::work::application::{PostMessage, RunTask};
 use fogon_core::work::domain::{ClaimRequest, EventKind, Origin, RunUsage};
-use fogon_core::work::runtime::{Decoded, ProviderDriver, Turn};
+use fogon_core::work::runtime::{Decoded, ProviderDriver, ToolAccess, Turn};
 use fogon_core::work::testing::{Harness, block_on};
 
 const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"/work/fogon/FOGO-1","session_id":"5e55a1d0-325b-4a13-be8f-57d8c9f76cda","tools":["Bash","Read"],"model":"claude-haiku-5-5","permissionMode":"default","claude_code_version":"2.1.345"}"#;
@@ -226,6 +226,7 @@ fn turn<'a>(task: &'a RunTask, resume: Option<&'a str>, lost: bool) -> Turn<'a> 
         workdir: Path::new("/work/fogon/FOGO-1"),
         resume,
         session_lost: lost,
+        access: None,
     }
 }
 
@@ -279,6 +280,34 @@ fn the_environment_is_fogon_orchestration_variables_and_nothing_else() {
     assert_eq!(invocation.env["FOGON_PROJECT"], "fogon");
     assert_eq!(invocation.env["FOGON_RUN_ID"], task.run.id.to_string());
     assert!(!format!("{invocation:?}").contains("MULTICA"));
+}
+
+#[test]
+fn the_gateway_and_the_run_secret_are_the_only_additions_to_the_environment() {
+    let harness = Harness::new();
+    let task = task(&harness, "Fix the login", None);
+    let access = ToolAccess {
+        url: "http://127.0.0.1:4100".to_owned(),
+        secret: "s3cret".to_owned(),
+    };
+    let mut turn = turn(&task, None, false);
+    turn.access = Some(&access);
+    let invocation = ClaudeCodeDriver::default().invocation(&turn).unwrap();
+    let names: Vec<&str> = invocation.env.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "FOGON_GATEWAY_URL",
+            "FOGON_PROJECT",
+            "FOGON_RUN_ID",
+            "FOGON_RUN_SECRET",
+            "FOGON_TICKET"
+        ]
+    );
+    assert_eq!(invocation.env["FOGON_RUN_SECRET"], "s3cret");
+    assert!(!format!("{invocation:?}").contains("MULTICA"));
+    // The secret never reaches the argument list (a process list shows it).
+    assert!(!invocation.args.iter().any(|a| a.contains("s3cret")));
 }
 
 #[test]
@@ -386,4 +415,102 @@ fn a_turn_with_nothing_to_say_is_an_error() {
         .invocation(&turn(&task, Some("sess-1"), false))
         .unwrap_err();
     assert!(error.to_string().contains("nothing to say"));
+}
+
+fn mcp_tool_use(id: &str, name: &str, input: &str) -> String {
+    format!(
+        r#"{{"type":"assistant","message":{{"id":"msg_{id}","type":"message","role":"assistant","content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{input}}}],"usage":{{"input_tokens":3,"output_tokens":20}}}},"parent_tool_use_id":null,"session_id":"5e55a1d0"}}"#
+    )
+}
+
+#[test]
+fn a_blocked_call_becomes_a_refusal_event_with_the_guards_line() {
+    let blocked = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01A","content":"PreToolUse:Bash hook error: [fogon guard]: fogon policy (fogon): command not allowed for this agent: curl\nsecond line","is_error":true}]},"parent_tool_use_id":null,"session_id":"5e55a1d0"}"#;
+    let (events, _) = decode(&[TOOL_USE, blocked]);
+    let refusal: Vec<&Decoded> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Refusal)
+        .collect();
+    assert_eq!(refusal.len(), 1, "{events:?}");
+    let payload: serde_json::Value = serde_json::from_str(&refusal[0].payload).unwrap();
+    assert_eq!(payload["tool_use_id"], "toolu_01A");
+    assert_eq!(
+        payload["refusal"],
+        "fogon policy (fogon): command not allowed for this agent: curl"
+    );
+    // The tool result is still reported, as before.
+    assert!(events.iter().any(|e| e.kind == EventKind::ToolResult));
+}
+
+#[test]
+fn an_ordinary_error_or_a_success_is_no_refusal() {
+    let failing = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01A","content":"exit 1: no such file","is_error":true}]},"parent_tool_use_id":null,"session_id":"5e55a1d0"}"#;
+    let quoted = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01A","content":"grep: fogon policy (x)","is_error":false}]},"parent_tool_use_id":null,"session_id":"5e55a1d0"}"#;
+    let (events, _) = decode(&[TOOL_USE, failing, quoted]);
+    assert!(!events.iter().any(|e| e.kind == EventKind::Refusal));
+}
+
+#[test]
+fn report_problem_and_deliver_result_calls_become_problem_and_result_events() {
+    let problem = mcp_tool_use(
+        "toolu_p",
+        "mcp__fogon__report_problem",
+        r#"{"kind":"tool_failure","summary":"the build is red token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"}"#,
+    );
+    let delivery = mcp_tool_use(
+        "toolu_d",
+        "mcp__fogon__deliver_result",
+        r#"{"outcome":"review","summary":"done","pull_requests":["https://github.com/o/r/pull/1"]}"#,
+    );
+    let (events, _) = decode(&[&problem, &problem, &delivery]);
+    let problems: Vec<&Decoded> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Problem)
+        .collect();
+    let results: Vec<&Decoded> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Result)
+        .collect();
+    assert_eq!(problems.len(), 1, "once per call id: {events:?}");
+    assert!(
+        !problems[0]
+            .payload
+            .contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789")
+    );
+    assert_eq!(results.len(), 1);
+    let result: serde_json::Value = serde_json::from_str(&results[0].payload).unwrap();
+    assert_eq!(result["outcome"], "review");
+    assert_eq!(result["pull_requests"][0], "https://github.com/o/r/pull/1");
+}
+
+#[test]
+fn a_tool_of_another_server_with_the_same_name_is_not_an_effect() {
+    let other = mcp_tool_use("toolu_x", "Bash", r#"{"summary":"x","outcome":"done"}"#);
+    let (events, _) = decode(&[&other]);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::Problem | EventKind::Result))
+    );
+}
+
+#[test]
+fn a_skill_the_agent_loads_is_named_in_its_tool_event() {
+    let skill = mcp_tool_use("toolu_s", "Skill", r#"{"skill":"security"}"#);
+    let read = mcp_tool_use(
+        "toolu_r",
+        "Read",
+        r#"{"file_path":"/w/.claude/skills/qa/SKILL.md"}"#,
+    );
+    let (events, _) = decode(&[&skill, &read]);
+    let skills: Vec<String> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::ToolUse)
+        .filter_map(|e| {
+            serde_json::from_str::<serde_json::Value>(&e.payload).unwrap()["skill"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(skills, ["security", "qa"]);
 }
