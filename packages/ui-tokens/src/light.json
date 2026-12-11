@@ -23,7 +23,8 @@
       "divider": "#EAE2DB",
       "control": "#CFC3B8",
       "hot": "#E8C9A3",
-      "paper": "#CDBFAE"
+      "paper": "#CDBFAE",
+      "steel": "#A89889"
     },
     "fire": {
       "ember": "#D9480F",

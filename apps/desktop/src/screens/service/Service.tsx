@@ -252,6 +252,10 @@ export function Service() {
   const burners = [...(data?.burners ?? [])].sort((a, b) => rank(a) - rank(b));
   const fired = useArrivals(data === undefined ? undefined : rail.map((issue) => issue.key));
   const upNow = useArrivals(data?.pass.map((issue) => issue.key));
+  // A ticket a station just took (a burner with an issue it did not have when the board first showed): it lands.
+  const landed = useArrivals(
+    data?.burners.flatMap((b) => (b.issue === null ? [] : [`${b.agent}:${b.issue.key}`])),
+  );
 
   const known: IssueRef | null =
     selected === null || data === undefined
@@ -394,6 +398,9 @@ export function Service() {
                 status={stationStatus(burner.state)}
                 statusLabel={stationStateLabel(burner.state)}
                 highlightKey={burner.state}
+                landing={
+                  on !== null && landed.has(`${burner.agent}:${on.key}`) ? on.key : undefined
+                }
                 issue={
                   on === null ? (
                     "Nothing on the burner"

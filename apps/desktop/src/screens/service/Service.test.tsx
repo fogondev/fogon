@@ -664,6 +664,60 @@ describe("the service screen", () => {
     expect(row("Developer").hasAttribute("data-changed")).toBe(false);
   });
 
+  it("walks a ticket from the rail onto a burner and up to the pass, moving only what moved", async () => {
+    let n = 0;
+    const { push } = mount({
+      service: () => {
+        const first = n++ === 0;
+        const base = service() as { burners: Obj[]; pass: Obj[] };
+        const [developer, architect] = base.burners;
+        // Then: the architect takes FOGO-10 off the rail, and FOGO-12 goes up to the pass.
+        return Response.json(
+          first
+            ? base
+            : service({
+                rail: [rail("FOGO-20", "Newer", "2026-12-09T11:00:00Z")],
+                burners: [
+                  developer,
+                  {
+                    ...architect,
+                    state: "cooking",
+                    issue: issue("FOGO-10", "Older"),
+                    on_burner_seconds: 5,
+                  },
+                ],
+                pass: [
+                  ...base.pass,
+                  {
+                    ...issue("FOGO-12", "Waitlist", { status: "ready_for_human" }),
+                    pr_count: 1,
+                    waiting_seconds: 1,
+                  },
+                ],
+              }),
+        );
+      },
+    });
+    const burners = await screen.findByRole("list", { name: "Burners" });
+    // A board loads still: nothing lands, nothing rises.
+    expect(burners.querySelector("[data-landing]")).toBeNull();
+    expect(document.querySelector(".fogon-rise-up, .fogon-hang")).toBeNull();
+    await push("issue.status_changed", { issue: issue("FOGO-10", "Older") });
+    const card = await waitFor(() => {
+      const landed = burners.querySelector<HTMLElement>("[data-landing]");
+      expect(landed).not.toBeNull();
+      return landed as HTMLElement;
+    });
+    expect(card.dataset.landing).toBe("FOGO-10");
+    expect(within(card).getByText("Architect")).toBeTruthy();
+    // The developer kept its ticket: its burner does not move.
+    expect(burners.querySelectorAll("[data-landing]")).toHaveLength(1);
+    const pass = screen.getByRole("list", { name: "The pass" });
+    const risen = [...pass.querySelectorAll(".fogon-rise-up")].map((el) => el.textContent);
+    expect(risen).toHaveLength(1);
+    expect(risen[0]).toContain("FOGO-12");
+  });
+
   it("renders agent text as text, not markup", async () => {
     mount({
       service: () =>

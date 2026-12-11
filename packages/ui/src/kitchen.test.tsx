@@ -86,14 +86,15 @@ describe("Rail and RailTicket", () => {
         <RailTicket issueKey="A-1" title="a" />
       </Rail>,
     );
-    expect(document.querySelector(".fogon-rise")).toBeNull();
+    expect(document.querySelector(".fogon-hang")).toBeNull();
     rerender(
       <Rail label="The rail">
         <RailTicket issueKey="A-1" title="a" />
         <RailTicket issueKey="A-2" title="b" arriving />
       </Rail>,
     );
-    const risen = [...document.querySelectorAll(".fogon-rise")].map((li) => li.textContent);
+    // Fired onto the rail, it drops onto its clip and swings into its tilt.
+    const risen = [...document.querySelectorAll(".fogon-hang")].map((li) => li.textContent);
     expect(risen).toEqual(["A-2b"]);
   });
 });
@@ -187,6 +188,40 @@ describe("roleInk", () => {
     expect(roleInk("developer")).toBe("text-role-developer");
     expect(roleInk("devops", "ci-gate")).toBe("text-role-ci-gate");
     expect(roleInk("sommelier")).toBe("text-ink-muted");
+  });
+});
+
+describe("a ticket's journey", () => {
+  it("lands the ticket's key on the burner it was taken to, and the petals catch, only when told", () => {
+    const card = (landing?: string) => (
+      <ul>
+        <BurnerCard
+          station="developer"
+          name="Developer"
+          state="cooking"
+          issue="FOGO-4 Rate-limit"
+          landing={landing}
+        />
+      </ul>
+    );
+    const { container, rerender } = render(card());
+    expect(container.querySelector("[data-landing]")).toBeNull();
+    expect(container.querySelector(".fogon-land")).toBeNull();
+    rerender(card("FOGO-4"));
+    const li = container.querySelector<HTMLElement>("[data-burner-card]");
+    expect(li?.dataset.landing).toBe("FOGO-4");
+    const scrap = li?.querySelector<HTMLElement>(".fogon-land");
+    // A scrap of paper with the key, decorative: the card already says what is on the burner.
+    expect(scrap?.textContent).toBe("FOGO-4");
+    expect(scrap?.getAttribute("aria-hidden")).toBe("true");
+    expect(scrap?.className).toContain("bg-surface-paper");
+  });
+
+  it("raises an order that comes up under the lamp from further down than a plain arrival", () => {
+    const { container, rerender } = render(<OrderUp title="Order up!" issue="FOGO-1" />);
+    expect(container.querySelector(".fogon-rise-up")).toBeNull();
+    rerender(<OrderUp title="Order up!" issue="FOGO-1" arriving />);
+    expect(container.querySelector("[data-order-up]")?.className).toContain("fogon-rise-up");
   });
 });
 

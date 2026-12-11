@@ -55,6 +55,7 @@ import {
   QuickReplyFixture,
   RailFixture,
   TerminalTailFixture,
+  TicketJourneyFixture,
   TicketLogFixture,
   TicketPaperFixture,
 } from "./KitchenFixtures.tsx";
@@ -493,6 +494,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
   "burner-card": () => <BurnerCardFixture />,
   "pass-lamp": () => <PassLampFixture />,
   "order-up": () => <OrderUpFixture />,
+  "ticket-journey": () => <TicketJourneyFixture />,
   "terminal-tail": () => <TerminalTailFixture />,
   bubble: () => <BubbleFixture />,
   "answer-option": () => <AnswerOptionFixture />,

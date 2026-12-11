@@ -300,6 +300,88 @@ html {
   animation: fogon-rise 0.5s var(--fogon-ease-out) both;
 }
 
+/*
+ * A ticket's journey (rail → burner → pass), only on a real change, never on a first render (`useArrivals`):
+ * fired, it drops onto its clip and swings once into its tilt; taken by a station, its key lands on the stove on a
+ * scrap of paper that settles and fades while the petals catch, one after another; up at the pass, the order rises
+ * under the lamp from further down than a plain arrival. Reduced motion: they only fade, the scrap never shows.
+ */
+@keyframes fogon-hang {
+  0% {
+    opacity: 0;
+    transform: translateY(-14px) rotate(-3deg);
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(1px) rotate(0.8deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) rotate(0deg);
+  }
+}
+
+@keyframes fogon-land {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -22px) rotate(-8deg);
+  }
+  30% {
+    opacity: 1;
+    transform: translate(-50%, 0) rotate(-3deg);
+  }
+  70% {
+    opacity: 1;
+    transform: translate(-50%, 0) rotate(-3deg) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, 6px) rotate(-3deg) scale(0.92);
+  }
+}
+
+@keyframes fogon-ignite {
+  from {
+    opacity: 0;
+    scale: 0.4;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes fogon-rise-up {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fogon-hang {
+  transform-origin: 50% 0;
+  animation: fogon-hang 0.6s var(--fogon-ease-out) both;
+}
+
+.fogon-land {
+  animation: fogon-land 1.4s var(--fogon-ease-out) both;
+}
+
+/* The petals of a burner a ticket just landed on catch one after another, then flicker as before. */
+[data-landing] .fogon-petal-lit {
+  animation:
+    fogon-ignite 0.35s var(--fogon-ease-out) calc(0.25s + var(--fogon-petal, 0) * 0.05s) both,
+    fogon-petal 1.3s var(--fogon-ease-in-out) calc(var(--fogon-petal, 0) * -0.13s) infinite;
+}
+
+.fogon-rise-up {
+  animation: fogon-rise-up 0.6s var(--fogon-ease-out) both;
+}
+
 .fogon-petal-lit {
   transform-box: fill-box;
   transform-origin: 50% 90%;
@@ -326,8 +408,19 @@ html {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .fogon-rise {
+  .fogon-rise,
+  .fogon-hang,
+  .fogon-rise-up {
     animation: fogon-fade-in var(--fogon-duration-slow) var(--fogon-ease-out) both;
+  }
+
+  .fogon-land {
+    animation: none;
+    display: none;
+  }
+
+  [data-landing] .fogon-petal-lit {
+    animation: none;
   }
 
   .fogon-petal-lit,

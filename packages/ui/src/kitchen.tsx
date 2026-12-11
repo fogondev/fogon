@@ -162,7 +162,7 @@ export interface RailTicketProps extends Omit<ButtonHTMLAttributes<HTMLButtonEle
   index?: number;
   /** The ticket whose detail is open. */
   selected?: boolean;
-  /** It was just fired onto the rail (see {@link useArrivals}): it drops onto its clip once. */
+  /** It was just fired onto the rail (see {@link useArrivals}): it drops onto its clip and swings once. */
   arriving?: boolean;
   /** Opens the ticket; without it the paper is not a button. */
   onSelect?: () => void;
@@ -213,7 +213,7 @@ export function RailTicket({
       data-rail-ticket
       className={cn(
         "relative flex shrink-0 flex-col items-center pt-1.5",
-        arriving && "fogon-rise",
+        arriving && "fogon-hang",
       )}
     >
       {onSelect === undefined ? (
@@ -467,9 +467,11 @@ export function Burner({ station, agent, state, className }: BurnerProps) {
         viewBox="-60 -60 120 120"
         className="absolute inset-0 size-full overflow-visible"
       >
+        {/* The steel rings: `line-steel` is a step darker than a control's edge in the light theme, so the stove
+            keeps its metal on a light card instead of washing out. */}
         <circle r="56" className="fill-surface-sidebar stroke-surface-border" strokeWidth="1.5" />
-        <circle r="45" className="fill-none stroke-line-control" strokeWidth="3" />
-        <circle r="29" className="fill-none stroke-line-control/60" strokeWidth="2" />
+        <circle r="45" className="fill-none stroke-line-steel" strokeWidth="3" />
+        <circle r="29" className="fill-none stroke-line-steel/60" strokeWidth="2" />
         {Array.from({ length: 8 }, (_, i) => {
           const on = lit.has(i);
           return (
@@ -492,7 +494,7 @@ export function Burner({ station, agent, state, className }: BurnerProps) {
             </g>
           );
         })}
-        <circle r="13" className="fill-surface-raised stroke-line-control" strokeWidth="2" />
+        <circle r="13" className="fill-surface-raised stroke-line-steel" strokeWidth="2" />
       </svg>
       {/* The character stands on the cap, its feet on the burner's centre. */}
       <StationAvatar
@@ -531,6 +533,11 @@ export interface BurnerCardProps extends HTMLAttributes<HTMLLIElement> {
   selected?: boolean;
   /** The station's state: when it changes the card takes the ember fill once (as a changed row does). */
   highlightKey?: string;
+  /**
+   * The key of a ticket that just landed on this burner (see {@link useArrivals}, never on a first render): a scrap of
+   * paper with the key drops onto the stove, settles and fades, and the petals catch one after another.
+   */
+  landing?: string;
   /** Props of the card's button (`data-*`, an `aria-label`). */
   buttonProps?: ButtonHTMLAttributes<HTMLButtonElement> & Record<`data-${string}`, string>;
 }
@@ -553,6 +560,7 @@ export function BurnerCard({
   onSelect,
   selected = false,
   highlightKey,
+  landing,
   buttonProps,
   className,
   ...props
@@ -562,6 +570,7 @@ export function BurnerCard({
     <li
       data-burner-card
       data-selected={selected ? "true" : undefined}
+      data-landing={landing}
       {...changed}
       className={cn(
         "@container relative flex min-w-0 flex-col items-center gap-3 rounded-panel border px-3 pt-4 pb-4 text-center transition-colors",
@@ -577,6 +586,15 @@ export function BurnerCard({
         <StatusBadge status={status} label={statusLabel ?? STATUSES[status].label} size="sm" />
       )}
       <Burner station={station} agent={agent} state={state} />
+      {landing === undefined ? null : (
+        // The ticket's key on a scrap of paper, landing on the stove; `fogon-land` centres it and fades it out.
+        <span
+          aria-hidden
+          className="fogon-land pointer-events-none absolute top-20 left-1/2 rounded-paper bg-surface-paper px-2.5 py-1 font-mono text-label font-extrabold text-ink-on-paper shadow-paper"
+        >
+          {landing}
+        </span>
+      )}
       <div className="flex w-full min-w-0 flex-col items-center gap-1">
         <span
           className={cn("max-w-full truncate text-body font-semibold", roleInk(station, agent))}
@@ -630,11 +648,11 @@ export function PassLamp({ lit, className, ...props }: PassLampProps) {
         <>
           {/* 128 px tall from 8 px above the box: its centre is the bulb (56 px down), under the shade. */}
           <div className="fogon-lamp-glow absolute -top-2 left-1/2 h-32 w-72 -translate-x-1/2 bg-(image:--fogon-glow-lamp)" />
-          {/* The beam: from the bulb's mouth, widening down past the box to the first order, where it fades into
-              the pool the card wears (`OrderUp lit`). Light, not a shape: it fades out before its edges show. */}
+          {/* The beam: a cone from the bulb's mouth, soft at its sides (a conic gradient, no hard edge), widening
+              down past the box to the first order, where it fades into the pool the card wears (`OrderUp lit`). */}
           <div
             data-lamp-beam
-            className="fogon-lamp-glow pointer-events-none absolute top-14 left-1/2 h-28 w-72 -translate-x-1/2 bg-(image:--fogon-glow-beam) [clip-path:polygon(36%_0,64%_0,100%_100%,0_100%)] [mask-image:linear-gradient(to_bottom,black_30%,transparent)]"
+            className="fogon-lamp-glow pointer-events-none absolute top-14 left-1/2 h-28 w-80 -translate-x-1/2 bg-(image:--fogon-glow-beam) [mask-image:linear-gradient(to_bottom,black_35%,transparent)]"
           />
         </>
       ) : null}
@@ -675,7 +693,7 @@ export interface OrderUpProps extends Omit<HTMLAttributes<HTMLElement>, "title">
    * same in both themes and under reduced motion (it does not move).
    */
   lit?: boolean;
-  /** It just came up (see {@link useArrivals}): it rises in once. */
+  /** It just came up (see {@link useArrivals}): it rises in under the lamp once, from further down than a row. */
   arriving?: boolean;
   /** Opens the issue's detail: the issue is then a button. */
   onSelect?: () => void;
@@ -713,7 +731,7 @@ export function OrderUp({
         // The lamp's light on the card's top edge: a layer over its fill, under its content, still (it is light
         // that has landed; the beam above it is what breathes).
         lit && "bg-(image:--fogon-glow-pool) bg-size-[100%_9rem] bg-top bg-no-repeat",
-        arriving && "fogon-rise",
+        arriving && "fogon-rise-up",
         className,
       )}
       {...props}
