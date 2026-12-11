@@ -422,7 +422,7 @@ mod tests {
         assert_eq!((tokens.input, tokens.output, tokens.cache_read), (3, 4, 5));
         assert_eq!(tokens.cache_write, 0);
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].label, "Bash: git push");
+        assert_eq!(calls[0].label, "Bash: git push origin x");
         let result = json!({"type": "result", "usage": {"input_tokens": 1, "output_tokens": 2}});
         assert_eq!(event_of(&result), Some(StreamEvent::Result { total: 3 }));
     }
