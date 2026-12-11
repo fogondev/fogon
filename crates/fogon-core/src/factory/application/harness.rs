@@ -203,6 +203,7 @@ mod tests {
             agent_profile: "default".parse().expect("a name"),
             done_criteria: criteria.iter().map(|c| (*c).to_owned()).collect(),
             base_branch: "main".to_owned(),
+            key_prefix: None,
         }
     }
 
@@ -210,7 +211,7 @@ mod tests {
         AgentProfile {
             name: "default".parse().expect("a name"),
             provider: Provider::ClaudeCode,
-            runtime: "local".parse().expect("a name"),
+            runtime: None,
             model: None,
             effort: None,
             harness,

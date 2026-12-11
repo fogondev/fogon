@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::factory::domain::{
     AgentProfileDraft, FactoryDraft, HumanDraft, OrchestratorDraft, ProjectDraft, RepoDraft,
-    RuntimeDraft,
 };
 
 struct Source(FactoryDraft);
@@ -40,28 +39,18 @@ fn project(name: &str, url: &str) -> ProjectDraft {
         agent_profile: Some("frontier".into()),
         done_criteria: Vec::new(),
         base_branch: None,
+        key_prefix: None,
     }
 }
 
 /// A factory with one agent profile and one listed project.
 fn factory_draft() -> FactoryDraft {
     FactoryDraft {
-        orchestrator: OrchestratorDraft {
-            kind: "multica".into(),
-            url: "${MULTICA_URL}".into(),
-            token: Some("${MULTICA_API_TOKEN}".into()),
-            workspace: "${MULTICA_WORKSPACE}".into(),
-        },
+        orchestrator: OrchestratorDraft::default(),
         providers: vec!["claude-code".into()],
-        runtimes: vec![RuntimeDraft {
-            name: "local".into(),
-            kind: Some("host".into()),
-            machine: None,
-        }],
         agent_profiles: vec![AgentProfileDraft {
             name: "frontier".into(),
             provider: "claude-code".into(),
-            runtime: "local".into(),
             ..AgentProfileDraft::default()
         }],
         projects: vec![project("listed", "https://github.com/acme/listed")],

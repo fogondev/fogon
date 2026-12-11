@@ -11,8 +11,8 @@ use std::task::Poll;
 use crate::work::application::{Changes, NewTicket, TicketFilter, WorkError, WorkStore};
 use crate::work::domain::{
     AgentProfile, Author, ClaimRequest, EventKind, Failure, KeyPrefix, MessageId, NewMessage,
-    Origin, Project, Repo, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId,
-    TicketResult, TicketSession, TicketStatus,
+    Origin, Project, Repo, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft,
+    TicketId, TicketResult, TicketSession, TicketStatus,
 };
 
 const NOW: i64 = 1_000_000;
@@ -113,13 +113,19 @@ async fn the_applied_configuration_round_trips(store: &impl WorkStore) {
     configured.profile.limits_minutes = Some(60);
     configured.profile.system_prompt = Some("You are the agent.\nBe brief.".to_owned());
     store.put_project(&configured).await.expect("put");
-    assert_eq!(store.project("alpha").await.expect("read"), Some(configured.clone()));
+    assert_eq!(
+        store.project("alpha").await.expect("read"),
+        Some(configured.clone())
+    );
 
     configured.repos.pop();
     configured.profile.limits_tokens = None;
     configured.profile.system_prompt = None;
     store.put_project(&configured).await.expect("update");
-    assert_eq!(store.project("alpha").await.expect("read"), Some(configured));
+    assert_eq!(
+        store.project("alpha").await.expect("read"),
+        Some(configured)
+    );
 }
 
 async fn keys_are_allocated_per_project(store: &impl WorkStore) {

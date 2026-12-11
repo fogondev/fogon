@@ -2,11 +2,9 @@
 //! to do with an existing file. Asking, writing and printing belong to the entry point.
 
 use super::ports::Environment;
-use super::runtime_resolution::multica_provider;
-use super::sync_port::LiveRuntime;
 use crate::factory::domain::{
-    AgentProfileDraft, FactoryDraft, OrchestratorDraft, ProjectDraft, Provider, RepoDraft,
-    RuntimeDraft,
+    AgentProfileDraft, FactoryDraft, LauncherKind, LocalRuntimeDraft, OrchestratorDraft,
+    OrchestratorMode, ProjectDraft, RepoDraft,
 };
 
 /// The question about anonymous usage data (D50), word for word.
@@ -20,16 +18,14 @@ Share usage data? [Y/n] ";
 /// What `fogon init` was told or asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitAnswers {
-    /// Base URL of Multica, literal.
-    pub url: String,
-    /// Workspace slug, literal.
-    pub workspace: String,
+    /// Local (the default) or a remote orchestrator.
+    pub mode: OrchestratorMode,
+    /// Base URL of the remote orchestrator, literal; none in local mode.
+    pub url: Option<String>,
+    /// How the local runtime isolates the agent (local mode only).
+    pub launcher: LauncherKind,
     /// Provider id of every agent.
     pub provider: String,
-    /// Name of the one host runtime.
-    pub runtime: String,
-    /// Host name of the machine, when given.
-    pub machine: Option<String>,
     /// Repository of the factory memory, when given.
     pub memory_repo: Option<String>,
     /// Projects already registered: `(name, url)`; each gets its own agent.
@@ -41,28 +37,33 @@ pub struct InitAnswers {
 /// The name of the one agent profile `fogon init` writes (D104).
 pub const DEFAULT_PROFILE: &str = "default";
 
-/// The `factory.yaml` for these answers: one agent profile and the projects, each with its own
-/// agent (D105). It has no `orchestrator.token`: the token lives in the system keychain.
+/// The `factory.yaml` for these answers: the orchestrator (local with its launcher, or the remote
+/// URL), one agent profile and the projects, each with its own agent (D105). There is no token in
+/// it: the token of a remote orchestrator lives in the system keychain (`fogon login`).
 #[must_use]
 pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
-    FactoryDraft {
-        orchestrator: OrchestratorDraft {
-            kind: "multica".to_owned(),
-            url: answers.url.clone(),
-            token: None,
-            workspace: answers.workspace.clone(),
+    let orchestrator = match answers.mode {
+        OrchestratorMode::Local => OrchestratorDraft {
+            mode: Some("local".to_owned()),
+            url: None,
+            runtime: Some(LocalRuntimeDraft {
+                launcher: Some(answers.launcher.id().to_owned()),
+                max_concurrent: None,
+            }),
         },
+        OrchestratorMode::Remote => OrchestratorDraft {
+            mode: Some("remote".to_owned()),
+            url: answers.url.clone(),
+            runtime: None,
+        },
+    };
+    FactoryDraft {
+        orchestrator,
         providers: vec![answers.provider.clone()],
         provider_billing: vec![None],
-        runtimes: vec![RuntimeDraft {
-            name: answers.runtime.clone(),
-            kind: Some("host".to_owned()),
-            machine: answers.machine.clone(),
-        }],
         agent_profiles: vec![AgentProfileDraft {
             name: DEFAULT_PROFILE.to_owned(),
             provider: answers.provider.clone(),
-            runtime: answers.runtime.clone(),
             ..AgentProfileDraft::default()
         }],
         projects: answers
@@ -100,66 +101,6 @@ pub fn telemetry_answer(
         return Some(false);
     }
     flag.or(stored)
-}
-
-/// A machine that has a local runtime of the provider in the orchestrator.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MachineChoice {
-    /// The machine, as it goes in `runtimes[].machine`: the part in parentheses of the runtime's
-    /// name (`Claude (fogon-mac-mini)`).
-    pub machine: String,
-    /// The name of the runtime shown to humans.
-    pub runtime: String,
-    /// Whether its daemon is connected.
-    pub online: bool,
-}
-
-/// The machines that have a local runtime of `provider` among the workspace's runtimes, one per
-/// machine (an online runtime wins), in the order of the orchestrator.
-#[must_use]
-pub fn machine_choices(live: &[LiveRuntime], provider: Provider) -> Vec<MachineChoice> {
-    let wanted = multica_provider(provider);
-    let mut choices: Vec<MachineChoice> = Vec::new();
-    for runtime in live.iter().filter(|rt| rt.local && rt.provider == wanted) {
-        let Some(machine) = runtime
-            .name
-            .strip_suffix(')')
-            .and_then(|head| head.rsplit_once(" ("))
-            .map(|(_, machine)| machine.to_owned())
-            .filter(|machine| !machine.is_empty())
-        else {
-            continue;
-        };
-        match choices.iter_mut().find(|c| c.machine == machine) {
-            Some(known) if !known.online && runtime.online => {
-                known.runtime.clone_from(&runtime.display_name);
-                known.online = true;
-            }
-            Some(_) => {}
-            None => choices.push(MachineChoice {
-                machine,
-                runtime: runtime.display_name.clone(),
-                online: runtime.online,
-            }),
-        }
-    }
-    choices
-}
-
-/// The index of the one choice whose machine is this host (`host`, as the system reports it; the
-/// case and a domain part such as `.local` do not matter). `None` when none or several match.
-#[must_use]
-pub fn host_match(choices: &[MachineChoice], host: &str) -> Option<usize> {
-    let short = |name: &str| name.split('.').next().unwrap_or("").to_ascii_lowercase();
-    let host = short(host);
-    let mut matching = choices
-        .iter()
-        .enumerate()
-        .filter(|(_, choice)| !host.is_empty() && short(&choice.machine) == host);
-    match (matching.next(), matching.next()) {
-        (Some((index, _)), None) => Some(index),
-        _ => None,
-    }
 }
 
 /// What `fogon init` does with `factory.yaml`.
@@ -222,7 +163,6 @@ mod tests {
 
     use super::*;
     use crate::factory::application::{FactorySource, FactorySourceError, load_factory};
-    use crate::factory::domain::RemoteId;
 
     struct Vars(HashMap<&'static str, &'static str>);
 
@@ -242,11 +182,10 @@ mod tests {
 
     fn answers() -> InitAnswers {
         InitAnswers {
-            url: "https://multica.example.com".to_owned(),
-            workspace: "acme".to_owned(),
+            mode: OrchestratorMode::Local,
+            url: None,
+            launcher: LauncherKind::Sbx,
             provider: "claude-code".to_owned(),
-            runtime: "local".to_owned(),
-            machine: None,
             memory_repo: None,
             projects: vec![("web".to_owned(), "https://github.com/acme/web".to_owned())],
             telemetry: false,
@@ -254,10 +193,11 @@ mod tests {
     }
 
     #[test]
-    fn the_default_factory_validates_and_has_no_token() {
+    fn the_default_factory_is_local_and_validates() {
         let draft = default_draft(&answers());
-        assert_eq!(draft.orchestrator.token, None);
         let factory = load_factory(&Draft(draft), &Vars(HashMap::new())).expect("valid");
+        assert_eq!(factory.orchestrator().mode(), OrchestratorMode::Local);
+        assert_eq!(factory.orchestrator().runtime().launcher, LauncherKind::Sbx);
         assert_eq!(factory.agent_profiles().len(), 1);
         assert_eq!(factory.projects().len(), 1);
         assert_eq!(
@@ -265,6 +205,20 @@ mod tests {
             DEFAULT_PROFILE
         );
         assert_eq!(factory.telemetry(), Some(false));
+    }
+
+    #[test]
+    fn a_remote_factory_carries_the_url_and_no_token() {
+        let mut remote = answers();
+        remote.mode = OrchestratorMode::Remote;
+        remote.url = Some("https://fogon.example.com".to_owned());
+        let factory =
+            load_factory(&Draft(default_draft(&remote)), &Vars(HashMap::new())).expect("valid");
+        assert_eq!(factory.orchestrator().mode(), OrchestratorMode::Remote);
+        assert_eq!(
+            factory.orchestrator().url(),
+            Some("https://fogon.example.com")
+        );
     }
 
     #[test]
@@ -309,49 +263,6 @@ mod tests {
                 backup: "factory.yaml.bak.20261206T104500Z".to_owned()
             }
         );
-    }
-
-    fn live(name: &str, provider: &str, local: bool, online: bool) -> LiveRuntime {
-        LiveRuntime {
-            id: RemoteId::new("00000000-0000-4000-8000-0000000000a1").unwrap(),
-            daemon_id: String::new(),
-            name: name.to_owned(),
-            display_name: name.to_owned(),
-            provider: provider.to_owned(),
-            local,
-            online,
-        }
-    }
-
-    #[test]
-    fn the_machines_are_the_local_runtimes_of_the_provider() {
-        let runtimes = [
-            live("Claude (desktop)", "claude", true, false),
-            live("Claude (fogon-mac-mini)", "claude", true, true),
-            live("Codex (desktop)", "codex", true, true),
-            live("Claude (cloud)", "claude", false, true),
-            live("Claude (desktop)", "claude", true, true),
-            live("Claude", "claude", true, true),
-        ];
-        let choices = machine_choices(&runtimes, Provider::ClaudeCode);
-        let machines: Vec<_> = choices
-            .iter()
-            .map(|c| (c.machine.as_str(), c.online))
-            .collect();
-        assert_eq!(machines, [("desktop", true), ("fogon-mac-mini", true)]);
-    }
-
-    #[test]
-    fn the_host_matches_one_machine_ignoring_case_and_domain() {
-        let runtimes = [
-            live("Claude (Desktop)", "claude", true, true),
-            live("Claude (fogon-mac-mini)", "claude", true, true),
-        ];
-        let choices = machine_choices(&runtimes, Provider::ClaudeCode);
-        assert_eq!(host_match(&choices, "fogon-mac-mini.local"), Some(1));
-        assert_eq!(host_match(&choices, "DESKTOP"), Some(0));
-        assert_eq!(host_match(&choices, "laptop"), None);
-        assert_eq!(host_match(&choices, ""), None);
     }
 
     #[test]

@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::{Completion, EventsAck, HeartbeatReply, PromptPack, RunTask, TicketOutcome};
 use crate::work::domain::{
     AgentProfile, Author, ClaimRequest, DomainError, EventKind, Failure, KeyPrefix, Lease, Message,
-    MessageId, Origin, Outcome, Project, Repo, Requirements, Run, RunEvent, RunId, RunStatus, RunUsage,
-    Ticket, TicketId, TicketResult, TicketSession, TicketStatus,
+    MessageId, Origin, Outcome, Project, Repo, Requirements, Run, RunEvent, RunId, RunStatus,
+    RunUsage, Ticket, TicketId, TicketResult, TicketSession, TicketStatus,
 };
 
 fn unknown(kind: &'static str, name: &str) -> DomainError {

@@ -96,10 +96,18 @@ impl PromptSource for HarnessPromptSource {
         project: &Project,
         new_messages: &[Message],
     ) -> Result<PromptPack, WorkError> {
-        let rendered = self.catalog.harness(&project.name);
-        let (mut system, max_tokens) = match rendered {
+        // The catalog of the process wins (tests, a process that renders for itself); else what
+        // `fogon sync` applied with the project (D133), the only source of a deployed orchestrator.
+        let (mut system, max_tokens) = match self.catalog.harness(&project.name) {
             Some(rendered) => (rendered.system, rendered.max_tokens),
-            None => (fallback_system(project), None),
+            None => (
+                project
+                    .profile
+                    .system_prompt
+                    .clone()
+                    .unwrap_or_else(|| fallback_system(project)),
+                project.profile.limits_tokens,
+            ),
         };
         system.push_str(TOOLS_SECTION);
         let memory = match &self.memory {

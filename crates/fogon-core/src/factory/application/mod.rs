@@ -1,11 +1,8 @@
 //! Use cases of the factory context and the ports they need.
 
-mod adopt;
 mod agent_policy;
-mod apply;
-mod desired;
+mod config_apply;
 mod doctor;
-mod doctor_host;
 mod harness;
 mod init;
 mod init_project;
@@ -13,25 +10,20 @@ mod init_projects;
 mod install;
 mod install_port;
 mod load;
-mod plan;
-mod plan_text;
-mod planner;
 mod ports;
 mod project_folders;
 mod runtime_port;
-mod runtime_resolution;
 mod skills;
 mod state_store;
 mod substitution;
-mod sync_port;
 mod token;
 
 #[cfg(test)]
-mod apply_tests;
+mod config_apply_tests;
+#[cfg(test)]
+mod doctor_tests;
 #[cfg(test)]
 mod load_tests;
-#[cfg(test)]
-mod plan_tests;
 #[cfg(test)]
 mod project_folders_tests;
 #[cfg(test)]
@@ -39,16 +31,19 @@ mod state_store_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub use adopt::{AdoptTarget, ForgetTarget, adopt, forget};
 pub use agent_policy::{AgentPolicy, agent_policy};
-pub use apply::{ApplyReport, apply_sync};
-pub use desired::{DesiredProjectAgent, desired_project_agent};
-pub use doctor::{Check, CheckStatus, DoctorReport, DoctorState, OrchestratorAccess, run_doctor};
-pub use doctor_host::HostTarget;
+pub use config_apply::{
+    ApplyReport, ConfigTarget, FieldChange, PlanAction, PlannedChange, SyncContext, SyncError,
+    SyncPlan, apply_sync, desired_projects, plan_sync,
+};
+pub use doctor::{
+    Check, CheckStatus, DoctorInputs, DoctorReport, OrchestratorAccess, OrchestratorProbe,
+    RuntimeFact, SandboxAccess, SandboxFact, run_doctor, uses_sandboxes,
+};
 pub use harness::base_prompt;
 pub use init::{
-    DEFAULT_PROFILE, FactoryFileAction, InitAnswers, MachineChoice, TELEMETRY_QUESTION,
-    default_draft, host_match, machine_choices, plan_factory_file, telemetry_answer, utc_stamp,
+    DEFAULT_PROFILE, FactoryFileAction, InitAnswers, TELEMETRY_QUESTION, default_draft,
+    plan_factory_file, telemetry_answer, utc_stamp,
 };
 pub use init_project::{
     FileAction, Files, InitProjectError, InitProjectPlan, PlannedFile, ProjectTemplates,
@@ -67,11 +62,7 @@ pub use install_port::{
     ProjectAgent, check_permissions, install_permissions,
 };
 pub use load::{ConfigIssue, LoadFactoryError, load_factory};
-pub use plan::{
-    AgentChange, ChangeData, FieldChange, PlanAction, PlannedChange, ProjectChange, SyncContext,
-    SyncError, SyncPlan, plan_sync, sync_scope,
-};
-pub use ports::{Environment, FactorySource, FactorySourceError, Orchestrator, OrchestratorError};
+pub use ports::{Clock, Environment, FactorySource, FactorySourceError, OrchestratorError};
 pub use project_folders::{
     AddFolderError, AddedFolder, FolderContext, FolderProbe, FolderProject, LoadedFactory,
     OpenedProject, PROJECT_FILE, ProjectFolders, RemoveFolderError, RemovedFolder,
@@ -81,17 +72,11 @@ pub use runtime_port::{
     AgentLogin, AuthMethod, ForeignOwner, LoginSource, LoginState, LoginStatus, ProviderState,
     ProviderStatus, RuntimeProvider,
 };
-pub use runtime_resolution::{Known, RuntimeResolution, resolve_runtime};
 pub use skills::{
     Skill, SkillError, SkillInstallReport, SkillInstaller, SkillPack, install_skills,
 };
 pub use state_store::{StateError, StateStore};
-pub use sync_port::{
-    AgentSpec, Clock, LiveAgent, LiveProject, LiveResource, LiveRuntime, LiveWorkflow,
-    LiveWorkspace, NewStatus, OrchestratorSync, ProjectSpec, RETIRED_STATUSES, RegistryEntry,
-    RegistryWrite, WorkflowSpec, WorkflowStep,
-};
 pub use token::{
-    CredentialError, CredentialKey, CredentialStore, ResolvedToken, TokenError, TokenOrigin,
-    resolve_token,
+    CredentialError, CredentialKey, CredentialStore, ResolvedToken, TOKEN_VARIABLE, TokenError,
+    TokenOrigin, resolve_token,
 };

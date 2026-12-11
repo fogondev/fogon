@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::factory::domain::{Provider, RuntimeKind};
+use crate::factory::domain::Provider;
 use crate::shared::domain::Name;
 
 /// Longest scope, in characters.
@@ -518,5 +518,31 @@ mod tests {
         assert_eq!(EntityKind::parse("x"), None);
         assert_eq!(SyncOutcome::parse("x"), None);
         assert_eq!(ChangeAction::parse("x"), None);
+    }
+}
+
+/// Kind of runtime of the old state rows (kept until the state tables go with the metrics context).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeKind {
+    /// The machine Fogón runs on.
+    Host,
+}
+
+impl RuntimeKind {
+    /// Parses the stored id.
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "host" => Some(Self::Host),
+            _ => None,
+        }
+    }
+
+    /// The stored id.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+        }
     }
 }

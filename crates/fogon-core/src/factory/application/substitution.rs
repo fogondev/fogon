@@ -1,4 +1,4 @@
-//! `${NAME}` references to environment variables, in the three orchestrator fields.
+//! `${NAME}` references to environment variables, in `orchestrator.url`.
 
 /// A piece of a template.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,10 +55,10 @@ pub(super) fn parse(raw: &str) -> Result<Vec<Piece>, TemplateError> {
     Ok(pieces)
 }
 
-/// Whether a variable may be read: `MULTICA_*` or `FOGON_*` only, so a file cannot pull
+/// Whether a variable may be read: `FOGON_*` only, so a file cannot pull
 /// unrelated secrets (`GITHUB_TOKEN`, cloud keys, ...) into a request.
 pub(super) fn in_namespace(name: &str) -> bool {
-    ["MULTICA_", "FOGON_"]
+    ["FOGON_"]
         .iter()
         .any(|prefix| name.len() > prefix.len() && name.starts_with(prefix))
 }
@@ -79,12 +79,12 @@ mod tests {
     fn splits_text_and_variables() {
         assert_eq!(parse(""), Ok(vec![]));
         assert_eq!(parse("plain"), Ok(vec![text("plain")]));
-        assert_eq!(parse("${MULTICA_URL}"), Ok(vec![var("MULTICA_URL")]));
+        assert_eq!(parse("${FOGON_URL}"), Ok(vec![var("FOGON_URL")]));
         assert_eq!(
-            parse("https://${MULTICA_HOST}/m${FOGON_X}"),
+            parse("https://${FOGON_HOST}/m${FOGON_X}"),
             Ok(vec![
                 text("https://"),
-                var("MULTICA_HOST"),
+                var("FOGON_HOST"),
                 text("/m"),
                 var("FOGON_X")
             ])
@@ -96,8 +96,8 @@ mod tests {
     fn a_doubled_dollar_is_a_literal_reference() {
         assert_eq!(parse("$${X}"), Ok(vec![text("${X}")]));
         assert_eq!(
-            parse("a$${X}b${MULTICA_Y}"),
-            Ok(vec![text("a${X}b"), var("MULTICA_Y")])
+            parse("a$${X}b${FOGON_Y}"),
+            Ok(vec![text("a${X}b"), var("FOGON_Y")])
         );
     }
 
@@ -111,15 +111,15 @@ mod tests {
     }
 
     #[test]
-    fn only_multica_and_fogon_variables_are_in_the_namespace() {
-        assert!(in_namespace("MULTICA_API_TOKEN"));
+    fn only_fogon_variables_are_in_the_namespace() {
+        assert!(in_namespace("FOGON_URL"));
         assert!(in_namespace("FOGON_X"));
         for name in [
             "GITHUB_TOKEN",
             "HOME",
-            "MULTICA",
-            "MULTICA_",
-            "XMULTICA_A",
+            "FOGON",
+            "FOGON_",
+            "XFOGON_A",
             "CLAUDE_CODE_OAUTH_TOKEN",
         ] {
             assert!(!in_namespace(name), "{name}");

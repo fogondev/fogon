@@ -1,9 +1,11 @@
-use super::doctor_host::{HostTarget, host_checks};
-use super::plan::{safe, short_id};
-use super::ports::Orchestrator;
-use super::runtime_resolution::{Known, RuntimeResolution, candidate_list, resolve_runtime};
-use super::sync_port::LiveRuntime;
-use crate::factory::domain::{Factory, Provider, Runtime, RuntimeState};
+//! `fogon doctor`: what has to be true for a task to run, as pure checks over facts the entry point
+//! gathered (the orchestrator, its runtimes and, per project, its sandbox). Reads only: nothing is
+//! written and no check starts an agent.
+
+use async_trait::async_trait;
+
+use super::runtime_port::{ProviderState, RuntimeProvider};
+use crate::factory::domain::{Factory, LauncherKind, OrchestratorMode, Provider};
 use crate::shared::domain::quote;
 
 /// Result of one `doctor` check.
@@ -15,15 +17,6 @@ pub enum CheckStatus {
     Failed(String),
     /// The check was not run, with the reason. It is not a failure.
     Skipped(String),
-}
-
-/// How `run_doctor` reaches the orchestrator.
-#[derive(Clone, Copy)]
-pub enum OrchestratorAccess<'a> {
-    /// Connect to this orchestrator and check it.
-    Connect(&'a dyn Orchestrator),
-    /// Do not touch the orchestrator; say why in the report.
-    Skip(&'a str),
 }
 
 /// One `doctor` check: what was checked and how it went.
@@ -54,477 +47,282 @@ impl DoctorReport {
     }
 }
 
-/// What `doctor` could read of the state, which it never creates or changes.
+/// A runtime the orchestrator knows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DoctorState {
-    /// There is no state file yet.
-    Missing,
-    /// The file exists but cannot be read; the reason.
-    Unreadable(String),
-    /// The runtimes the state maps to a daemon.
-    Known(Vec<RuntimeState>),
+pub struct RuntimeFact {
+    /// Its name.
+    pub name: String,
+    /// Whether it heartbeated lately.
+    pub online: bool,
+    /// The providers it runs.
+    pub providers: Vec<String>,
 }
 
-const HOST_SKIPPED: &str = "host checks: skipped (run 'fogon doctor --host <runtime>' on the runtime's machine as the agents' user)";
+/// What `doctor` asks of an orchestrator.
+#[async_trait]
+pub trait OrchestratorProbe: Send + Sync {
+    /// The version the orchestrator reports; also proves it is reachable and the token is valid.
+    async fn version(&self) -> Result<String, String>;
 
-/// Checks that Fogón can work with its orchestrator and that every runtime of the factory maps
-/// to one of its online runtimes, with the resolution `fogon sync` uses.
-///
-/// Reads only: the orchestrator is asked for its version and its runtimes, nothing is written.
-/// With a `host` target it also checks, from this machine, the provider CLIs and the logins of
-/// the agents of that runtime; without one it ends with a note saying the host checks were skipped.
-///
-/// With [`OrchestratorAccess::Skip`] the orchestrator is never called: the report has one skipped
-/// check, then the host checks.
-pub async fn run_doctor(
-    access: OrchestratorAccess<'_>,
-    factory: &Factory,
-    state: &DoctorState,
-    host: Option<&HostTarget<'_>>,
-) -> DoctorReport {
+    /// The runtimes registered with it.
+    async fn runtimes(&self) -> Result<Vec<RuntimeFact>, String>;
+}
+
+/// How `run_doctor` reaches the orchestrator.
+#[derive(Clone, Copy)]
+pub enum OrchestratorAccess<'a> {
+    /// A remote orchestrator: connect and check it and its runtimes.
+    Connect(&'a dyn OrchestratorProbe),
+    /// Local mode: the orchestrator and its runtime live inside `fogond`; the text says where.
+    Local(&'a str),
+    /// Do not touch the orchestrator; say why in the report.
+    Skip(&'a str),
+}
+
+/// What the entry point found about the sandbox of one project (launcher `sbx`, D82).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxFact {
+    /// The project.
+    pub project: String,
+    /// The sandbox's name; none when the project has no sandbox yet.
+    pub sandbox: Option<String>,
+    /// Whether it is running.
+    pub running: bool,
+    /// `claude --version` inside it, or why it could not be asked.
+    pub claude: Result<String, String>,
+    /// Whether the network rule that lets the agent reach the runtime's gateway is there.
+    pub gateway_rule: bool,
+}
+
+/// How `run_doctor` checks the sandboxes.
+#[derive(Clone, Copy)]
+pub enum SandboxAccess<'a> {
+    /// The facts of every project.
+    Facts(&'a [SandboxFact]),
+    /// Not checked, and why (a remote orchestrator, the host launcher, no `sbx`).
+    Skip(&'a str),
+}
+
+/// What `fogon doctor` looks at.
+pub struct DoctorInputs<'a> {
+    /// The orchestrator.
+    pub orchestrator: OrchestratorAccess<'a>,
+    /// The sandboxes.
+    pub sandboxes: SandboxAccess<'a>,
+    /// The provider CLIs of this machine, for the host launcher; none to skip them.
+    pub host: Option<&'a dyn RuntimeProvider>,
+}
+
+/// Checks that Fogón can work with its orchestrator, that a runtime online runs every provider the
+/// profiles ask for, and that each project has a sandbox with `claude` and the gateway rule.
+pub async fn run_doctor(factory: &Factory, inputs: &DoctorInputs<'_>) -> DoctorReport {
     let mut checks = Vec::new();
-    match access {
-        OrchestratorAccess::Connect(orchestrator) => {
-            orchestrator_checks(orchestrator, factory, state, &mut checks).await;
+    match inputs.orchestrator {
+        OrchestratorAccess::Connect(probe) => {
+            orchestrator_checks(probe, factory, &mut checks).await;
+        }
+        OrchestratorAccess::Local(detail) => {
+            checks.push(passed("orchestrator", detail));
+            checks.push(passed(
+                "runtime local",
+                &format!(
+                    "inside fogond, launcher {}, {} at once",
+                    factory.orchestrator().runtime().launcher.id(),
+                    factory.orchestrator().runtime().max_concurrent
+                ),
+            ));
         }
         OrchestratorAccess::Skip(reason) => checks.push(Check {
-            name: "orchestrator connection".to_owned(),
+            name: "orchestrator".to_owned(),
             status: CheckStatus::Skipped(reason.to_owned()),
         }),
     }
-    let notes = match host {
-        Some(target) => host_checks(factory, target, &mut checks),
-        None => vec![HOST_SKIPPED.to_owned()],
-    };
-    DoctorReport { checks, notes }
+    match inputs.sandboxes {
+        SandboxAccess::Facts(facts) => sandbox_checks(factory, facts, &mut checks),
+        SandboxAccess::Skip(reason) => checks.push(Check {
+            name: "sandboxes".to_owned(),
+            status: CheckStatus::Skipped(reason.to_owned()),
+        }),
+    }
+    if let Some(host) = inputs.host {
+        host_checks(factory, host, &mut checks);
+    }
+    DoctorReport {
+        checks,
+        notes: Vec::new(),
+    }
+}
+
+fn passed(name: &str, detail: &str) -> Check {
+    Check {
+        name: name.to_owned(),
+        status: CheckStatus::Passed(detail.to_owned()),
+    }
+}
+
+fn failed(name: &str, reason: String) -> Check {
+    Check {
+        name: name.to_owned(),
+        status: CheckStatus::Failed(reason),
+    }
 }
 
 async fn orchestrator_checks(
-    orchestrator: &dyn Orchestrator,
+    probe: &dyn OrchestratorProbe,
     factory: &Factory,
-    state: &DoctorState,
     checks: &mut Vec<Check>,
 ) {
-    let connection = match orchestrator.version().await {
-        Ok(version) => CheckStatus::Passed(format!("version {version}")),
-        Err(error) => CheckStatus::Failed(error.to_string()),
-    };
-    let connected = matches!(connection, CheckStatus::Passed(_));
-    checks.push(Check {
-        name: "orchestrator connection".to_owned(),
-        status: connection,
-    });
-    if connected {
-        if let DoctorState::Unreadable(reason) = state {
-            checks.push(Check {
-                name: "state".to_owned(),
-                status: CheckStatus::Failed(reason.clone()),
-            });
-        }
-        if !factory.runtimes().is_empty() {
-            runtime_checks(orchestrator, factory, state, checks).await;
+    match probe.version().await {
+        Ok(version) => checks.push(passed("orchestrator", &format!("version {version}"))),
+        Err(reason) => {
+            checks.push(failed("orchestrator", reason));
+            return;
         }
     }
-}
-
-async fn runtime_checks(
-    orchestrator: &dyn Orchestrator,
-    factory: &Factory,
-    state: &DoctorState,
-    checks: &mut Vec<Check>,
-) {
-    let live = match orchestrator.runtimes().await {
-        Ok(live) => live,
-        Err(error) => {
-            checks.push(Check {
-                name: "runtimes".to_owned(),
-                status: CheckStatus::Failed(error.to_string()),
-            });
+    let runtimes = match probe.runtimes().await {
+        Ok(runtimes) => runtimes,
+        Err(reason) => {
+            checks.push(failed("runtimes", reason));
             return;
         }
     };
-    let rows: &[RuntimeState] = match state {
-        DoctorState::Known(rows) => rows,
-        _ => &[],
-    };
-    for runtime in factory.runtimes() {
-        let providers = factory.providers_on(&runtime.name);
-        if providers.is_empty() {
-            checks.push(Check {
-                name: format!("runtime {}", runtime.name),
-                status: CheckStatus::Passed("no agent uses it".to_owned()),
-            });
+    let mut wanted: Vec<(Provider, Option<String>)> = Vec::new();
+    for profile in factory.agent_profiles() {
+        let entry = (
+            profile.provider,
+            profile.runtime.as_ref().map(ToString::to_string),
+        );
+        if !wanted.contains(&entry) {
+            wanted.push(entry);
         }
-        let row = rows.iter().find(|row| row.name == runtime.name);
-        for provider in providers {
-            checks.push(runtime_check(runtime, provider, &live, row));
-        }
+    }
+    if wanted.is_empty() {
+        checks.push(passed("runtimes", "no agent profile asks for one"));
+    }
+    for (provider, pinned) in wanted {
+        checks.push(runtime_check(&runtimes, provider, pinned.as_deref()));
     }
 }
 
-fn runtime_check(
-    runtime: &Runtime,
-    provider: Provider,
-    live: &[LiveRuntime],
-    row: Option<&RuntimeState>,
-) -> Check {
-    let name = &runtime.name;
+/// An online runtime that runs `provider` (the pinned one, when the profile names it).
+fn runtime_check(runtimes: &[RuntimeFact], provider: Provider, pinned: Option<&str>) -> Check {
     let id = provider.id();
-    let status = match resolve_runtime(runtime, provider, live, row) {
-        RuntimeResolution::NoMachine => CheckStatus::Failed(
-            "needs 'machine' in factory.yaml: the host name of its Multica daemon".to_owned(),
-        ),
-        RuntimeResolution::Missing { machine } => CheckStatus::Failed(format!(
-            "no {id} runtime on machine {machine} in Multica; start the Multica daemon there (multica daemon start)"
-        )),
-        RuntimeResolution::Ambiguous {
-            machine,
-            candidates,
-        } => CheckStatus::Failed(format!(
-            "matches more than one {id} runtime on machine {machine}: {}",
-            candidate_list(&candidates)
-        )),
-        RuntimeResolution::DaemonChanged { known, live } => CheckStatus::Failed(format!(
-            "now resolves to another machine (daemon {old} → {new}); check it and accept with 'fogon adopt runtime {name} {new}'",
-            old = safe(&known),
-            new = safe(&live.daemon_id)
-        )),
-        RuntimeResolution::Resolved { live, .. } if !live.online => CheckStatus::Failed(format!(
-            "{} is offline; its agents will not run until the daemon is back",
-            quote(&live.display_name)
-        )),
-        RuntimeResolution::Resolved { live, known } => {
-            let mut detail = format!(
-                "{}, online, daemon {}",
-                quote(&live.display_name),
-                safe(&short_id(&live.daemon_id))
-            );
-            if known == Known::NotInState {
-                detail
-                    .push_str(", not in the state yet (fogon sync --apply or fogon adopt runtime)");
-            }
-            CheckStatus::Passed(detail)
-        }
+    let candidates: Vec<&RuntimeFact> = runtimes
+        .iter()
+        .filter(|runtime| pinned.is_none_or(|name| runtime.name == name))
+        .filter(|runtime| runtime.providers.iter().any(|p| p == id))
+        .collect();
+    let name = match pinned {
+        Some(pin) => format!("runtime {pin} ({id})"),
+        None => format!("runtime for {id}"),
     };
-    Check {
-        name: format!("runtime {name} ({id})"),
-        status,
+    if let Some(online) = candidates.iter().find(|runtime| runtime.online) {
+        return passed(&name, &format!("{} is online", quote(&online.name)));
+    }
+    if let Some(offline) = candidates.first() {
+        return failed(
+            &name,
+            format!(
+                "{} is offline; its tasks wait until it is back",
+                quote(&offline.name)
+            ),
+        );
+    }
+    failed(
+        &name,
+        match pinned {
+            Some(pin) => format!(
+                "no runtime named {} runs {id}; start one with 'fogon runtime register' and 'fogon runtime serve'",
+                quote(pin)
+            ),
+            None => format!(
+                "no runtime runs {id}; start one with 'fogon runtime register' and 'fogon runtime serve'"
+            ),
+        },
+    )
+}
+
+fn sandbox_checks(factory: &Factory, facts: &[SandboxFact], checks: &mut Vec<Check>) {
+    for project in factory.projects() {
+        let name = project.name.as_str();
+        let Some(fact) = facts.iter().find(|fact| fact.project == name) else {
+            checks.push(failed(
+                &format!("sandbox {name}"),
+                "not looked at".to_owned(),
+            ));
+            continue;
+        };
+        let Some(sandbox) = &fact.sandbox else {
+            checks.push(failed(
+                &format!("sandbox {name}"),
+                format!("the project has no sandbox: run 'fogon sandbox up {name}'"),
+            ));
+            continue;
+        };
+        if fact.running {
+            checks.push(passed(
+                &format!("sandbox {name}"),
+                &format!("{sandbox}, running"),
+            ));
+        } else {
+            checks.push(failed(
+                &format!("sandbox {name}"),
+                format!("{sandbox} is stopped: run 'fogon sandbox up {name}'"),
+            ));
+            continue;
+        }
+        checks.push(match &fact.claude {
+            Ok(version) => passed(&format!("claude in sandbox {name}"), version),
+            Err(reason) => failed(&format!("claude in sandbox {name}"), reason.clone()),
+        });
+        checks.push(if fact.gateway_rule {
+            passed(
+                &format!("gateway rule {name}"),
+                "the agent can reach the runtime's tools",
+            )
+        } else {
+            failed(
+                &format!("gateway rule {name}"),
+                format!(
+                    "the sandbox has no network rule for the runtime's gateway: run 'fogon sandbox up {name}'"
+                ),
+            )
+        });
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)] // test code may panic
-
-    use async_trait::async_trait;
-
-    use super::*;
-    use crate::factory::application::OrchestratorError;
-    use crate::factory::application::plan_tests::{World, rid, runtime as live_runtime};
-    use crate::factory::domain::{FogonId, RuntimeKind};
-
-    struct FakeOrchestrator {
-        version: Result<String, OrchestratorError>,
-        runtimes: Result<Vec<LiveRuntime>, OrchestratorError>,
-        calls: std::sync::Mutex<Vec<&'static str>>,
-    }
-
-    impl FakeOrchestrator {
-        fn new(runtimes: Vec<LiveRuntime>) -> Self {
-            Self {
-                version: Ok("0.11.1".into()),
-                runtimes: Ok(runtimes),
-                calls: std::sync::Mutex::default(),
-            }
-        }
-
-        fn calls(&self) -> Vec<&'static str> {
-            self.calls.lock().unwrap().clone()
+fn host_checks(factory: &Factory, host: &dyn RuntimeProvider, checks: &mut Vec<Check>) {
+    let mut providers: Vec<Provider> = Vec::new();
+    for profile in factory.agent_profiles() {
+        if !providers.contains(&profile.provider) {
+            providers.push(profile.provider);
         }
     }
-
-    #[async_trait]
-    impl Orchestrator for FakeOrchestrator {
-        async fn version(&self) -> Result<String, OrchestratorError> {
-            self.calls.lock().unwrap().push("version");
-            self.version.clone()
-        }
-        async fn runtimes(&self) -> Result<Vec<LiveRuntime>, OrchestratorError> {
-            self.calls.lock().unwrap().push("runtimes");
-            self.runtimes.clone()
-        }
-    }
-
-    const DAEMON: &str = "01a24465-0000-7000-8000-000000000001";
-
-    fn claude_m1(online: bool) -> LiveRuntime {
-        live_runtime("rt-1", DAEMON, "Claude (m1)", None, online)
-    }
-
-    fn state_row(daemon: &str) -> DoctorState {
-        DoctorState::Known(vec![RuntimeState {
-            id: FogonId::parse("00000000-0000-4000-8000-0000000000f1").unwrap(),
-            name: "local".parse().unwrap(),
-            kind: RuntimeKind::Host,
-            remote_id: rid(daemon),
-        }])
-    }
-
-    async fn run(fake: &FakeOrchestrator, state: &DoctorState) -> DoctorReport {
-        run_doctor(
-            OrchestratorAccess::Connect(fake),
-            &World::new().factory,
-            state,
-            None,
-        )
-        .await
-    }
-
-    fn lines(report: &DoctorReport) -> Vec<String> {
-        report
-            .checks
+    let statuses = host.status(&providers);
+    for provider in providers {
+        let id = provider.id();
+        let name = format!("host {id} CLI");
+        let state = statuses
             .iter()
-            .map(|check| match &check.status {
-                CheckStatus::Passed(detail) => format!("ok   {}: {detail}", check.name),
-                CheckStatus::Failed(reason) => format!("FAIL {}: {reason}", check.name),
-                CheckStatus::Skipped(reason) => format!("skip {}: {reason}", check.name),
-            })
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn a_mapped_online_runtime_passes() {
-        let fake = FakeOrchestrator::new(vec![claude_m1(true)]);
-        let report = run(&fake, &state_row(DAEMON)).await;
-
-        assert!(report.is_healthy());
-        assert_eq!(
-            lines(&report),
-            [
-                "ok   orchestrator connection: version 0.11.1",
-                "ok   runtime local (claude-code): \"Claude (m1)\", online, daemon 01a24465-…",
-            ]
-        );
-        assert_eq!(report.notes, [HOST_SKIPPED]);
-    }
-
-    #[tokio::test]
-    async fn without_a_state_the_mapping_is_not_in_the_state_yet() {
-        let fake = FakeOrchestrator::new(vec![claude_m1(true)]);
-        for state in [DoctorState::Missing, DoctorState::Known(vec![])] {
-            let report = run(&fake, &state).await;
-            assert!(report.is_healthy());
-            assert!(
-                lines(&report)[1].ends_with(
-                    "online, daemon 01a24465-…, not in the state yet (fogon sync --apply or fogon adopt runtime)"
-                ),
-                "{:?}",
-                lines(&report)
+            .find(|status| status.provider == provider)
+            .map_or_else(
+                || ProviderState::Failed("no answer from the host".to_owned()),
+                |status| status.state.clone(),
             );
-        }
-    }
-
-    #[tokio::test]
-    async fn an_unreadable_state_fails_but_the_runtimes_are_still_checked() {
-        let fake = FakeOrchestrator::new(vec![claude_m1(true)]);
-        let report = run(&fake, &DoctorState::Unreadable("bad file".into())).await;
-
-        assert!(!report.is_healthy());
-        let lines = lines(&report);
-        assert_eq!(lines[1], "FAIL state: bad file");
-        assert!(lines[2].starts_with("ok   runtime local (claude-code)"));
-        assert!(lines[2].contains("not in the state yet"));
-    }
-
-    #[tokio::test]
-    async fn each_failing_resolution_has_its_line() {
-        let cases: [(Vec<LiveRuntime>, DoctorState, &str); 4] = [
-            (
-                vec![],
-                DoctorState::Missing,
-                "FAIL runtime local (claude-code): no claude-code runtime on machine m1 in Multica; start the Multica daemon there (multica daemon start)",
-            ),
-            (
-                vec![
-                    claude_m1(true),
-                    live_runtime("rt-2", "d2", "Alt Claude (m1)", None, true),
-                ],
-                DoctorState::Missing,
-                "FAIL runtime local (claude-code): matches more than one claude-code runtime on machine m1: \"Claude (m1)\" (id rt-1), \"Alt Claude (m1)\" (id rt-2)",
-            ),
-            (
-                vec![claude_m1(true)],
-                state_row("old-daemon"),
-                "FAIL runtime local (claude-code): now resolves to another machine (daemon old-daemon → 01a24465-0000-7000-8000-000000000001); check it and accept with 'fogon adopt runtime local 01a24465-0000-7000-8000-000000000001'",
-            ),
-            (
-                vec![claude_m1(false)],
-                state_row(DAEMON),
-                "FAIL runtime local (claude-code): \"Claude (m1)\" is offline; its agents will not run until the daemon is back",
-            ),
-        ];
-        for (live, state, expected) in cases {
-            let report = run(&FakeOrchestrator::new(live), &state).await;
-            assert!(!report.is_healthy());
-            assert_eq!(lines(&report)[1], expected);
-        }
-    }
-
-    #[tokio::test]
-    async fn a_runtime_without_machine_fails() {
-        let mut draft = crate::factory::application::plan_tests::draft();
-        draft.runtimes[0].machine = None;
-        let world = World::with(draft);
-        let fake = FakeOrchestrator::new(vec![claude_m1(true)]);
-        let report = run_doctor(
-            OrchestratorAccess::Connect(&fake),
-            &world.factory,
-            &DoctorState::Missing,
-            None,
-        )
-        .await;
-
-        assert_eq!(
-            lines(&report)[1],
-            "FAIL runtime local (claude-code): needs 'machine' in factory.yaml: the host name of its Multica daemon"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_runtime_no_agent_uses_says_so_and_each_provider_is_checked_once() {
-        let mut draft = crate::factory::application::plan_tests::draft();
-        draft.runtimes.push(crate::factory::domain::RuntimeDraft {
-            name: "spare".into(),
-            kind: Some("host".into()),
-            machine: Some("m2".into()),
+        checks.push(match state {
+            ProviderState::Installed { version } => passed(&name, &version),
+            ProviderState::NotInstalled => failed(&name, format!("{id} is not installed")),
+            ProviderState::Unsupported => {
+                passed(&name, "not checked: the host only probes claude-code today")
+            }
+            ProviderState::Failed(reason) => failed(&name, format!("probe failed: {reason}")),
         });
-        let world = World::with(draft);
-        let fake = FakeOrchestrator::new(vec![claude_m1(true)]);
-        let report = run_doctor(
-            OrchestratorAccess::Connect(&fake),
-            &world.factory,
-            &DoctorState::Missing,
-            None,
-        )
-        .await;
-
-        let lines = lines(&report);
-        assert_eq!(lines.len(), 3, "{lines:?}");
-        assert!(lines[1].starts_with("ok   runtime local (claude-code)"));
-        assert_eq!(lines[2], "ok   runtime spare: no agent uses it");
     }
+}
 
-    #[tokio::test]
-    async fn a_failed_connection_prints_no_runtime_line_and_asks_for_no_runtimes() {
-        let mut fake = FakeOrchestrator::new(vec![claude_m1(true)]);
-        fake.version = Err(OrchestratorError::Unauthorized);
-        let report = run(&fake, &state_row(DAEMON)).await;
-
-        assert_eq!(
-            lines(&report),
-            ["FAIL orchestrator connection: the orchestrator rejected the credentials"]
-        );
-        assert_eq!(fake.calls(), ["version"]);
-    }
-
-    #[tokio::test]
-    async fn a_failing_runtimes_request_is_one_failed_check() {
-        let mut fake = FakeOrchestrator::new(vec![]);
-        fake.runtimes = Err(OrchestratorError::UnexpectedResponse(
-            "GET /api/runtimes returned HTTP 502".into(),
-        ));
-        let report = run(&fake, &DoctorState::Missing).await;
-
-        assert_eq!(
-            lines(&report)[1],
-            "FAIL runtimes: unexpected response from the orchestrator: GET /api/runtimes returned HTTP 502"
-        );
-    }
-
-    #[tokio::test]
-    async fn orchestrator_errors_fail_the_connection_check_with_their_message() {
-        let cases = [
-            (
-                OrchestratorError::Unreachable("timeout".into()),
-                "orchestrator unreachable: timeout",
-            ),
-            (
-                OrchestratorError::WorkspaceNotFound("acme".into()),
-                "workspace 'acme' not found, or the account is not a member of it",
-            ),
-        ];
-        for (error, message) in cases {
-            let mut fake = FakeOrchestrator::new(vec![]);
-            fake.version = Err(error);
-            let report = run(&fake, &DoctorState::Missing).await;
-            assert_eq!(report.checks[0].status, CheckStatus::Failed(message.into()));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_skipped_orchestrator_is_never_called_and_is_not_a_failure() {
-        let fake = FakeOrchestrator::new(vec![claude_m1(true)]);
-        let world = World::new();
-        let report = run_doctor(
-            OrchestratorAccess::Skip("MULTICA_URL is not set (not needed for the host checks)"),
-            &world.factory,
-            &state_row(DAEMON),
-            None,
-        )
-        .await;
-
-        assert_eq!(
-            lines(&report),
-            [
-                "skip orchestrator connection: MULTICA_URL is not set (not needed for the host checks)"
-            ]
-        );
-        assert!(report.is_healthy());
-        assert_eq!(fake.calls(), Vec::<&str>::new());
-        assert_eq!(report.notes, [HOST_SKIPPED]);
-    }
-
-    #[test]
-    fn a_failure_next_to_a_skip_is_still_unhealthy() {
-        let report = DoctorReport {
-            checks: vec![
-                Check {
-                    name: "a".into(),
-                    status: CheckStatus::Skipped("why".into()),
-                },
-                Check {
-                    name: "b".into(),
-                    status: CheckStatus::Failed("no".into()),
-                },
-            ],
-            notes: Vec::new(),
-        };
-        assert!(!report.is_healthy());
-    }
-
-    #[tokio::test]
-    async fn a_factory_without_runtimes_asks_for_no_runtimes() {
-        let mut draft = crate::factory::application::plan_tests::draft();
-        draft.runtimes.clear();
-        draft.agent_profiles.clear();
-        draft.projects.clear();
-        draft.memory_repo = None;
-        let Ok(factory) = crate::factory::application::load_factory(
-            &crate::factory::application::plan_tests::Source(draft),
-            &crate::factory::application::plan_tests::Env,
-        ) else {
-            panic!("the factory without runtimes is valid");
-        };
-        let fake = FakeOrchestrator::new(vec![]);
-        let report = run_doctor(
-            OrchestratorAccess::Connect(&fake),
-            &factory,
-            &DoctorState::Missing,
-            None,
-        )
-        .await;
-
-        assert!(report.is_healthy());
-        assert_eq!(fake.calls(), ["version"]);
-    }
+/// Whether doctor has anything to say about sandboxes for this factory: local mode with `sbx`.
+#[must_use]
+pub fn uses_sandboxes(factory: &Factory) -> bool {
+    factory.orchestrator().mode() == OrchestratorMode::Local
+        && factory.orchestrator().runtime().launcher == LauncherKind::Sbx
 }
