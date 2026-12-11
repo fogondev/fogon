@@ -94,7 +94,7 @@ fn a_prefix_is_two_to_six_uppercase_letters_or_digits() {
     for good in ["AB", "FOGO", "A1B2C3"] {
         assert!(KeyPrefix::new(good).is_ok(), "{good}");
     }
-    for bad in ["", "A", "ABCDEFG", "fogo", "FO-GO", "FO GO", "FÓGO"] {
+    for bad in ["", "A", "ABCDEFG", "fogo", "AB-CD", "XY Z", "ÁBC"] {
         assert!(KeyPrefix::new(bad).is_err(), "{bad}");
     }
 }

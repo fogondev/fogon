@@ -93,7 +93,7 @@ fn request(runtime: &str) -> ClaimRequest {
 
 async fn keys_are_allocated_per_project(store: &impl WorkStore) {
     store
-        .put_project(&project("alpha", "ALPH"))
+        .put_project(&project("alpha", "ALF"))
         .await
         .expect("alpha");
     store
@@ -105,10 +105,10 @@ async fn keys_are_allocated_per_project(store: &impl WorkStore) {
     let a2 = open_ticket(store, "a2", "alpha", NOW + 1).await;
     assert_eq!(
         [a1.key.to_string(), b1.key.to_string(), a2.key.to_string()],
-        ["ALPH-1", "BE-1", "ALPH-2"]
+        ["ALF-1", "BE-1", "ALF-2"]
     );
     let found = store
-        .ticket_by_key(&"ALPH-2".parse().unwrap())
+        .ticket_by_key(&"ALF-2".parse().unwrap())
         .await
         .expect("by key");
     assert_eq!(found.map(|t| t.id), Some(TicketId::new("a2")));
@@ -133,11 +133,11 @@ async fn keys_are_allocated_per_project(store: &impl WorkStore) {
 
 async fn prefixes_are_unique_and_fixed_once_used(store: &impl WorkStore) {
     store
-        .put_project(&project("alpha", "ALPH"))
+        .put_project(&project("alpha", "ALF"))
         .await
         .expect("alpha");
     assert!(matches!(
-        store.put_project(&project("beta", "ALPH")).await,
+        store.put_project(&project("beta", "ALF")).await,
         Err(WorkError::Conflict(_))
     ));
     store
@@ -176,7 +176,7 @@ fn message(id: &str, ticket: &str, submission: Option<&str>, at: i64) -> NewMess
 
 async fn messages_are_numbered_and_submissions_unique(store: &impl WorkStore) {
     store
-        .put_project(&project("alpha", "ALPH"))
+        .put_project(&project("alpha", "ALF"))
         .await
         .expect("alpha");
     store
@@ -258,7 +258,7 @@ async fn messages_are_numbered_and_submissions_unique(store: &impl WorkStore) {
 
 async fn a_stale_revision_conflicts_and_writes_nothing(store: &impl WorkStore) {
     store
-        .put_project(&project("alpha", "ALPH"))
+        .put_project(&project("alpha", "ALF"))
         .await
         .expect("alpha");
     let ticket = open_ticket(store, "a1", "alpha", NOW).await;
@@ -314,7 +314,7 @@ async fn a_stale_revision_conflicts_and_writes_nothing(store: &impl WorkStore) {
 
 async fn every_field_round_trips(store: &impl WorkStore) {
     store
-        .put_project(&project("alpha", "ALPH"))
+        .put_project(&project("alpha", "ALF"))
         .await
         .expect("alpha");
     let mut ticket = open_ticket(store, "a1", "alpha", NOW).await;
@@ -388,7 +388,7 @@ async fn every_field_round_trips(store: &impl WorkStore) {
 
 async fn queries_filter_and_order(store: &impl WorkStore) {
     store
-        .put_project(&project("alpha", "ALPH"))
+        .put_project(&project("alpha", "ALF"))
         .await
         .expect("alpha");
     store
@@ -451,7 +451,7 @@ fn event(run: &str, seq: u64) -> RunEvent {
 
 async fn events_are_unique_ordered_and_ranged(store: &impl WorkStore) {
     store
-        .put_project(&project("alpha", "ALPH"))
+        .put_project(&project("alpha", "ALF"))
         .await
         .expect("alpha");
     let ticket = open_ticket(store, "a1", "alpha", NOW).await;
@@ -503,7 +503,7 @@ async fn events_are_unique_ordered_and_ranged(store: &impl WorkStore) {
 }
 
 async fn claims_follow_the_policy(store: &impl WorkStore) {
-    let mut alpha = project("alpha", "ALPH");
+    let mut alpha = project("alpha", "ALF");
     alpha.max_concurrent_runs = 2;
     store.put_project(&alpha).await.expect("alpha");
     store
@@ -613,7 +613,7 @@ async fn claims_follow_the_policy(store: &impl WorkStore) {
 
 async fn a_claim_is_atomic(store: &impl WorkStore) {
     store
-        .put_project(&project("alpha", "ALPH"))
+        .put_project(&project("alpha", "ALF"))
         .await
         .expect("alpha");
     let ticket = open_ticket(store, "a1", "alpha", NOW).await;
