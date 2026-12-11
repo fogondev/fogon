@@ -154,7 +154,12 @@ async fn a_runtime_with_the_docker_launcher_runs_the_agent_in_a_hardened_contain
         "--memory 1g",
         "--pids-limit 99",
         "--add-host host.docker.internal:host-gateway",
-        "fogon-agent:fake claude",
+        // The run files (guard policy, tool configuration) are written inside the container
+        // first, then claude runs under the guard.
+        "fogon-agent:fake sh -c",
+        "exec \"$@\" fogon-run claude",
+        "--permission-mode bypassPermissions",
+        "fogon guard --policy /tmp/fogon-run-files/fogon-run-policy-",
         // The login volume is the project's own; the container carries its runtime's label.
         "src=fogon-agent-login-fogon,dst=/home/agent/.claude",
         "--label dev.fogon.runtime=box",
