@@ -12,9 +12,11 @@ mod init;
 mod init_project;
 mod login;
 mod memory;
+mod orchestrator;
 mod permissions;
 mod prepare_run;
 mod project;
+mod runtime;
 mod sandbox;
 mod stats;
 mod store;
@@ -160,6 +162,16 @@ enum Command {
     /// Uses `$HOME/.fogon/brasa/memory.db` unless `--db` or `$FOGON_MEMORY_PATH` names another
     /// database. Exit code 0 when done, 1 when the command failed, 2 on a usage error.
     Memory(memory::MemoryArgs),
+    /// Run the orchestrator as a server, and manage its tokens (S5b).
+    ///
+    /// `serve` runs the control plane and its HTTP API; `token create` and `token revoke` need an
+    /// admin token. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    Orchestrator(orchestrator::OrchestratorArgs),
+    /// Register this machine as a runtime of an orchestrator and serve it (S5b).
+    ///
+    /// The runtime connects out to the orchestrator and listens on no port. Its token lives in the
+    /// system keychain. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    Runtime(runtime::RuntimeArgs),
     /// Open a folder as a project, or close it (D93, D94).
     ///
     /// The projects of the opened folders come from their `.fogon/project.yaml`; the folders are
@@ -436,6 +448,7 @@ fn stats_command(
     stats::command(out, err, setup, &args)
 }
 
+#[allow(clippy::too_many_lines)] // one arm per command: a table, not logic
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
     let mut out = std::io::stdout();
@@ -446,6 +459,9 @@ fn main() -> ExitCode {
         return code;
     }
     let keychain = store::open(&mut err);
+    if let Some(code) = remote_command(&mut cli, &*keychain, home_dir.clone()) {
+        return code;
+    }
     let action = match cli.command {
         Some(Command::Doctor { host, dir }) => {
             let host = host.map(|runtime| doctor_host::HostArgs { runtime, dir });
@@ -478,7 +494,14 @@ fn main() -> ExitCode {
         Some(Command::Permissions(command)) => {
             return permissions_command(&mut out, &mut err, command, &config);
         }
-        Some(Command::Sandbox(_) | Command::TurnMeter { .. } | Command::Check(_)) | None => {
+        Some(
+            Command::Sandbox(_)
+            | Command::TurnMeter { .. }
+            | Command::Check(_)
+            | Command::Orchestrator(_)
+            | Command::Runtime(_),
+        )
+        | None => {
             return ExitCode::SUCCESS;
         }
         Some(Command::Stats(args)) => {
@@ -556,6 +579,36 @@ fn before_keychain(cli: &mut Cli, config: &Path, home: Option<&Path>) -> Option<
             turn_meter::clock(),
             (tokens.is_some() || minutes.is_some()).then_some(Limits { tokens, minutes }),
         )),
+        other => {
+            cli.command = other;
+            None
+        }
+    }
+}
+
+/// `fogon orchestrator` and `fogon runtime`: the commands of the remote topology (S5b).
+fn remote_command(
+    cli: &mut Cli,
+    keychain: &dyn CredentialStore,
+    home: Option<PathBuf>,
+) -> Option<ExitCode> {
+    let (out, err) = (&mut std::io::stdout(), &mut std::io::stderr());
+    match cli.command.take() {
+        Some(Command::Orchestrator(args)) => {
+            let env = orchestrator::Env {
+                state: cli.state.take(),
+                home,
+                store: keychain,
+            };
+            Some(orchestrator::run(out, err, args, env))
+        }
+        Some(Command::Runtime(args)) => {
+            let env = runtime::Env {
+                home,
+                store: keychain,
+            };
+            Some(runtime::run(out, err, args, env))
+        }
         other => {
             cli.command = other;
             None
