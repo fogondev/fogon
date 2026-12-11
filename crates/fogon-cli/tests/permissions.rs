@@ -824,3 +824,50 @@ fn without_a_synced_state_the_transition_rule_stays_off_with_a_warning() {
     );
     assert!(!developer_policy(&home).contains("\"workflow\""));
 }
+
+#[test]
+fn install_puts_the_skills_next_to_each_roles_settings_and_is_idempotent() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let args = ["permissions", "install", "--guard", &guard];
+    let first = fogon(&args, Some(&home));
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    let dir = home.join(".fogon");
+    for role in [
+        "chief-of-staff",
+        "architect",
+        "developer",
+        "devops",
+        "ciso",
+        "qa",
+    ] {
+        for skill in [
+            "security",
+            "architecture",
+            "infra",
+            "frontend",
+            "backend",
+            "qa",
+        ] {
+            let file = dir.join(format!("roles/{role}/claude/skills/{skill}/SKILL.md"));
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(
+                text.starts_with(&format!("---\nname: {skill}\n")),
+                "{}",
+                file.display()
+            );
+        }
+    }
+    // The mechanical gate has no model to load a skill.
+    assert!(!dir.join("roles/ci-gate/claude/skills").exists());
+    assert!(
+        first.stdout.contains("skills/security/SKILL.md"),
+        "{}",
+        first.stdout
+    );
+    let second = fogon(&args, Some(&home));
+    assert_eq!(second.code, Some(0), "{}", second.stderr);
+    let check = fogon(&["permissions", "check"], Some(&home));
+    assert_eq!(check.code, Some(0), "{}", check.stderr);
+}

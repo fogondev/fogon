@@ -7,14 +7,14 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use fogon_claude_code::FsPermissionsInstaller;
+use fogon_claude_code::{FsPermissionsInstaller, FsSkillInstaller};
 use fogon_core::factory::application::{
-    CiGateSettings, InstallOptions, MachinePaths, McpSettings, check_role_permissions,
-    install_inputs, install_role_permissions,
+    CiGateSettings, InstallOptions, MachinePaths, McpSettings, SkillError, check_role_permissions,
+    install_inputs, install_role_permissions, install_skills,
 };
-use fogon_core::factory::domain::{AgentState, Factory, ProjectState, StackCommands};
+use fogon_core::factory::domain::{AgentState, Factory, ProjectState, Role, StackCommands};
 use fogon_core::workflow::domain::transitions::WorkflowPolicy;
-use fogon_yaml::EmbeddedBrigadePack;
+use fogon_yaml::{EmbeddedBrigadePack, EmbeddedSkillPack};
 
 use crate::say;
 
@@ -275,6 +275,25 @@ fn workflow_inputs(
     })
 }
 
+/// Installs the skill pack (D99) into the Claude Code configuration directory of every role that
+/// runs a model: the mechanical CI gate has none to load a skill.
+fn install_role_skills(out: &mut dyn Write, dir: &Path) -> Result<(), SkillError> {
+    let config_dirs: Vec<PathBuf> = Role::ALL
+        .into_iter()
+        .filter(|role| *role != Role::CiGate)
+        .map(|role| dir.join("roles").join(role.id()).join("claude"))
+        .collect();
+    for report in install_skills(&EmbeddedSkillPack, &FsSkillInstaller, &config_dirs)? {
+        for path in &report.written {
+            say(out, &format!("wrote {}", path.display()));
+        }
+        for path in &report.removed {
+            say(out, &format!("removed {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
 /// Installs; returns the exit code. `config` is the factory file, read for `attribution`, the
 /// agents and the stack commands.
 pub(crate) fn install(
@@ -303,6 +322,10 @@ pub(crate) fn install(
                 say(out, &format!("wrote {}", path.display()));
             }
             say(out, &format!("hook: {}", report.hook_command));
+            if let Err(error) = install_role_skills(out, &options.dir) {
+                say(err, &format!("error: {error}"));
+                return ExitCode::FAILURE;
+            }
             let source = match (from_flag, factory.is_some()) {
                 (true, _) => "--stack-commands",
                 (false, true) => "factory",
