@@ -6,6 +6,8 @@
 //! ids. The runtime side (`build_runtime`) and the all-in-one `build_local` with an in-memory
 //! link arrive with R2; the HTTP server and client with R3.
 
+mod orchestrator;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,6 +18,8 @@ use fogon_core::work::application::{
 };
 use fogon_sqlite::SqliteWorkStore;
 use uuid::Uuid;
+
+pub use orchestrator::{OrchestratorServer, SWEEP_EVERY, build_orchestrator_server};
 
 /// The wall clock.
 #[derive(Debug, Clone, Copy, Default)]

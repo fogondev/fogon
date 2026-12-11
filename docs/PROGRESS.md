@@ -59,7 +59,7 @@ Fogón gets its own orchestrator (control plane) and runtimes (execution plane, 
 - [x] R0: design: decisions D116 to D131, the section "Orquestador y runtimes" and the stage plan
 - [x] R1: domain and store: tickets, messages, runs, run events, queue, leases (`fogon-core::work`, `WorkStore`, SQLite), `fogon-app`, `make arch` rules
 - [ ] R2: runtime and local mode: `RunExecutor`, `Launcher` (host, sbx), Claude Code `ProviderDriver`, in-process link
-- [ ] R3: HTTP API and remote runtime: `orchestrator.yaml`, server and client crates, tokens, `fogon orchestrator serve`, `fogon runtime serve`
+- [ ] R3: HTTP API and remote runtime: `orchestrator.yaml`, server and client crates, tokens, `fogon orchestrator serve`, `fogon runtime serve` (part 1 done: contract, auth, server, client, `build_orchestrator_server`; CLI commands and the cross-process e2e are part 2)
 - [ ] R4: own prompt, agent tools in `fogon-mcp` through the runtime gateway, memory on the orchestrator, reduced hooks
 - [ ] R5: `fogond` and the desktop on the orchestrator: `ControlPlane` port, chat, Pass, activity, approvals, stats, push events
 - [ ] R6: config and onboarding: `factory.yaml`, `fogon init`, `login`, `doctor`, `sync` as apply

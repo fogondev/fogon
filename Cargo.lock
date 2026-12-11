@@ -855,7 +855,10 @@ dependencies = [
 name = "fogon-app"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "fogon-core",
+ "fogon-orchestrator-client",
+ "fogon-orchestrator-http",
  "fogon-sqlite",
  "tempfile",
  "tokio",

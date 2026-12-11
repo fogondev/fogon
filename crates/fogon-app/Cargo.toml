@@ -10,13 +10,17 @@ homepage.workspace = true
 publish.workspace = true
 
 [dependencies]
+axum.workspace = true
 fogon-core = { path = "../fogon-core" }
+fogon-orchestrator-http = { path = "../fogon-orchestrator-http" }
 fogon-sqlite = { path = "../fogon-sqlite" }
+tokio = { workspace = true, features = ["net", "sync", "time"] }
 uuid.workspace = true
 
 [dev-dependencies]
+fogon-orchestrator-client = { path = "../fogon-orchestrator-client" }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 
 [lints]
 workspace = true
