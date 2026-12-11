@@ -3,7 +3,7 @@ import { captureWidths } from "./captures.ts";
 import { Daemon, type GithubWorld, Kitchen, type World } from "./harness.ts";
 
 // The screens harness of the design loop (odd/tasks/desktop-design-system.md, T1): every route of the app with
-// realistic content from the real `fogond` and the Multica emulator, captured in both themes at three window widths
+// realistic content from the real `fogond` and the orchestrator, captured in both themes at three window widths
 // into `e2e/screenshots/screens/<screen>-<theme>-<width>.png` (gitignored) for the design critique.
 
 const THEMES = ["dark", "light"] as const;

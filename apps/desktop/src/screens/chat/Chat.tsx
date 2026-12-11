@@ -229,8 +229,8 @@ export function Chat() {
         <EmptyState
           variant="page"
           media={<Ember state="idle" perspective="agent" size={72} />}
-          title={`${project} is not synced to Multica yet`}
-          description="Its chat opens once the sync has created the project and its agent in Multica."
+          title={`${project} is not synced yet`}
+          description="Its chat opens once the sync has created the project and its agent in the orchestrator."
           action={<Button onClick={() => setSyncing(true)}>Review the sync</Button>}
         />
         <SyncDialog open={syncing} onOpenChange={setSyncing} />

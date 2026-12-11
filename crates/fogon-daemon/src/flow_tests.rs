@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::approvals::AgentsSetup;
 use crate::chat::SendRequest;
-use crate::engine::{Engine, FactorySource as Source, FireFailure};
+use crate::engine::{DoctorSource, Engine, FactorySource as Source, FireFailure, Reach};
 use crate::events::EventLog;
 use crate::pass::{PassSetup, Tuning};
 use crate::projects::{pass_setup, roster};
@@ -24,18 +24,11 @@ use crate::swap::Swap;
 use crate::testing::Rig;
 
 const FACTORY: &str = "orchestrator:
-  type: multica
-  url: https://multica.example.invalid
-  workspace: fogondev
+  mode: local
 providers: [claude-code]
-runtimes:
-  - name: local
-    type: host
-    machine: mac-mini
 agent_profiles:
   - name: frontier
     provider: claude-code
-    runtime: local
 projects:
   - name: demo
     agent_profile: frontier
@@ -88,7 +81,10 @@ async fn world() -> World {
     let engine = Arc::new(Engine::new(
         rig.control(),
         state,
-        None,
+        Reach {
+            destination: "this machine".to_owned(),
+            doctor: DoctorSource::Local,
+        },
         (
             CostRules::from_factory(&factory),
             roster(&factory),

@@ -149,9 +149,8 @@ pub(crate) fn kitchen(factory: &Factory) -> Value {
     let orchestrator = factory.orchestrator();
     json!({
         "orchestrator": {
-            "kind": "multica",
+            "kind": orchestrator.mode().id(),
             "url": orchestrator.url(),
-            "workspace": orchestrator.workspace(),
         },
         "projects": factory.projects().iter().map(|project| json!({
             "name": project.name.as_str(),
@@ -167,11 +166,6 @@ pub(crate) fn kitchen(factory: &Factory) -> Value {
             "model": profile.model,
             "effort": profile.effort.map(fogon_core::factory::domain::Level::id),
             "harness": profile.harness.id(),
-        })).collect::<Vec<_>>(),
-        "runtimes": factory.runtimes().iter().map(|runtime| json!({
-            "name": runtime.name.as_str(),
-            "kind": runtime.kind.id(),
-            "machine": runtime.machine,
         })).collect::<Vec<_>>(),
     })
 }
@@ -468,7 +462,7 @@ fn entries_of_folders(folders: &DiskFolders) -> Result<(Vec<Entry>, Vec<String>)
     Ok((entries, warnings))
 }
 
-/// The entries, the warnings and the names the state holds a Multica id for.
+/// The entries, the warnings and the names of the projects the orchestrator has.
 type Listing = (Vec<Entry>, Vec<String>, HashSet<String>);
 
 async fn listing(app: &Arc<App>, loaded: &Loaded) -> Result<Listing, Response> {

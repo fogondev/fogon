@@ -558,18 +558,11 @@ mod tests {
     use super::*;
 
     const FACTORY: &str = "orchestrator:
-  type: multica
-  url: https://multica.example.invalid
-  workspace: fogondev
+  mode: local
 providers: [claude-code]
-runtimes:
-  - name: local
-    type: host
-    machine: mac-mini
 agent_profiles:
   - name: frontier
     provider: claude-code
-    runtime: local
 projects:
   - name: demo
     agent_profile: frontier

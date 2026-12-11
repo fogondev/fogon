@@ -87,10 +87,13 @@ impl Drop for Orchestrator {
 }
 
 fn daemon(home: &Home, orchestrator: &Orchestrator) -> Daemon {
-    home.start_with_env(
-        &["--orchestrator", &orchestrator.url],
-        &[("FOGON_ORCHESTRATOR_TOKEN", &orchestrator.admin)],
-    )
+    // Remote mode is the factory's: `orchestrator.mode: remote` at the URL.
+    let factory = common::FACTORY.replace(
+        "mode: local\n  runtime:\n    launcher: host\n    max_concurrent: 1\n",
+        &format!("mode: remote\n  url: {}\n", orchestrator.url),
+    );
+    std::fs::write(home.factory(), factory).unwrap();
+    home.start_with_env(&[], &[("FOGON_ORCHESTRATOR_TOKEN", &orchestrator.admin)])
 }
 
 /// Retries `read` until it answers 200 (the daemon applies the factory's projects as it starts).

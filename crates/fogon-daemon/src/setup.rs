@@ -15,10 +15,10 @@ use fogon_core::factory::application::{
     CheckStatus, CliLogin, CredentialKey, DoctorReport, ProviderProbe,
 };
 use fogon_core::factory::application::{FolderProbe, FolderProject, ProjectFolders};
-use fogon_core::factory::domain::{Factory, Provider};
+use fogon_core::factory::domain::{Factory, OrchestratorMode, Provider};
 use fogon_core::shared::domain::{is_cf, origin_url, same_repository, strip_remote_url};
 use fogon_host_runtime::{CliProbe, GH_DEADLINE};
-use fogon_multica::normalize_base_url;
+use fogon_orchestrator_client::normalize_base_url;
 use fogon_yaml::{DiskFolders, DiskProbe};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -85,16 +85,23 @@ fn check_body(probe: &CliProbe, deadline: Duration) -> Value {
     })
 }
 
-/// `GET /v1/setup/orchestrator`.
+/// `GET /v1/setup/orchestrator`: where the orchestrator is (`local`, or `remote` at a URL) and,
+/// for a remote one, whether the keychain holds the user token.
 pub(crate) async fn setup_orchestrator(State(app): State<Arc<App>>) -> Response {
     let Some(factory) = app.factory() else {
-        return Json(json!({"url": null, "workspace": null, "token_stored": false}))
-            .into_response();
+        return Json(json!({"mode": "local", "url": null, "token_stored": false})).into_response();
     };
     let settings = factory.orchestrator();
-    let (url, workspace) = (settings.url().to_owned(), settings.workspace().to_owned());
+    let mode = settings.mode().id();
+    let url = settings.url().map(str::to_owned);
+    let Some(remote) = url
+        .clone()
+        .filter(|_| settings.mode() == OrchestratorMode::Remote)
+    else {
+        return Json(json!({"mode": mode, "url": url, "token_stored": false})).into_response();
+    };
     let stored = tokio::task::spawn_blocking(move || {
-        let base_url = normalize_base_url(&url).ok()?;
+        let base_url = normalize_base_url(&remote).ok()?;
         let key = CredentialKey::orchestrator(&base_url);
         // The value is dropped at once: only its presence is reported.
         store::open().get(&key).ok().map(|value| value.is_some())
@@ -103,12 +110,9 @@ pub(crate) async fn setup_orchestrator(State(app): State<Arc<App>>) -> Response 
     .ok()
     .flatten();
     match stored {
-        Some(token_stored) => Json(json!({
-            "url": settings.url(),
-            "workspace": workspace,
-            "token_stored": token_stored,
-        }))
-        .into_response(),
+        Some(token_stored) => {
+            Json(json!({"mode": mode, "url": url, "token_stored": token_stored})).into_response()
+        }
         None => failure(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",

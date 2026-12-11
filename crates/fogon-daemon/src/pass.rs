@@ -117,7 +117,7 @@ impl PassSetup {
 pub(crate) enum PassFailure {
     /// The key is not one of the state's, or its project is not the factory's.
     NotFound,
-    /// Multica failed, or no read slot came free in time.
+    /// The orchestrator failed, or no read slot came free in time.
     Upstream(&'static str),
     /// The state could not be read.
     State,

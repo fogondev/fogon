@@ -13,7 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::{Daemon, FACTORY, Home, SECRET, stderr};
+use common::{Daemon, Home, SECRET, stderr};
 use fogon_core::factory::application::CredentialKey;
 use serde_json::Value;
 
@@ -228,6 +228,22 @@ impl Home {
     }
 }
 
+/// A factory whose orchestrator is a remote one nobody listens at.
+const REMOTE_FACTORY: &str = "orchestrator:
+  mode: remote
+  url: https://orchestrator.example.invalid
+providers: [claude-code]
+agent_profiles:
+  - name: frontier
+    provider: claude-code
+projects:
+  - name: demo
+    repos:
+      - url: https://github.com/example/demo
+        home: true
+    agent_profile: frontier
+";
+
 #[test]
 fn start_failures_say_one_line_and_leave_no_file() {
     let home = Home::new();
@@ -243,12 +259,10 @@ fn start_failures_say_one_line_and_leave_no_file() {
     assert!(stderr(&output).starts_with("error: "));
     assert!(!home.connection_file().exists());
 
+    // A remote orchestrator with no user token anywhere.
     let home = Home::new();
-    let output = home
-        .command(&[])
-        .env_remove("MULTICA_API_TOKEN")
-        .output()
-        .unwrap();
+    fs::write(home.factory(), REMOTE_FACTORY).unwrap();
+    let output = home.command(&[]).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(
         stderr(&output).starts_with("error: "),
@@ -526,11 +540,8 @@ fn kitchen_lists_the_factory_in_file_order() {
     let reply = daemon.get("/v1/kitchen", &[]);
     assert_eq!(reply.status, 200);
     let body = reply.json();
-    assert_eq!(
-        body["orchestrator"]["url"],
-        "https://multica.example.invalid"
-    );
-    assert_eq!(body["orchestrator"]["workspace"], "fogondev");
+    assert_eq!(body["orchestrator"]["kind"], "local");
+    assert_eq!(body["orchestrator"]["url"], Value::Null);
     assert_eq!(body["projects"][0]["name"], "demo");
     assert_eq!(body["projects"][0]["repos"][0]["home"], true);
     assert_eq!(body["projects"][0]["agent_profile"], "frontier");
@@ -538,7 +549,7 @@ fn kitchen_lists_the_factory_in_file_order() {
     assert_eq!(body["agent_profiles"][0]["provider"], "claude-code");
     assert_eq!(body["agent_profiles"][0]["model"], "opus");
     assert_eq!(body["agent_profiles"][0]["harness"], "lean");
-    assert_eq!(body["runtimes"][0]["machine"], "mac-mini");
+    assert!(body.get("runtimes").is_none());
     assert!(!reply.body.contains("token"));
 }
 
@@ -547,9 +558,9 @@ fn no_token_ever_leaves_the_daemon() {
     // The orchestrator token in the file's variable, and separately in the keychain.
     let by_variable = Home::new();
     let by_keychain = Home::new();
-    let without_token = FACTORY.replace("  token: ${MULTICA_API_TOKEN}\n", "");
-    fs::write(by_keychain.factory(), without_token).unwrap();
-    let key = CredentialKey::orchestrator("https://multica.example.invalid");
+    fs::write(by_variable.factory(), REMOTE_FACTORY).unwrap();
+    fs::write(by_keychain.factory(), REMOTE_FACTORY).unwrap();
+    let key = CredentialKey::orchestrator("https://orchestrator.example.invalid");
     let entry = key.account().bytes().fold(String::new(), |mut hex, byte| {
         let _ = write!(hex, "{byte:02x}");
         hex
@@ -559,8 +570,13 @@ fn no_token_ever_leaves_the_daemon() {
         SECRET,
     )
     .unwrap();
-    for home in [&by_variable, &by_keychain] {
-        let daemon = home.start(&[]);
+    for (index, home) in [&by_variable, &by_keychain].into_iter().enumerate() {
+        let env = [("FOGON_ORCHESTRATOR_TOKEN", SECRET)];
+        let daemon = if index == 0 {
+            home.start_with_env(&[], &env)
+        } else {
+            home.start(&[])
+        };
         let api_token = daemon.token.clone();
         let mut bodies = String::new();
         for path in ["/v1/health", "/v1/kitchen", "/v1/nowhere"] {
@@ -632,4 +648,70 @@ fn the_routes_of_part_c1_are_the_contracts() {
         assert_eq!(daemon.get(path, &[]).status, 200, "{path}");
     }
     assert_eq!(daemon.get("/v1/not-in-the-contract", &[]).status, 404);
+}
+
+/// Reads `path` until the daemon has put its projects on the orchestrator (it does so as it starts).
+fn until_plan_is_empty(daemon: &Daemon) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let reply = daemon.get("/v1/sync/plan", &[]);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let plan = reply.json();
+        if plan["empty"] == true {
+            return plan;
+        }
+        assert!(Instant::now() < deadline, "the plan never emptied: {plan}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn sync_plans_and_applies_projects_only_with_no_delete_to_confirm() {
+    let home = Home::new();
+    let daemon = home.start(&[]);
+    let plan = until_plan_is_empty(&daemon);
+    let fingerprint = plan["fingerprint"].as_str().unwrap().to_owned();
+    assert_eq!(plan["blockers"], serde_json::json!([]));
+    // `confirm_deletes` is gone: nothing is deleted any more.
+    let old = daemon.post(
+        "/v1/sync",
+        &serde_json::json!({"fingerprint": fingerprint, "confirm_deletes": true}),
+        &[],
+    );
+    assert_eq!((old.status, old.code().as_str()), (400, "invalid_body"));
+    let applied = daemon.post(
+        "/v1/sync",
+        &serde_json::json!({"fingerprint": fingerprint}),
+        &[],
+    );
+    assert_eq!(applied.status, 200, "{}", applied.body);
+    assert_eq!(
+        applied.json(),
+        serde_json::json!({"applied": [], "failed": []})
+    );
+    let stale = daemon.post(
+        "/v1/sync",
+        &serde_json::json!({"fingerprint": "0000000000000000"}),
+        &[],
+    );
+    assert_eq!((stale.status, stale.code().as_str()), (409, "conflict"));
+}
+
+#[test]
+fn the_doctor_and_the_setup_read_say_the_orchestrator_is_local_and_never_ask_for_a_token() {
+    let home = Home::new();
+    let daemon = home.start(&[]);
+    let setup = daemon.get("/v1/setup/orchestrator", &[]);
+    assert_eq!(setup.status, 200);
+    assert_eq!(
+        setup.json(),
+        serde_json::json!({"mode": "local", "url": null, "token_stored": false})
+    );
+    let doctor = daemon.get("/v1/doctor", &[]);
+    assert_eq!(doctor.status, 200, "{}", doctor.body);
+    let report = doctor.json();
+    let checks = report["checks"].as_array().unwrap();
+    let orchestrator = checks.iter().find(|c| c["name"] == "orchestrator").unwrap();
+    assert_eq!(orchestrator["status"], "passed");
+    assert_eq!(orchestrator["detail"], "inside fogond");
 }

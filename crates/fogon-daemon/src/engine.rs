@@ -10,8 +10,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fogon_core::chat::control::{ControlApi, ControlEvent};
 use fogon_core::factory::application::{
-    ApplyReport, Clock, DoctorReport, DoctorState, OrchestratorAccess, StateStore, SyncContext,
-    SyncError, SyncPlan, apply_sync, plan_sync, run_doctor,
+    ApplyReport, Clock, ConfigTarget, DoctorInputs, DoctorReport, OrchestratorAccess,
+    OrchestratorProbe, RuntimeFact, SandboxAccess, SkillPack, SyncContext, SyncError, SyncPlan,
+    apply_sync, desired_projects, plan_sync, run_doctor,
 };
 use fogon_core::factory::domain::{Factory, StateScope, Timestamp};
 use fogon_core::metrics::application::{
@@ -25,7 +26,6 @@ use fogon_core::metrics::domain::{
 use fogon_core::shared::domain::{Name, format_rfc3339, quote};
 use fogon_core::work::application::{CreateTicket, DomainEvent, WorkError};
 use fogon_core::work::domain::{Origin, TicketStatus};
-use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
 
@@ -97,11 +97,70 @@ struct Status {
     snapshot: Option<Snapshot>,
 }
 
-/// The Multica side that is left: the sync of the factory (R6 replaces it), and the doctor.
-pub(crate) struct LegacySync {
-    pub(crate) store: SqliteStateStore,
-    pub(crate) orchestrator: MulticaOrchestrator,
-    pub(crate) scope: StateScope,
+/// How the daemon reaches the orchestrator for the doctor and says where it is, for the sync's
+/// header: `this machine` in local mode, the URL in remote mode.
+pub(crate) struct Reach {
+    /// Where the sync applies.
+    pub(crate) destination: String,
+    /// What the doctor checks: the daemon itself (local) or a probe of the remote orchestrator.
+    pub(crate) doctor: DoctorSource,
+}
+
+/// What the doctor asks about the orchestrator.
+pub(crate) enum DoctorSource {
+    /// Local mode: the orchestrator lives inside `fogond`.
+    Local,
+    /// Remote mode: connect and check.
+    Remote(Arc<dyn OrchestratorProbe>),
+}
+
+/// The doctor's view of a remote orchestrator: its version and its runtimes.
+pub(crate) struct RemoteProbe {
+    pub(crate) base: String,
+    pub(crate) client: fogon_orchestrator_client::UserClient,
+}
+
+#[async_trait::async_trait]
+impl OrchestratorProbe for RemoteProbe {
+    async fn version(&self) -> Result<String, String> {
+        // The version route needs no token: the runtimes read below proves the token.
+        let version = fogon_orchestrator_client::server_version(&self.base)
+            .await
+            .map_err(|_| "the orchestrator could not be reached".to_owned())?;
+        Ok(version["version"].as_str().unwrap_or("unknown").to_owned())
+    }
+
+    async fn runtimes(&self) -> Result<Vec<RuntimeFact>, String> {
+        let runtimes =
+            self.client.runtimes().await.map_err(|_| {
+                "the runtimes could not be read: is the user token valid?".to_owned()
+            })?;
+        Ok(runtimes
+            .into_iter()
+            .map(|runtime| RuntimeFact {
+                name: runtime.name,
+                online: runtime.online,
+                providers: runtime.providers,
+            })
+            .collect())
+    }
+}
+
+/// The control port as the target of a sync.
+struct ControlTarget(Arc<dyn ControlApi>);
+
+#[async_trait::async_trait]
+impl ConfigTarget for ControlTarget {
+    async fn projects(&self) -> Result<Vec<fogon_core::work::domain::Project>, WorkError> {
+        self.0.projects().await
+    }
+
+    async fn apply_project(
+        &self,
+        project: fogon_core::work::domain::Project,
+    ) -> Result<(), WorkError> {
+        self.0.apply_project(project).await
+    }
 }
 
 /// The control port, the state and what they need to answer the board.
@@ -129,8 +188,8 @@ pub(crate) struct Engine {
     approvals: Option<Approvals>,
     /// The problems the agents report (D103).
     problems: Problems,
-    /// The sync of the factory, while it still goes through Multica.
-    legacy: Option<LegacySync>,
+    /// Where the sync applies and what the doctor checks.
+    reach: Reach,
     fired: Mutex<VecDeque<Fired>>,
 }
 
@@ -158,7 +217,7 @@ impl Engine {
     pub(crate) fn new(
         control: Arc<dyn ControlApi>,
         store: SqliteStateStore,
-        legacy: Option<LegacySync>,
+        reach: Reach,
         (costing, chat_roster, setup, source): EngineParts,
         events: Arc<EventLog>,
     ) -> Self {
@@ -196,7 +255,7 @@ impl Engine {
             source,
             approvals,
             problems,
-            legacy,
+            reach,
             fired: Mutex::new(VecDeque::new()),
         }
     }
@@ -234,11 +293,10 @@ impl Engine {
         Ok(projects.into_iter().map(|project| project.name).collect())
     }
 
-    /// What `fogon sync` would change in Multica for `factory` (D95). Reads only.
+    /// What `fogon sync` would change in the orchestrator for `factory` (D95). Reads only.
     pub(crate) async fn sync_plan(&self, factory: &Factory) -> Result<SyncPlan, SyncError> {
-        let legacy = self.legacy()?;
-        let destination = legacy.orchestrator.destination();
-        plan_sync(&Self::sync_context(legacy, factory, &destination)).await
+        let target = ControlTarget(self.control.clone());
+        plan_sync(&self.sync_context(factory, &target)).await
     }
 
     /// Applies the plan whose fingerprint is `expected`, the way `fogon sync --apply` does.
@@ -246,40 +304,20 @@ impl Engine {
         &self,
         factory: &Factory,
         expected: &str,
-        confirm_deletes: bool,
     ) -> Result<ApplyReport, SyncError> {
-        let legacy = self.legacy()?;
-        let destination = legacy.orchestrator.destination();
-        apply_sync(
-            &Self::sync_context(legacy, factory, &destination),
-            expected,
-            confirm_deletes,
-            &SystemClock,
-        )
-        .await
-    }
-
-    fn legacy(&self) -> Result<&LegacySync, SyncError> {
-        self.legacy.as_ref().ok_or_else(|| {
-            SyncError::Orchestrator(
-                fogon_core::factory::application::OrchestratorError::Unreachable(
-                    "no orchestrator token is stored".to_owned(),
-                ),
-            )
-        })
+        let target = ControlTarget(self.control.clone());
+        apply_sync(&self.sync_context(factory, &target), expected).await
     }
 
     fn sync_context<'a>(
-        legacy: &'a LegacySync,
+        &'a self,
         factory: &'a Factory,
-        destination: &'a str,
+        target: &'a ControlTarget,
     ) -> SyncContext<'a> {
         SyncContext {
             factory,
-            state: &legacy.store,
-            orchestrator: &legacy.orchestrator,
-            destination,
-            scope: &legacy.scope,
+            target,
+            destination: &self.reach.destination,
             skills: &fogon_yaml::EmbeddedSkillPack,
         }
     }
@@ -299,26 +337,25 @@ impl Engine {
         SystemClock.now()
     }
 
-    /// The doctor checks against Multica now (reads only, no host checks).
+    /// The doctor: the orchestrator (inside this process, or the remote one), its runtime and the
+    /// sandboxes. Reads only.
     pub(crate) async fn doctor(&self, factory: &Factory) -> DoctorReport {
-        let Some(legacy) = &self.legacy else {
-            return run_doctor(
-                OrchestratorAccess::Skip("no orchestrator token is stored"),
-                factory,
-                &DoctorState::Known(Vec::new()),
-                None,
-            )
-            .await;
+        let orchestrator = match &self.reach.doctor {
+            DoctorSource::Local => OrchestratorAccess::Local("inside fogond"),
+            DoctorSource::Remote(probe) => OrchestratorAccess::Connect(probe.as_ref()),
         };
-        let state = match legacy.store.runtimes(&legacy.scope).await {
-            Ok(rows) => DoctorState::Known(rows),
-            Err(error) => DoctorState::Unreadable(error.to_string()),
+        let sandboxes = if fogon_core::factory::application::uses_sandboxes(factory) {
+            SandboxAccess::Skip("the sandboxes are checked by `fogon doctor` on this machine")
+        } else {
+            SandboxAccess::Skip("the host launcher has no sandbox")
         };
         run_doctor(
-            OrchestratorAccess::Connect(&legacy.orchestrator),
             factory,
-            &state,
-            None,
+            &DoctorInputs {
+                orchestrator,
+                sandboxes,
+                host: None,
+            },
         )
         .await
     }
@@ -755,7 +792,11 @@ fn unreachable_scope() -> StateScope {
 /// Puts the factory's projects on the orchestrator (the same call every time: an applied project
 /// that did not change stays as it is). A failure is the next reconnect's to retry.
 pub(crate) async fn apply_projects(control: &dyn ControlApi, factory: &Factory) {
-    for project in Roster::orchestrator_projects(factory) {
+    // The same projects `fogon sync` plans: the key prefix and what is stored agree with it.
+    let skills = fogon_yaml::EmbeddedSkillPack.skills().unwrap_or_default();
+    let live = control.projects().await.unwrap_or_default();
+    let mut blockers = Vec::new();
+    for project in desired_projects(factory, &skills, &live, &mut blockers) {
         // A project the orchestrator refuses (a taken prefix) does not stop the others.
         let _ = control.apply_project(project).await;
     }

@@ -8,7 +8,7 @@ import { ErrorText } from "./projects.tsx";
 
 /**
  * "Remove project" (S6): explains what it does, takes the folder out of the list, then shows the sync plan that
- * archives the project in Multica. The folder and its `.fogon/` are never touched.
+ * lists what is left to sync. The folder and its `.fogon/` are never touched.
  */
 export function RemoveProjectDialog({ name, onClose }: { name: string; onClose: () => void }) {
   const client = useFogond();
@@ -33,8 +33,8 @@ export function RemoveProjectDialog({ name, onClose }: { name: string; onClose: 
         title={remove.isSuccess ? `${name} was removed` : `Remove ${name}?`}
         description={
           remove.isSuccess
-            ? "It is archived in Multica when you apply this sync."
-            : "It is archived in Multica at the next sync. The folder is not touched: its .fogon/ stays where it is."
+            ? "The orchestrator keeps its tickets and runs; review the sync below."
+            : "It leaves Fogón's list; the orchestrator keeps its tickets and runs. The folder is not touched: its .fogon/ stays where it is."
         }
       >
         {remove.isSuccess ? (
