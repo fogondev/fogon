@@ -1,49 +1,33 @@
 import { buildPath, type components, keys, MAX_ACTION_LINES } from "@fogon/fogond-client";
 import {
   Breadcrumb,
-  Card,
-  EmptyState,
   formatCount,
   IssueLink,
-  List,
-  ListRow,
-  ListSkeleton,
   Page,
-  PageHeader,
-  PathText,
+  ProfileHeader,
+  roleInk,
   Section,
   StationAvatar,
   stationCharacterState,
   stationName,
-  Timeline,
-  type TimelineItem,
 } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
-import { FileCode } from "lucide-react";
-import { useConnectionState, useFogond } from "../../app/connection.tsx";
-import { FogondErrorNotice } from "../../app/errors.tsx";
+import { GitBranch } from "lucide-react";
+import { useFogond } from "../../app/connection.tsx";
 import { routerLink } from "../../app/links.tsx";
-import { ActionIcon, actionParts, editCounts } from "./actions.tsx";
-import { issueHref, LINE_ERRORS, type LineCard, StationBadge } from "./shared.tsx";
+import { editCounts } from "./actions.tsx";
+import { issueHref, type LineCard, StationBadge } from "./shared.tsx";
+import { FilesTouched, OrdersNote, useStationActions, WatchLog } from "./watch.tsx";
 
-type StationActions = {
-  agent: string;
-  run: string | null;
-  issue: string | null;
-  actions: components["schemas"]["ActionLine"][];
-  files_touched: string[];
-};
-
-/** The full action log of an agent's current or latest run, and the files it touched. */
+/**
+ * A station's own page: the Watching panel's anatomy at full width (Andrew's LiveLine aside, one way to watch a
+ * station). The character at the portrait size with the name in its colour, its state, what it is on and the branch;
+ * the whole log of its current or latest run numbered in the well, each line with its time, the cursor while it
+ * cooks; beside it the files it touched with their edits and the note that only the Chief of Staff takes orders.
+ */
 export function StationDetail({ agent }: { agent: string }) {
   const client = useFogond();
-  const connection = useConnectionState();
-  const ready = connection.kind === "connected" && !connection.setupMode;
-  const query = useQuery({
-    queryKey: keys.lineActions(agent),
-    queryFn: () => client.get<StationActions>(buildPath(["line", agent, "actions"])),
-    enabled: ready,
-  });
+  const query = useStationActions(agent);
   // The station's state and its issue's title come from what the app already holds (the line board, the sidebar's
   // kitchen state): read from the cache, never asked again here, so this page fetches only its actions.
   const board = useQuery({
@@ -60,33 +44,43 @@ export function StationDetail({ agent }: { agent: string }) {
   const name = stationName(agent);
   const issue = query.data?.run === null ? null : (query.data?.issue ?? null);
   const card = board.data?.stations.find((station) => station.agent === agent);
+  const role = card?.role ?? agent;
+  const roleName = stationName(role);
   const state =
     card?.state ?? kitchen.data?.stations.find((station) => station.agent === agent)?.state;
   const title = card?.issue?.key === issue ? (card?.issue?.title ?? undefined) : undefined;
+  const branch = card?.branch ?? null;
+  const cooking = state !== undefined && stationCharacterState(state) === "cooking";
+
+  const data = query.data;
+  const capped = (data?.actions.length ?? 0) >= MAX_ACTION_LINES;
+  const files = data === undefined || data.run === null ? [] : data.files_touched;
 
   return (
     <Page
       header={
-        <PageHeader
+        <ProfileHeader
           breadcrumb={
             <Breadcrumb
               items={[{ label: "The line", href: "/line" }, { label: name }]}
               renderLink={routerLink}
             />
           }
-          leading={
+          media={
             <StationAvatar
-              station={card?.role ?? agent}
+              station={role}
               agent={agent}
               state={state === undefined ? undefined : stationCharacterState(state)}
-              size="xl"
+              size="hero"
             />
           }
-          title={name}
+          title={<span className={roleInk(role, agent)}>{name}</span>}
+          station={role}
+          subtitle={roleName === name ? undefined : roleName}
+          status={state === undefined ? undefined : <StationBadge state={state} size="sm" />}
           description={
-            state === undefined && issue === null ? undefined : (
-              <span className="flex min-w-0 items-center gap-2">
-                {state === undefined ? null : <StationBadge state={state} size="sm" />}
+            issue === null && branch === null ? undefined : (
+              <span className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
                 {issue === null ? null : (
                   <IssueLink
                     issueKey={issue}
@@ -95,114 +89,49 @@ export function StationDetail({ agent }: { agent: string }) {
                     renderLink={routerLink}
                   />
                 )}
+                {branch === null ? null : (
+                  <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-body-sm text-ink-faint">
+                    <GitBranch aria-hidden size={14} strokeWidth={1.75} className="shrink-0" />
+                    <span className="truncate">{branch}</span>
+                  </span>
+                )}
               </span>
             )
           }
         />
       }
     >
-      <section aria-label={`Station ${agent}`} className="flex min-w-0 flex-col gap-8">
-        {query.isError ? (
-          <FogondErrorNotice
-            error={query.error}
-            onRetry={() => void query.refetch()}
-            words={LINE_ERRORS}
-          />
-        ) : query.data === undefined ? (
-          <ListSkeleton label="Actions" rows={6} leading />
-        ) : (
-          <Log data={query.data} />
-        )}
+      <section aria-label={`Station ${agent}`} className="@container min-w-0">
+        {/* One column; from 56 rem the files and the note stand beside the log. On an ultrawide the log keeps a
+            terminal's width (64 rem) instead of stretching its lines away from their times. */}
+        <div className="grid min-w-0 grid-cols-1 items-start gap-8 @4xl:grid-cols-[minmax(0,1fr)_minmax(18rem,24rem)] @min-[100rem]:grid-cols-[minmax(0,64rem)_28rem] @min-[100rem]:gap-12">
+          <Section
+            title="Actions"
+            count={data?.run === null ? undefined : data?.actions.length}
+            description={
+              capped ? (
+                <span role="status">
+                  Showing the newest {formatCount(MAX_ACTION_LINES)} actions
+                </span>
+              ) : undefined
+            }
+          >
+            <WatchLog agent={agent} query={query} cooking={cooking} times />
+          </Section>
+          <div className="flex min-w-0 flex-col gap-8 @4xl:sticky @4xl:top-6">
+            {files.length === 0 ? null : (
+              <Section title="Files touched" count={files.length}>
+                <FilesTouched
+                  files={files}
+                  edits={editCounts(data?.actions.map((a) => a.text) ?? [])}
+                  label="Files touched"
+                />
+              </Section>
+            )}
+            <OrdersNote project={card?.issue?.project} />
+          </div>
+        </div>
       </section>
     </Page>
-  );
-}
-
-/** An action line as a timeline event: the kind's icon, the verb, and its object in mono. */
-function timelineItem(line: StationActions["actions"][number]): TimelineItem {
-  const parts = actionParts(line.text);
-  return {
-    id: String(line.seq),
-    at: line.at ?? "",
-    icon: <ActionIcon kind={parts.kind} />,
-    text: (
-      <span className={line.failed ? "text-status-failed" : "text-ink-foreground"}>
-        {parts.verb}
-      </span>
-    ),
-    ...(parts.object === null
-      ? {}
-      : { object: parts.object, objectKind: parts.objectKind ?? undefined }),
-  };
-}
-
-function Log({ data }: { data: StationActions }) {
-  if (data.run === null) {
-    return (
-      <EmptyState
-        title="No run to show yet"
-        description="This station has not run since the daemon started."
-      />
-    );
-  }
-  const edits = editCounts(data.actions.map((a) => a.text));
-  const capped = data.actions.length >= MAX_ACTION_LINES;
-  return (
-    // One column; from 56rem of page width, the files touched stand beside the log and take what it leaves. From
-    // 100rem (a 2560 px window) both keep a readable width side by side instead of drifting to the two edges.
-    <div className="@container">
-      <div className="grid min-w-0 grid-cols-1 items-start gap-8 @4xl:grid-cols-[minmax(0,3fr)_minmax(17.5rem,2fr)] @min-[100rem]:grid-cols-[minmax(0,var(--fogon-page-max-reading))_minmax(20rem,40rem)] @min-[100rem]:gap-12">
-        <Section
-          title="Actions"
-          count={data.actions.length}
-          description={
-            capped ? (
-              <span role="status">Showing the newest {formatCount(MAX_ACTION_LINES)} actions</span>
-            ) : undefined
-          }
-          className="max-w-(--fogon-page-max-reading)"
-        >
-          {data.actions.length === 0 ? (
-            <EmptyState title="No actions yet" description="Its steps show up here as it works." />
-          ) : (
-            <Timeline items={data.actions.map(timelineItem)} />
-          )}
-        </Section>
-        {data.files_touched.length === 0 ? null : (
-          <Section
-            title="Files touched"
-            count={data.files_touched.length}
-            className="@4xl:sticky @4xl:top-6"
-          >
-            <Card padding="list">
-              <List label="Files touched">
-                {data.files_touched.map((file) => {
-                  const count = edits.get(file) ?? 0;
-                  return (
-                    <ListRow
-                      key={file}
-                      leading={
-                        <FileCode
-                          aria-hidden
-                          size={16}
-                          strokeWidth={1.75}
-                          className="text-ink-faint"
-                        />
-                      }
-                      title={<PathText path={file} />}
-                      trailing={
-                        count === 0
-                          ? undefined
-                          : `${formatCount(count)} ${count === 1 ? "edit" : "edits"}`
-                      }
-                    />
-                  );
-                })}
-              </List>
-            </Card>
-          </Section>
-        )}
-      </div>
-    </div>
   );
 }

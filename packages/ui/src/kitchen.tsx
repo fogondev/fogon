@@ -739,6 +739,8 @@ export interface TerminalLine {
   text: ReactNode;
   /** The action failed: its marker turns to the failure colour. */
   failed?: boolean;
+  /** At the line's end, quiet: when it happened (a station's whole log on its page has room for it). */
+  meta?: ReactNode;
 }
 
 /** Props of {@link TerminalTail}. */
@@ -803,6 +805,11 @@ export function TerminalTail({
               />
             ) : null}
           </span>
+          {line.meta === undefined ? null : (
+            <span className="shrink-0 text-label leading-6 text-ink-faint tabular-nums">
+              {line.meta}
+            </span>
+          )}
         </li>
       ))}
     </ol>
