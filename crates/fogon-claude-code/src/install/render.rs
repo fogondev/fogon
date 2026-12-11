@@ -229,7 +229,7 @@ fn post_tool_use_hooks(policy: &AgentPolicy, guard: &str) -> Vec<Matcher> {
     if !policy.turn_meter {
         return matchers;
     }
-    let mut command = format!("{guard} turn-meter");
+    let mut command = format!("{} turn-meter", sh_word(guard));
     if let Some(limits) = policy.limits {
         if let Some(tokens) = limits.tokens {
             command = format!("{command} --tokens {tokens}");
@@ -247,6 +247,30 @@ fn post_tool_use_hooks(policy: &AgentPolicy, guard: &str) -> Vec<Matcher> {
         }],
     });
     matchers
+}
+
+/// `text` as one shell word: as is when it has only safe characters, else single-quoted.
+pub(crate) fn sh_word(text: &str) -> String {
+    let safe = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-:=@%+".contains(c));
+    if safe {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// The guard hook of a run (D59, D80): a shell command that fails closed. Claude Code treats any
+/// exit code but 2 as non-blocking, so a guard that is missing (exit 127) would let every tool
+/// run; the command exits 2 itself when the program is not executable. Every path is quoted.
+pub(crate) fn guard_hook_command(program: &str, policy_path: &str) -> String {
+    let program = format!("'{}'", program.replace('\'', "'\\''"));
+    let policy = format!("'{}'", policy_path.replace('\'', "'\\''"));
+    format!(
+        "[ -x {program} ] || {{ echo 'fogon guard missing' >&2; exit 2; }}; exec {program} guard --policy {policy}"
+    )
 }
 
 /// The command Claude Code runs before every tool call of the agent of `station`.
@@ -350,7 +374,7 @@ pub(crate) fn run_settings_json(policy: &AgentPolicy, guard: &str, policy_path: 
         "hooks": {
             "PreToolUse": [{
                 "matcher": "*",
-                "hooks": [{"type": "command", "command": format!("{guard} guard --policy {policy_path}")}],
+                "hooks": [{"type": "command", "command": guard_hook_command(guard, policy_path)}],
             }],
             "PostToolUse": post_tool_use_hooks(policy, guard).iter().map(|m| serde_json::json!({
                 "matcher": m.matcher,
@@ -636,7 +660,7 @@ mod tests {
         assert_eq!(names, ["PostToolUse", "PreToolUse"]);
         assert_eq!(
             hooks["PreToolUse"][0]["hooks"][0]["command"],
-            "/opt/fogon/bin/fogon guard --policy /run/policy.json"
+            "[ -x '/opt/fogon/bin/fogon' ] || { echo 'fogon guard missing' >&2; exit 2; }; exec '/opt/fogon/bin/fogon' guard --policy '/run/policy.json'"
         );
         assert!(!text.contains("prepare-run") && !text.contains("skill-loaded"));
         assert!(!text.to_lowercase().contains("multica"));

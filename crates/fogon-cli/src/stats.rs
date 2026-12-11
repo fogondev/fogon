@@ -164,7 +164,23 @@ pub(crate) fn command(
                 say(err, &format!("warning: {warning}"));
             }
             let text = if args.json {
-                render_json(&period, &usage)
+                match render_json(&period, &usage) {
+                    Ok((text, dropped)) => {
+                        if dropped > 0 {
+                            say(
+                                err,
+                                &format!(
+                                    "warning: {dropped} ticket(s) with an invalid key are left out of by_issue (the totals still count them)"
+                                ),
+                            );
+                        }
+                        text
+                    }
+                    Err(error) => {
+                        say(err, &format!("error: {error}"));
+                        return ExitCode::FAILURE;
+                    }
+                }
             } else {
                 render_text(&period, &usage)
             };
@@ -364,7 +380,12 @@ fn render_text(period: &Period, usage: &Usage) -> String {
 /// The `fogon.stats/v2` document, on one line: the one `GET /v1/stats` serves (one definition,
 /// `StatsDocument` in `fogon-core`). The runs of the orchestrator carry no model or price, so
 /// those parts are empty and the collection is `skipped`.
-fn render_json(period: &Period, usage: &Usage) -> String {
+///
+/// # Errors
+/// The reason when the document cannot be serialized. The count is of the tickets left out of
+/// `by_issue` because their key is not a valid issue key.
+fn render_json(period: &Period, usage: &Usage) -> Result<(String, usize), String> {
+    let mut dropped = 0;
     let tokens = |c: Counts| TokenCounts {
         input: c.input,
         output: c.output,
@@ -401,8 +422,12 @@ fn render_json(period: &Period, usage: &Usage) -> String {
         by_issue: groups(&usage.by_ticket)
             .into_iter()
             .filter_map(|(key, runs, tokens, total_tokens)| {
+                let Ok(key) = IssueKey::new(key) else {
+                    dropped += 1;
+                    return None;
+                };
                 Some(Group {
-                    key: IssueKey::new(key).ok()?,
+                    key,
                     runs,
                     tokens,
                     total_tokens,
@@ -418,12 +443,40 @@ fn render_json(period: &Period, usage: &Usage) -> String {
         None,
         &report,
     );
-    serde_json::to_string(&document).unwrap_or_default()
+    serde_json::to_string(&document)
+        .map(|text| (text, dropped))
+        .map_err(|error| format!("cannot write the stats document: {error}"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_MS, HOUR_MS, When, clean};
+    use std::collections::BTreeMap;
+
+    use super::{Counts, DAY_MS, HOUR_MS, Period, Usage, When, clean, render_json};
+
+    #[test]
+    fn a_ticket_with_an_invalid_key_is_counted_not_silently_dropped() {
+        let counts = Counts {
+            runs: 1,
+            input: 1,
+            ..Counts::default()
+        };
+        let usage = Usage {
+            total: counts,
+            by_ticket: BTreeMap::from([
+                ("FOGO-1".to_owned(), counts),
+                ("not a key".to_owned(), counts),
+            ]),
+            ..Usage::default()
+        };
+        let period = Period::parse("7d", None).unwrap();
+        let (text, dropped) = render_json(&period, &usage).unwrap();
+        assert_eq!(dropped, 1);
+        assert!(
+            text.contains("FOGO-1") && !text.contains("not a key"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn ac13_accepted_and_refused_times() {

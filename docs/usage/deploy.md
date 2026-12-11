@@ -135,12 +135,14 @@ docker run -it --rm -v fogon-agent-login-<project>:/home/agent/.claude fogon-age
 The agent's tools reach the runtime's gateway as `host.docker.internal`, and where the gateway listens depends on the
 engine:
 
-- **Linux:** the name resolves to the gateway of the Docker network (`--docker-network`, `bridge` by default; often
-  `172.17.0.1`), which a container reaches and the host's loopback is not. The runtime asks Docker
-  (`docker network inspect`) and listens on that address only, never on `0.0.0.0`: other machines of the network cannot
-  reach it. If Docker cannot be asked, or you prefer to name it, pass `--gateway-bind <ADDRESS>`; the runtime does not
-  start on a Linux engine without an address (and refuses `0.0.0.0`). The run's secret stops anything else on the bridge
-  from using it. A host firewall that drops the bridge's traffic to the host must allow the gateway port.
+- **Linux:** the runtime asks Docker for the gateway of the Docker network (`--docker-network`, `bridge` by default;
+  often `172.17.0.1`; `docker network inspect`), listens on that address only, never on `0.0.0.0`, and starts the
+  container with `--add-host host.docker.internal:<that address>`, so the name reaches what the gateway listens on even on a
+  custom network. If Docker cannot be asked, or you prefer to name it, pass `--gateway-bind <ADDRESS>`; the runtime does not
+  start on a Linux engine without an address. Only a loopback or private address is accepted (10/8, 172.16/12, 192.168/16,
+  fc00::/7); `0.0.0.0` and public addresses are refused. `--gateway-bind` applies to the docker launcher only: host and sbx
+  runtimes always listen on the loopback. The run's secret stops anything else on the bridge from using the gateway. A host
+  firewall that drops the bridge's traffic to the host must allow the gateway port.
 - **macOS (Docker Desktop, OrbStack):** the loopback is forwarded to the containers; the gateway listens on
   `127.0.0.1`.
 

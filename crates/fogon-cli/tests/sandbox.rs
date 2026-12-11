@@ -14,7 +14,7 @@ echo "$*" >> "$FAKE_CALLS"
 case " $* " in *" secret "*) cat > "$FAKE_DIR/secret-stdin"; exit 0 ;; esac
 case "$1" in
   inspect) [ -f "$FAKE_DIR/exists-$2" ] || exit 1 ;;
-  ls) if [ "$2" = -q ]; then printf 'fogon-web\nfogon-api\nother\n'; else printf 'NAME AGENT STATUS\nfogon-web claude running\n'; fi ;;
+  ls) if [ "$2" = --json ] && [ -f "$FAKE_DIR/ls.json" ]; then cat "$FAKE_DIR/ls.json"; elif [ "$2" = -q ]; then printf 'fogon-web\nfogon-api\nother\n'; else printf 'NAME AGENT STATUS\nfogon-web claude running\n'; fi ;;
 esac
 exit 0
 "#;
@@ -190,4 +190,41 @@ fn a_bad_project_name_is_refused_before_sbx_is_called() {
     let output = run(&scene, &["up", "Not A Name"]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(calls(&scene), Vec::<String>::new());
+}
+
+#[test]
+fn an_existing_sandbox_with_the_old_wide_mount_is_refused_naming_the_recreate_command() {
+    let scene = scene(&["web"]);
+    fs::write(scene.home.join("exists-fogon-web"), "").unwrap();
+    let work = scene.home.join(".fogon/work");
+    fs::write(
+        scene.home.join("ls.json"),
+        format!(
+            r#"[{{"name":"fogon-web","workspaces":["{}"]}}]"#,
+            work.display()
+        ),
+    )
+    .unwrap();
+    let output = run(&scene, &["up"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("fogon sandbox down --remove web"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("fogon sandbox up web"), "{stderr}");
+    assert!(
+        calls(&scene).iter().all(|c| !c.starts_with("policy ")),
+        "a refused sandbox gets nothing"
+    );
+    // The project's own folder is what it should hold.
+    fs::write(
+        scene.home.join("ls.json"),
+        format!(
+            r#"[{{"name":"fogon-web","workspaces":["{}/web"]}}]"#,
+            work.display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(run(&scene, &["up"]).status.code(), Some(0));
 }

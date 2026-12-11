@@ -79,7 +79,7 @@ pub(crate) fn prologue(files: &[RunFile]) -> Result<Prologue, String> {
         let name = variable(index);
         let _ = write!(
             out.script,
-            "umask 077; mkdir -p '{dir}' && chmod 700 '{dir}' && printf %s \"${name}\" | base64 -d > '{path}' && unset {name} || exit 126; "
+            "umask 077; mkdir -p '{dir}' && chmod 700 '{dir}' && rm -f '{path}' && printf %s \"${name}\" | base64 -d > '{path}' && chmod 400 '{path}' && unset {name} || exit 126; "
         );
         out.env.push((name, base64(file.content.as_bytes())));
         out.paths.push(path);
@@ -114,6 +114,11 @@ mod tests {
         let p = prologue(&[file("/tmp/fogon-run-files/mcp.json", "{\"a\":1}\n")]).unwrap();
         assert!(p.script.contains("umask 077"));
         assert!(p.script.contains("chmod 700 '/tmp/fogon-run-files'"));
+        assert!(
+            p.script
+                .contains("chmod 400 '/tmp/fogon-run-files/mcp.json'"),
+            "the run's files are read-only"
+        );
         assert!(
             p.script
                 .contains("base64 -d > '/tmp/fogon-run-files/mcp.json'")

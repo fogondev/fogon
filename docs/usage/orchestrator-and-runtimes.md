@@ -54,7 +54,7 @@ launcher, the labels). If the keychain cannot keep the token, `register` stops b
 `--launcher sbx` (the default) runs it in the project's Docker Sandbox and needs `--sandbox <name>`;
 `--launcher docker` runs each agent in a hardened container of `--image` (default `fogon-agent:latest`, built from
 `deploy/agent.Dockerfile`), for servers without KVM: see [Deploy the orchestrator](deploy.md). Other options:
-`--claude-program <path>`, `--root <dir>` (workspaces; default `~/.fogon/work`) and `--pass-env <NAME>` (a variable
+`--claude-program <path>`, `--root <dir>` (the runtime's root, default `~/.fogon`: the workspaces live under `<dir>/work`) and `--pass-env <NAME>` (a variable
 of this process the agents inherit, such as a provider credential). `status` prints the registration, whether the
 token is in the keychain and whether the orchestrator answers; it never prints the token.
 
