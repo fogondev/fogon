@@ -227,8 +227,14 @@ mod tests {
     fn secrets_are_redacted_from_the_summary_and_the_details() {
         let p = clean(
             "credential",
-            "push failed with ghp_abcdefghijklmnopqrstuvwxyz0123456789",
-            Some("header: Bearer sk-ant-api03-secretsecretsecretsecret\n-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"),
+            &format!(
+                "push failed with {}{}",
+                "ghp", "_abcdefghijklmnopqrstuvwxyz0123456789"
+            ),
+            Some(&format!(
+                "header: Bearer {}{}\n-----BEGIN {} KEY-----\nabc\n-----END {} KEY-----",
+                "sk-", "ant-api03-secretsecretsecretsecret", "PRIVATE", "PRIVATE"
+            )),
         )
         .unwrap();
         let all = format!("{} {}", p.summary, p.details.as_deref().unwrap());

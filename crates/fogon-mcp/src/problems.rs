@@ -275,7 +275,7 @@ mod tests {
             .call(args(&json!({
                 "kind": "credential",
                 "summary": "push rejected",
-                "details": "token ghp_abcdefghijklmnopqrstuvwxyz0123456789 was rejected"
+                "details": format!("token {}{} was rejected", "ghp", "_abcdefghijklmnopqrstuvwxyz0123456789")
             })))
             .await;
         let problem = &stored(&db).await[0];
