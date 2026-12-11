@@ -53,9 +53,9 @@
   "workflows": [
     {
       "id": "00000000-0000-4000-8000-000000000014",
-      "name": "Fogón brigade (fogon)",
-      "description": "by hand",
-      "is_default": false,
+      "name": "Default",
+      "description": "Multica's own workflow",
+      "is_default": true,
       "steps": []
     }
   ],

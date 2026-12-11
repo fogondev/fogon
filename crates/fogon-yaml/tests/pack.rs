@@ -408,12 +408,15 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
         ]
         .map(agent)
         .to_vec(),
+        agent_profiles: Vec::new(),
         projects: vec![ProjectDraft {
             name: "fogon".into(),
             repos: vec![RepoDraft {
                 url: "https://github.com/fogondev/fogon".into(),
                 home: Some(true),
             }],
+            agent_profile: None,
+            done_criteria: Vec::new(),
             team: [
                 "chief-of-staff",
                 "architect",
@@ -579,12 +582,15 @@ fn a_devops_project_renders_the_devops_gate() {
             machine: Some("m1".into()),
         }],
         agents: roles.map(agent).to_vec(),
+        agent_profiles: Vec::new(),
         projects: vec![ProjectDraft {
             name: "site".into(),
             repos: vec![RepoDraft {
                 url: "https://github.com/fogondev/site".into(),
                 home: Some(true),
             }],
+            agent_profile: None,
+            done_criteria: Vec::new(),
             team: roles.map(String::from).to_vec(),
             integration_gate: Some(gate.into()),
             base_branch: None,
@@ -654,6 +660,8 @@ fn the_workflow_block_is_rendered_from_the_sync_state() {
             url: format!("https://github.com/fogondev/{name}"),
             home: Some(true),
         }],
+        agent_profile: None,
+        done_criteria: Vec::new(),
         team: roles.map(String::from).to_vec(),
         integration_gate: Some(gate.into()),
         base_branch: None,
@@ -680,6 +688,7 @@ fn the_workflow_block_is_rendered_from_the_sync_state() {
                 ..AgentDraft::default()
             })
             .to_vec(),
+        agent_profiles: Vec::new(),
         projects: vec![project("fogon", "ci"), project("site", "devops")],
         human: Some(HumanDraft {
             language: Some("es".into()),
@@ -693,7 +702,8 @@ fn the_workflow_block_is_rendered_from_the_sync_state() {
         .map(|name| AgentState {
             id: id.clone(),
             name: Name::from_str(name).unwrap(),
-            role: Role::parse(name).unwrap(),
+            role: Some(Role::parse(name).unwrap()),
+            project: None,
             provider: Provider::ClaudeCode,
             runtime: id.clone(),
             remote_id: RemoteId::new(format!("agent-{name}")).unwrap(),

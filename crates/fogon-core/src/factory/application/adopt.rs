@@ -179,9 +179,15 @@ async fn adopt_agent(
     name: &Name,
     id: &RemoteId,
 ) -> Result<(Vec<SyncChange>, String), SyncError> {
-    let Some(agent) = ctx.factory.agents().iter().find(|a| &a.name == name) else {
+    // The agent of a project is named after the project (D105).
+    let Some(project) = ctx.factory.projects().iter().find(|p| &p.name == name) else {
         return Err(SyncError::Adopt(format!(
-            "agent {name} is not in factory.yaml"
+            "agent {name} is not the agent of a project of factory.yaml (a project's agent has its name)"
+        )));
+    };
+    let Some(profile) = ctx.factory.profile_of(project) else {
+        return Err(SyncError::Adopt(format!(
+            "project {name} has no agent_profile in factory.yaml"
         )));
     };
     let tracked = ctx.state.agents(ctx.scope).await?;
@@ -197,12 +203,13 @@ async fn adopt_agent(
     let Some(live) = planner.live().agents.iter().find(|a| &a.id == id).cloned() else {
         return Err(bad("the workspace has no live agent with that ID"));
     };
-    let runtime = planner.runtime_for(&agent.runtime, agent.provider)?;
-    let row = ensure_runtime(ctx, &agent.runtime, &runtime.daemon_id).await?;
+    let runtime = planner.runtime_for(&profile.runtime, profile.provider)?;
+    let row = ensure_runtime(ctx, &profile.runtime, &runtime.daemon_id).await?;
     let new = NewAgent {
         name: name.clone(),
-        role: agent.role,
-        provider: agent.provider,
+        role: None,
+        project: Some(name.clone()),
+        provider: profile.provider,
         runtime: row.id,
         remote_id: id.clone(),
     };
@@ -275,6 +282,10 @@ async fn adopt_project(
         Some(stored.id.clone()),
         Some(id.clone()),
     )];
+    if project.agent_profile.is_some() {
+        // A project with an agent has no workflow of its own: it uses Multica's default (D105).
+        return Ok((changes, format!("adopted project {name}")));
+    }
     let tracked = ctx.state.workflows(ctx.scope).await?;
     let text = match workflow_of(live, live_project, &tracked) {
         Ok(w) => {

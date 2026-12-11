@@ -667,12 +667,15 @@ impl PassHub {
             .agents(&self.scope)
             .await
             .map_err(|_| PassFailure::State)?;
+        // The pass reads role stations; a project's agent has no role (D105, E4).
         Ok(agents
             .into_iter()
-            .map(|agent| Station {
-                remote_id: agent.remote_id,
-                name: agent.name.as_str().to_owned(),
-                role: agent.role,
+            .filter_map(|agent| {
+                Some(Station {
+                    remote_id: agent.remote_id,
+                    name: agent.name.as_str().to_owned(),
+                    role: agent.role?,
+                })
             })
             .collect())
     }

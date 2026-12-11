@@ -12,7 +12,6 @@ use fogon_core::factory::application::{
 };
 use fogon_core::factory::domain::Timestamp;
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
-use fogon_yaml::EmbeddedBrigadePack;
 
 use crate::{config, say};
 
@@ -101,7 +100,6 @@ pub(crate) fn run(
         };
         let ctx = SyncContext {
             factory: &factory,
-            pack: &EmbeddedBrigadePack,
             state: &store,
             orchestrator: &orchestrator,
             destination: &destination,

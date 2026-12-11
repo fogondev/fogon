@@ -10,10 +10,13 @@
     clippy::too_many_lines
 )]
 
-use super::plan_tests::{DEC_1, FOGON, OTHER, Source, World, draft, name, rid, runtime};
-use super::test_support::FakePack;
+use super::plan_tests::{
+    DEC_1, FOGON, OTHER, Source, World, draft, kinds, name, rid, runtime, two_projects,
+};
 use super::*;
-use crate::factory::domain::{ChangeAction, EntityKind, FactoryDraft, SyncOutcome, Timestamp};
+use crate::factory::domain::{
+    ChangeAction, EntityKind, FactoryDraft, RemoteId, SyncOutcome, Timestamp,
+};
 
 struct FixedClock;
 
@@ -26,7 +29,6 @@ impl Clock for FixedClock {
 fn ctx(world: &World) -> SyncContext<'_> {
     SyncContext {
         factory: &world.factory,
-        pack: &FakePack,
         state: &world.state,
         orchestrator: &world.orchestrator,
         destination: "multica.example.com",
@@ -61,11 +63,11 @@ async fn runs(world: &World) -> Vec<crate::factory::domain::SyncRun> {
     world.state.sync_runs(&world.scope, 10).await.unwrap()
 }
 
-// ---- AC14 ------------------------------------------------------------------------------------
+// ---- apply -------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn ac14_apply_creates_everything_and_a_second_sync_has_nothing_to_do() {
-    let world = World::new();
+async fn apply_creates_one_agent_per_project_and_a_second_sync_has_nothing_to_do() {
+    let world = World::with(two_projects());
     let plan = world.plan().await;
     let report = sync(&world, false).await;
 
@@ -83,26 +85,51 @@ async fn ac14_apply_creates_everything_and_a_second_sync_has_nothing_to_do() {
     assert_eq!(applied, planned, "every change, in plan order");
 
     let scope = &world.scope;
-    assert_eq!(world.state.agents(scope).await.unwrap().len(), 5);
-    let projects = world.state.projects(scope).await.unwrap();
-    assert_eq!(projects.len(), 1);
-    assert_eq!(projects[0].team.len(), 5);
-    assert_eq!(world.state.workflows(scope).await.unwrap().len(), 1);
-    assert_eq!(world.state.registry_repos(scope).await.unwrap().len(), 3);
-    assert_eq!(world.state.runtimes(scope).await.unwrap().len(), 1);
+    let agents = world.state.agents(scope).await.unwrap();
+    let rows: Vec<(String, Option<String>)> = agents
+        .iter()
+        .map(|a| {
+            (
+                a.name.to_string(),
+                a.project.as_ref().map(ToString::to_string),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("fogon".to_owned(), Some("fogon".to_owned())),
+            ("web".to_owned(), Some("web".to_owned()))
+        ]
+    );
+    assert!(agents.iter().all(|a| a.role.is_none()));
+    assert_eq!(world.state.projects(scope).await.unwrap().len(), 2);
+    assert!(world.state.workflows(scope).await.unwrap().is_empty());
+    assert_eq!(world.state.registry_repos(scope).await.unwrap().len(), 4);
     let recorded = runs(&world).await;
     assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0].outcome, SyncOutcome::Succeeded);
-    assert_eq!(recorded[0].changes, report.changes);
     assert_eq!(recorded[0].started_at, FixedClock.now());
+
+    // The project is bound to Multica's default workflow and the agent to the profile's model.
+    let live = world.orchestrator.workspace.lock().unwrap().clone();
+    assert!(
+        live.projects
+            .iter()
+            .all(|p| p.workflow_id.as_ref().map(RemoteId::as_str) == Some("wf-default"))
+    );
+    assert!(
+        live.agents
+            .iter()
+            .all(|a| a.model.as_deref() == Some("opus"))
+    );
+    assert!(
+        live.agents
+            .iter()
+            .all(|a| a.instructions.contains("fogon") || a.instructions.contains("web"))
+    );
 
     let again = world.plan().await;
     assert!(again.changes.is_empty(), "{:?}", again.changes);
-    assert!(
-        again
-            .render()
-            .contains("No changes. Multica matches factory.yaml.")
-    );
     let writes_before = writes(&world).len();
     let nothing = apply(&world, &again.fingerprint, false).await.unwrap();
     assert!(nothing.changes.is_empty());
@@ -115,27 +142,7 @@ async fn ac14_apply_creates_everything_and_a_second_sync_has_nothing_to_do() {
 }
 
 #[tokio::test]
-async fn the_workflow_is_created_with_the_ids_of_this_run() {
-    let world = World::new();
-    sync(&world, false).await;
-    let live = world.orchestrator.workspace.lock().unwrap().clone();
-    let workflow = &live.workflows[0];
-    let handlers: Vec<_> = workflow
-        .steps
-        .iter()
-        .filter_map(|s| s.handler.clone())
-        .collect();
-    assert_eq!(handlers.len(), 5);
-    for handler in handlers {
-        assert!(live.agents.iter().any(|a| a.id == handler));
-    }
-    assert_eq!(live.projects[0].workflow_id.as_ref(), Some(&workflow.id));
-}
-
-// ---- AC15 ------------------------------------------------------------------------------------
-
-#[tokio::test]
-async fn ac15_a_plan_that_changed_is_refused_without_writes() {
+async fn a_plan_that_changed_is_refused_without_writes() {
     let mut world = World::new();
     let plan = world.plan().await;
 
@@ -166,10 +173,8 @@ async fn a_blocked_plan_is_never_applied() {
     assert!(writes(&world).is_empty());
 }
 
-// ---- AC16 ------------------------------------------------------------------------------------
-
 #[tokio::test]
-async fn ac16_a_repo_detach_alone_needs_confirm_deletes() {
+async fn a_repo_detach_alone_needs_confirm_deletes() {
     let world = World::new();
     sync(&world, false).await;
     let project = world.live(|w| w.projects[0].id.clone());
@@ -202,55 +207,12 @@ async fn ac16_a_repo_detach_alone_needs_confirm_deletes() {
 }
 
 #[tokio::test]
-async fn ac16_deletes_archive_and_remove_rows_after_every_create_and_update() {
-    let mut with_extra = draft();
-    with_extra
-        .agents
-        .push(super::plan_tests::agent_draft("extra-dev", "developer"));
-    let mut world = World::with(with_extra);
+async fn a_project_that_left_the_file_is_archived_with_its_agent_never_deleted() {
+    let mut world = World::with(two_projects());
     sync(&world, false).await;
-    assert_eq!(world.state.agents(&world.scope).await.unwrap().len(), 6);
-
     reload(&mut world, |d| {
-        d.projects[0].repos.truncate(1);
-        d.agents[0].display_name = Some("Chief".into());
+        d.projects.retain(|p| p.name == "fogon");
     });
-    let plan = world.plan().await;
-    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
-    assert_eq!(
-        plan.delete_count(),
-        3,
-        "archive, detach and registry removal"
-    );
-    let report = apply(&world, &plan.fingerprint, true).await.unwrap();
-    assert_eq!(report.failure, None);
-
-    let log = writes(&world);
-    let position = |prefix: &str| log.iter().rposition(|w| w.starts_with(prefix)).unwrap();
-    assert!(position("update_agent") < position("remove_project_resource"));
-    assert!(position("remove_project_resource") < position("archive_agent"));
-    assert!(position("archive_agent") < position("set_registry"));
-    assert_eq!(world.state.agents(&world.scope).await.unwrap().len(), 5);
-    assert_eq!(
-        world
-            .state
-            .registry_repos(&world.scope)
-            .await
-            .unwrap()
-            .len(),
-        2
-    );
-    let live = world.orchestrator.workspace.lock().unwrap().clone();
-    assert_eq!(live.agents.len(), 5, "archived, not listed any more");
-    assert_eq!(live.registry.len(), 2);
-    assert!(world.plan().await.changes.is_empty());
-}
-
-#[tokio::test]
-async fn ac16_a_project_that_left_the_file_is_archived_never_deleted() {
-    let mut world = World::new();
-    sync(&world, false).await;
-    reload(&mut world, |d| d.projects.clear());
     let plan = world.plan().await;
     assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
     assert_eq!(
@@ -261,8 +223,44 @@ async fn ac16_a_project_that_left_the_file_is_archived_never_deleted() {
     assert_eq!(report.failure, None);
     let log = writes(&world);
     assert!(log.iter().any(|w| w.starts_with("archive_project")));
+    assert!(log.iter().any(|w| w.starts_with("archive_agent")));
     assert!(!log.iter().any(|w| w.starts_with("delete")));
-    assert!(world.state.projects(&world.scope).await.unwrap().is_empty());
+    let names: Vec<String> = world
+        .state
+        .agents(&world.scope)
+        .await
+        .unwrap()
+        .iter()
+        .map(|a| a.name.to_string())
+        .collect();
+    assert_eq!(names, ["fogon"]);
+    assert_eq!(world.state.projects(&world.scope).await.unwrap().len(), 1);
+}
+
+/// The old brigade leaves only through the human-confirmed delete flow (D105).
+#[tokio::test]
+async fn the_old_brigade_is_archived_only_with_confirm_deletes_and_its_rows_go() {
+    let world = super::plan_tests::brigade_world().await;
+    let plan = world.plan().await;
+    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+    assert_eq!(
+        apply(&world, &plan.fingerprint, false).await,
+        Err(SyncError::DeletesNotConfirmed(plan.delete_count()))
+    );
+    assert!(writes(&world).is_empty());
+
+    let report = apply(&world, &plan.fingerprint, true).await.unwrap();
+    assert_eq!(report.failure, None, "{report:?}");
+    let log = writes(&world);
+    assert_eq!(
+        log.iter()
+            .filter(|w| w.starts_with("archive_agent"))
+            .count(),
+        2
+    );
+    let agents = world.state.agents(&world.scope).await.unwrap();
+    assert_eq!(agents.len(), 1, "{agents:?}");
+    assert_eq!(agents[0].name.as_str(), "fogon");
     assert!(
         world
             .state
@@ -271,189 +269,43 @@ async fn ac16_a_project_that_left_the_file_is_archived_never_deleted() {
             .unwrap()
             .is_empty()
     );
-    // Only the memory repository is still wanted.
+    // The project now uses the default workflow and has no team.
+    let live = world.orchestrator.workspace.lock().unwrap().clone();
+    let project = live.projects.iter().find(|p| p.title == "fogon").unwrap();
     assert_eq!(
-        world
-            .state
-            .registry_repos(&world.scope)
-            .await
-            .unwrap()
-            .len(),
-        1
+        project.workflow_id.as_ref().map(RemoteId::as_str),
+        Some("wf-default")
     );
-}
-
-// ---- team changes ----------------------------------------------------------------------------
-
-async fn team_names(world: &World, project: &str) -> Vec<String> {
-    let row = world
-        .state
-        .project(&world.scope, &name(project))
-        .await
-        .unwrap()
-        .unwrap();
-    let agents = world.state.agents(&world.scope).await.unwrap();
-    row.team
-        .iter()
-        .map(|id| {
-            agents
-                .iter()
-                .find(|a| &a.id == id)
-                .unwrap()
-                .name
-                .to_string()
-        })
-        .collect()
-}
-
-#[tokio::test]
-async fn a_team_change_is_planned_and_applied_before_the_agents_leave() {
-    let mut world = World::new();
-    sync(&world, false).await;
-    reload(&mut world, |d| {
-        d.agents.retain(|a| a.name != "ciso");
-        d.agents
-            .push(super::plan_tests::agent_draft("ciso-2", "ciso"));
-        d.projects[0].team = [
-            "developer",
-            "chief-of-staff",
-            "architect",
-            "devops",
-            "ciso-2",
-        ]
-        .map(String::from)
-        .to_vec();
-    });
-    let plan = world.plan().await;
-    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
-    let project = plan
-        .changes
-        .iter()
-        .find(|c| c.kind == EntityKind::Project)
-        .expect("the team change is in the plan");
-    let team = project.fields.iter().find(|f| f.name == "team").unwrap();
-    assert_eq!(team.detail, "+ ciso-2, - ciso");
-    assert!(plan.render().contains("team: + ciso-2, - ciso"));
-
-    let report = apply(&world, &plan.fingerprint, true).await.unwrap();
-    assert_eq!(report.failure, None);
-    assert_eq!(
-        team_names(&world, "fogon").await,
-        [
-            "developer",
-            "chief-of-staff",
-            "architect",
-            "devops",
-            "ciso-2"
-        ]
-    );
-    assert!(world.plan().await.changes.is_empty());
-}
-
-#[tokio::test]
-async fn a_reordered_team_is_a_change() {
-    let mut world = World::new();
-    sync(&world, false).await;
-    reload(&mut world, |d| {
-        d.projects[0].team.reverse();
-    });
-    let plan = world.plan().await;
-    let project = plan
-        .changes
-        .iter()
-        .find(|c| c.kind == EntityKind::Project)
-        .unwrap();
-    assert_eq!(project.fields[0].detail, "reordered");
-    assert_eq!(
-        apply(&world, &plan.fingerprint, false)
-            .await
-            .unwrap()
-            .failure,
-        None
-    );
-    assert_eq!(team_names(&world, "fogon").await[0], "ciso");
-}
-
-#[tokio::test]
-async fn an_agent_archived_in_multica_but_still_in_the_state_is_removed_from_it() {
-    let mut world = World::new();
-    sync(&world, false).await;
-    let old = world
-        .state
-        .agent(&world.scope, &name("ciso"))
-        .await
-        .unwrap()
-        .unwrap();
-    // Left over from a sync that stopped after the remote archive.
-    world.live(|w| w.agents.retain(|a| a.id != old.remote_id));
-    reload(&mut world, |d| {
-        d.agents.retain(|a| a.name != "ciso");
-        d.agents
-            .push(super::plan_tests::agent_draft("ciso-2", "ciso"));
-        for member in &mut d.projects[0].team {
-            if member == "ciso" {
-                *member = "ciso-2".into();
-            }
-        }
-    });
-    let plan = world.plan().await;
-    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
     assert!(
-        plan.changes
-            .iter()
-            .any(|c| c.action == super::plan::PlanAction::Delete && c.subject == "ciso")
-    );
-    let report = apply(&world, &plan.fingerprint, true).await.unwrap();
-    assert_eq!(report.failure, None);
-    assert!(
-        world
-            .state
-            .agent(&world.scope, &name("ciso"))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    // Multica answers 409 to archiving an archived agent: nothing is sent for it.
-    assert!(
-        !writes(&world)
-            .iter()
-            .any(|w| w.contains(old.remote_id.as_str()) && w.starts_with("archive_agent")),
+        world.plan().await.changes.is_empty(),
         "{:?}",
-        writes(&world)
+        kinds(&world.plan().await)
     );
-    assert!(world.plan().await.changes.is_empty());
 }
 
-// ---- AC17 ------------------------------------------------------------------------------------
-
 #[tokio::test]
-async fn ac17_a_failure_halfway_leaves_the_state_consistent_and_the_next_run_continues() {
-    let world = World::new();
-    // Writes: 4 statuses, the registry, then one per agent: fail the third agent.
-    *world.orchestrator.fail_write.lock().unwrap() = Some(8);
+async fn a_failure_halfway_leaves_the_state_consistent_and_the_next_run_continues() {
+    let world = World::with(two_projects());
+    // Writes: the registry, then agent fogon, agent web (fails), ...
+    *world.orchestrator.fail_write.lock().unwrap() = Some(3);
     let plan = world.plan().await;
     let report = apply(&world, &plan.fingerprint, false).await.unwrap();
 
     assert_eq!(report.outcome, SyncOutcome::Partial);
     assert!(matches!(report.failure, Some(SyncError::Orchestrator(_))));
-    assert_eq!(report.changes.len(), 4 + 3 + 2);
-    assert_eq!(world.state.agents(&world.scope).await.unwrap().len(), 2);
-    let recorded = runs(&world).await;
-    assert_eq!(recorded[0].outcome, SyncOutcome::Partial);
-    assert_eq!(recorded[0].changes.len(), 9);
+    assert_eq!(world.state.agents(&world.scope).await.unwrap().len(), 1);
+    assert_eq!(runs(&world).await[0].outcome, SyncOutcome::Partial);
 
     *world.orchestrator.fail_write.lock().unwrap() = None;
     let rest = world.plan().await;
     assert!(rest.blockers.is_empty(), "{:?}", rest.blockers);
-    let remaining: Vec<&str> = rest.changes.iter().map(|c| c.subject.as_str()).collect();
-    assert_eq!(remaining, ["developer", "devops", "ciso", "fogon", "fogon"]);
     let done = apply(&world, &rest.fingerprint, false).await.unwrap();
     assert_eq!(done.outcome, SyncOutcome::Succeeded);
     assert!(world.plan().await.changes.is_empty());
 }
 
 #[tokio::test]
-async fn ac17_a_failure_before_any_change_is_a_failed_run() {
+async fn a_failure_before_any_change_is_a_failed_run() {
     let world = World::new();
     *world.orchestrator.fail_write.lock().unwrap() = Some(1);
     let plan = world.plan().await;
@@ -466,13 +318,13 @@ async fn ac17_a_failure_before_any_change_is_a_failed_run() {
 }
 
 #[tokio::test]
-async fn ac17_a_crash_after_a_remote_create_never_leads_to_a_second_create() {
+async fn a_crash_after_a_remote_create_never_leads_to_a_second_create() {
     let world = World::new();
     // The agent exists in Multica, but the state never heard of it.
     world.live(|w| {
         w.agents.push(LiveAgent {
             id: rid("lost-agent"),
-            name: "chief-of-staff".into(),
+            name: "fogon".into(),
             description: String::new(),
             instructions: String::new(),
             runtime_id: rid("rt-1"),
@@ -492,15 +344,13 @@ async fn ac17_a_crash_after_a_remote_create_never_leads_to_a_second_create() {
     assert!(writes(&world).is_empty());
 }
 
-// ---- AC20 ------------------------------------------------------------------------------------
-
 #[tokio::test]
-async fn ac20_a_tracked_entity_missing_from_multica_is_created_again() {
+async fn a_tracked_entity_missing_from_multica_is_created_again() {
     let world = World::new();
     sync(&world, false).await;
     let old = world
         .state
-        .agent(&world.scope, &name("architect"))
+        .agent(&world.scope, &name("fogon"))
         .await
         .unwrap()
         .unwrap();
@@ -516,7 +366,7 @@ async fn ac20_a_tracked_entity_missing_from_multica_is_created_again() {
     assert_eq!(report.failure, None);
     let row = world
         .state
-        .agent(&world.scope, &name("architect"))
+        .agent(&world.scope, &name("fogon"))
         .await
         .unwrap()
         .unwrap();
@@ -526,7 +376,7 @@ async fn ac20_a_tracked_entity_missing_from_multica_is_created_again() {
 }
 
 #[tokio::test]
-async fn ac20_an_archive_that_gets_404_is_done_and_an_update_that_gets_404_stops() {
+async fn an_archive_that_gets_404_is_done_and_an_update_that_gets_404_stops() {
     let mut world = World::new();
     sync(&world, false).await;
     reload(&mut world, |d| {
@@ -556,7 +406,7 @@ async fn ac20_an_archive_that_gets_404_is_done_and_an_update_that_gets_404_stops
     sync(&world, false).await;
     let agent = world
         .state
-        .agent(&world.scope, &name("devops"))
+        .agent(&world.scope, &name("fogon"))
         .await
         .unwrap()
         .unwrap();
@@ -582,85 +432,40 @@ async fn ac20_an_archive_that_gets_404_is_done_and_an_update_that_gets_404_stops
     assert_eq!(report.outcome, SyncOutcome::Failed);
 }
 
-// ---- adoption (AC18, AC24) -------------------------------------------------------------------
+// ---- adoption --------------------------------------------------------------------------------
 
 fn uuid(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012}")
 }
 
-const ROLES: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
-
-/// A workspace made by hand: five agents with their own names, the project `fogon` with its own
-/// workflow, and a second project that shares the agents.
+/// A workspace made by hand: an agent with its own name, and the project `fogon` on the default
+/// workflow, with its repositories.
 fn handmade(world: &World) {
     world.live(|w| {
-        w.statuses = [
-            "backlog",
-            "todo",
-            "spec_ready",
-            "in_dev",
-            "integration",
-            "security_review",
-            "done",
-            "blocked",
-            "cancelled",
-        ]
-        .map(String::from)
-        .to_vec();
         w.registry = [FOGON, OTHER, "https://github.com/fogondev/brigade-memory"]
             .map(|url| RegistryEntry {
                 url: url.into(),
                 raw: format!("{{\"url\":\"{url}\"}}"),
             })
             .to_vec();
-        for (i, role) in ROLES.iter().enumerate() {
-            w.agents.push(LiveAgent {
-                id: rid(&uuid(10 + i as u32)),
-                name: format!("Hand made {role}"),
-                description: "by hand".into(),
-                instructions: "by hand".into(),
-                runtime_id: rid("rt-1"),
-                model: None,
-            });
-        }
-        let handler = |i: usize| Some(rid(&uuid(10 + i as u32)));
-        let steps = || {
-            vec![WorkflowStep {
-                status_key: "todo".into(),
-                handler: handler(0),
-                instructions: "by hand".into(),
-                next_status_key: None,
-                back_status_key: None,
-            }]
-        };
-        w.workflows = vec![
-            LiveWorkflow {
-                id: rid(&uuid(20)),
-                name: "Fogón brigade (fogon)".into(),
-                description: "by hand".into(),
-                is_default: false,
-                project_ids: vec![rid(&uuid(30))],
-                steps: steps(),
-            },
-            LiveWorkflow {
-                id: rid(&uuid(21)),
-                name: "Fogón brigade (fogon.dev)".into(),
-                description: "by hand".into(),
-                is_default: false,
-                project_ids: vec![rid(&uuid(31))],
-                steps: steps(),
-            },
-        ];
+        w.agents.push(LiveAgent {
+            id: rid(&uuid(10)),
+            name: "Hand made fogon".into(),
+            description: "by hand".into(),
+            instructions: "by hand".into(),
+            runtime_id: rid("rt-1"),
+            model: None,
+        });
         w.projects = vec![
             LiveProject {
                 id: rid(&uuid(30)),
                 title: "fogon".into(),
-                workflow_id: Some(rid(&uuid(20))),
+                workflow_id: Some(rid("wf-default")),
             },
             LiveProject {
                 id: rid(&uuid(31)),
                 title: "fogon.dev".into(),
-                workflow_id: Some(rid(&uuid(21))),
+                workflow_id: Some(rid("wf-default")),
             },
         ];
     });
@@ -690,26 +495,23 @@ async fn adopt_text(
     adopt(&ctx(world), &target, &FixedClock).await
 }
 
-async fn adopt_brigade(world: &World) {
-    for (i, role) in ROLES.iter().enumerate() {
-        adopt_text(world, "agent", role, &uuid(10 + i as u32))
-            .await
-            .unwrap();
-    }
+async fn adopt_handmade(world: &World) {
+    adopt_text(world, "agent", "fogon", &uuid(10))
+        .await
+        .unwrap();
     let text = adopt_text(world, "project", "fogon", &uuid(30))
         .await
         .unwrap();
-    assert!(text.contains("and its workflow"), "{text}");
+    assert_eq!(text, "adopted project fogon");
 }
 
 #[tokio::test]
-async fn ac18_adopting_the_handmade_brigade_writes_nothing_and_shows_only_updates() {
+async fn adopting_the_handmade_agent_and_project_writes_nothing_and_shows_only_updates() {
     let world = World::new();
     handmade(&world);
-    adopt_brigade(&world).await;
+    adopt_handmade(&world).await;
 
     assert!(writes(&world).is_empty(), "adopt never writes to Multica");
-    assert_eq!(world.state.workflows(&world.scope).await.unwrap().len(), 1);
     let plan = world.plan().await;
     assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
     assert!(!plan.changes.is_empty());
@@ -723,12 +525,14 @@ async fn ac18_adopting_the_handmade_brigade_writes_nothing_and_shows_only_update
         !touched.contains(&"fogon.dev"),
         "the unmanaged project is left alone"
     );
-    let recorded = runs(&world).await;
-    assert!(
-        recorded
-            .iter()
-            .all(|r| r.changes[0].action == ChangeAction::Adopted)
-    );
+    let row = world
+        .state
+        .agent(&world.scope, &name("fogon"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.project, Some(name("fogon")));
+    assert_eq!(row.role, None);
 
     let report = apply(&world, &plan.fingerprint, false).await.unwrap();
     assert_eq!(report.failure, None);
@@ -736,7 +540,7 @@ async fn ac18_adopting_the_handmade_brigade_writes_nothing_and_shows_only_update
 }
 
 #[tokio::test]
-async fn ac18_a_hand_attached_resource_is_a_delete_that_needs_the_flag() {
+async fn a_hand_attached_resource_is_a_delete_that_needs_the_flag() {
     let world = World::new();
     handmade(&world);
     world
@@ -750,7 +554,7 @@ async fn ac18_a_hand_attached_resource_is_a_delete_that_needs_the_flag() {
             id: rid(&uuid(49)),
             url: "https://github.com/fogondev/hand-attached".into(),
         });
-    adopt_brigade(&world).await;
+    adopt_handmade(&world).await;
     let plan = world.plan().await;
     assert_eq!(plan.delete_count(), 1);
     assert_eq!(
@@ -761,56 +565,27 @@ async fn ac18_a_hand_attached_resource_is_a_delete_that_needs_the_flag() {
 }
 
 #[tokio::test]
-async fn ac18_forget_project_removes_its_rows_and_nothing_else() {
+async fn forget_project_removes_its_row_and_nothing_else() {
     let world = World::new();
     handmade(&world);
-    adopt_brigade(&world).await;
+    adopt_handmade(&world).await;
     let target = ForgetTarget::parse("project", "fogon").unwrap();
     let text = forget(&ctx(&world), &target, &FixedClock).await.unwrap();
     assert!(text.contains("forgot project fogon"));
     assert!(world.state.projects(&world.scope).await.unwrap().is_empty());
-    assert!(
-        world
-            .state
-            .workflows(&world.scope)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(world.state.agents(&world.scope).await.unwrap().len(), 5);
+    assert_eq!(world.state.agents(&world.scope).await.unwrap().len(), 1);
     assert!(writes(&world).is_empty());
-    let last = runs(&world).await;
-    assert!(
-        last[0]
-            .changes
-            .iter()
-            .all(|c| c.action == ChangeAction::Forgotten)
-    );
 }
 
 #[tokio::test]
-async fn ac18_an_agent_of_a_tracked_project_cannot_be_forgotten() {
+async fn adopt_refuses_what_it_should_without_writing() {
     let world = World::new();
     handmade(&world);
-    adopt_brigade(&world).await;
-    let target = ForgetTarget::parse("agent", "developer").unwrap();
-    let result = forget(&ctx(&world), &target, &FixedClock).await;
-    assert!(matches!(
-        result,
-        Err(SyncError::State(StateError::InUse { .. }))
-    ));
-    assert_eq!(world.state.agents(&world.scope).await.unwrap().len(), 5);
-}
-
-#[tokio::test]
-async fn ac18_adopt_refuses_what_it_should_without_writing() {
-    let world = World::new();
-    handmade(&world);
-    let chief = uuid(10);
+    let hand = uuid(10);
     let cases: [(&str, &str, String); 5] = [
-        ("agent", "nobody", chief.clone()),
-        ("agent", "architect", uuid(999)),
-        ("project", "fogon", uuid(30)),
+        ("agent", "nobody", hand.clone()),
+        ("agent", "fogon", uuid(999)),
+        ("project", "nothing", uuid(30)),
         ("workflow", "fogon", uuid(20)),
         ("runtime", "local", uuid(77)),
     ];
@@ -822,19 +597,15 @@ async fn ac18_adopt_refuses_what_it_should_without_writing() {
         );
     }
     // Adopting works once, and the same ID or name cannot be adopted twice.
-    adopt_text(&world, "agent", "chief-of-staff", &chief)
-        .await
-        .unwrap();
-    for (subject, id) in [("chief-of-staff", chief.clone()), ("architect", chief)] {
-        let again = adopt_text(&world, "agent", subject, &id).await;
-        assert!(matches!(again, Err(SyncError::Adopt(_))), "{again:?}");
-    }
+    adopt_text(&world, "agent", "fogon", &hand).await.unwrap();
+    let again = adopt_text(&world, "agent", "fogon", &hand).await;
+    assert!(matches!(again, Err(SyncError::Adopt(_))), "{again:?}");
     assert_eq!(world.state.agents(&world.scope).await.unwrap().len(), 1);
     assert!(writes(&world).is_empty());
 }
 
 #[tokio::test]
-async fn ac18_arguments_are_validated_before_anything_is_read() {
+async fn arguments_are_validated_before_anything_is_read() {
     let bad_id = AdoptTarget::parse("agent", "architect", "not-a-uuid");
     assert!(matches!(bad_id, Err(SyncError::Adopt(_))));
     let bad_name = AdoptTarget::parse("agent", "Not A Name", &uuid(1));
@@ -861,40 +632,8 @@ async fn ac18_arguments_are_validated_before_anything_is_read() {
 }
 
 #[tokio::test]
-async fn adopting_a_workflow_and_forgetting_things() {
+async fn forgetting_a_registry_repo_added_by_sync() {
     let world = World::new();
-    handmade(&world);
-    // The project is adopted with a workflow it shares: none is adopted automatically.
-    world.live(|w| w.workflows[0].project_ids.push(rid(&uuid(31))));
-    for (i, role) in ROLES.iter().enumerate() {
-        adopt_text(&world, "agent", role, &uuid(10 + i as u32))
-            .await
-            .unwrap();
-    }
-    let text = adopt_text(&world, "project", "fogon", &uuid(30))
-        .await
-        .unwrap();
-    assert!(text.contains("no workflow was adopted"), "{text}");
-    let text = adopt_text(&world, "workflow", "fogon", &uuid(20))
-        .await
-        .unwrap();
-    assert!(text.contains("adopted workflow"), "{text}");
-    assert!(
-        adopt_text(&world, "workflow", "fogon", &uuid(21))
-            .await
-            .is_err()
-    );
-
-    let forget_workflow = ForgetTarget::parse("workflow", "fogon").unwrap();
-    forget(&ctx(&world), &forget_workflow, &FixedClock)
-        .await
-        .unwrap();
-    assert!(
-        forget(&ctx(&world), &forget_workflow, &FixedClock)
-            .await
-            .is_err()
-    );
-
     let repo = ForgetTarget::parse("repo", FOGON).unwrap();
     assert!(
         forget(&ctx(&world), &repo, &FixedClock).await.is_err(),
@@ -915,10 +654,8 @@ async fn adopting_a_workflow_and_forgetting_things() {
     );
 }
 
-// ---- AC24 ------------------------------------------------------------------------------------
-
 #[tokio::test]
-async fn ac24_a_runtime_that_moves_needs_adopt_runtime() {
+async fn a_runtime_that_moves_needs_adopt_runtime() {
     let world = World::new();
     sync(&world, false).await;
     let d2 = uuid(500);
@@ -953,7 +690,7 @@ async fn ac24_a_runtime_that_moves_needs_adopt_runtime() {
     );
     let plan = world.plan().await;
     assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
-    assert_eq!(plan.changes.len(), 5);
+    assert_eq!(plan.changes.len(), 1);
     assert!(
         plan.changes
             .iter()

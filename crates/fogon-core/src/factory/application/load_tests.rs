@@ -90,6 +90,7 @@ fn valid() -> FactoryDraft {
             agent("dev", "developer"),
             agent("gate", "ci-gate"),
         ],
+        agent_profiles: Vec::new(),
         projects: vec![ProjectDraft {
             name: "fogon".into(),
             repos: vec![
@@ -102,6 +103,8 @@ fn valid() -> FactoryDraft {
                     home: None,
                 },
             ],
+            agent_profile: None,
+            done_criteria: Vec::new(),
             team: vec!["architect".into(), "dev".into(), "gate".into()],
             integration_gate: None,
             base_branch: None,

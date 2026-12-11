@@ -379,7 +379,8 @@ impl Chat {
             .map_or(Ok(()), |text| Err(ChatFailure::NotAllowed(text)))
     }
 
-    /// The ids of the project's Chief of Staff agent and of the project, when both are synced.
+    /// The ids of the project's agent (its own, or the Chief of Staff of the old brigade) and of
+    /// the project, when both are synced.
     async fn remote_ids(&self, project: &str) -> Result<Option<(RemoteId, RemoteId)>, ChatFailure> {
         let Some(cos) = self
             .roster
@@ -400,9 +401,12 @@ impl Chat {
             .projects(&self.scope)
             .await
             .map_err(|_| ChatFailure::State)?;
-        let agent = agents
-            .iter()
-            .find(|a| a.name.as_str() == cos && a.role == Role::ChiefOfStaff);
+        // The project's own agent (D105), or the Chief of Staff of a project on the old brigade.
+        let agent = agents.iter().find(|a| {
+            a.name.as_str() == cos
+                && (a.project.as_ref().is_some_and(|p| p.as_str() == project)
+                    || a.role == Some(Role::ChiefOfStaff))
+        });
         let project = projects.iter().find(|p| p.name.as_str() == project);
         Ok(agent
             .zip(project)

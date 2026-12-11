@@ -28,7 +28,6 @@ use fogon_core::workflow::application::{
 use fogon_core::workflow::domain::transitions::WorkflowPolicy;
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
-use fogon_yaml::EmbeddedBrigadePack;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tokio::time::{MissedTickBehavior, interval, timeout};
@@ -285,7 +284,6 @@ impl Engine {
     fn sync_context<'a>(&'a self, factory: &'a Factory, destination: &'a str) -> SyncContext<'a> {
         SyncContext {
             factory,
-            pack: &EmbeddedBrigadePack,
             state: &self.store,
             orchestrator: self.orchestrator.as_ref(),
             destination,

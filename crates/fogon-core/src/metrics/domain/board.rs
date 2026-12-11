@@ -364,7 +364,9 @@ fn burners(
     input
         .agents
         .iter()
-        .map(|agent| {
+        // The Brigade view shows role stations; a project's agent has no role (D105, E4).
+        .filter_map(|agent| Some((agent, agent.role?)))
+        .map(|(agent, role)| {
             let runs: Vec<(&BoardRun, &BoardIssue)> = input
                 .issues
                 .iter()
@@ -394,7 +396,7 @@ fn burners(
             });
             Burner {
                 agent: agent.name.to_string(),
-                role: agent.role,
+                role,
                 state: station_state(&statuses, input.now),
                 issue: shown.and_then(|(_, issue)| reference(issue)),
                 on_burner_seconds: current

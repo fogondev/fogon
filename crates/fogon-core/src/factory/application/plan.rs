@@ -3,15 +3,12 @@
 
 use std::hash::Hasher;
 
-use super::desired::DesiredWorkflow;
-use super::pack::{BrigadePack, PackError};
 use super::planner::Planner;
 use super::ports::OrchestratorError;
 use super::state_store::{StateError, StateStore};
-use super::sync_port::{AgentSpec, LiveRuntime, NewStatus, OrchestratorSync};
+use super::sync_port::{AgentSpec, LiveRuntime, OrchestratorSync};
 use crate::factory::domain::{
-    EntityKind, Factory, FogonId, InvalidStateValue, Provider, RemoteId, Role, StateScope,
-    Timestamp,
+    EntityKind, Factory, FogonId, InvalidStateValue, Provider, RemoteId, StateScope, Timestamp,
 };
 use crate::shared::domain::{Name, is_cf, quote};
 
@@ -21,9 +18,6 @@ pub enum SyncError {
     /// `factory.yaml` cannot be used for sync.
     #[error("{0}")]
     Config(String),
-    /// The brigade pack cannot be read.
-    #[error(transparent)]
-    Pack(#[from] PackError),
     /// The state store failed.
     #[error(transparent)]
     State(#[from] StateError),
@@ -100,10 +94,10 @@ pub struct FieldChange {
 /// Everything apply needs for a change of an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentChange {
-    /// Fogón name.
+    /// Fogón name: the project's.
     pub name: Name,
-    /// Role.
-    pub role: Role,
+    /// The project it works on.
+    pub project: Name,
     /// Provider.
     pub provider: Provider,
     /// Runtime name in `factory.yaml`.
@@ -116,17 +110,6 @@ pub struct AgentChange {
     pub state_id: Option<FogonId>,
 }
 
-/// Everything apply needs for a change of a workflow.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkflowChange {
-    /// The project it belongs to.
-    pub project: Name,
-    /// The rendered workflow; handlers are agent names until apply knows their IDs.
-    pub desired: DesiredWorkflow,
-    /// The tracked row, when the workflow is tracked.
-    pub state_id: Option<FogonId>,
-}
-
 /// Everything apply needs for a change of a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectChange {
@@ -134,7 +117,7 @@ pub struct ProjectChange {
     pub name: Name,
     /// URL of the home repository.
     pub home_repo: String,
-    /// Team agent names.
+    /// Team agent names of the old brigade: always empty for a project with its own agent.
     pub team: Vec<Name>,
     /// Every URL the project should have as `github_repo` resources.
     pub repos: Vec<String>,
@@ -142,7 +125,9 @@ pub struct ProjectChange {
     pub repos_to_add: Vec<String>,
     /// The title the project should have.
     pub title: String,
-    /// Whether the project must be (re)bound to its workflow.
+    /// The workflow the project uses: the workspace's default one (D105).
+    pub workflow: RemoteId,
+    /// Whether the project must be (re)bound to that workflow.
     pub bind_workflow: bool,
     /// The tracked row, when the project is tracked.
     pub state_id: Option<FogonId>,
@@ -151,8 +136,6 @@ pub struct ProjectChange {
 /// The data of a change, typed, so apply needs nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangeData {
-    /// Create a status.
-    Status(NewStatus),
     /// Add a URL to the registry.
     RegistryAdd {
         /// The URL as written in `factory.yaml`.
@@ -176,8 +159,13 @@ pub enum ChangeData {
         /// Its state row.
         state_id: FogonId,
     },
-    /// Create or update a workflow.
-    Workflow(Box<WorkflowChange>),
+    /// Stop tracking the workflow the old brigade made for a project; Multica keeps it.
+    WorkflowForget {
+        /// The project it belonged to.
+        project: Name,
+        /// Its state row.
+        state_id: FogonId,
+    },
     /// Create or update a project.
     Project(Box<ProjectChange>),
     /// Archive a project.
@@ -251,8 +239,6 @@ impl SyncPlan {
 pub struct SyncContext<'a> {
     /// The validated configuration.
     pub factory: &'a Factory,
-    /// The brigade pack.
-    pub pack: &'a dyn BrigadePack,
     /// The state.
     pub state: &'a dyn StateStore,
     /// The orchestrator.
@@ -269,10 +255,8 @@ pub struct SyncContext<'a> {
 /// [`SyncError`] when the pack, the state or the orchestrator cannot be read.
 pub async fn plan_sync(ctx: &SyncContext<'_>) -> Result<SyncPlan, SyncError> {
     let mut planner = Planner::load(ctx).await?;
-    planner.check_memory_repo();
-    planner.plan_agents()?;
+    planner.plan_agents();
     planner.plan_agent_archives();
-    planner.plan_statuses();
     planner.plan_registry();
     planner.plan_projects().await?;
     planner.plan_project_archives();

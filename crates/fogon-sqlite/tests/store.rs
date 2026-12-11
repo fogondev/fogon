@@ -59,7 +59,8 @@ fn new_runtime(n: &str) -> NewRuntime {
 fn new_agent(n: &str, runtime: &FogonId) -> NewAgent {
     NewAgent {
         name: name(n),
-        role: Role::Developer,
+        role: Some(Role::Developer),
+        project: None,
         provider: Provider::ClaudeCode,
         runtime: runtime.clone(),
         remote_id: remote(&format!("ag-{n}")),
@@ -100,7 +101,8 @@ async fn ac1_open_creates_file_and_directory_and_applies_migration_1() {
         .fetch_all(&mut conn)
         .await
         .expect("select");
-    assert_eq!(rows.len(), 15);
+    assert_eq!(rows.len(), 16);
+    assert_eq!(rows[15].get::<String, _>(1), "add_agent_project");
     assert_eq!(rows[14].get::<String, _>(1), "add_approval_cards");
     assert_eq!(rows[13].get::<String, _>(1), "add_run_recipe_columns");
     assert_eq!(rows[12].get::<String, _>(1), "add_run_message_tables");
@@ -329,7 +331,7 @@ async fn ac8_agent_crud() {
     assert_eq!(listed.len(), 2);
 
     let mut changed = agent.clone();
-    changed.role = Role::Ciso;
+    changed.role = Some(Role::Ciso);
     changed.provider = Provider::Codex;
     changed.remote_id = remote("other");
     f.store

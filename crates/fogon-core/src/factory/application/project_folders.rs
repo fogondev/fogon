@@ -145,7 +145,7 @@ pub fn load_factory_with_folders(
                     continue;
                 }
                 origins.push((project.name.clone(), file));
-                if project.team.is_empty() {
+                if project.team.is_empty() && project.agent_profile.is_none() {
                     project.team.clone_from(&brigade);
                 }
                 added.push((folder, project));
@@ -465,6 +465,8 @@ fn create_project(
             url: origin.to_owned(),
             home: Some(true),
         }],
+        agent_profile: None,
+        done_criteria: Vec::new(),
         team: Vec::new(),
         integration_gate: None,
         base_branch: Some(base_branch(ctx.probe, folder)),

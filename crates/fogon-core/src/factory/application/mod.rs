@@ -6,6 +6,7 @@ mod brigade;
 mod desired;
 mod doctor;
 mod doctor_host;
+mod harness;
 mod init;
 mod init_project;
 mod init_projects;
@@ -47,14 +48,16 @@ pub use brigade::{
     workflow_policy,
 };
 pub use desired::{
-    DesiredAgent, DesiredStep, DesiredWorkflow, desired_agent, desired_workflow, new_status,
-    personality_block, placeholders, render_preamble,
+    DesiredAgent, DesiredProjectAgent, DesiredStep, DesiredWorkflow, desired_agent,
+    desired_project_agent, desired_workflow, new_status, personality_block, placeholders,
+    render_preamble,
 };
 pub use doctor::{Check, CheckStatus, DoctorReport, DoctorState, OrchestratorAccess, run_doctor};
 pub use doctor_host::HostTarget;
+pub use harness::base_prompt;
 pub use init::{
-    FactoryFileAction, InitAnswers, MachineChoice, TELEMETRY_QUESTION, default_draft, host_match,
-    machine_choices, plan_factory_file, telemetry_answer, utc_stamp,
+    DEFAULT_PROFILE, FactoryFileAction, InitAnswers, MachineChoice, TELEMETRY_QUESTION,
+    default_draft, host_match, machine_choices, plan_factory_file, telemetry_answer, utc_stamp,
 };
 pub use init_project::{
     FileAction, Files, InitProjectError, InitProjectPlan, PlannedFile, ProjectTemplates,
@@ -73,7 +76,7 @@ pub use permissions::{
 };
 pub use plan::{
     AgentChange, ChangeData, FieldChange, PlanAction, PlannedChange, ProjectChange, SyncContext,
-    SyncError, SyncPlan, WorkflowChange, plan_sync, sync_scope,
+    SyncError, SyncPlan, plan_sync, sync_scope,
 };
 pub use ports::{Environment, FactorySource, FactorySourceError, Orchestrator, OrchestratorError};
 pub use project_folders::{

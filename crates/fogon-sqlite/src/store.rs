@@ -211,13 +211,36 @@ fn runtime_from(row: &sqlx::sqlite::SqliteRow) -> Result<RuntimeState, StateErro
     })
 }
 
+/// What the `role` column holds for a project's agent, which has no role (D105).
+const PROJECT_AGENT_ROLE: &str = "project";
+
+fn read_agent_role(value: &str) -> Result<Option<Role>, StateError> {
+    if value == PROJECT_AGENT_ROLE {
+        return Ok(None);
+    }
+    Role::parse(value)
+        .map(Some)
+        .ok_or_else(|| corrupt("role", value, "unknown"))
+}
+
+fn agent_role_text(role: Option<Role>) -> &'static str {
+    role.map_or(PROJECT_AGENT_ROLE, Role::id)
+}
+
 fn agent_from(row: &sqlx::sqlite::SqliteRow) -> Result<AgentState, StateError> {
     let role = text(row, "role")?;
     let provider = text(row, "provider")?;
+    let project = opt_text(row, "project")?;
     Ok(AgentState {
         id: read_id(row, "id")?,
         name: read_name(row)?,
-        role: Role::parse(&role).ok_or_else(|| corrupt("role", &role, "unknown"))?,
+        role: read_agent_role(&role)?,
+        project: project
+            .map(|name| {
+                name.parse::<Name>()
+                    .map_err(|e| corrupt("agent project", &name, e))
+            })
+            .transpose()?,
         provider: Provider::parse(&provider)
             .ok_or_else(|| corrupt("provider", &provider, "unknown"))?,
         runtime: read_id(row, "runtime_id")?,
@@ -499,6 +522,7 @@ fn agent_select(scope: &StateScope) -> sea_query::SelectStatement {
             Agents::Id,
             Agents::Name,
             Agents::Role,
+            Agents::Project,
             Agents::Provider,
             Agents::RuntimeId,
             Agents::RemoteId,
@@ -631,6 +655,7 @@ impl StateStore for SqliteStateStore {
                 Agents::Scope,
                 Agents::Name,
                 Agents::Role,
+                Agents::Project,
                 Agents::Provider,
                 Agents::RuntimeId,
                 Agents::RemoteId,
@@ -639,7 +664,8 @@ impl StateStore for SqliteStateStore {
                 id.as_str().into(),
                 scope.as_str().into(),
                 agent.name.as_str().into(),
-                agent.role.id().into(),
+                agent_role_text(agent.role).into(),
+                agent.project.as_ref().map(Name::as_str).into(),
                 agent.provider.id().into(),
                 agent.runtime.as_str().into(),
                 agent.remote_id.as_str().into(),
@@ -650,6 +676,7 @@ impl StateStore for SqliteStateStore {
             id,
             name: agent.name,
             role: agent.role,
+            project: agent.project,
             provider: agent.provider,
             runtime: agent.runtime,
             remote_id: agent.remote_id,
@@ -694,7 +721,8 @@ impl StateStore for SqliteStateStore {
         update
             .table(Agents::Table)
             .value(Agents::Name, agent.name.as_str())
-            .value(Agents::Role, agent.role.id())
+            .value(Agents::Role, agent_role_text(agent.role))
+            .value(Agents::Project, agent.project.as_ref().map(Name::as_str))
             .value(Agents::Provider, agent.provider.id())
             .value(Agents::RuntimeId, agent.runtime.as_str())
             .value(Agents::RemoteId, agent.remote_id.as_str())

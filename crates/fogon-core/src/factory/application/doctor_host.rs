@@ -40,18 +40,13 @@ fn host_checks_into(
         .iter()
         .filter(|agent| agent.runtime == target.runtime.name)
         .collect();
-    if agents.is_empty() {
+    let providers = factory.providers_on(&target.runtime.name);
+    if providers.is_empty() {
         checks.push(passed(
             "host".to_owned(),
             format!("no agent uses runtime {}", target.runtime.name.as_str()),
         ));
         return;
-    }
-    let mut providers: Vec<Provider> = Vec::new();
-    for agent in &agents {
-        if !providers.contains(&agent.provider) {
-            providers.push(agent.provider);
-        }
     }
     let statuses = target.provider.status(&providers);
     for provider in providers {
@@ -205,7 +200,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::factory::application::plan_tests::{World, draft};
+    use crate::factory::application::plan_tests::{World, brigade_draft as draft};
     use crate::factory::application::runtime_port::{AuthMethod, ProviderStatus};
     use crate::factory::domain::RuntimeDraft;
 
@@ -316,7 +311,7 @@ mod tests {
 
     #[test]
     fn a_role_dir_of_another_user_gets_a_hint_and_changes_nothing_else() {
-        let world = World::new();
+        let world = World::with(draft());
         let runtime = world.factory.runtimes().first().unwrap();
         let all_good = || Fake::all(&logged_in(LoginSource::Environment));
         let run = |fake: &Fake| {
@@ -350,7 +345,7 @@ mod tests {
     #[test]
     fn roles_that_share_the_environment_credential_say_so_once() {
         let fake = Fake::new(installed(), Fake::all(&logged_in(LoginSource::Environment)));
-        let lines = lines(&World::new(), "local", "/d", &fake);
+        let lines = lines(&World::with(draft()), "local", "/d", &fake);
 
         assert_eq!(lines.len(), 7, "{lines:?}");
         assert_eq!(lines[0], "ok   host claude-code CLI: 2.1.337 (Claude Code)");
@@ -373,7 +368,7 @@ mod tests {
         logins[3].1 = LoginState::NoConfigDir("is a symlink".into());
         logins[4].1 = not_logged_in();
         let fake = Fake::new(installed(), logins);
-        let lines = lines(&World::new(), "local", "/home/f/.fogon", &fake);
+        let lines = lines(&World::with(draft()), "local", "/home/f/.fogon", &fake);
 
         assert_eq!(lines.len(), 6, "{lines:?}");
         assert!(
@@ -398,7 +393,7 @@ mod tests {
         logins[0].1 = LoginState::Failed("timed out after 10 s".into());
         logins.remove(1);
         let fake = Fake::new(installed(), logins);
-        let lines = lines(&World::new(), "local", "/d", &fake);
+        let lines = lines(&World::with(draft()), "local", "/d", &fake);
 
         assert_eq!(
             lines[1],
@@ -423,7 +418,7 @@ mod tests {
             ),
         ] {
             let fake = Fake::new(state.clone(), Fake::all(&not_logged_in()));
-            let lines = lines(&World::new(), "local", "/d", &fake);
+            let lines = lines(&World::with(draft()), "local", "/d", &fake);
             assert_eq!(lines, [line]);
             assert!(fake.asked.lock().unwrap().is_empty());
         }
@@ -471,7 +466,7 @@ mod tests {
             LoginState::NoConfigDir("missing".into()),
         )];
         let fake = Fake::new(installed(), logins);
-        let lines = lines(&World::new(), "local", "/d\u{1b}[31m", &fake);
+        let lines = lines(&World::with(draft()), "local", "/d\u{1b}[31m", &fake);
 
         assert!(
             lines[1].contains("no config dir \"/d\\u{1b}[31m\"/roles/"),

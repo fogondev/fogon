@@ -1010,7 +1010,8 @@ fn sync_state_with(home: &Home, url: &str, extra: &[(&'static str, Role, u32)]) 
                     &scope,
                     NewAgent {
                         name: name(agent),
-                        role,
+                        role: Some(role),
+                        project: None,
                         provider: Provider::ClaudeCode,
                         runtime: local.id.clone(),
                         remote_id: remote(uid(id)),

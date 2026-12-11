@@ -164,9 +164,12 @@ fn is_unchanged(cursor: &IssueCursor, issue: &RemoteIssue) -> bool {
 /// Gives each agent's role to its stored runs that have none.
 async fn assign_roles(ctx: &CollectContext<'_>, agents: &[AgentState]) -> Result<(), MetricsError> {
     for agent in agents {
-        ctx.store
-            .assign_role(ctx.scope, &agent.remote_id, agent.role)
-            .await?;
+        // A project's agent has no role (D105): its runs stay unmapped until E4 reworks metrics.
+        if let Some(role) = agent.role {
+            ctx.store
+                .assign_role(ctx.scope, &agent.remote_id, role)
+                .await?;
+        }
     }
     Ok(())
 }
@@ -180,6 +183,7 @@ async fn assign_roles(ctx: &CollectContext<'_>, agents: &[AgentState]) -> Result
 /// # Errors
 /// [`MetricsError::NoProjects`] before any request; the first orchestrator or state error
 /// otherwise (rows stored before it stay). A 404 on one issue only skips that issue.
+#[allow(clippy::too_many_lines)] // one pass over the workspace; splitting it hides the shape
 pub async fn collect_usage(
     ctx: &CollectContext<'_>,
     full: bool,
@@ -190,7 +194,10 @@ pub async fn collect_usage(
     }
     let agents = ctx.state.agents(ctx.scope).await?;
     assign_roles(ctx, &agents).await?;
-    let roles: HashMap<&RemoteId, _> = agents.iter().map(|a| (&a.remote_id, a.role)).collect();
+    let roles: HashMap<&RemoteId, _> = agents
+        .iter()
+        .filter_map(|a| Some((&a.remote_id, a.role?)))
+        .collect();
     let cursors: HashMap<RemoteId, _> = ctx
         .store
         .issue_cursors(ctx.scope)

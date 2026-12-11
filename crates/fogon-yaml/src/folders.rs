@@ -71,6 +71,15 @@ pub fn render_project(project: &ProjectDraft) -> String {
             let _ = writeln!(out, "    home: {home}");
         }
     }
+    if let Some(profile) = &project.agent_profile {
+        let _ = writeln!(out, "agent_profile: {}", quoted(profile));
+    }
+    if !project.done_criteria.is_empty() {
+        out.push_str("done_criteria:\n");
+        for criterion in &project.done_criteria {
+            let _ = writeln!(out, "  - {}", quoted(criterion));
+        }
+    }
     if !project.team.is_empty() {
         out.push_str("team:\n");
         for member in &project.team {
