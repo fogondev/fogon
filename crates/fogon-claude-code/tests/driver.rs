@@ -628,7 +628,7 @@ fn the_run_secret_goes_only_to_the_mcp_server_through_a_private_file() {
     );
     assert_eq!(
         std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o600
+        0o400
     );
     assert_eq!(
         std::fs::metadata(&private).unwrap().permissions().mode() & 0o777,
@@ -744,14 +744,20 @@ fn a_host_turn_carries_the_guard_and_the_turn_meter_with_a_private_policy() {
     let pre = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         .as_str()
         .unwrap();
+    assert!(
+        pre.starts_with("[ -x '/opt/fogon/bin/fogon' ] || { echo 'fogon guard missing' >&2; exit 2; }; exec '/opt/fogon/bin/fogon' guard --policy '"),
+        "{pre}"
+    );
     let policy = pre
-        .strip_prefix("/opt/fogon/bin/fogon guard --policy ")
-        .unwrap();
+        .split("--policy '")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches('\'');
     assert!(policy.starts_with(private.to_str().unwrap()), "{policy}");
     assert!(policy.contains("fogon-run-policy-"));
     assert_eq!(
         std::fs::metadata(policy).unwrap().permissions().mode() & 0o777,
-        0o600
+        0o400
     );
     let meter = settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
         .as_str()
@@ -785,9 +791,7 @@ fn a_sandbox_turn_carries_the_guard_and_hands_the_launcher_its_files() {
         settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap()
-            .starts_with(
-                "/opt/fogon/bin/fogon guard --policy /tmp/fogon-run-files/fogon-run-policy-"
-            )
+            .contains("guard --policy '/tmp/fogon-run-files/fogon-run-policy-")
     );
     assert_eq!(invocation.files.len(), 2);
     let mcp = invocation
@@ -814,4 +818,47 @@ fn a_guard_with_no_place_for_its_policy_refuses_the_turn() {
     let task = task(&harness, "Fix the login", None);
     let driver = ClaudeCodeDriver::new(guarded(None, None));
     assert!(driver.invocation(&turn(&task, None, false)).is_err());
+}
+
+/// The generated hook exits 2 (a block) when the guard program is gone, and still runs the guard
+/// when the program's path has a space in it.
+#[cfg(unix)]
+#[test]
+fn the_guard_hook_of_a_run_fails_closed_and_survives_a_path_with_a_space() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("with space").join("fogon");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "#!/bin/sh\necho \"ran $*\"\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let private = dir.path().join("a b");
+    let harness = Harness::new();
+    let task = task(&harness, "Fix the login", None);
+    let mut config = guarded(Some(&private), None);
+    config.guard.as_mut().unwrap().program = program.display().to_string();
+    let driver = ClaudeCodeDriver::new(config);
+    let invocation = driver.invocation(&turn(&task, None, false)).unwrap();
+    let settings = settings_of(&invocation);
+    let hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = |command: &str| {
+        std::process::Command::new("sh")
+            .args(["-c", command])
+            .output()
+            .unwrap()
+    };
+    let out = run(&hook);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("ran guard --policy"));
+    std::fs::remove_file(&program).unwrap();
+    let out = run(&hook);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("fogon guard missing"));
+    driver.release(&task.run.id);
 }

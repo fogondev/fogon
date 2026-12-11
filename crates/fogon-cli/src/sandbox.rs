@@ -261,6 +261,21 @@ fn ensure_sandbox(
         .status()
         .is_ok_and(|status| status.success());
     if exists {
+        // A sandbox made before the per-project mounts still holds the whole root: refuse to use it.
+        let listing = output_of(sbx().args(["ls", "--json"]), "sbx ls --json").unwrap_or_default();
+        if let Some(found) = fogon_launcher::sandbox_facts::workspace_mismatch(
+            &listing,
+            name,
+            &config.workspaces.join(project),
+        ) {
+            return Err(fogon_launcher::sandbox_facts::MountMismatch {
+                project: project.to_owned(),
+                sandbox: name.to_owned(),
+                found,
+                expected: config.workspaces.join(project).display().to_string(),
+            }
+            .message());
+        }
         say(out, "exists");
     } else {
         let mut create = sbx();

@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use async_trait::async_trait;
 use fogon_core::factory::application::{
-    CheckStatus, DoctorInputs, DoctorReport, OrchestratorAccess, OrchestratorProbe, RuntimeFact,
-    SandboxAccess, SandboxFact, run_doctor, uses_sandboxes,
+    Check, CheckStatus, DoctorInputs, DoctorReport, OrchestratorAccess, OrchestratorProbe,
+    RuntimeFact, SandboxAccess, SandboxFact, run_doctor, uses_sandboxes,
 };
 use fogon_core::factory::domain::{Factory, LauncherKind, OrchestratorMode};
 use fogon_host_runtime::{DEFAULT_TIMEOUT, HostRuntime};
@@ -162,7 +162,12 @@ fn local_report(
         Some(reason) => SandboxAccess::Skip(reason),
         None => SandboxAccess::Facts(&facts),
     };
-    runtime.block_on(run_doctor(
+    let mismatches = if skip.is_none() {
+        sandbox_mount_mismatches(factory, home)
+    } else {
+        Vec::new()
+    };
+    let mut report = runtime.block_on(run_doctor(
         factory,
         &DoctorInputs {
             orchestrator: OrchestratorAccess::Local(detail),
@@ -171,7 +176,33 @@ fn local_report(
                 .as_ref()
                 .map(|host| host as &dyn fogon_core::factory::application::RuntimeProvider),
         },
-    ))
+    ));
+    for mismatch in mismatches {
+        report.checks.push(Check {
+            name: format!("mounts of sandbox {}", mismatch.sandbox),
+            status: CheckStatus::Failed(mismatch.message()),
+        });
+    }
+    report
+}
+
+/// The sandboxes that still hold a wider mount than their project's folder.
+fn sandbox_mount_mismatches(
+    factory: &Factory,
+    home: Option<&Path>,
+) -> Vec<fogon_launcher::sandbox_facts::MountMismatch> {
+    let Some(home) = home else {
+        return Vec::new();
+    };
+    let Ok(settings) = SandboxConfig::load(&home.join(".fogon").join("sandbox.yaml"), home) else {
+        return Vec::new();
+    };
+    let projects: Vec<String> = factory
+        .projects()
+        .iter()
+        .map(|project| project.name.as_str().to_owned())
+        .collect();
+    fogon_launcher::sandbox_facts::mount_mismatches(&settings, &projects)
 }
 
 /// What `sbx` says about the sandbox of each project (the launcher crate asks; `fogond`'s doctor

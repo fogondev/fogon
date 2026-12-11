@@ -162,10 +162,15 @@ fn per_project(dir: &Path) -> ProjectSbxLauncher {
 fn each_project_runs_in_its_own_sandbox() {
     let dir = PathBuf::from("/h");
     let launcher = per_project(&dir);
-    // The mount is the root or its `work` folder: both name the project the same way.
+    // The project is the first level below the configured workspaces folder, exactly.
     assert_eq!(
-        launcher.sandbox_of(&dir.join("workspaces/work/shop/SHOP-1")),
+        launcher.sandbox_of(&dir.join("workspaces/shop/SHOP-1")),
         Ok("fogon-shop".to_owned())
+    );
+    assert_eq!(
+        launcher.sandbox_of(&dir.join("workspaces/work/SHOP-1")),
+        Ok("fogon-work".to_owned()),
+        "a folder called work is a project like any other"
     );
     let mut work_mount = per_project(&dir);
     work_mount.base.workspaces = dir.join(".fogon/work");

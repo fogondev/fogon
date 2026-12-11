@@ -168,7 +168,7 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    options.mode(0o600);
+    options.mode(0o400);
     let mut file = options.open(path)?;
     file.write_all(text.as_bytes())
 }

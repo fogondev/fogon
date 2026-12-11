@@ -126,6 +126,18 @@ fn the_gateway_of_the_host_is_reachable_by_name_on_every_platform() {
 }
 
 #[test]
+fn a_given_host_address_replaces_host_gateway() {
+    let mut launcher = launcher(&PathBuf::from("/h"));
+    launcher.network = "fogon-net".to_owned();
+    launcher.host_address = Some("172.20.0.1".parse().unwrap());
+    let plan = plan(&launcher, &invocation());
+    assert_eq!(
+        after(&plan.args, "--add-host"),
+        ["host.docker.internal:172.20.0.1"]
+    );
+}
+
+#[test]
 fn the_environment_is_the_allowlist_and_travels_in_a_file_never_on_the_command_line() {
     let dir = PathBuf::from("/h");
     let plan = plan(&launcher(&dir), &invocation());
