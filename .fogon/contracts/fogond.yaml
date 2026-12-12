@@ -71,7 +71,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 2.1.0
+  version: 2.2.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -1400,7 +1400,10 @@ components:
       required: [action, kind, target]
       properties:
         action: { type: string, enum: [create, update] }
-        kind: { type: string, enum: [project] }
+        kind:
+          type: string
+          enum: [project, agent, assignment]
+          description: "An agent, a project, or an agent assigned to (or made the default of) a project: `<agent> → <project>` (D139)."
         target: { type: string, x-fogon-untrusted: true }
 
     SyncPlan:
@@ -1421,6 +1424,10 @@ components:
                   detail: { type: string, x-fogon-untrusted: true, description: "Why, and the fields that change." }
         blockers: { type: array, items: { type: string, x-fogon-untrusted: true } }
         warnings: { type: array, items: { type: string, x-fogon-untrusted: true } }
+        notes:
+          type: array
+          description: Facts to read before applying, such as the deprecation of `agent_profiles` (D139).
+          items: { type: string, x-fogon-untrusted: true }
 
     Tokens:
       type: object

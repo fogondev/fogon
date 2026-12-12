@@ -401,6 +401,28 @@ describe("opening a folder (S2)", () => {
     expect(post?.body).toEqual({ fingerprint: "0123456789abcdef" });
   });
 
+  it("shows the notes of a plan, such as the deprecation of agent_profiles", async () => {
+    const user = userEvent.setup();
+    mount({
+      bring: () => Response.json({ name: "alpha", path: "/x", created: [], sync_needed: true }),
+      plan: () =>
+        Response.json(
+          plan({
+            changes: [
+              { action: "update", kind: "agent", target: "alpha-agent", detail: "model: opus" },
+            ],
+            notes: ["agent_profiles in factory.yaml are deprecated (D139)"],
+          }),
+        ),
+    });
+    await openFolder(user, "/Users/me/alpha");
+    const dialog = await screen.findByRole("dialog");
+    await user.click(await within(dialog).findByRole("button", { name: "Open project" }));
+    const list = await within(dialog).findByRole("list", { name: "Sync plan" });
+    expect(within(list).getByText(/update agent/)).toBeTruthy();
+    expect(within(dialog).getByText(/agent_profiles in factory.yaml are deprecated/)).toBeTruthy();
+  });
+
   it("cannot apply a plan with blockers", async () => {
     const user = userEvent.setup();
     mount({

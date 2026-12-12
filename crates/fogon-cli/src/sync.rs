@@ -8,11 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fogon_app::open_local_config;
 use fogon_core::factory::application::{
-    Clock, ConfigTarget, CredentialStore, Environment, SyncContext, SyncError, apply_sync,
+    Clock, CredentialStore, DeclarativeTarget, Environment, SyncContext, SyncError, apply_sync,
     plan_sync,
 };
 use fogon_core::factory::domain::{Factory, OrchestratorMode, Timestamp};
-use fogon_orchestrator_client::RemoteControl;
 use fogon_sqlite::resolve_state_path;
 
 use crate::{config, say};
@@ -95,7 +94,14 @@ pub(crate) fn run(
                     out,
                     &format!("applying to this machine ({})", path.display()),
                 );
-                execute((out, err), &factory, &target, "this machine", action).await
+                execute(
+                    (out, err),
+                    &factory,
+                    &target.sync_target(),
+                    "this machine",
+                    action,
+                )
+                .await
             })
         }
         OrchestratorMode::Remote => {
@@ -106,11 +112,10 @@ pub(crate) fn run(
             };
             // The file chooses where the token goes: show the destination before any request.
             say(out, &format!("contacting {}", remote.destination));
-            let target = RemoteControl::new(remote.client);
             runtime.block_on(execute(
                 (out, err),
                 &factory,
-                &target,
+                &remote.client,
                 &remote.destination,
                 action,
             ))
@@ -121,7 +126,7 @@ pub(crate) fn run(
 async fn execute(
     (out, err): (&mut dyn Write, &mut dyn Write),
     factory: &Factory,
-    target: &dyn ConfigTarget,
+    target: &dyn DeclarativeTarget,
     destination: &str,
     action: &Action,
 ) -> ExitCode {

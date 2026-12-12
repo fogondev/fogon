@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fogon_core::chat::control::{ControlApi, ControlEvent, ControlEvents};
+use fogon_core::factory::application::PlaneTarget;
 use fogon_core::work::application::{
     Clock, ControlPlane, CreateTicket, DomainEvent, EmptyPromptSource, EventBus, Ports,
     PostMessage, Posted, PromptSource, QueueWaker, TicketFilter, ToolHost, WorkError, WorkStore,
 };
 use fogon_core::work::domain::{
-    Message, Project, Run, RunEvent, RunId, Ticket, TicketKey, TicketStatus,
+    Message, Project, Run, RunEvent, RunId, Ticket, TicketKey, TicketStatus, WorkspaceName,
 };
 use fogon_core::work::runtime::LocalLink;
 use fogon_sqlite::SqliteWorkStore;
@@ -74,6 +75,12 @@ impl LocalControl {
     #[must_use]
     pub fn new(plane: ControlPlane, bus: LocalBus) -> Self {
         Self { plane, bus }
+    }
+
+    /// The `default` workspace of this control plane as the target of `fogon sync` (D139).
+    #[must_use]
+    pub fn sync_target(&self) -> PlaneTarget {
+        PlaneTarget::new(self.plane.clone(), WorkspaceName::default())
     }
 }
 
