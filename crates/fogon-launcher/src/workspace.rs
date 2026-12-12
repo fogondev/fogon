@@ -201,6 +201,20 @@ impl GitWorkspace {
         // Each agent of a ticket works in its own directory (T2.2); an agent name is already
         // plain (lowercase letters, digits and dashes).
         let dir = workdir_for(&self.root, project, agent, ticket);
+        if agent.is_some() {
+            // A ticket's directory from before agents moves to the first agent that prepares it
+            // (migration 27 gave every such ticket its project's default agent), so the upgrade
+            // leaves no work in progress behind.
+            let legacy = workdir_for(&self.root, project, None, ticket);
+            if !dir.exists() && is_legacy(&legacy) {
+                if let Some(parent) = dir.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("cannot create {}: {}", parent.display(), e.kind()))?;
+                }
+                std::fs::rename(&legacy, &dir)
+                    .map_err(|e| format!("cannot move {}: {}", legacy.display(), e.kind()))?;
+            }
+        }
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create {}: {}", dir.display(), e.kind()))?;
         let dir = dir
@@ -227,6 +241,12 @@ impl GitWorkspace {
             Err(notes.join("; "))
         }
     }
+}
+
+/// Whether `dir` is a ticket directory of the layout from before agents: a real directory, never
+/// a link (a link is left alone, like a link where a clone goes).
+fn is_legacy(dir: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
 }
 
 #[async_trait]

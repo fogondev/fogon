@@ -207,3 +207,29 @@ async fn each_agent_of_a_ticket_gets_its_own_directory() {
     assert!(first.join("kitchen/.git").is_dir());
     assert!(second.join("kitchen/.git").is_dir());
 }
+
+/// A ticket's directory from before agents (`work/<project>/<KEY>`) moves to the first agent that
+/// prepares it, so work in progress is not left behind by the upgrade (T2.2).
+#[tokio::test]
+async fn the_directory_of_a_ticket_from_before_agents_moves_to_its_agent() {
+    use fogon_core::work::domain::AgentName;
+    let scene = scene();
+    let workspace = workspace(&scene, &[URL]);
+    let legacy = workspace.prepare("fogon", &key()).await.unwrap();
+    std::fs::write(legacy.join("kitchen/wip.txt"), "unsaved").unwrap();
+    let agent = AgentName::new("fogon-agent").unwrap();
+    let dir = workspace
+        .prepare_for("fogon", Some(&agent), &key())
+        .await
+        .unwrap();
+    assert!(
+        dir.ends_with("work/fogon/fogon-agent/FOGO-4"),
+        "{}",
+        dir.display()
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("kitchen/wip.txt")).unwrap(),
+        "unsaved"
+    );
+    assert!(!legacy.exists(), "the old directory is gone");
+}
