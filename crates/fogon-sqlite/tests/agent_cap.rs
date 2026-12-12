@@ -73,7 +73,8 @@ async fn seeded(store: &SqliteWorkStore) {
             "alpha",
             &AgentProfile::new("claude-code"),
             NOW + i64::try_from(n).expect("small"),
-        );
+        )
+        .for_agent(ticket.agent);
         store
             .commit(Changes {
                 new_runs: vec![run],

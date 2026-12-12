@@ -783,6 +783,10 @@ pub struct RunDto {
     /// orchestrator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// The agent the run was queued for (L51, D154); absent from an older orchestrator and for a
+    /// run that belongs to no agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 impl From<&Run> for RunDto {
@@ -816,6 +820,7 @@ impl From<&Run> for RunDto {
             finished_at: r.finished_at,
             rev: r.rev,
             conversation: r.conversation.as_ref().map(ToString::to_string),
+            agent: r.agent.as_ref().map(ToString::to_string),
         }
     }
 }
@@ -855,6 +860,7 @@ impl TryFrom<RunDto> for Run {
             conversation: dto
                 .conversation
                 .map(crate::work::domain::ConversationId::new),
+            agent: dto.agent.as_deref().map(AgentName::new).transpose()?,
         })
     }
 }

@@ -75,10 +75,16 @@
 # conversations (D152): they stay readable, `Conversation.agent_deleted` is true, a message or a decision answers
 # `409 agent_deleted`, a running turn is cancelled and a new agent with the same name does not take them. 1.10.0 added
 # them: new routes, schemas and fields, so a 1.9 client keeps working.
+#
+# Run agent (S13, L51, D154): a run stores the agent it was queued for (`Run.agent`: the ticket's agent, else the
+# project's default; the conversation's for a turn). The agents' caps, a run's history and its execution read it, so
+# reassigning a ticket cancels its queued run and queues a new one for the new agent, while a run that is claimed or
+# running keeps its agent and the reassignment is refused until it is over. 1.11.0 added the field, optional, so a
+# 1.10 client keeps working.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.10.0
+  version: 1.11.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -2519,6 +2525,9 @@ components:
         conversation:
           type: string
           description: The conversation this run is a turn of; absent for the run of a ticket.
+        agent:
+          type: string
+          description: The agent the run was queued for, fixed when it was queued; absent for a run that belongs to no agent.
         project: { type: string }
         attempt: { type: integer, minimum: 1 }
         status: { $ref: "#/components/schemas/RunStatus" }

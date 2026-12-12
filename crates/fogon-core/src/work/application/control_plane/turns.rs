@@ -41,7 +41,7 @@ impl ControlPlane {
         let profile = self.profile_of(&project, Some(&conversation.agent)).await?;
         let turn = Run::enqueue_turn(
             crate::work::domain::RunId::new(self.ids.next_id()),
-            conversation.id.clone(),
+            conversation,
             &project.name,
             &profile,
             self.clock.now_ms(),

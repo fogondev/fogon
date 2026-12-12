@@ -10,8 +10,7 @@ use crate::work::domain::{
     Agent, AgentName, ClaimContext, ClaimGrant, ClaimRequest, ClaimStamp, Conversation,
     ConversationId, ConversationMessage, ConversationStatus, MAX_PENDING_PROPOSALS, Message,
     NewConversationMessage, Project, ProposalId, ProposalStatus, Run, RunEvent, RunId, RunStatus,
-    Ticket, TicketId, TicketKey, TicketProposal, Workspace, WorkspaceName, agent_of, apply_claim,
-    plan,
+    Ticket, TicketId, TicketKey, TicketProposal, Workspace, WorkspaceName, apply_claim, plan,
 };
 
 #[derive(Debug, Clone)]
@@ -431,31 +430,14 @@ impl WorkStore for InMemoryWorkStore {
             .values()
             .map(|p| (p.name.clone(), p.max_concurrent_runs))
             .collect();
-        // The agents' caps of this workspace, and whose agent each ticket in play belongs to.
+        // The agents' caps of this workspace; a run counts for the agent it was queued for.
         let caps: HashMap<AgentName, u32> = state
             .agents
             .values()
             .filter(|a| a.workspace == *workspace)
             .filter_map(|a| a.max_parallel_runs.map(|cap| (a.name.clone(), cap)))
             .collect();
-        let mut owners = HashMap::new();
-        if !caps.is_empty() {
-            for run in queued.iter().chain(&active) {
-                let Some(project) = state
-                    .projects
-                    .get(&run.project)
-                    .filter(|p| p.workspace == *workspace)
-                else {
-                    continue;
-                };
-                if let Some(ticket) = state.tickets.get(&run.ticket)
-                    && let Some(agent) = agent_of(ticket, project.default_agent.as_ref())
-                {
-                    owners.insert(ticket.id.clone(), agent);
-                }
-            }
-        }
-        let context = ClaimContext::new(limits, &active).with_agent_caps(caps, owners);
+        let context = ClaimContext::new(limits, &active).with_agent_caps(caps);
         let mut queued = queued;
         // A run whose ticket cannot take the claim is skipped: it never blocks the others.
         let (mut run, mut ticket) = loop {
