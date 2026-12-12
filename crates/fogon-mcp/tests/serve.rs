@@ -169,6 +169,7 @@ fn it_offers_the_work_tools_and_the_memory_tools() {
     assert_eq!(session.hello["result"]["serverInfo"]["name"], "fogon");
     let instructions = session.hello["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("deliver_result"), "{instructions}");
+    assert!(instructions.contains("create_ticket"), "{instructions}");
     let tools = session.request("tools/list", &json!({}));
     let mut names: Vec<&str> = tools["result"]["tools"]
         .as_array()
@@ -182,6 +183,7 @@ fn it_offers_the_work_tools_and_the_memory_tools() {
         [
             "consolidate",
             "context_pack",
+            "create_ticket",
             "deliver_result",
             "get_ticket",
             "link_pr",
@@ -217,6 +219,7 @@ fn a_conversation_turn_lists_only_the_read_tools_and_relays_nothing_else() {
         "link_pr",
         "report_problem",
         "get_ticket",
+        "create_ticket",
     ] {
         let result = session.call(write, &json!({"summary": "x", "outcome": "done"}));
         assert_eq!(result["isError"], json!(true), "{write}");

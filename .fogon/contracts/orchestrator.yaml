@@ -111,6 +111,21 @@
 # whole-workspace proposal shows the `parent` it made, together with its project children, in one step. The clients of
 # 1.15 and older ignore every new field.
 #
+# Tickets made by agents (S13, T7.2, D160; 1.17.0, additive): `Ticket` and `WorkspaceTicket` may carry `origin: agent` and a
+# `creation` (`agent`, `run`, `depth`): the agent and run that made it and its depth in the chain of tickets made by agents
+# (a ticket a person made is at depth 0; one an agent makes from a run is one deeper than the ticket of that run). `Agent`,
+# `CreateAgentBody` and `EditAgentBody` carry an optional `can_create` (`none`, `projects`, `workspace`; anything else is
+# `400`) that says where the agent may create tickets: `projects` the projects it is assigned to, `workspace` its workspace's
+# tickets and every project of the workspace. Absent means the default of its level: an agent assigned to no project (of the
+# whole workspace) creates in its workspace, an agent assigned to projects creates nothing. As every edit, `EditAgentBody` is
+# the whole agent: without `can_create` it clears it. The tool `create_ticket` of `callTool` (a run's tool, never a
+# conversation's) takes `title`, `description`, `acceptance_criteria`, `target` (a project name, or `workspace`) and an
+# optional `agent`, and creates the ticket: a project ticket goes straight to the queue (`todo` and a run, for `agent` or the
+# project's default agent), a workspace ticket waits in the backlog and has no run. It answers `is_error: true` with a reason
+# when `can_create` does not cover the target, the run's ticket is already at depth 2, the run has made 10 tickets, or the run
+# is tainted (the project's agent reads text from outside, D67). The target must be in the agent's workspace. A client of
+# 1.16 and older ignores the new fields.
+#
 # Blocked hosts in the run log (S7, T3.6, D144; 1.15.0, additive): a runtime whose launcher
 # enforces egress (the `sbx` pair sandbox) adds an `egress_blocked` event for each host the sandbox's policy refused during
 # a run. Its `payload` is JSON text `{"host": string, "reason": string, "count": integer}`: `count` is the refusals since
@@ -128,7 +143,7 @@
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.16.0
+  version: 1.17.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -2432,6 +2447,15 @@ components:
         description: { type: string }
         origin: { type: string, enum: [chat, cli, api], default: cli }
 
+    TicketCreation:
+      type: object
+      required: [agent, run, depth]
+      description: "Who made a ticket when an agent did (origin `agent`)."
+      properties:
+        agent: { type: string }
+        run: { type: string }
+        depth: { type: integer, minimum: 1, maximum: 2, description: "How deep in a chain of tickets made by agents it is." }
+
     WorkspaceTicket:
       type: object
       required: [id, workspace, key, title, description, status, origin, children, created_at, updated_at, rev]
@@ -2442,8 +2466,9 @@ components:
         title: { type: string, maxLength: 120, x-fogon-untrusted: true }
         description: { type: string, x-fogon-untrusted: true }
         status: { $ref: "#/components/schemas/TicketStatus" }
-        origin: { type: string, enum: [chat, cli, api, conversation] }
+        origin: { type: string, enum: [chat, cli, api, conversation, agent] }
         conversation: { type: string, description: "The conversation whose confirmed proposal made the ticket; absent for any other ticket." }
+        creation: { $ref: "#/components/schemas/TicketCreation" }
         children: { type: array, items: { $ref: "#/components/schemas/Ticket" }, description: "Its project tickets, oldest first." }
         created_at: { type: integer }
         updated_at: { type: integer }
@@ -2543,6 +2568,11 @@ components:
       enum: [lean, guided]
       description: "How much structure the base prompt rendered for the agent's projects carries; the legacy profile's, else `lean`, when absent."
 
+    AgentCanCreate:
+      type: string
+      enum: [none, projects, workspace]
+      description: "Where the agent may create tickets from a run; the default of its level (workspace for an agent of no project, none for an agent of projects) when absent."
+
     Agent:
       type: object
       required: [workspace, name, profile, created_at, updated_at]
@@ -2558,6 +2588,7 @@ components:
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
         harness: { $ref: "#/components/schemas/AgentHarness" }
+        can_create: { $ref: "#/components/schemas/AgentCanCreate" }
         template: { type: string, description: "The template it was created from; an edit never changes it." }
         created_at: { type: integer }
         updated_at: { type: integer }
@@ -2599,6 +2630,7 @@ components:
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
         harness: { $ref: "#/components/schemas/AgentHarness" }
+        can_create: { $ref: "#/components/schemas/AgentCanCreate" }
 
     EditAgentBody:
       type: object
@@ -2614,6 +2646,7 @@ components:
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
         harness: { $ref: "#/components/schemas/AgentHarness" }
+        can_create: { $ref: "#/components/schemas/AgentCanCreate" }
         template: { type: string, description: "Ignored: an edit never changes the template." }
 
     AgentRef:
@@ -2655,9 +2688,10 @@ components:
         result: { $ref: "#/components/schemas/TicketResult" }
         session: { $ref: "#/components/schemas/Session" }
         agent: { type: string, description: "The agent that works on the ticket; a new ticket gets its project's default agent. Absent from an older orchestrator." }
-        origin: { type: string, enum: [chat, cli, api, conversation] }
+        origin: { type: string, enum: [chat, cli, api, conversation, agent] }
         conversation: { type: string, description: "The conversation whose confirmed proposal made the ticket; absent for any other ticket." }
         parent: { type: string, pattern: "^[A-Z0-9]{2,6}-[0-9]+$", description: "The key of the workspace ticket it is a child of; absent for a ticket with no parent." }
+        creation: { $ref: "#/components/schemas/TicketCreation" }
         consumed_messages: { type: integer, minimum: 0 }
         created_at: { type: integer }
         updated_at: { type: integer }

@@ -494,6 +494,7 @@ async fn a_proposal_is_stored_listed_and_decided_once_with_its_tickets(store: &i
             },
             agent: Some(agent_name("dev")),
             conversation: Some(id("c-1")),
+            creation: None,
             created_at: 200,
         }],
         proposal_decisions: vec![ProposalDecision {

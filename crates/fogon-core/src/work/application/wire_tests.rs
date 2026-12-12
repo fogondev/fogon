@@ -143,3 +143,41 @@ fn the_claim_body_carries_talk_and_an_older_body_means_false() {
     let old: ClaimBody = serde_json::from_str(r#"{"free_slots":2}"#).expect("old body");
     assert!(!old.talk);
 }
+
+#[test]
+fn a_ticket_made_by_an_agent_keeps_its_creator_on_the_wire_and_a_human_one_has_none() {
+    let harness = Harness::new();
+    let human = block_on(harness.plane.post_message(PostMessage {
+        project: "fogon".to_owned(),
+        ticket: None,
+        text: "by a person".to_owned(),
+        submission_id: None,
+        origin: Origin::Chat,
+    }))
+    .expect("post")
+    .ticket;
+    let dto = TicketDto::from(&human);
+    assert!(
+        !serde_json::to_string(&dto).unwrap().contains("creation"),
+        "absent for a ticket a person made"
+    );
+    assert_eq!(Ticket::try_from(through_json(&dto)).unwrap(), human);
+
+    let mut made = human.clone();
+    made.origin = Origin::Agent;
+    made.creation = Some(Creation {
+        agent: AgentName::new("architect").expect("name"),
+        run: RunId::new("r1"),
+        depth: 2,
+    });
+    let json = serde_json::to_value(TicketDto::from(&made)).unwrap();
+    assert_eq!(json["origin"], "agent");
+    assert_eq!(
+        json["creation"],
+        serde_json::json!({"agent": "architect", "run": "r1", "depth": 2})
+    );
+    assert_eq!(
+        Ticket::try_from(through_json(&TicketDto::from(&made))).unwrap(),
+        made
+    );
+}

@@ -768,3 +768,58 @@ fn egress_hosts_are_allowed_listed_shown_and_removed_and_a_bad_one_is_refused() 
         "nothing bad was kept"
     );
 }
+
+#[test]
+fn can_create_is_set_at_creation_changed_cleared_and_shown_without_touching_the_rest() {
+    let rig = Rig::start();
+    assert_eq!(rig.agent(&["create", "plain"]).status.code(), Some(0));
+    let plain = text(&rig.agent(&["show", "plain"]).stdout);
+    assert!(
+        plain.contains("can create: (the default of its level)"),
+        "{plain}"
+    );
+
+    let created = rig.agent(&[
+        "create",
+        "architect",
+        "--can-create",
+        "workspace",
+        "--harness",
+        "guided",
+    ]);
+    assert_eq!(created.status.code(), Some(0), "{}", text(&created.stderr));
+    let shown = text(&rig.agent(&["show", "architect"]).stdout);
+    assert!(shown.contains("can create: workspace"), "{shown}");
+
+    let changed = rig.agent(&["update", "architect", "--can-create", "projects"]);
+    assert_eq!(changed.status.code(), Some(0), "{}", text(&changed.stderr));
+    let shown = text(&rig.agent(&["show", "architect"]).stdout);
+    assert!(shown.contains("can create: projects"), "{shown}");
+    // Naming only can_create leaves the harness (and the rest) as it was.
+    assert!(shown.contains("harness: guided"), "{shown}");
+
+    // And naming only the harness leaves can_create.
+    rig.agent(&["update", "architect", "--harness", "lean"]);
+    let shown = text(&rig.agent(&["show", "architect"]).stdout);
+    assert!(shown.contains("can create: projects"), "{shown}");
+
+    let cleared = rig.agent(&["update", "architect", "--clear-can-create"]);
+    assert_eq!(cleared.status.code(), Some(0), "{}", text(&cleared.stderr));
+    let shown = text(&rig.agent(&["show", "architect"]).stdout);
+    assert!(
+        shown.contains("can create: (the default of its level)"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_bad_can_create_or_both_can_create_flags_are_a_usage_error() {
+    let rig = Rig::start();
+    let bad = rig.agent(&["create", "bad", "--can-create", "everywhere"]);
+    assert_eq!(bad.status.code(), Some(2), "{}", text(&bad.stderr));
+    assert_eq!(rig.agent(&["show", "bad"]).status.code(), Some(1));
+    rig.agent(&["create", "ok", "--can-create", "projects"]);
+    let both = rig.agent(&["update", "ok", "--can-create", "none", "--clear-can-create"]);
+    assert_eq!(both.status.code(), Some(2));
+    assert!(text(&rig.agent(&["show", "ok"]).stdout).contains("can create: projects"));
+}

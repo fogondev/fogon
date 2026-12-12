@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use super::agent::AgentName;
 use super::error::DomainError;
-use super::ids::{ConversationId, TicketId};
+use super::ids::{ConversationId, RunId, TicketId};
 use super::key::TicketKey;
 use super::workspace::WorkspaceName;
 
@@ -95,6 +95,8 @@ pub enum Origin {
     Api,
     /// A proposal a person confirmed in a conversation (S9, T5.4).
     Conversation,
+    /// An agent created it from a run, through `fogon-mcp` (S13, T7.2, D160).
+    Agent,
 }
 
 impl Origin {
@@ -106,6 +108,7 @@ impl Origin {
             Self::Cli => "cli",
             Self::Api => "api",
             Self::Conversation => "conversation",
+            Self::Agent => "agent",
         }
     }
 
@@ -119,12 +122,32 @@ impl Origin {
             "cli" => Ok(Self::Cli),
             "api" => Ok(Self::Api),
             "conversation" => Ok(Self::Conversation),
+            "agent" => Ok(Self::Agent),
             other => Err(DomainError::Unknown {
                 kind: "origin",
                 name: crate::shared::domain::quote(other),
             }),
         }
     }
+}
+
+/// The farthest a chain of tickets made by agents goes (D160): a ticket a person made is at depth
+/// 0, one an agent made from its run is one deeper than the ticket of that run, and no run at this
+/// depth creates another.
+pub const MAX_CHAIN_DEPTH: u32 = 2;
+
+/// The most tickets one run creates (D160).
+pub const MAX_CREATED_PER_RUN: u32 = 10;
+
+/// Who made a ticket when an agent did (S13, T7.2, D160).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Creation {
+    /// The agent that made it.
+    pub agent: AgentName,
+    /// The run it made it from.
+    pub run: RunId,
+    /// How deep in a chain of tickets made by agents it is (at least 1).
+    pub depth: u32,
 }
 
 /// What the agent delivered.
@@ -190,6 +213,8 @@ pub struct Ticket {
     /// The workspace ticket this one is a child of (S5, D142); none for a ticket with no parent.
     /// Only a project ticket has one, and only a workspace ticket is one.
     pub parent: Option<TicketKey>,
+    /// The agent and run that made it, when an agent did (origin `agent`); none for any other.
+    pub creation: Option<Creation>,
     /// When it was created, Unix milliseconds.
     pub created_at: i64,
     /// The last change, Unix milliseconds.
@@ -199,6 +224,12 @@ pub struct Ticket {
 }
 
 impl Ticket {
+    /// How deep in a chain of tickets made by agents it is: 0 for one a person made.
+    #[must_use]
+    pub fn chain_depth(&self) -> u32 {
+        self.creation.as_ref().map_or(0, |creation| creation.depth)
+    }
+
     /// A new ticket.
     #[must_use]
     pub fn open(
@@ -222,6 +253,7 @@ impl Ticket {
             consumed_messages: 0,
             conversation: None,
             parent: None,
+            creation: None,
             created_at: now,
             updated_at: now,
             rev: 0,
@@ -288,6 +320,8 @@ pub struct WorkspaceTicket {
     pub origin: Origin,
     /// The conversation whose confirmed proposal made it; none for any other ticket.
     pub conversation: Option<ConversationId>,
+    /// The agent and run that made it, when an agent did (origin `agent`).
+    pub creation: Option<Creation>,
     /// When it was created, Unix milliseconds.
     pub created_at: i64,
     /// The last change, Unix milliseconds.
@@ -315,6 +349,7 @@ impl WorkspaceTicket {
             status: draft.status,
             origin: draft.origin,
             conversation: None,
+            creation: None,
             created_at: now,
             updated_at: now,
             rev: 0,

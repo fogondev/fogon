@@ -3,6 +3,7 @@
 //! the control plane: the HTTP adapter (or the local link) checks that the calling runtime holds
 //! the run and only then asks it.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -11,9 +12,9 @@ use serde_json::{Value, json};
 
 use fogon_core::problem::domain::{ACK, NewProblem};
 use fogon_core::work::application::{
-    ControlPlane, ProposeChild, ProposeTicket, TicketOutcome, ToolHost,
+    ControlPlane, CreateAgentTicket, ProposeChild, ProposeTicket, TicketOutcome, ToolHost,
 };
-use fogon_core::work::domain::{Run, Ticket};
+use fogon_core::work::domain::{AgentName, Run, Ticket};
 use fogon_core::work::runtime::{ToolCall, ToolReply};
 
 /// The most messages of the thread `get_ticket` returns.
@@ -46,6 +47,9 @@ pub trait MemoryTools: Send + Sync {
 pub struct WorkTools {
     plane: ControlPlane,
     memory: Option<Arc<dyn MemoryTools>>,
+    /// Projects whose agent reads text from outside the workspace (D67): their runs are tainted
+    /// and create no tickets (D160).
+    reading_outside: BTreeSet<String>,
 }
 
 fn ok(value: &Value) -> ToolReply {
@@ -99,6 +103,19 @@ struct ProposedChildArgs {
     acceptance_criteria: Vec<String>,
 }
 
+/// The arguments of `create_ticket`: the work and where it goes, nothing about who, what origin
+/// or how deep (those are the platform's, D160).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateTicketArgs {
+    title: String,
+    #[serde(default)]
+    description: String,
+    acceptance_criteria: Vec<String>,
+    project: Option<String>,
+    agent: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Problem {
@@ -114,7 +131,16 @@ impl WorkTools {
         Self {
             plane,
             memory: None,
+            reading_outside: BTreeSet::new(),
         }
+    }
+
+    /// Marks the projects whose agents read text from outside (D67): `create_ticket` refuses their
+    /// runs, the same way their memory counts as tainted.
+    #[must_use]
+    pub fn reading_outside(mut self, projects: impl IntoIterator<Item = String>) -> Self {
+        self.reading_outside = projects.into_iter().collect();
+        self
     }
 
     /// Adds the memory tools.
@@ -235,6 +261,42 @@ impl WorkTools {
 }
 
 impl WorkTools {
+    /// `create_ticket` (S13, T7.2, D160): hands work to another agent. A project ticket goes
+    /// straight to the queue; a workspace ticket waits in the backlog.
+    async fn create_ticket(&self, run: &Run, arguments: &str) -> ToolReply {
+        let input: CreateTicketArgs = match serde_json::from_str(arguments) {
+            Ok(input) => input,
+            Err(e) => return error(&format!("create_ticket: {e}")),
+        };
+        let agent = match input.agent.as_deref().map(AgentName::new).transpose() {
+            Ok(agent) => agent,
+            Err(e) => return error(&format!("create_ticket: {e}")),
+        };
+        let tainted = self.reading_outside.contains(&run.project);
+        let request = CreateAgentTicket {
+            title: input.title,
+            description: input.description,
+            acceptance_criteria: input.acceptance_criteria,
+            project: input.project,
+            agent,
+        };
+        match self
+            .plane
+            .create_ticket_as_agent(run, request, tainted)
+            .await
+        {
+            Ok(made) => ok(&json!({
+                "key": made.key.to_string(),
+                "status": made.status.as_str(),
+                "origin": "agent",
+                "depth": made.depth,
+                "run": made.run.map(|r| r.to_string()),
+                "agent": made.agent.map(|a| a.to_string()),
+            })),
+            Err(e) => error(&format!("create_ticket: {e}")),
+        }
+    }
+
     /// `propose_ticket`: stores a proposal for the person to confirm; it creates no ticket.
     async fn propose(&self, run: &Run, arguments: &str) -> ToolReply {
         let input: Proposed = match serde_json::from_str(arguments) {
@@ -302,6 +364,7 @@ impl ToolHost for WorkTools {
             "get_ticket" => self.get_ticket(run).await,
             "deliver_result" => self.deliver(run, &call.arguments).await,
             "link_pr" => self.link(run, &call.arguments).await,
+            "create_ticket" => self.create_ticket(run, &call.arguments).await,
             "report_problem" => {
                 let project = match self.plane.ticket_by_id(&run.ticket).await {
                     Ok(ticket) => ticket.project,

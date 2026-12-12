@@ -871,6 +871,7 @@ impl UserClient {
                 .as_ref()
                 .map(|servers| servers.iter().map(McpServerDto::from).collect()),
             harness: overrides.harness,
+            can_create: overrides.can_create.map(|c| c.as_str().to_owned()),
         };
         let dto: AgentDto = self
             .send(Method::POST, &self.scoped("/agents"), &body)
@@ -896,6 +897,7 @@ impl UserClient {
             },
             mcp_servers: agent.mcp_servers.iter().map(McpServerDto::from).collect(),
             harness: agent.harness.clone(),
+            can_create: agent.can_create.map(|c| c.as_str().to_owned()),
             template: None,
         };
         let dto: AgentDto = self

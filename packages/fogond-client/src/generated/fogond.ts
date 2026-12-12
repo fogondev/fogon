@@ -1236,6 +1236,8 @@ export interface components {
                 /** @enum {string} */
                 harness: "lean" | "guided";
             }[];
+            /** @enum {string} */
+            can_create?: "none" | "projects" | "workspace";
         };
         KitchenState: {
             agents_active: number;
@@ -1363,6 +1365,7 @@ export interface components {
             mcp_servers: components["schemas"]["AgentMcpServer"][];
             egress: components["schemas"]["AgentEgress"];
             harness: components["schemas"]["AgentHarness"];
+            can_create: components["schemas"]["AgentCanCreate"];
             /** @description The projects it is assigned to, by name. */
             projects: string[];
             /** @description The projects that have it as their default agent. */
@@ -1375,6 +1378,11 @@ export interface components {
          * @enum {string|null}
          */
         AgentHarness: "lean" | "guided" | null;
+        /**
+         * @description Where the agent may create tickets from a run; null means the default of its level (`workspace` for an agent of no project, `none` for an agent of projects).
+         * @enum {string|null}
+         */
+        AgentCanCreate: "none" | "projects" | "workspace" | null;
         AgentTemplate: {
             name: string;
             description: string;
@@ -1417,6 +1425,7 @@ export interface components {
             mcp_servers?: components["schemas"]["AgentMcpServer"][];
             egress?: components["schemas"]["AgentEgress"];
             harness?: components["schemas"]["AgentHarness"];
+            can_create?: components["schemas"]["AgentCanCreate"];
         };
         WorkspaceTicket: {
             key: string;
@@ -1429,7 +1438,9 @@ export interface components {
              */
             status: "backlog" | "todo" | "in_progress" | "in_review" | "done" | "blocked" | "cancelled";
             /** @enum {string} */
-            origin: "chat" | "cli" | "api" | "conversation";
+            origin: "chat" | "cli" | "api" | "conversation" | "agent";
+            /** @description The agent that made it when its origin is `agent`. */
+            created_by: string | null;
             children: {
                 key: string;
                 project: string;

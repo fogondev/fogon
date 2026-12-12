@@ -14,7 +14,7 @@ use sqlx::sqlite::SqliteRow;
 use crate::schema::{WorkProjects, WorkTickets, WorkWorkspaceTickets, Workspaces};
 use crate::work::{corrupt, db_u64, exec, fetch, int, not_found, opt_text, small, text};
 
-const COLUMNS: [WorkWorkspaceTickets; 12] = [
+const COLUMNS: [WorkWorkspaceTickets; 15] = [
     WorkWorkspaceTickets::Id,
     WorkWorkspaceTickets::Workspace,
     WorkWorkspaceTickets::Number,
@@ -27,6 +27,9 @@ const COLUMNS: [WorkWorkspaceTickets; 12] = [
     WorkWorkspaceTickets::CreatedAt,
     WorkWorkspaceTickets::UpdatedAt,
     WorkWorkspaceTickets::Rev,
+    WorkWorkspaceTickets::CreatedBy,
+    WorkWorkspaceTickets::CreatedByRun,
+    WorkWorkspaceTickets::ChainDepth,
 ];
 
 fn ticket_from(row: &SqliteRow) -> Result<WorkspaceTicket, WorkError> {
@@ -39,6 +42,7 @@ fn ticket_from(row: &SqliteRow) -> Result<WorkspaceTicket, WorkError> {
         status: text(row, "status")?.parse().map_err(|e| corrupt(&e))?,
         origin: Origin::parse(&text(row, "origin")?).map_err(|e| corrupt(&e))?,
         conversation: opt_text(row, "conversation")?.map(ConversationId::new),
+        creation: crate::work::creation_from(row)?,
         created_at: int(row, "created_at")?,
         updated_at: int(row, "updated_at")?,
         rev: u64::try_from(int(row, "rev")?).map_err(|e| corrupt(&e))?,
@@ -134,6 +138,7 @@ pub(crate) async fn open(
         .map_err(|e| corrupt(&e))?;
     let mut ticket = WorkspaceTicket::open(new.id, new.workspace, key, &new.draft, new.created_at);
     ticket.conversation = new.conversation;
+    ticket.creation = new.creation;
     let mut insert = Query::insert();
     insert
         .into_table(WorkWorkspaceTickets::Table)
@@ -155,6 +160,9 @@ pub(crate) async fn open(
             ticket.created_at.into(),
             ticket.updated_at.into(),
             0_i64.into(),
+            ticket.creation.as_ref().map(|c| c.agent.to_string()).into(),
+            ticket.creation.as_ref().map(|c| c.run.to_string()).into(),
+            ticket.creation.as_ref().map(|c| i64::from(c.depth)).into(),
         ]);
     exec(conn, &insert).await?;
     Ok(ticket)

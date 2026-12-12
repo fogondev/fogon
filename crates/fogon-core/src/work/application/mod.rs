@@ -19,9 +19,10 @@ pub use auth::{
     TokenRecord, authorize, authorize_in, check_public_key,
 };
 pub use control_plane::{
-    AgentOverrides, Completion, ControlPlane, CreateTicket, CreateWorkspaceTicket, EventsAck,
-    HeartbeatReply, OpenConversation, Ports, PostMessage, Posted, ProjectStats, ProposalView,
-    ProposeChild, ProposeTicket, RunTask, SweepReport, TicketOutcome, WorkspaceTicketView,
+    AgentOverrides, AgentTicket, Completion, ControlPlane, CreateAgentTicket, CreateTicket,
+    CreateWorkspaceTicket, EventsAck, HeartbeatReply, OpenConversation, Ports, PostMessage, Posted,
+    ProjectStats, ProposalView, ProposeChild, ProposeTicket, RunTask, SweepReport, TicketOutcome,
+    WorkspaceTicketView,
 };
 pub use error::WorkError;
 pub use ports::{

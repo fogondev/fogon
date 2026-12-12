@@ -22,8 +22,8 @@ use fogon_core::work::application::wire::{
 };
 use fogon_core::work::application::{AgentOverrides, ControlPlane, WorkError};
 use fogon_core::work::domain::{
-    Agent, AgentName, DomainError, HostPattern, McpServer, TalkConfig, TalkSettings, WorkspaceName,
-    validate_harness, validate_sandbox_image,
+    Agent, AgentName, CanCreate, DomainError, HostPattern, McpServer, TalkConfig, TalkSettings,
+    WorkspaceName, validate_harness, validate_sandbox_image,
 };
 use fogon_orchestrator_client::UserClient;
 use serde::{Deserialize, Deserializer};
@@ -165,6 +165,7 @@ impl Entry {
             "mcp_servers": dto.mcp_servers,
             "egress": {"allow": egress_allow(agent)},
             "harness": dto.harness,
+            "can_create": dto.can_create,
             "projects": self.projects,
             "default_for": self.default_for,
             "created_at": rfc3339(dto.created_at),
@@ -378,6 +379,7 @@ struct CreateBody {
     sandbox: Option<Sandbox>,
     mcp_servers: Option<Vec<McpServerDto>>,
     harness: Option<String>,
+    can_create: Option<String>,
 }
 
 /// The body of `POST /v1/agents/{agent}`: what it names changes, the rest stays.
@@ -403,6 +405,9 @@ struct UpdateBody {
     /// Absent keeps the harness, null clears it.
     #[serde(default, deserialize_with = "nullable")]
     harness: Option<Option<String>>,
+    /// Absent keeps it, null goes back to the default of the agent's level.
+    #[serde(default, deserialize_with = "nullable")]
+    can_create: Option<Option<String>>,
 }
 
 /// The body that names an agent.
@@ -440,6 +445,14 @@ fn checked_image(sandbox: Option<&Sandbox>) -> Result<(), Response> {
         Some(image) => validate_sandbox_image(image).map_err(|e| invalid_body(&e.to_string())),
         None => Ok(()),
     }
+}
+
+fn checked_can_create(can_create: Option<&str>) -> Result<(), Response> {
+    can_create.map_or(Ok(()), |name| {
+        CanCreate::parse(name)
+            .map(|_| ())
+            .map_err(|e| invalid_body(&e.to_string()))
+    })
 }
 
 fn checked_harness(harness: Option<&str>) -> Result<(), Response> {
@@ -541,6 +554,7 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
         .and_then(|()| checked_provider(request.provider.as_ref()))
         .and_then(|()| checked_image(request.sandbox.as_ref()))
         .and_then(|()| checked_harness(request.harness.as_deref()))
+        .and_then(|()| checked_can_create(request.can_create.as_deref()))
     {
         return response;
     }
@@ -570,6 +584,11 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
             .and_then(|sandbox| sandbox.image.clone().flatten()),
         mcp_servers,
         harness: request.harness.clone(),
+        // Checked above: an unknown name never gets here.
+        can_create: request
+            .can_create
+            .as_deref()
+            .and_then(|name| CanCreate::parse(name).ok()),
     };
     let result = async {
         desk.target()
@@ -622,6 +641,7 @@ pub(crate) async fn update(
         .and_then(|()| checked_provider(request.provider.as_ref()))
         .and_then(|()| checked_image(request.sandbox.as_ref()))
         .and_then(|()| checked_harness(request.harness.as_ref().and_then(|h| h.as_deref())))
+        .and_then(|()| checked_can_create(request.can_create.as_ref().and_then(|c| c.as_deref())))
     {
         return response;
     }
@@ -662,6 +682,9 @@ pub(crate) async fn update(
         }
         if let Some(harness) = request.harness {
             agent.harness = harness;
+        }
+        if let Some(can_create) = request.can_create {
+            agent.can_create = can_create.as_deref().map(CanCreate::parse).transpose()?;
         }
         if let Some(servers) = mcp_servers {
             agent.mcp_servers = servers;

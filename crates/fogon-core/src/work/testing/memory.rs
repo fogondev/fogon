@@ -9,10 +9,10 @@ use crate::work::application::{
 };
 use crate::work::domain::{
     Agent, AgentName, ClaimContext, ClaimGrant, ClaimRequest, ClaimStamp, Conversation,
-    ConversationId, ConversationMessage, ConversationStatus, KeyPrefix, MAX_PENDING_PROPOSALS,
-    Message, NewConversationMessage, Project, ProposalId, ProposalStatus, Run, RunEvent, RunId,
-    RunStatus, Ticket, TicketId, TicketKey, TicketProposal, Workspace, WorkspaceName,
-    WorkspaceTicket, apply_claim, plan,
+    ConversationId, ConversationMessage, ConversationStatus, Creation, KeyPrefix,
+    MAX_PENDING_PROPOSALS, Message, NewConversationMessage, Project, ProposalId, ProposalStatus,
+    Run, RunEvent, RunId, RunStatus, Ticket, TicketId, TicketKey, TicketProposal, Workspace,
+    WorkspaceName, WorkspaceTicket, apply_claim, plan,
 };
 
 #[derive(Debug, Clone)]
@@ -89,6 +89,22 @@ impl State {
         }
         for new in changes.new_tickets {
             committed.tickets.push(self.open_ticket(new)?);
+        }
+        if let Some((run, most)) = &changes.created_by_run_at_most {
+            let made = |creation: Option<&Creation>| creation.is_some_and(|c| &c.run == run);
+            let total = self
+                .tickets
+                .values()
+                .filter(|t| made(t.creation.as_ref()))
+                .count()
+                + self
+                    .workspace_tickets
+                    .values()
+                    .filter(|t| made(t.creation.as_ref()))
+                    .count();
+            if total > *most as usize {
+                return conflict("the run already created the most tickets it may");
+            }
         }
         for mut ticket in changes.workspace_tickets {
             let stored = self
@@ -208,6 +224,7 @@ impl State {
         let mut ticket =
             WorkspaceTicket::open(new.id, new.workspace, key, &new.draft, new.created_at);
         ticket.conversation = new.conversation;
+        ticket.creation = new.creation;
         self.workspace_tickets
             .insert(ticket.id.clone(), ticket.clone());
         Ok(ticket)
@@ -251,6 +268,7 @@ impl State {
         let mut ticket = Ticket::open(new.id, new.project, key, new.draft, new.created_at);
         ticket.agent = new.agent;
         ticket.conversation = new.conversation;
+        ticket.creation = new.creation;
         self.tickets.insert(ticket.id.clone(), ticket.clone());
         Ok(ticket)
     }
@@ -355,6 +373,22 @@ impl WorkStore for InMemoryWorkStore {
             .collect();
         found.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         Ok(found)
+    }
+
+    async fn tickets_created_by_run(&self, run: &RunId) -> Result<u32, WorkError> {
+        let state = self.lock()?;
+        let made = |creation: Option<&Creation>| creation.is_some_and(|c| &c.run == run);
+        let count = state
+            .tickets
+            .values()
+            .filter(|t| made(t.creation.as_ref()))
+            .count()
+            + state
+                .workspace_tickets
+                .values()
+                .filter(|t| made(t.creation.as_ref()))
+                .count();
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
     async fn workspace(&self, name: &WorkspaceName) -> Result<Option<Workspace>, WorkError> {

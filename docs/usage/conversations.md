@@ -126,7 +126,7 @@ Read-only is enforced, not asked for (D145). Four walls, each failing closed:
    without the profile behaves as before.
 3. The MCP server of a turn lists three tools only, `recall`, `context_pack` and `propose_ticket` (which creates no ticket, see below).
 4. The runtime's tool host refuses any other tool of a turn, even if a server listed it: `remember`, `reflect`,
-   `consolidate`, `outcomes`, `deliver_result`, `link_pr`, `report_problem` and `get_ticket`.
+   `consolidate`, `outcomes`, `deliver_result`, `link_pr`, `report_problem`, `get_ticket` and `create_ticket`.
 
 A conversation about a whole workspace (no project) takes no message yet: a turn needs a checkout (T7.3).
 

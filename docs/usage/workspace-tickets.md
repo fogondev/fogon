@@ -7,7 +7,8 @@ read and planned, never coded: **no code run ever starts from one**.
 | Done | Not yet |
 | --- | --- |
 | A ticket key prefix per workspace and tickets numbered from their own counter | Workspace agents that take a workspace ticket, with a read-only sandbox (T7.3) |
-| The inbox in the orchestrator API, the client, `fogond` and `fogon ticket` | Tickets created by agents (T7.2) |
+| The inbox in the orchestrator API, the client, `fogond` and `fogon ticket` | Tickets created by agents from a workspace-level agent's own run (T7.3) |
+| Tickets created by agents with `create_ticket`, with `can_create`, a depth of 2, 10 per run (T7.2) | |
 | Two levels: a workspace parent and its project children, with the parent's state derived | A desktop screen for the inbox and the parent's children (follow-up) |
 | Confirming a whole-workspace proposal makes the parent and its children in one step | |
 
@@ -89,6 +90,54 @@ own title and description (origin `conversation`, no run), each child assigned t
 A workspace without a ticket key prefix takes no workspace tickets: there the confirmation creates the children alone,
 with no parent, as before workspace tickets (set a prefix with `fogon workspace key-prefix <name> ACME` to get the
 parent). The decided proposal shows the parent's key as `parent`, when there is one.
+
+## Tickets made by agents
+
+An agent hands work to another with the `create_ticket` tool of `fogon-mcp` (S13, T7.2, D160). It is a tool of a work
+run only: a conversation turn does not list it and the orchestrator refuses it there (`propose_ticket` is how a
+conversation becomes work, and a person confirms it).
+
+```json
+{
+  "title": "Add a retry to the sync",
+  "description": "The sync gives up on the first error. ...",
+  "acceptance_criteria": ["the sync retries three times"],
+  "project": "site",
+  "agent": "site-agent"
+}
+```
+
+`title`, `description` and `acceptance_criteria` follow the rules of a proposal (a title of one line, 1 to 20 criteria).
+`project` is a project of the agent's own workspace; leave it out for a ticket of the workspace. `agent` is optional, one
+assigned to that project; without it the project's default takes the ticket. Nothing else is accepted: the creator, the
+origin and the depth are the platform's, and a field the tool does not define is an error.
+
+- A **project ticket** goes straight to the queue (`todo` plus a run for its agent) with origin `agent`, and the ticket shows
+  who made it: `creation` (`agent`, `run`, `depth`) on the wire, `created_by` in `fogond`'s workspace tickets. There is no
+  person's confirmation: that is the point of the tool, and why the limits below exist.
+- A **workspace ticket** waits in the backlog with no run, as every workspace ticket, and needs the workspace's prefix.
+
+### What an agent may create: `can_create`
+
+Each agent has `can_create`: `none`, `projects` (tickets of the projects it is assigned to) or `workspace` (tickets of its
+workspace and of every project in it). Left unset, it follows the agent's level: an agent assigned to **no project** is of
+the whole workspace and creates in its workspace and its projects; an agent assigned to **projects** creates nothing. Set it
+with `fogon agent create|update --can-create`, in `fogon apply` / `fogon export` (`can_create:` of the agent) or through
+the API (`can_create` of the agent). A project of another workspace answers as if it did not exist.
+
+### The limits
+
+| Limit | Refused when |
+| --- | --- |
+| Chain depth | The ticket of the run is already at depth 2. A ticket a person made is at depth 0; one an agent makes from a run is one deeper than that run's ticket |
+| Per run | The run already created 10 tickets (projects and workspace together) |
+| Tainted run | The run's project has an agent that reads text from outside (D67): it creates nothing, so an injected prompt cannot become queued work |
+| Scope | `can_create` does not cover the target |
+
+A refusal is an error of the tool with the reason, and nothing is created. The API never makes a ticket of origin `agent`: a
+body that names it is `400`. The per-run count is checked inside the write that creates the ticket, so
+two calls of one run at the same instant cannot pass ten between them. The `ticket.created` event
+carries the key only; read the ticket for its origin and creator.
 
 ## API
 

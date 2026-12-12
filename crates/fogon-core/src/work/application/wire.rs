@@ -13,8 +13,8 @@ use super::{
     RunTask, TicketOutcome, WorkspaceTicketView,
 };
 use crate::work::domain::{
-    Agent, AgentName, AgentProfile, Author, ClaimRequest, CommandPattern, CommandRules,
-    Conversation, ConversationId, ConversationMessage, ConversationStatus,
+    Agent, AgentName, AgentProfile, Author, CanCreate, ClaimRequest, CommandPattern, CommandRules,
+    Conversation, ConversationId, ConversationMessage, ConversationStatus, Creation,
     DEFAULT_TALK_BUDGET_TOKENS, DomainError, EventKind, Failure, GuardLimits, GuardScript,
     Guardrails, HostPattern, KeyPrefix, Lease, McpServer, McpTransport, Message, MessageId,
     NetworkRules, Origin, Outcome, PathPattern, PrRules, Project, ProposedTicket, Repo,
@@ -466,6 +466,10 @@ pub struct AgentDto {
     /// legacy profile's, else `lean` (T2.4d).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// Where it may create tickets from a run: `none`, `projects` or `workspace`; absent: the
+    /// default of its level (T7.2, D160).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_create: Option<String>,
     /// The template it was created from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
@@ -491,6 +495,7 @@ impl From<&Agent> for AgentDto {
             },
             mcp_servers: a.mcp_servers.iter().map(McpServerDto::from).collect(),
             harness: a.harness.clone(),
+            can_create: a.can_create.map(|c| c.as_str().to_owned()),
             template: a.template.clone(),
             created_at: a.created_at,
             updated_at: a.updated_at,
@@ -515,6 +520,11 @@ impl TryFrom<AgentDto> for Agent {
             sandbox_image: dto.sandbox.image,
             mcp_servers: mcp_servers_from(dto.mcp_servers)?,
             harness: dto.harness,
+            can_create: dto
+                .can_create
+                .as_deref()
+                .map(CanCreate::parse)
+                .transpose()?,
             template: dto.template,
             created_at: dto.created_at,
             updated_at: dto.updated_at,
@@ -662,12 +672,48 @@ pub struct TicketDto {
     /// The key of the workspace ticket it is a child of (S5); absent for a ticket with no parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// The agent and run that made it, when an agent did (origin `agent`, T7.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation: Option<CreationDto>,
     /// When it was created.
     pub created_at: i64,
     /// When it last changed.
     pub updated_at: i64,
     /// Its revision.
     pub rev: u64,
+}
+
+/// Who made a ticket when an agent did, on the wire (T7.2, D160).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreationDto {
+    /// The agent that made it.
+    pub agent: String,
+    /// The run it made it from.
+    pub run: String,
+    /// How deep in a chain of tickets made by agents it is.
+    pub depth: u32,
+}
+
+impl From<&Creation> for CreationDto {
+    fn from(creation: &Creation) -> Self {
+        Self {
+            agent: creation.agent.to_string(),
+            run: creation.run.to_string(),
+            depth: creation.depth,
+        }
+    }
+}
+
+impl TryFrom<CreationDto> for Creation {
+    type Error = DomainError;
+
+    fn try_from(dto: CreationDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            agent: AgentName::new(&dto.agent)?,
+            run: RunId::new(dto.run),
+            depth: dto.depth,
+        })
+    }
 }
 
 impl From<&Ticket> for TicketDto {
@@ -692,6 +738,7 @@ impl From<&Ticket> for TicketDto {
             consumed_messages: t.consumed_messages,
             conversation: t.conversation.as_ref().map(ToString::to_string),
             parent: t.parent.as_ref().map(ToString::to_string),
+            creation: t.creation.as_ref().map(CreationDto::from),
             created_at: t.created_at,
             updated_at: t.updated_at,
             rev: t.rev,
@@ -723,6 +770,7 @@ impl TryFrom<TicketDto> for Ticket {
             consumed_messages: dto.consumed_messages,
             conversation: dto.conversation.map(ConversationId::new),
             parent: dto.parent.as_deref().map(str::parse).transpose()?,
+            creation: dto.creation.map(Creation::try_from).transpose()?,
             created_at: dto.created_at,
             updated_at: dto.updated_at,
             rev: dto.rev,
@@ -750,6 +798,9 @@ pub struct WorkspaceTicketDto {
     /// The conversation whose confirmed proposal made it; absent for any other ticket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// The agent and run that made it, when an agent did (origin `agent`, T7.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation: Option<CreationDto>,
     /// Its children (project tickets), oldest first.
     #[serde(default)]
     pub children: Vec<TicketDto>,
@@ -773,6 +824,7 @@ impl From<&WorkspaceTicketView> for WorkspaceTicketDto {
             status: view.status.as_str().to_owned(),
             origin: t.origin.as_str().to_owned(),
             conversation: t.conversation.as_ref().map(ToString::to_string),
+            creation: t.creation.as_ref().map(CreationDto::from),
             children: view.children.iter().map(TicketDto::from).collect(),
             created_at: t.created_at,
             updated_at: t.updated_at,
@@ -797,6 +849,7 @@ impl TryFrom<WorkspaceTicketDto> for WorkspaceTicketView {
                 status,
                 origin: Origin::parse(&dto.origin)?,
                 conversation: dto.conversation.map(ConversationId::new),
+                creation: dto.creation.map(Creation::try_from).transpose()?,
                 created_at: dto.created_at,
                 updated_at: dto.updated_at,
                 rev: dto.rev,
@@ -1924,6 +1977,10 @@ pub struct CreateAgentBody {
     /// The harness of the agent: `lean` or `guided` (the template has none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// Where the agent may create tickets from a run (the template has none: the default of its
+    /// level).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_create: Option<String>,
 }
 
 impl CreateAgentBody {
@@ -1945,6 +2002,11 @@ impl CreateAgentBody {
             sandbox_image: self.sandbox.as_ref().and_then(|s| s.image.clone()),
             mcp_servers: self.mcp_servers.clone().map(mcp_servers_from).transpose()?,
             harness: self.harness.clone(),
+            can_create: self
+                .can_create
+                .as_deref()
+                .map(CanCreate::parse)
+                .transpose()?,
             guardrails: self
                 .guardrails
                 .clone()
@@ -1986,6 +2048,10 @@ pub struct PutAgentBody {
     /// How much structure its rendered base prompt carries: `lean` or `guided`; absent clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// Where it may create tickets from a run: `none`, `projects` or `workspace`; absent: the
+    /// default of its level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_create: Option<String>,
     /// Ignored.
     #[serde(default, skip_serializing)]
     pub template: Option<String>,
@@ -2013,6 +2079,11 @@ impl PutAgentBody {
         agent.sandbox_image = self.sandbox.image;
         agent.mcp_servers = mcp_servers_from(self.mcp_servers)?;
         agent.harness = self.harness;
+        agent.can_create = self
+            .can_create
+            .as_deref()
+            .map(CanCreate::parse)
+            .transpose()?;
         Ok(agent)
     }
 }
