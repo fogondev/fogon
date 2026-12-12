@@ -335,7 +335,7 @@ impl BrasaTools {
 
     /// The context pack of a workspace-level agent: its own space, then every project space of
     /// `workspace` (alphabetical), read-only, within one `budget`. The agent space takes at most
-    /// its share (see [`AGENT_SHARE_PARTS`]); the projects split what is left one after the
+    /// its share (a quarter of the budget at most); the projects split what is left one after the
     /// other, each taking an equal part of what remains so that what one leaves unused flows to
     /// the next. No space of another workspace or another agent is ever read.
     ///
