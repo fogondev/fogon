@@ -471,6 +471,10 @@ async fn serve_one(mut stream: TcpStream, inner: &Inner, slots: &Arc<Semaphore>)
 async fn before_done_report(stream: &mut TcpStream, inner: &Inner, run: &str, body: &[u8]) {
     #[derive(serde::Deserialize)]
     struct Report {
+        /// The hook starts a run of the scripts: an earlier verdict no longer stands.
+        #[serde(default)]
+        running: bool,
+        #[serde(default)]
         passed: bool,
         #[serde(default)]
         output: String,
@@ -480,7 +484,9 @@ async fn before_done_report(stream: &mut TcpStream, inner: &Inner, run: &str, bo
     };
     let delivered = inner.done.lock().ok().and_then(|mut done| {
         let record = done.get_mut(run)?;
-        record.state = if report.passed {
+        record.state = if report.running {
+            DoneState::Pending
+        } else if report.passed {
             DoneState::Passed
         } else {
             DoneState::Failed(tail(&report.output, MAX_DONE_OUTPUT))

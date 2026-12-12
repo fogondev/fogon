@@ -547,3 +547,25 @@ async fn the_reported_output_is_bounded() {
     };
     assert!(text.len() <= 4_000, "{}", text.len());
 }
+
+#[tokio::test]
+async fn a_hook_that_starts_again_withdraws_an_earlier_pass() {
+    let world = world().await;
+    let access = world.gateway.open(&world.run);
+    world.gateway.require_before_done(&world.run);
+    report(&world, &access.secret, true, "").await;
+    assert_eq!(world.gateway.before_done(&world.run), DoneState::Passed);
+    let (status, _) = post(
+        &world,
+        "/hooks/before_done",
+        world.run.as_str(),
+        &access.secret,
+        r#"{"running":true}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(world.gateway.before_done(&world.run), DoneState::Pending);
+    // A hook killed before it reported leaves delivery refused.
+    let refused = deliver(&world, &access.secret).await;
+    assert_eq!(refused["is_error"], true);
+}

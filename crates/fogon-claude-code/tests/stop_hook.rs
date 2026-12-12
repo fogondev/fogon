@@ -15,6 +15,8 @@ use fogon_claude_code::{
 struct Fake {
     delivered: RefCell<bool>,
     reports: RefCell<Vec<(bool, String)>>,
+    /// `running` and every report, in order.
+    calls: RefCell<Vec<&'static str>>,
     unreachable: bool,
 }
 
@@ -23,13 +25,20 @@ impl Fake {
         Self {
             delivered: RefCell::new(delivered),
             reports: RefCell::new(Vec::new()),
+            calls: RefCell::new(Vec::new()),
             unreachable: false,
         }
     }
 }
 
 impl StopHookIo for Fake {
+    fn running(&self, _config: &StopHookConfig) -> Result<(), String> {
+        self.calls.borrow_mut().push("running");
+        Ok(())
+    }
+
     fn run_script(&self, script: &str, _cwd: &Path) -> ScriptResult {
+        self.calls.borrow_mut().push("script");
         ScriptResult {
             passed: script == "ok",
             output: format!("output of {script}"),
@@ -37,6 +46,7 @@ impl StopHookIo for Fake {
     }
 
     fn report(&self, _config: &StopHookConfig, passed: bool, output: &str) -> Result<bool, String> {
+        self.calls.borrow_mut().push("report");
         self.reports.borrow_mut().push((passed, output.to_owned()));
         if self.unreachable {
             Err("down".to_owned())
@@ -182,6 +192,9 @@ fn a_hook_with_no_readable_configuration_lets_the_agent_stop_and_reports_nothing
 fn the_output_sent_back_is_bounded() {
     struct Loud;
     impl StopHookIo for Loud {
+        fn running(&self, _: &StopHookConfig) -> Result<(), String> {
+            Ok(())
+        }
         fn run_script(&self, _: &str, _: &Path) -> ScriptResult {
             ScriptResult {
                 passed: false,
@@ -200,4 +213,25 @@ fn the_output_sent_back_is_bounded() {
         panic!("block");
     };
     assert!(text.len() < 4_500, "{}", text.len());
+}
+
+#[test]
+fn the_hook_says_it_is_running_before_it_runs_any_script() {
+    let setup = setup(&["ok", "make check"], 5);
+    let io = Fake::new(true);
+    stop(&setup, &io);
+    // A pass reported earlier is withdrawn first: if this run of the scripts never ends, the
+    // gateway does not keep believing the old pass.
+    assert_eq!(
+        io.calls.borrow().as_slice(),
+        ["running", "script", "script", "report"]
+    );
+}
+
+#[test]
+fn a_hook_with_no_configuration_does_not_claim_to_be_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let io = Fake::new(false);
+    run_stop_hook(&dir.path().join("missing.json"), &mut "{}".as_bytes(), &io);
+    assert!(io.calls.borrow().is_empty());
 }

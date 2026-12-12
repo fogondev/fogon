@@ -1012,3 +1012,23 @@ fn before_done_without_a_gateway_or_a_guard_refuses_the_turn() {
     let error = dev_driver().invocation(&turn).unwrap_err();
     assert!(error.0.contains("before_done"), "{error}");
 }
+
+#[test]
+fn the_run_settings_switch_hooks_on_so_a_repository_file_cannot_turn_the_guard_or_stop_off() {
+    let harness = Harness::new();
+    let mut with_scripts = task(&harness, "Fix the login", None);
+    with_before_done(&mut with_scripts, &["make check"]);
+    let access = gateway_access();
+    let driver = ClaudeCodeDriver::new(guarded(None, Some(Path::new("/tmp/fogon-run-files"))));
+    let mut turn = turn(&with_scripts, None, false);
+    turn.access = Some(&access);
+    let settings = settings_of(&driver.invocation(&turn).unwrap());
+    assert_eq!(settings["disableAllHooks"], serde_json::json!(false));
+    // Without scripts too: the guard hook is the one that matters.
+    let plain = task(&Harness::new(), "Fix", None);
+    let invocation = driver.invocation(&self::turn(&plain, None, false)).unwrap();
+    assert_eq!(
+        settings_of(&invocation)["disableAllHooks"],
+        serde_json::json!(false)
+    );
+}

@@ -82,6 +82,13 @@ pub trait StopHookIo {
     /// Runs one script in `cwd`.
     fn run_script(&self, script: &str, cwd: &Path) -> ScriptResult;
 
+    /// Tells the gateway the scripts are running again, so a pass that came before does not
+    /// stand if this run of them never ends (the hook is killed, times out or crashes).
+    ///
+    /// # Errors
+    /// A message when the gateway cannot be reached or does not answer well.
+    fn running(&self, config: &StopHookConfig) -> Result<(), String>;
+
     /// Tells the gateway what the scripts said; whether the run has delivered already.
     ///
     /// # Errors
@@ -171,6 +178,8 @@ pub fn run_stop_hook(config_path: &Path, stdin: &mut dyn Read, io: &dyn StopHook
     let _ = stdin.take(MAX_STDIN_BYTES).read_to_string(&mut input);
     let cwd = cwd_of(&input);
     let mut state = read_state(&config.state_path);
+    // Before anything runs: an earlier pass must not stand if this run of the scripts never ends.
+    let _ = io.running(&config);
     for script in &config.scripts {
         let result = io.run_script(script, &cwd);
         if result.passed {

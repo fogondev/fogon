@@ -84,8 +84,10 @@ there is no isolation, so they run on the host, as the agent would.
 
 If one fails, the next ones and the agent do not run, and the run ends `failed` with code `before_start_failed`. The
 failure text names the script, its exit code and the end of its output (at most 300 bytes, with the run's secret
-replaced by `[redacted]`). The run's ticket goes to `blocked` as for any failed run. There is no timeout beyond the
-runtime's own: a script that hangs holds its run.
+replaced by `[redacted]`). The run's ticket goes to `blocked` as for any failed run. The scripts have a budget **in all**: the run's minutes, at most 15. A script that is
+still running then is killed and the run ends `before_start_failed` (`timed out after N minutes`). A cancel during the scripts
+kills the script and cancels the run, and the lease is kept alive by the runtime's heartbeat meanwhile; a lost lease or
+a runtime shutdown kills the script and the run goes back to the queue.
 
 ### `before_done`
 
@@ -101,7 +103,9 @@ in order in the working directory:
 
 The runtime holds the last result and enforces it where the agent cannot argue:
 
-- `deliver_result` is **refused** until the scripts have passed, and `link_pr` is refused while the last run failed. The
+- `deliver_result` is **refused** until the scripts have passed, and `link_pr` is refused while the last run failed. `link_pr` is
+  allowed while the scripts are still pending (the agent may link a pull request it opened before it finishes); if they
+  never pass, the run still ends `before_done_failed`. The
   agent sees the refusal and the script's output as a tool error.
 - If the agent ends and the last result is not a pass (it failed, gave up after 5 blocks, or the hook never reported),
   the run ends `failed` with code `before_done_failed` and the end of the output. It fails closed: a missing hook,
@@ -113,7 +117,10 @@ The runtime holds the last result and enforces it where the agent cannot argue:
 The hook command and its two files (the scripts with the run's gateway and secret, and the counter of blocks) live in the
 run's private directory, with names that the guard refuses to let the agent read or write. The hook runs as the agent's
 user, so the isolation of the sandbox is what protects them from code the agent runs, as for the rest of the run's files.
-A run with no `before_done` has no `Stop` hook and nothing changes.
+The hook also tells the runtime it is running before it runs the scripts, so a pass followed by a hook that crashes or
+times out does not stay a pass. The run's settings carry `"disableAllHooks": false`, which outranks a repository's
+`.claude/settings.json`, so the repository cannot switch the guard or the `Stop` hook off. A run with no `before_done` has
+no `Stop` hook and nothing changes.
 
 ## Where to set them
 

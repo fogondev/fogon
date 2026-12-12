@@ -62,7 +62,24 @@ impl StopHookIo for SystemStopHookIo {
         }
     }
 
+    fn running(&self, config: &StopHookConfig) -> Result<(), String> {
+        post(config, &serde_json::json!({ "running": true })).map(|_| ())
+    }
+
     fn report(&self, config: &StopHookConfig, passed: bool, output: &str) -> Result<bool, String> {
+        post(
+            config,
+            &serde_json::json!({ "passed": passed, "output": output }),
+        )?
+        .get("delivered")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| "the gateway answered something unreadable".to_owned())
+    }
+}
+
+/// One `POST /hooks/before_done` to the run's gateway; its JSON answer.
+fn post(config: &StopHookConfig, body: &serde_json::Value) -> Result<serde_json::Value, String> {
+    {
         let host_port = config
             .gateway_url
             .strip_prefix("http://")
@@ -78,7 +95,7 @@ impl StopHookIo for SystemStopHookIo {
             .map_err(|error| format!("the gateway cannot be reached: {}", error.kind()))?;
         let _ = stream.set_read_timeout(Some(GATEWAY_TIMEOUT));
         let _ = stream.set_write_timeout(Some(GATEWAY_TIMEOUT));
-        let body = serde_json::json!({ "passed": passed, "output": output }).to_string();
+        let body = body.to_string();
         let request = format!(
             "POST /hooks/before_done HTTP/1.1\r\nHost: {host_port}\r\nX-Fogon-Run: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             config.run,
@@ -98,8 +115,6 @@ impl StopHookIo for SystemStopHookIo {
             return Err("the gateway refused the report".to_owned());
         }
         serde_json::from_str::<serde_json::Value>(answer)
-            .ok()
-            .and_then(|value| value.get("delivered")?.as_bool())
-            .ok_or_else(|| "the gateway answered something unreadable".to_owned())
+            .map_err(|_| "the gateway answered something unreadable".to_owned())
     }
 }

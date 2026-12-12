@@ -35,24 +35,27 @@ fn stop(config: &std::path::Path, cwd: &std::path::Path) -> Run {
 }
 
 /// A gateway that answers every report with `delivered`, and keeps what it was sent.
+/// Serves the two requests of a hook run (`running`, then the report).
 fn gateway(delivered: bool) -> (String, std::thread::JoinHandle<Vec<String>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let handle = std::thread::spawn(move || {
         let mut seen = Vec::new();
         listener.set_nonblocking(false).unwrap();
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut raw = [0_u8; 8192];
-        let n = stream.read(&mut raw).unwrap();
-        seen.push(String::from_utf8_lossy(&raw[..n]).into_owned());
-        let body = format!("{{\"delivered\":{delivered}}}");
-        let _ = stream.write_all(
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .as_bytes(),
-        );
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = [0_u8; 8192];
+            let n = stream.read(&mut raw).unwrap();
+            seen.push(String::from_utf8_lossy(&raw[..n]).into_owned());
+            let body = format!("{{\"delivered\":{delivered}}}");
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
         seen
     });
     (url, handle)
@@ -78,7 +81,9 @@ fn a_failing_script_exits_2_with_its_output_on_stderr() {
     let run = stop(&config, dir.path());
     assert_eq!(run.code, Some(2), "{}", run.stderr);
     assert!(run.stderr.contains("lint says no"), "{}", run.stderr);
-    assert!(gateway.join().unwrap()[0].contains(r#""passed":false"#));
+    let seen = gateway.join().unwrap();
+    assert!(seen[0].contains(r#""running":true"#), "{}", seen[0]);
+    assert!(seen[1].contains(r#""passed":false"#));
 }
 
 #[test]
@@ -88,7 +93,9 @@ fn passing_scripts_exit_0() {
     let config = config(dir.path(), &url, &["true"]);
     let run = stop(&config, dir.path());
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert!(gateway.join().unwrap()[0].contains(r#""passed":true"#));
+    let seen = gateway.join().unwrap();
+    assert!(seen[0].contains(r#""running":true"#));
+    assert!(seen[1].contains(r#""passed":true"#));
 }
 
 #[test]
@@ -115,7 +122,7 @@ fn the_scripts_run_in_the_directory_of_the_agent_with_both_outputs() {
         "{}",
         run.stderr
     );
-    let request = &gateway.join().unwrap()[0];
+    let request = &gateway.join().unwrap()[1];
     assert!(
         request.starts_with("POST /hooks/before_done HTTP/1.1"),
         "{request}"

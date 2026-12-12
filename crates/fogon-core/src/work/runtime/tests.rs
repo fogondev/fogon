@@ -1307,3 +1307,179 @@ fn a_run_without_before_done_never_asks_the_gateway() {
     assert_eq!(run.status, RunStatus::Succeeded);
     assert!(gateway.required.lock().unwrap().is_empty());
 }
+
+// ---- the scripts before the agent are bounded, cancellable and lease-aware
+
+/// A process that never speaks (a stand-in for `sleep 99999`): it ends only when stopped. The
+/// double gives up after many polls so a missing watch fails the test instead of hanging it.
+struct Hanging {
+    polls: u32,
+    stopped: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl Process for Hanging {
+    async fn next_line(&mut self) -> Option<String> {
+        std::future::poll_fn(|cx| {
+            self.polls += 1;
+            if self.stopped.load(std::sync::atomic::Ordering::SeqCst) || self.polls > 50 {
+                std::task::Poll::Ready(None)
+            } else {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        })
+        .await
+    }
+
+    async fn wait(&mut self) -> ProcessExit {
+        ProcessExit {
+            code: if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                None
+            } else {
+                Some(0)
+            },
+            stderr_tail: String::new(),
+        }
+    }
+
+    fn canceller(&self) -> Arc<dyn Canceller> {
+        Arc::new(HangingCanceller(self.stopped.clone()))
+    }
+}
+
+struct HangingCanceller(Arc<AtomicBool>);
+
+#[async_trait]
+impl Canceller for HangingCanceller {
+    async fn terminate(&self, _grace: Duration) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
+struct HangingLauncher {
+    stopped: Arc<AtomicBool>,
+    launches: std::sync::atomic::AtomicU32,
+}
+
+#[async_trait]
+impl Launcher for HangingLauncher {
+    async fn launch(&self, _invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
+        self.launches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(Hanging {
+            polls: 0,
+            stopped: self.stopped.clone(),
+        }))
+    }
+}
+
+/// A guard that interrupts at once with `with`, remembering the budget it was given.
+struct Interrupts {
+    with: StartInterrupt,
+    seen: Arc<std::sync::Mutex<Vec<Duration>>>,
+}
+
+#[async_trait]
+impl StartGuard for Interrupts {
+    async fn interrupted(&mut self, within: Duration) -> StartInterrupt {
+        self.seen.lock().unwrap().push(within);
+        self.with
+    }
+}
+
+fn hanging_rig() -> (Rig, Arc<HangingLauncher>) {
+    let harness = Harness::new();
+    let link = local_link(&harness);
+    let launcher = Arc::new(HangingLauncher::default());
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: launcher.clone(),
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: None,
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher: Arc::new(ScriptedLauncher::default()),
+        link,
+    };
+    guard_scripts(&rig, &["sleep 99999"], &[]);
+    post(&rig, "hello", None);
+    (rig, launcher)
+}
+
+#[test]
+fn a_before_start_that_hangs_fails_the_run_at_its_budget_and_kills_the_script() {
+    let (rig, launcher) = hanging_rig();
+    let task = claim(&rig);
+    let minutes = task.run.max_minutes.min(MAX_BEFORE_START_MINUTES);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut guard = Interrupts {
+        with: StartInterrupt::TimedOut,
+        seen: seen.clone(),
+    };
+    let Begun::Ended(closed) =
+        block_on(rig.executor.begin_watched(task, &mut guard)).expect("begin")
+    else {
+        panic!("the agent must not start");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    let failure = closed.failure.expect("failure");
+    assert_eq!(failure.code, "before_start_failed");
+    assert!(failure.text.contains("timed out after"), "{}", failure.text);
+    assert!(failure.text.contains("sleep 99999"), "{}", failure.text);
+    assert!(
+        launcher.stopped.load(Ordering::SeqCst),
+        "the script was terminated"
+    );
+    assert_eq!(
+        launcher.launches.load(Ordering::SeqCst),
+        1,
+        "no agent launched"
+    );
+    assert_eq!(
+        seen.lock().unwrap()[0],
+        Duration::from_secs(u64::from(minutes) * 60)
+    );
+    assert!(minutes <= MAX_BEFORE_START_MINUTES);
+}
+
+#[test]
+fn a_cancel_during_before_start_closes_the_run_cancelled_and_kills_the_script() {
+    let (rig, launcher) = hanging_rig();
+    let task = claim(&rig);
+    let mut guard = Interrupts {
+        with: StartInterrupt::Cancelled,
+        seen: Arc::default(),
+    };
+    let Begun::Ended(closed) =
+        block_on(rig.executor.begin_watched(task, &mut guard)).expect("begin")
+    else {
+        panic!("the agent must not start");
+    };
+    assert_eq!(closed.status, RunStatus::Cancelled);
+    assert!(launcher.stopped.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_lost_lease_during_before_start_kills_the_script_and_reports_nothing() {
+    let (rig, launcher) = hanging_rig();
+    let task = claim(&rig);
+    let mut guard = Interrupts {
+        with: StartInterrupt::LeaseLost,
+        seen: Arc::default(),
+    };
+    let result = block_on(rig.executor.begin_watched(task, &mut guard));
+    assert!(matches!(result, Err(WorkError::LeaseLost { .. })));
+    assert!(launcher.stopped.load(Ordering::SeqCst));
+}

@@ -365,6 +365,9 @@ pub(crate) fn run_settings_json(policy: &AgentPolicy, guard: &str, policy_path: 
         deny.push("WebSearch".to_owned());
     }
     pretty(&serde_json::json!({
+        // These settings outrank a repository's `.claude/settings.json`: it cannot switch the
+        // guard or the `Stop` hook off with `"disableAllHooks": true`.
+        "disableAllHooks": false,
         "permissions": { "deny": deny },
         "hooks": {
             "PreToolUse": [{
