@@ -131,3 +131,27 @@ impl Agent {
         }
     }
 }
+
+/// The name of the template an agent is made from when none is asked for.
+pub const DEFAULT_TEMPLATE: &str = "generic";
+
+/// A starting point for an agent (S12): what a new agent is born with so it is not empty and its
+/// owner edits it from a guide. Creating an agent copies the template; the agent keeps only its
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTemplate {
+    /// Its name (`generic`): what an agent records as its origin.
+    pub name: String,
+    /// One line on what it is for.
+    pub description: String,
+    /// The instructions a new agent starts with.
+    pub instructions: String,
+    /// The skills a new agent loads.
+    pub skills: Vec<String>,
+    /// The profile a new agent starts with.
+    pub profile: AgentProfile,
+    /// How it talks.
+    pub talk: TalkConfig,
+    /// The runs of it that may be active at once.
+    pub max_parallel_runs: Option<u32>,
+}

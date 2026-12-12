@@ -10,5 +10,7 @@ pub mod driver_conformance;
 mod memory;
 
 pub use auth::{AuthHarness, InMemoryAuthStore, PlainCrypto};
-pub use doubles::{CountingWaker, FixedClock, Harness, RecordingBus, SequentialIds, block_on};
+pub use doubles::{
+    CountingWaker, FixedClock, Harness, RecordingBus, SequentialIds, StaticAgentTemplates, block_on,
+};
 pub use memory::InMemoryWorkStore;

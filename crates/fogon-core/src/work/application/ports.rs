@@ -5,8 +5,9 @@ use async_trait::async_trait;
 
 use super::error::WorkError;
 use crate::work::domain::{
-    Agent, AgentName, ClaimRequest, Message, NewMessage, Project, Run, RunEvent, RunId, RunStatus,
-    Ticket, TicketDraft, TicketId, TicketKey, TicketStatus, Workspace, WorkspaceName,
+    Agent, AgentName, AgentTemplate, ClaimRequest, Message, NewMessage, Project, Run, RunEvent,
+    RunId, RunStatus, Ticket, TicketDraft, TicketId, TicketKey, TicketStatus, Workspace,
+    WorkspaceName,
 };
 use crate::work::runtime::{ToolCall, ToolReply};
 
@@ -490,5 +491,29 @@ impl ToolHost for NoTools {
             ),
             is_error: true,
         }
+    }
+}
+
+/// Where the templates of agents come from (S12). Embedded in the binary by default; adding one
+/// is a matter of adding a file to the catalog.
+pub trait AgentTemplates: Send + Sync {
+    /// The template of that name.
+    fn template(&self, name: &str) -> Option<AgentTemplate>;
+
+    /// Every template, sorted by name.
+    fn templates(&self) -> Vec<AgentTemplate>;
+}
+
+/// An [`AgentTemplates`] with no templates: creating an agent from it is always refused.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoAgentTemplates;
+
+impl AgentTemplates for NoAgentTemplates {
+    fn template(&self, _name: &str) -> Option<AgentTemplate> {
+        None
+    }
+
+    fn templates(&self) -> Vec<AgentTemplate> {
+        Vec::new()
     }
 }
