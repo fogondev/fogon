@@ -355,6 +355,14 @@ pub(crate) enum WorkProjects {
     Effort,
     SystemPrompt,
     Repos,
+    Workspace,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Workspaces {
+    Table,
+    Name,
+    CreatedAt,
 }
 
 #[derive(Iden, Clone, Copy)]

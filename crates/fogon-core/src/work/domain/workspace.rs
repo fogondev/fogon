@@ -1,0 +1,72 @@
+use std::fmt;
+
+use super::error::DomainError;
+
+/// The name of the workspace that local mode and every project from before workspaces live in.
+pub const DEFAULT_WORKSPACE: &str = "default";
+
+/// The longest workspace name.
+const MAX_WORKSPACE_CHARS: usize = 32;
+
+/// The name of a workspace: 1 to 32 characters of `a-z0-9-`, starting with a letter.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WorkspaceName(String);
+
+impl WorkspaceName {
+    /// Checks a name.
+    ///
+    /// # Errors
+    /// [`DomainError::Invalid`] unless it is 1 to 32 characters of `a-z0-9-` that start
+    /// with a letter.
+    pub fn new(text: &str) -> Result<Self, DomainError> {
+        let valid = (1..=MAX_WORKSPACE_CHARS).contains(&text.len())
+            && text.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if valid {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(DomainError::Invalid(format!(
+                "invalid workspace name: it is 1 to 32 characters of a-z0-9- that start with a letter, got {}",
+                crate::shared::domain::quote(text)
+            )))
+        }
+    }
+
+    /// The name as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for WorkspaceName {
+    /// The [`DEFAULT_WORKSPACE`].
+    fn default() -> Self {
+        Self(DEFAULT_WORKSPACE.to_owned())
+    }
+}
+
+impl fmt::Display for WorkspaceName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A workspace as the orchestrator keeps it: the group its projects belong to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace {
+    /// Its name.
+    pub name: WorkspaceName,
+    /// When it was created, Unix milliseconds.
+    pub created_at: i64,
+}
+
+impl Workspace {
+    /// A workspace created at `created_at`.
+    #[must_use]
+    pub fn new(name: WorkspaceName, created_at: i64) -> Self {
+        Self { name, created_at }
+    }
+}

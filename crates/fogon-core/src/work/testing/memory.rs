@@ -8,17 +8,34 @@ use crate::work::application::{
 };
 use crate::work::domain::{
     ClaimContext, ClaimRequest, ClaimStamp, Message, Project, Run, RunEvent, RunId, RunStatus,
-    Ticket, TicketId, TicketKey, apply_claim, plan,
+    Ticket, TicketId, TicketKey, Workspace, WorkspaceName, apply_claim, plan,
 };
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 struct State {
+    workspaces: BTreeMap<WorkspaceName, Workspace>,
     projects: BTreeMap<String, Project>,
     tickets: BTreeMap<TicketId, Ticket>,
     next_number: HashMap<String, u32>,
     messages: Vec<Message>,
     runs: BTreeMap<RunId, Run>,
     events: BTreeMap<(RunId, u64), RunEvent>,
+}
+
+impl Default for State {
+    /// An empty store, with the `default` workspace every store starts with.
+    fn default() -> Self {
+        let default = Workspace::new(WorkspaceName::default(), 0);
+        Self {
+            workspaces: BTreeMap::from([(default.name.clone(), default)]),
+            projects: BTreeMap::new(),
+            tickets: BTreeMap::new(),
+            next_number: HashMap::new(),
+            messages: Vec::new(),
+            runs: BTreeMap::new(),
+            events: BTreeMap::new(),
+        }
+    }
 }
 
 /// The work store in memory: the double of every test, and what the conformance suite compares the
@@ -136,8 +153,34 @@ fn not_found(kind: &'static str, id: &str) -> WorkError {
 
 #[async_trait]
 impl WorkStore for InMemoryWorkStore {
+    async fn put_workspace(&self, workspace: &Workspace) -> Result<(), WorkError> {
+        self.lock()?
+            .workspaces
+            .entry(workspace.name.clone())
+            .or_insert_with(|| workspace.clone());
+        Ok(())
+    }
+
+    async fn workspace(&self, name: &WorkspaceName) -> Result<Option<Workspace>, WorkError> {
+        Ok(self.lock()?.workspaces.get(name).cloned())
+    }
+
+    async fn workspaces(&self) -> Result<Vec<Workspace>, WorkError> {
+        Ok(self.lock()?.workspaces.values().cloned().collect())
+    }
+
     async fn put_project(&self, project: &Project) -> Result<(), WorkError> {
         let mut state = self.lock()?;
+        if !state.workspaces.contains_key(&project.workspace) {
+            return Err(not_found("workspace", project.workspace.as_str()));
+        }
+        if state
+            .projects
+            .get(&project.name)
+            .is_some_and(|old| old.workspace != project.workspace)
+        {
+            return conflict("the project name is taken by a project of another workspace");
+        }
         if state
             .projects
             .values()

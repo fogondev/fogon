@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use super::error::WorkError;
 use crate::work::domain::{
     ClaimRequest, Message, NewMessage, Project, Run, RunEvent, RunId, RunStatus, Ticket,
-    TicketDraft, TicketId, TicketKey, TicketStatus,
+    TicketDraft, TicketId, TicketKey, TicketStatus, Workspace, WorkspaceName,
 };
 use crate::work::runtime::{ToolCall, ToolReply};
 
@@ -71,11 +71,32 @@ pub struct TicketFilter {
 /// Where the orchestrator's work lives (D123). SQL, if any, never leaves the adapter.
 #[async_trait]
 pub trait WorkStore: Send + Sync {
-    /// Creates or updates a project.
+    /// Creates a workspace; one that exists is left as it is, so the call is idempotent. The
+    /// `default` workspace exists from the start.
     ///
     /// # Errors
-    /// [`WorkError::Conflict`] when another project has the key prefix, or the prefix changes while
-    /// the project has tickets; [`WorkError::Unavailable`].
+    /// [`WorkError::Unavailable`] and the like.
+    async fn put_workspace(&self, workspace: &Workspace) -> Result<(), WorkError>;
+
+    /// A workspace by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn workspace(&self, name: &WorkspaceName) -> Result<Option<Workspace>, WorkError>;
+
+    /// Every workspace, by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn workspaces(&self) -> Result<Vec<Workspace>, WorkError>;
+
+    /// Creates or updates a project. Names and key prefixes are unique across the whole
+    /// orchestrator, not per workspace (D148).
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when its workspace does not exist; [`WorkError::Conflict`] when
+    /// another project has the key prefix, the name is taken by a project of another workspace, or
+    /// the prefix changes while the project has tickets; [`WorkError::Unavailable`].
     async fn put_project(&self, project: &Project) -> Result<(), WorkError>;
 
     /// A project by name.

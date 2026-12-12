@@ -16,15 +16,15 @@ use fogon_core::work::application::{
 use fogon_core::work::domain::{
     AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Failure, KeyPrefix, Lease,
     Message, MessageId, NewMessage, Origin, Project, Repo, Requirements, Run, RunEvent, RunId,
-    RunStatus, RunUsage, Ticket, TicketId, TicketKey, TicketResult, TicketSession, apply_claim,
-    plan,
+    RunStatus, RunUsage, Ticket, TicketId, TicketKey, TicketResult, TicketSession, Workspace,
+    WorkspaceName, apply_claim, plan,
 };
-use sea_query::{Expr, ExprTrait, Order, Query, SqliteQueryBuilder};
+use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
-use crate::schema::{WorkMessages, WorkProjects, WorkRunEvents, WorkRuns, WorkTickets};
+use crate::schema::{WorkMessages, WorkProjects, WorkRunEvents, WorkRuns, WorkTickets, Workspaces};
 use crate::store::SqliteStateStore;
 
 /// The work store on the state database. Cloning it shares the connection.
@@ -143,9 +143,17 @@ fn not_found(kind: &'static str, id: &str) -> WorkError {
 
 // ---- row mapping
 
+fn workspace_from(row: &SqliteRow) -> Result<Workspace, WorkError> {
+    Ok(Workspace::new(
+        WorkspaceName::new(&text(row, "name")?).map_err(|e| corrupt(&e))?,
+        int(row, "created_at")?,
+    ))
+}
+
 fn project_from(row: &SqliteRow) -> Result<Project, WorkError> {
     Ok(Project {
         name: text(row, "name")?,
+        workspace: WorkspaceName::new(&text(row, "workspace")?).map_err(|e| corrupt(&e))?,
         key_prefix: KeyPrefix::new(&text(row, "key_prefix")?).map_err(|e| corrupt(&e))?,
         max_concurrent_runs: small(row, "max_concurrent_runs")?,
         profile: AgentProfile {
@@ -714,6 +722,14 @@ async fn apply(conn: &mut SqliteConnection, changes: Changes) -> Result<Committe
 
 #[allow(clippy::too_many_lines)] // one flat upsert of the project's columns
 async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Result<(), WorkError> {
+    let mut known = Query::select();
+    known
+        .column(Workspaces::Name)
+        .from(Workspaces::Table)
+        .and_where(Expr::col(Workspaces::Name).eq(project.workspace.as_str()));
+    if fetch(conn, &known).await?.is_empty() {
+        return Err(not_found("workspace", project.workspace.as_str()));
+    }
     let mut taken = Query::select();
     taken
         .column(WorkProjects::Name)
@@ -727,11 +743,19 @@ async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Resul
     }
     let mut current = Query::select();
     current
-        .column(WorkProjects::KeyPrefix)
+        .columns([WorkProjects::KeyPrefix, WorkProjects::Workspace])
         .from(WorkProjects::Table)
         .and_where(Expr::col(WorkProjects::Name).eq(project.name.as_str()));
     let existing = fetch(conn, &current).await?;
+    if let Some(row) = existing.first()
+        && text(row, "workspace")? != project.workspace.as_str()
+    {
+        return Err(WorkError::Conflict(
+            "the project name is taken by a project of another workspace".to_owned(),
+        ));
+    }
     let values: Vec<(WorkProjects, Expr)> = vec![
+        (WorkProjects::Workspace, project.workspace.as_str().into()),
         (WorkProjects::KeyPrefix, project.key_prefix.as_str().into()),
         (
             WorkProjects::MaxConcurrentRuns,
@@ -848,6 +872,46 @@ async fn claim_in(
 
 #[async_trait]
 impl WorkStore for SqliteWorkStore {
+    async fn put_workspace(&self, workspace: &Workspace) -> Result<(), WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let mut insert = Query::insert();
+        insert
+            .into_table(Workspaces::Table)
+            .columns([Workspaces::Name, Workspaces::CreatedAt])
+            .values_panic([workspace.name.as_str().into(), workspace.created_at.into()])
+            .on_conflict(OnConflict::column(Workspaces::Name).do_nothing().to_owned());
+        exec(&mut tx, &insert).await?;
+        tx.commit().await.map_err(|e| driver(&e))
+    }
+
+    async fn workspace(&self, name: &WorkspaceName) -> Result<Option<Workspace>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .columns([Workspaces::Name, Workspaces::CreatedAt])
+            .from(Workspaces::Table)
+            .and_where(Expr::col(Workspaces::Name).eq(name.as_str()));
+        fetch(&mut conn, &select)
+            .await?
+            .first()
+            .map(workspace_from)
+            .transpose()
+    }
+
+    async fn workspaces(&self) -> Result<Vec<Workspace>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .columns([Workspaces::Name, Workspaces::CreatedAt])
+            .from(Workspaces::Table)
+            .order_by(Workspaces::Name, Order::Asc);
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(workspace_from)
+            .collect()
+    }
+
     async fn put_project(&self, project: &Project) -> Result<(), WorkError> {
         let mut tx = self.state.write().await.map_err(from_state)?;
         put_project_in(&mut tx, project).await?;
@@ -1076,8 +1140,9 @@ impl WorkStore for SqliteWorkStore {
     }
 }
 
-const PROJECT_COLUMNS: [WorkProjects; 13] = [
+const PROJECT_COLUMNS: [WorkProjects; 14] = [
     WorkProjects::Name,
+    WorkProjects::Workspace,
     WorkProjects::KeyPrefix,
     WorkProjects::MaxConcurrentRuns,
     WorkProjects::Provider,

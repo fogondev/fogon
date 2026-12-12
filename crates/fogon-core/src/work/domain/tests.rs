@@ -757,3 +757,55 @@ fn a_run_takes_its_requirements_from_the_profile() {
     assert_eq!(profile.requirements().runtime.as_deref(), Some("mac"));
     assert_eq!(profile.max_minutes(), 30);
 }
+
+#[test]
+fn a_workspace_name_is_lowercase_letters_digits_and_dashes_from_a_letter() {
+    for good in ["default", "a", "team-1", "a1-b2-c3", &"a".repeat(32)] {
+        assert_eq!(WorkspaceName::new(good).expect(good).as_str(), good);
+    }
+    for bad in [
+        "",
+        "1team",
+        "-team",
+        "Team",
+        "team_a",
+        "team a",
+        "équipo",
+        &"a".repeat(33),
+    ] {
+        assert!(
+            matches!(WorkspaceName::new(bad), Err(DomainError::Invalid(_))),
+            "{bad}"
+        );
+    }
+    let message = WorkspaceName::new("Bad").unwrap_err().to_string();
+    assert!(message.contains("\"Bad\""), "{message}");
+}
+
+#[test]
+fn the_default_workspace_is_named_default() {
+    assert_eq!(DEFAULT_WORKSPACE, "default");
+    assert_eq!(WorkspaceName::default().as_str(), "default");
+    assert_eq!(WorkspaceName::default().to_string(), "default");
+    assert_eq!(
+        WorkspaceName::new(DEFAULT_WORKSPACE).expect("valid"),
+        WorkspaceName::default()
+    );
+}
+
+#[test]
+fn a_new_project_lands_in_the_default_workspace_and_can_move() {
+    let project = Project::new(
+        "fogon",
+        KeyPrefix::new("FOGO").expect("prefix"),
+        AgentProfile::new("claude-code"),
+    );
+    assert_eq!(project.workspace, WorkspaceName::default());
+    let team = WorkspaceName::new("team").expect("name");
+    let moved = project.clone().in_workspace(team.clone());
+    assert_eq!(moved.workspace, team);
+    assert_eq!(
+        (moved.name.as_str(), moved.key_prefix.as_str()),
+        ("fogon", "FOGO")
+    );
+}

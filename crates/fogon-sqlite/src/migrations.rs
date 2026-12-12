@@ -21,7 +21,7 @@ use crate::schema::{
     MetricUsage, OrchRuntimes, Problems, ProjectMembers, Projects, RegistryRepos, Routing,
     RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations,
     SkillLoads, SyncChanges, SyncRuns, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns,
-    WorkTickets, Workflows,
+    WorkTickets, Workflows, Workspaces,
 };
 
 /// One schema statement of a migration.
@@ -181,6 +181,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_auth_tables(),
         add_work_project_config(),
         drop_collected_work(),
+        add_workspaces(),
     ]
 }
 
@@ -204,6 +205,40 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 24: workspaces (D148). One orchestrator hosts several; every project belongs to one,
+/// and everything that existed lives in `default`. The table starts with that row, and
+/// `work_projects.workspace` is `NOT NULL DEFAULT 'default'`, so each existing project lands in it
+/// and the previous build's inserts still work. `ALTER TABLE ... ADD COLUMN` cannot add a column
+/// that references another table while foreign keys are enforced, so the store checks that the
+/// workspace exists when it writes a project. Project names and key prefixes stay unique across
+/// the whole orchestrator: the primary key and `idx_work_projects_prefix` do not change. Additive:
+/// no pre-migration backup.
+fn add_workspaces() -> Migration {
+    let mut workspace = text_col(WorkProjects::Workspace);
+    workspace.default("default");
+    Migration {
+        version: 24,
+        name: "add_workspaces",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(Workspaces::Table)
+                    .col(text_col(Workspaces::Name).primary_key())
+                    .col(big_col(Workspaces::CreatedAt))
+                    .take(),
+            ),
+            SchemaStatement::Copy(Box::new(
+                Query::insert()
+                    .into_table(Workspaces::Table)
+                    .columns([Workspaces::Name, Workspaces::CreatedAt])
+                    .values_panic(["default".into(), now_millis().into()])
+                    .take(),
+            )),
+            add_to(WorkProjects::Table, workspace),
+        ],
     }
 }
 

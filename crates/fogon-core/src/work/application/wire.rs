@@ -12,7 +12,7 @@ use super::{Completion, EventsAck, HeartbeatReply, PromptPack, RunTask, TicketOu
 use crate::work::domain::{
     AgentProfile, Author, ClaimRequest, DomainError, EventKind, Failure, KeyPrefix, Lease, Message,
     MessageId, Origin, Outcome, Project, Repo, Requirements, Run, RunEvent, RunId, RunStatus,
-    RunUsage, Ticket, TicketId, TicketResult, TicketSession, TicketStatus,
+    RunUsage, Ticket, TicketId, TicketResult, TicketSession, TicketStatus, WorkspaceName,
 };
 
 fn unknown(kind: &'static str, name: &str) -> DomainError {
@@ -63,11 +63,26 @@ pub struct RepoDto {
     pub home: bool,
 }
 
+fn default_workspace() -> String {
+    crate::work::domain::DEFAULT_WORKSPACE.to_owned()
+}
+
+fn is_default_workspace(name: &str) -> bool {
+    name == crate::work::domain::DEFAULT_WORKSPACE
+}
+
 /// A project with its profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectDto {
     /// Its name.
     pub name: String,
+    /// The workspace it belongs to; `default` when an older peer sends none, and left out of the
+    /// payload when it is `default`, so what the contract declares today does not change.
+    #[serde(
+        default = "default_workspace",
+        skip_serializing_if = "is_default_workspace"
+    )]
+    pub workspace: String,
     /// The prefix of its ticket keys.
     pub key_prefix: String,
     /// How many runs may be active at once.
@@ -83,6 +98,7 @@ impl From<&Project> for ProjectDto {
     fn from(p: &Project) -> Self {
         Self {
             name: p.name.clone(),
+            workspace: p.workspace.to_string(),
             key_prefix: p.key_prefix.as_str().to_owned(),
             max_concurrent_runs: p.max_concurrent_runs,
             repos: p
@@ -121,7 +137,8 @@ impl TryFrom<ProjectDto> for Project {
         profile.model = dto.profile.model;
         profile.effort = dto.profile.effort;
         profile.system_prompt = dto.profile.system_prompt;
-        let mut project = Project::new(&dto.name, KeyPrefix::new(&dto.key_prefix)?, profile);
+        let mut project = Project::new(&dto.name, KeyPrefix::new(&dto.key_prefix)?, profile)
+            .in_workspace(WorkspaceName::new(&dto.workspace)?);
         project.max_concurrent_runs = dto.max_concurrent_runs.max(1);
         project.repos = dto
             .repos

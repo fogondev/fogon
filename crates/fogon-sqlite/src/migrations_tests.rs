@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 23);
+    assert_eq!(applied.len(), 24);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -168,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (24, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (25, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -185,8 +185,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 24,
-            supported: 23,
+            found: 25,
+            supported: 24,
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -528,7 +528,7 @@ async fn migration_20_adds_the_work_tables_and_keeps_every_existing_row() {
     let mut conn = raw(&path).await;
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(23, "drop_collected_work".into()))
+        Some(&(24, "add_workspaces".into()))
     );
     for table in [
         "work_projects",
@@ -618,7 +618,7 @@ async fn migration_23_drops_the_collected_work_and_keeps_the_rest() {
 
     SqliteStateStore::open(&path).await.expect("migrate to v23");
     let applied = versions(&path).await;
-    assert_eq!(applied.last(), Some(&(23, "drop_collected_work".into())));
+    assert_eq!(applied[22], (23, "drop_collected_work".into()));
     let mut conn = raw(&path).await;
     for table in [
         "metric_issues",
@@ -661,4 +661,74 @@ async fn migration_23_drops_the_collected_work_and_keeps_the_rest() {
         .await
         .expect("the usage row is in the copy");
     assert_eq!(usage.get::<i64, _>("input_tokens"), 5);
+}
+
+/// Migration 24 on a database written by the previous build (v23): the projects it holds land in
+/// the `default` workspace, which now exists, and a new project defaults to it too (D148).
+#[tokio::test]
+async fn migration_24_puts_every_existing_project_in_the_default_workspace() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    {
+        let v23 = SqliteStateStore::open_with(&path, &migrations()[..23])
+            .await
+            .expect("open v23");
+        drop(v23);
+        let mut conn = raw(&path).await;
+        for sql in [
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number) VALUES ('old', 'OLD', 1, 'claude-code', 0, 3)",
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number) VALUES ('older', 'OLDR', 2, 'claude-code', 1, 0)",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+                .execute(&mut conn)
+                .await
+                .expect(sql);
+        }
+    }
+    SqliteStateStore::open(&path).await.expect("migrate to v24");
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(24, "add_workspaces".into()))
+    );
+    let mut conn = raw(&path).await;
+    let projects =
+        sqlx::query("SELECT name, workspace, next_number FROM work_projects ORDER BY name")
+            .fetch_all(&mut conn)
+            .await
+            .expect("projects");
+    let seen: Vec<(String, String, i64)> = projects
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("old".to_owned(), "default".to_owned(), 3),
+            ("older".to_owned(), "default".to_owned(), 0)
+        ]
+    );
+    let workspaces = sqlx::query("SELECT name FROM workspaces")
+        .fetch_all(&mut conn)
+        .await
+        .expect("workspaces");
+    assert_eq!(
+        workspaces
+            .iter()
+            .map(|r| r.get::<String, _>(0))
+            .collect::<Vec<_>>(),
+        ["default"]
+    );
+    // A project inserted without a workspace (the previous build's statement) defaults to it.
+    sqlx::query(
+        "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number) VALUES ('fresh', 'FR', 1, 'claude-code', 0, 0)",
+    )
+    .execute(&mut conn)
+    .await
+    .expect("insert");
+    let fresh: String = sqlx::query("SELECT workspace FROM work_projects WHERE name = 'fresh'")
+        .fetch_one(&mut conn)
+        .await
+        .expect("fresh")
+        .get(0);
+    assert_eq!(fresh, "default");
 }
