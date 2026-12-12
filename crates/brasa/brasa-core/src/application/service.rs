@@ -1112,7 +1112,7 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
     /// # Errors
     /// [`BrasaError::Tainted`] when the run read untrusted text (nothing is kept, not even the
     /// proposal), [`BrasaError::Rejected`] when the text is refused, [`BrasaError::Limit`] when
-    /// the space already holds [`MAX_PENDING`] proposals, or a storage error.
+    /// the space already holds the most proposals one space may hold (50), or a storage error.
     pub async fn propose(&self, propose: Propose) -> Result<i64, BrasaError> {
         if propose.tainted {
             return Err(BrasaError::Tainted("propose for this memory"));
