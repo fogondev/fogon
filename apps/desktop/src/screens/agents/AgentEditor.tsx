@@ -16,7 +16,7 @@ import {
 import { useMutation } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { useFogond } from "../../app/connection.tsx";
-import { ErrorText } from "../../app/projects.tsx";
+import { ErrorText, isForbidden } from "../../app/projects.tsx";
 import { type Agent, type AgentUpdate, agentsPath, useRefreshAgents } from "./data.ts";
 
 /** The reasoning efforts an agent can ask for; "Default" leaves it to the provider. */
@@ -232,7 +232,13 @@ function AgentForm({ state }: { state: AgentDraft }) {
         </div>
       </div>
       {save.isError ? (
-        <Notice title="Fogón could not save the agent">
+        <Notice
+          title={
+            isForbidden(save.error)
+              ? "You are not allowed to edit this agent"
+              : "Fogón could not save the agent"
+          }
+        >
           <ErrorText error={save.error} />
         </Notice>
       ) : null}

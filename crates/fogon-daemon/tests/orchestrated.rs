@@ -327,3 +327,66 @@ async fn the_agents_of_a_remote_orchestrator_are_managed_through_the_daemon() {
     let gone = daemon.get("/v1/agents/remote-helper", &[]);
     assert_eq!(gone.status, 404, "{}", gone.body);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_token_editing_an_agent_is_forbidden_not_unavailable() {
+    let orchestrator = Orchestrator::start().await;
+    orchestrator
+        .user()
+        .create_agent(
+            &fogon_core::work::domain::AgentName::new("existing").unwrap(),
+            None,
+            fogon_core::work::application::AgentOverrides::default(),
+        )
+        .await
+        .unwrap();
+    let member = orchestrator
+        .user()
+        .create_token("member", false)
+        .await
+        .unwrap();
+    let home = Home::new();
+    let factory = common::FACTORY.replace(
+        "mode: local\n  runtime:\n    launcher: host\n    max_concurrent: 1\n",
+        &format!("mode: remote\n  url: {}\n", orchestrator.url),
+    );
+    std::fs::write(home.factory(), factory).unwrap();
+    let daemon = home.start_with_env(&[], &[("FOGON_ORCHESTRATOR_TOKEN", &member.token)]);
+    until_ok(&daemon, None, "/v1/agent-templates");
+
+    let edited = daemon.post(
+        "/v1/agents/existing",
+        &json!({"instructions": "Be brief."}),
+        &[],
+    );
+    assert_eq!(edited.status, 403, "{}", edited.body);
+    assert_eq!(edited.json()["error"]["code"], "forbidden");
+    let created = daemon.post("/v1/agents", &json!({"name": "mine"}), &[]);
+    assert_eq!(created.status, 403, "{}", created.body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn creating_an_agent_with_a_model_is_one_write_on_the_orchestrator() {
+    let orchestrator = Orchestrator::start().await;
+    let home = Home::new();
+    let daemon = daemon(&home, &orchestrator);
+    until_ok(&daemon, None, "/v1/agent-templates");
+    let made = daemon.post(
+        "/v1/agents",
+        &json!({"name": "tuned", "model": "opus", "effort": "high"}),
+        &[],
+    );
+    assert_eq!(made.status, 201, "{}", made.body);
+    assert_eq!(made.json()["profile"]["model"], "opus");
+    assert_eq!(made.json()["profile"]["effort"], "high");
+    let writes: Vec<String> = orchestrator
+        .user()
+        .audit(None)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action.starts_with("agent."))
+        .map(|e| e.action)
+        .collect();
+    assert_eq!(writes, ["agent.create"]);
+}

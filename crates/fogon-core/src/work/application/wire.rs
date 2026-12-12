@@ -1264,6 +1264,15 @@ pub struct CreateAgentBody {
     /// A profile instead of the template's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<ProfileDto>,
+    /// A provider instead of the profile's (the template's, or `profile`'s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// A model instead of the profile's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// A reasoning effort instead of the profile's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Skills instead of the template's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<String>>,
@@ -1283,6 +1292,9 @@ impl CreateAgentBody {
             instructions: self.instructions.clone(),
             skills: self.skills.clone(),
             profile: self.profile.clone().map(AgentProfile::from),
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
             max_parallel_runs: self.max_parallel_runs,
             talk: self.talk.as_ref().map(|talk| TalkConfig {
                 enabled: talk.enabled,

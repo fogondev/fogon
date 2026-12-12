@@ -209,6 +209,11 @@ fn refusal(error: &WorkError, remote: bool) -> Response {
             let message: String = why.chars().take(300).collect();
             failure(StatusCode::CONFLICT, "conflict", &message)
         }
+        WorkError::Forbidden(_) => failure(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "the orchestrator does not allow this token to do that",
+        ),
         WorkError::LeaseLost { .. } | WorkError::Unavailable(_) | WorkError::Corrupt(_) => {
             if remote {
                 failure(
@@ -413,30 +418,18 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
         instructions: request.instructions.clone(),
         skills: request.skills.clone(),
         profile: None,
+        provider: request.provider.clone(),
+        model: request.model.clone(),
+        effort: request.effort.clone(),
         max_parallel_runs: request.max_parallel_runs,
         talk: request.talk.as_ref().map(|talk| TalkConfig {
             enabled: talk.enabled,
         }),
     };
     let result = async {
-        let mut created = desk
-            .target()
+        desk.target()
             .create_agent(&name, request.template.as_deref(), overrides)
             .await?;
-        // The template's profile is replaced as a whole by the port, so the three fields the
-        // desktop sets go on after it.
-        if request.provider.is_some() || request.model.is_some() || request.effort.is_some() {
-            if let Some(provider) = request.provider {
-                created.profile.provider = provider;
-            }
-            if request.model.is_some() {
-                created.profile.model = request.model;
-            }
-            if request.effort.is_some() {
-                created.profile.effort = request.effort;
-            }
-            desk.target().edit_agent(&created).await?;
-        }
         entry(&*desk, &name).await
     }
     .await;

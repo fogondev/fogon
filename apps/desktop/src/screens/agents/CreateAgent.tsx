@@ -14,7 +14,7 @@ import {
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useFogond } from "../../app/connection.tsx";
-import { ErrorText } from "../../app/projects.tsx";
+import { ErrorText, isForbidden } from "../../app/projects.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
 import {
   type Agent,
@@ -128,7 +128,13 @@ export function CreateAgentDialog({
               )}
             </div>
             {create.isError && !conflict ? (
-              <Notice title="Fogón could not create the agent">
+              <Notice
+                title={
+                  isForbidden(create.error)
+                    ? "You are not allowed to create agents"
+                    : "Fogón could not create the agent"
+                }
+              >
                 <ErrorText error={create.error} />
               </Notice>
             ) : null}

@@ -257,6 +257,12 @@ pub struct AgentOverrides {
     pub skills: Option<Vec<String>>,
     /// A profile instead of the template's.
     pub profile: Option<AgentProfile>,
+    /// A provider instead of the one of the profile (the template's, or `profile`).
+    pub provider: Option<String>,
+    /// A model instead of the one of the profile.
+    pub model: Option<String>,
+    /// A reasoning effort instead of the one of the profile.
+    pub effort: Option<String>,
     /// How many runs may be active at once, instead of the template's.
     pub max_parallel_runs: Option<u32>,
     /// How it talks, instead of the template's.
@@ -452,12 +458,17 @@ impl ControlPlane {
             )));
         }
         let now = self.clock.now_ms();
-        let mut agent = Agent::new(
-            workspace.clone(),
-            name,
-            overrides.profile.unwrap_or(source.profile),
-            now,
-        );
+        let mut profile = overrides.profile.unwrap_or(source.profile);
+        if let Some(provider) = overrides.provider {
+            profile.provider = provider;
+        }
+        if overrides.model.is_some() {
+            profile.model = overrides.model;
+        }
+        if overrides.effort.is_some() {
+            profile.effort = overrides.effort;
+        }
+        let mut agent = Agent::new(workspace.clone(), name, profile, now);
         agent.instructions = overrides.instructions.unwrap_or(source.instructions);
         agent.skills = overrides.skills.unwrap_or(source.skills);
         agent.max_parallel_runs = overrides.max_parallel_runs.or(source.max_parallel_runs);

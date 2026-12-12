@@ -957,6 +957,7 @@ async fn run(op: &Op, target: &dyn DeclarativeTarget) -> Result<(), WorkError> {
                 profile: Some(agent.profile.clone()),
                 max_parallel_runs: agent.max_parallel_runs,
                 talk: Some(agent.talk.clone()),
+                ..AgentOverrides::default()
             };
             let made = target
                 .create_agent(&agent.name, agent.template.as_deref(), overrides)

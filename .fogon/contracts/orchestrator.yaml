@@ -34,7 +34,7 @@
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.3.0
+  version: 1.4.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -1679,6 +1679,9 @@ components:
         template: { type: string, description: "The template to start from; `generic` when absent." }
         instructions: { type: string }
         profile: { $ref: "#/components/schemas/Profile" }
+        provider: { type: string, description: "A provider instead of the profile's (the template's, or `profile`'s)." }
+        model: { type: string, description: "A model instead of the profile's." }
+        effort: { type: string, description: "A reasoning effort instead of the profile's." }
         skills: { type: array, items: { type: string } }
         max_parallel_runs: { type: integer, minimum: 1 }
         talk: { $ref: "#/components/schemas/TalkConfig" }
