@@ -162,6 +162,7 @@ impl ControlPlane {
         workspace: &WorkspaceName,
         conversation: &ConversationId,
         id: &ProposalId,
+        confirming: bool,
     ) -> Result<(crate::work::domain::Conversation, TicketProposal), WorkError> {
         let conversation = self.conversation_in(workspace, conversation).await?;
         let proposal = match self.store.proposal(id).await? {
@@ -176,6 +177,9 @@ impl ControlPlane {
         }
         if conversation.agent_deleted {
             return Err(DomainError::AgentDeleted.into());
+        }
+        if confirming {
+            still_open(&conversation)?;
         }
         Ok((conversation, proposal))
     }
@@ -196,19 +200,10 @@ impl ControlPlane {
         conversation: &ConversationId,
         id: &ProposalId,
     ) -> Result<ProposalView, WorkError> {
-        let (conversation, proposal) = self.pending_proposal(workspace, conversation, id).await?;
-        // Until workspace tickets exist (T7.1) a whole-workspace proposal creates its children's
-        // tickets only; a project proposal creates its own ticket.
-        let mut targets: Vec<(String, &ProposedTicket)> = Vec::new();
-        if let Some(project) = &conversation.project {
-            targets.push((project.clone(), &proposal.ticket));
-        }
-        targets.extend(
-            proposal
-                .children
-                .iter()
-                .map(|c| (c.project.clone(), &c.ticket)),
-        );
+        let (conversation, proposal) = self
+            .pending_proposal(workspace, conversation, id, true)
+            .await?;
+        let targets = targets_of(&conversation, &proposal);
         let now = self.clock.now_ms();
         let mut changes = Changes::default();
         let mut made: Vec<(TicketId, RunId)> = Vec::new();
@@ -289,7 +284,9 @@ impl ControlPlane {
         conversation: &ConversationId,
         id: &ProposalId,
     ) -> Result<ProposalView, WorkError> {
-        let (_, proposal) = self.pending_proposal(workspace, conversation, id).await?;
+        let (_, proposal) = self
+            .pending_proposal(workspace, conversation, id, false)
+            .await?;
         let mut changes = Changes::default();
         changes.proposal_decisions.push(ProposalDecision {
             id: proposal.id.clone(),
@@ -305,4 +302,34 @@ impl ControlPlane {
             .ok_or_else(|| not_found("proposal", proposal.id.as_str()))?;
         self.view_of(decided).await
     }
+}
+
+/// A closed conversation is history: its proposals can be turned down, never turned into work.
+fn still_open(conversation: &crate::work::domain::Conversation) -> Result<(), WorkError> {
+    if conversation.status == crate::work::domain::ConversationStatus::Closed {
+        return Err(WorkError::Conflict(
+            "this conversation is closed: its proposals can only be rejected".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// The tickets a confirmed proposal makes, with their projects. Until workspace tickets exist
+/// (T7.1) a whole-workspace proposal creates its children's tickets only; a project proposal
+/// creates its own ticket (and its children's).
+fn targets_of<'a>(
+    conversation: &crate::work::domain::Conversation,
+    proposal: &'a TicketProposal,
+) -> Vec<(String, &'a ProposedTicket)> {
+    let mut targets: Vec<(String, &ProposedTicket)> = Vec::new();
+    if let Some(project) = &conversation.project {
+        targets.push((project.clone(), &proposal.ticket));
+    }
+    targets.extend(
+        proposal
+            .children
+            .iter()
+            .map(|c| (c.project.clone(), &c.ticket)),
+    );
+    targets
 }

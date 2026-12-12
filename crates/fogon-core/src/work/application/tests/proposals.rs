@@ -237,6 +237,32 @@ fn confirming_twice_is_a_conflict_and_never_a_second_ticket() {
 }
 
 #[test]
+fn a_closed_conversation_confirms_nothing_but_its_proposals_can_still_be_rejected() {
+    let harness = Harness::new();
+    let conversation = open(&harness);
+    let made = propose(&harness, &conversation.id, "Left behind");
+    let other = propose(&harness, &conversation.id, "Also left");
+    block_on(
+        harness
+            .plane
+            .close_conversation(&default(), &conversation.id),
+    )
+    .expect("close");
+    let confirmed = confirm(&harness, &conversation.id, &made.id);
+    assert!(
+        matches!(confirmed, Err(WorkError::Conflict(_))),
+        "{confirmed:?}"
+    );
+    assert!(tickets(&harness).is_empty());
+    block_on(
+        harness
+            .plane
+            .reject_proposal(&default(), &conversation.id, &other.id),
+    )
+    .expect("a closed conversation's proposal can be rejected");
+}
+
+#[test]
 fn a_rejected_proposal_creates_nothing_and_cannot_be_confirmed() {
     let harness = Harness::new();
     let conversation = open(&harness);
