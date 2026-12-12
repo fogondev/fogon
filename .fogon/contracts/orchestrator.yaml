@@ -31,10 +31,15 @@
 # a body nor a secret is kept. A runtime's own protocol (claim, heartbeat, a run's start, events, tools and complete) is
 # not audited. `GET /v1/audit` is an admin's (of the workspace) or the operator's; the operator-level entries (a
 # workspace created) have no workspace and show in the operator's `default` view. 1.3.0 added it.
+#
+# Guardrails (S8): an agent and a project carry an optional `guardrails` object (commands, network, limits, pr,
+# before_start, before_done), validated on every write (`400 invalid` names the field and the value). A claimed
+# task carries the effective ones (the project's merged with its agent's). 1.5.0 added it: an optional field on
+# existing schemas, so a 1.4 client keeps working.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.4.0
+  version: 1.5.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -1631,6 +1636,38 @@ components:
         max_concurrent_runs: { type: integer, minimum: 1 }
         repos: { type: array, items: { $ref: "#/components/schemas/Repo" }, description: "The repositories every ticket's workspace clones." }
         profile: { $ref: "#/components/schemas/Profile" }
+        guardrails: { $ref: "#/components/schemas/Guardrails" }
+
+    Guardrails:
+      type: object
+      description: |
+        What the platform enforces around the runs of an agent or a project (S8); absent and `{}` mean none. The
+        project's layer and the agent's merge for a run: lists are unioned (a `deny` of either layer binds, an
+        `allow` of either adds), `limits` and `pr.max_lines` take the stricter value, scripts run project first.
+        `limits` reach the runtime's own limits; `commands`, `network`, `pr`, `before_start` and `before_done` are
+        carried and validated, and enforced by the guard, the egress policy and the PR checks as they land.
+      properties:
+        commands:
+          type: object
+          properties:
+            allow: { type: array, maxItems: 200, items: { type: string, maxLength: 200 }, description: "Command patterns: plain words matched against the first words of a command (`git push`). When not empty, only commands that match one." }
+            deny: { type: array, maxItems: 200, items: { type: string, maxLength: 200 }, description: "Command patterns that never run; a deny beats an allow." }
+        network:
+          type: object
+          properties:
+            allow: { type: array, maxItems: 200, items: { type: string, maxLength: 253 }, description: "Host names (`github.com`) or wildcards of at least two labels (`*.npmjs.org`, subdomains only). No URL, no port." }
+        limits:
+          type: object
+          properties:
+            minutes: { type: integer, minimum: 1, description: "A ceiling on the minutes of a run." }
+            tokens: { type: integer, minimum: 1, description: "A ceiling on the tokens of a run." }
+        pr:
+          type: object
+          properties:
+            max_lines: { type: integer, minimum: 1 }
+            protected_paths: { type: array, maxItems: 200, items: { type: string, maxLength: 200 }, description: "Relative globs of the repository." }
+        before_start: { type: array, maxItems: 200, items: { type: string, maxLength: 500 }, description: "One-line scripts that must pass before the run starts." }
+        before_done: { type: array, maxItems: 200, items: { type: string, maxLength: 500 }, description: "One-line scripts that must pass before the run may finish." }
 
     TalkConfig:
       type: object
@@ -1648,6 +1685,7 @@ components:
         skills: { type: array, items: { type: string } }
         max_parallel_runs: { type: integer, minimum: 1, description: "The runs of it that may be active at once; no cap of its own when absent." }
         talk: { $ref: "#/components/schemas/TalkConfig" }
+        guardrails: { $ref: "#/components/schemas/Guardrails" }
         template: { type: string, description: "The template it was created from; an edit never changes it." }
         created_at: { type: integer }
         updated_at: { type: integer }
@@ -1685,6 +1723,7 @@ components:
         skills: { type: array, items: { type: string } }
         max_parallel_runs: { type: integer, minimum: 1 }
         talk: { $ref: "#/components/schemas/TalkConfig" }
+        guardrails: { $ref: "#/components/schemas/Guardrails" }
 
     EditAgentBody:
       type: object
@@ -1696,6 +1735,7 @@ components:
         skills: { type: array, items: { type: string } }
         max_parallel_runs: { type: integer, minimum: 1 }
         talk: { $ref: "#/components/schemas/TalkConfig" }
+        guardrails: { $ref: "#/components/schemas/Guardrails" }
         template: { type: string, description: "Ignored: an edit never changes the template." }
 
     AgentRef:
@@ -1879,6 +1919,7 @@ components:
         session: { type: string, description: "The provider session to resume." }
         lease: { $ref: "#/components/schemas/Lease" }
         prompt: { $ref: "#/components/schemas/Prompt" }
+        guardrails: { $ref: "#/components/schemas/Guardrails" }
 
     ClaimBody:
       type: object

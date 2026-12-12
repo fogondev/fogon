@@ -357,6 +357,7 @@ pub(crate) enum WorkProjects {
     Repos,
     Workspace,
     DefaultAgent,
+    Guardrails,
 }
 
 /// The agents of a workspace (migration 26); the key is `(workspace, name)`.
@@ -381,6 +382,7 @@ pub(crate) enum WorkAgents {
     Template,
     CreatedAt,
     UpdatedAt,
+    Guardrails,
 }
 
 #[derive(Iden, Clone, Copy)]

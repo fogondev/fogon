@@ -729,6 +729,13 @@ async fn a_fully_set_project_answers_only_fields_the_contract_declares() {
             "provider": "claude-code", "runtime": "mac", "label": "fast", "retry_lost": true,
             "limits_minutes": 30, "limits_tokens": 200_000, "model": "opus",
             "effort": "high", "system_prompt": "You are the agent of shop."
+        },
+        "guardrails": {
+            "commands": {"allow": ["git"], "deny": ["rm -rf"]},
+            "network": {"allow": ["github.com"]},
+            "limits": {"minutes": 30, "tokens": 100_000},
+            "pr": {"max_lines": 300, "protected_paths": [".github/**"]},
+            "before_start": ["make deps"], "before_done": ["make check"]
         }
     });
     let put = w
@@ -756,6 +763,7 @@ async fn a_fully_set_project_answers_only_fields_the_contract_declares() {
         ("project", &put.body, "Project"),
         ("profile", &put.body["profile"], "Profile"),
         ("repo", &put.body["repos"][0], "Repo"),
+        ("guardrails", &put.body["guardrails"], "Guardrails"),
     ] {
         let missing: Vec<_> = keys(answered)
             .difference(&declared(schema))

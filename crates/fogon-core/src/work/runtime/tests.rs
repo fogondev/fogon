@@ -528,6 +528,72 @@ fn a_run_is_cut_at_120_percent_of_its_minutes() {
     assert_eq!(closed.failure.expect("failure").code, "limit_exceeded");
 }
 
+/// Applies guardrails to the project of the harness, as an operator would.
+fn guard_project(rig: &Rig, edit: impl FnOnce(&mut crate::work::domain::Guardrails)) {
+    let mut project = block_on(rig.harness.plane.projects())
+        .expect("projects")
+        .remove(0);
+    edit(&mut project.guardrails);
+    block_on(rig.harness.plane.apply_project(project)).expect("apply");
+}
+
+#[test]
+fn a_run_is_cut_at_120_percent_of_the_guardrail_minutes() {
+    // The profile sets no limit (the 240 minute default); the project's guardrails do.
+    let rig = rig(Harness::new(), vec![Script::ok(&["text:a"])]);
+    guard_project(&rig, |g| g.limits.minutes = Some(10));
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    assert_eq!(task.run.max_minutes, 10);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    for _ in 0..48 {
+        rig.harness.clock.advance(15_000);
+        block_on(rig.link.heartbeat()).expect("heartbeat");
+    }
+    assert_eq!(
+        run.check_limit(),
+        Signal::Continue,
+        "exactly 120% is still inside"
+    );
+    rig.harness.clock.advance(1);
+    block_on(rig.link.heartbeat()).expect("heartbeat");
+    let signal = run.check_limit();
+    assert_eq!(signal, Signal::Stop(StopReason::Limit));
+    block_on(run.abort(signal).expect("an abort").run());
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert_eq!(closed.failure.expect("failure").code, "limit_exceeded");
+}
+
+#[test]
+fn a_run_is_cut_at_120_percent_of_the_guardrail_tokens() {
+    // No profile token limit and no prompt source: the guardrails alone put the ceiling.
+    let rig = rig(
+        Harness::new(),
+        vec![Script::ok(&["usage:1200", "usage:1201"])],
+    );
+    guard_project(&rig, |g| g.limits.tokens = Some(1_000));
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    assert_eq!(task.prompt.max_tokens, Some(1_000));
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    assert_eq!(run.check_limit(), Signal::Continue);
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    let signal = run.check_limit();
+    assert_eq!(signal, Signal::Stop(StopReason::TokenLimit));
+    block_on(run.abort(signal).expect("an abort").run());
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert_eq!(closed.failure.expect("failure").code, "limit_exceeded");
+}
+
 #[test]
 fn a_flush_error_keeps_the_events_for_the_next_try() {
     struct Down(Arc<dyn RuntimeLink>, AtomicBool);

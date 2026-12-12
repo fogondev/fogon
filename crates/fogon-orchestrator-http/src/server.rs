@@ -44,7 +44,7 @@ use crate::error::ApiError;
 use crate::hub::{EventHub, Logged, Start, Subject};
 
 /// The contract version this server implements (`info.version` of `orchestrator.yaml`).
-pub const CONTRACT_VERSION: &str = "1.4.0";
+pub const CONTRACT_VERSION: &str = "1.5.0";
 
 /// A JSON body of most routes.
 const BODY_MAX: usize = 1024 * 1024;
@@ -708,7 +708,7 @@ async fn create_agent(
             &caller.workspace,
             name,
             body.template.as_deref(),
-            body.overrides(),
+            body.overrides()?,
         )
         .await?;
     with_status(StatusCode::CREATED, &AgentDto::from(&made))

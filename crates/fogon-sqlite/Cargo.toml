@@ -14,6 +14,7 @@ async-trait.workspace = true
 fogon-core = { path = "../fogon-core" }
 sea-query.workspace = true
 sea-query-sqlx.workspace = true
+serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

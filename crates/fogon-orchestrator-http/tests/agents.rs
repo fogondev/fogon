@@ -514,3 +514,228 @@ async fn projects_and_tickets_are_still_served_as_before() {
     assert_eq!(ticket.status, StatusCode::OK, "{:?}", ticket.body);
     assert_eq!(ticket.body["status"], "todo");
 }
+
+fn rules() -> Value {
+    json!({
+        "commands": {"allow": ["git", "cargo"], "deny": ["git push --force"]},
+        "network": {"allow": ["github.com", "*.crates.io"]},
+        "limits": {"minutes": 45, "tokens": 900_000},
+        "pr": {"max_lines": 400, "protected_paths": [".github/**"]},
+        "before_start": ["make deps"],
+        "before_done": ["make check"]
+    })
+}
+
+#[tokio::test]
+async fn guardrails_are_created_edited_and_read_back_on_an_agent() {
+    let w = world().await;
+    let made = w
+        .call(
+            Method::POST,
+            "/v1/agents",
+            &w.admin,
+            Some(json!({"name": "careful", "guardrails": rules()})),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
+    // The canonical form: lists sorted.
+    assert_eq!(
+        made.body["guardrails"]["commands"]["allow"],
+        json!(["cargo", "git"])
+    );
+    assert_eq!(
+        made.body["guardrails"]["network"]["allow"],
+        json!(["*.crates.io", "github.com"])
+    );
+    assert_eq!(
+        made.body["guardrails"]["limits"],
+        json!({"minutes": 45, "tokens": 900_000})
+    );
+    assert_eq!(made.body["guardrails"]["pr"]["max_lines"], 400);
+    assert_eq!(
+        made.body["guardrails"]["before_done"],
+        json!(["make check"])
+    );
+
+    let read = w
+        .call(Method::GET, "/v1/agents/careful", &w.user, None)
+        .await;
+    assert_eq!(read.body["guardrails"], made.body["guardrails"]);
+
+    // An edit replaces them; one without clears them.
+    let edited = w
+        .call(
+            Method::PUT,
+            "/v1/agents/careful",
+            &w.admin,
+            Some(json!({
+                "name": "careful", "profile": {"provider": "claude-code"},
+                "guardrails": {"commands": {"deny": ["rm -rf"]}}
+            })),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{:?}", edited.body);
+    assert_eq!(
+        edited.body["guardrails"],
+        json!({"commands": {"deny": ["rm -rf"]}, "network": {}, "limits": {}, "pr": {}})
+    );
+    let cleared = w
+        .call(
+            Method::PUT,
+            "/v1/agents/careful",
+            &w.admin,
+            Some(json!({"name": "careful", "profile": {"provider": "claude-code"}})),
+        )
+        .await;
+    assert!(
+        cleared.body.get("guardrails").is_none(),
+        "{:?}",
+        cleared.body
+    );
+
+    // An agent made without any has none.
+    create(&w, "plain").await;
+    let plain = w.call(Method::GET, "/v1/agents/plain", &w.user, None).await;
+    assert!(plain.body.get("guardrails").is_none());
+}
+
+#[tokio::test]
+async fn bad_guardrails_are_400_naming_the_field_and_the_value() {
+    let w = world().await;
+    for (guardrails, field, value) in [
+        (
+            json!({"network": {"allow": ["github.com", "https://evil.example/x"]}}),
+            "guardrails.network.allow[1]",
+            "https://evil.example/x",
+        ),
+        (
+            json!({"commands": {"deny": ["rm -rf; ls"]}}),
+            "guardrails.commands.deny[0]",
+            "rm -rf; ls",
+        ),
+        (
+            json!({"limits": {"minutes": 0}}),
+            "guardrails.limits.minutes",
+            "0",
+        ),
+        (
+            json!({"pr": {"protected_paths": ["/etc"]}}),
+            "guardrails.pr.protected_paths[0]",
+            "/etc",
+        ),
+        (
+            json!({"before_done": ["a\nb"]}),
+            "guardrails.before_done[0]",
+            "a",
+        ),
+    ] {
+        let create = w
+            .call(
+                Method::POST,
+                "/v1/agents",
+                &w.admin,
+                Some(json!({"name": "bad", "guardrails": guardrails})),
+            )
+            .await;
+        assert_eq!(
+            create.status,
+            StatusCode::BAD_REQUEST,
+            "{guardrails}: {:?}",
+            create.body
+        );
+        let text = create.body.to_string();
+        assert!(
+            text.contains(field) && text.contains(value),
+            "{field} {value}: {text}"
+        );
+    }
+    // Nothing was created.
+    let missing = w.call(Method::GET, "/v1/agents/bad", &w.user, None).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    // The same on an edit.
+    create(&w, "ok").await;
+    let edit = w
+        .call(
+            Method::PUT,
+            "/v1/agents/ok",
+            &w.admin,
+            Some(json!({
+                "name": "ok", "profile": {"provider": "claude-code"},
+                "guardrails": {"limits": {"tokens": 0}}
+            })),
+        )
+        .await;
+    assert_eq!(edit.status, StatusCode::BAD_REQUEST, "{:?}", edit.body);
+    assert!(edit.body.to_string().contains("guardrails.limits.tokens"));
+}
+
+#[tokio::test]
+async fn a_project_keeps_its_guardrails_and_a_claim_carries_the_merged_ones() {
+    let w = world().await;
+    let agent = w
+        .call(
+            Method::POST,
+            "/v1/agents",
+            &w.admin,
+            Some(json!({"name": "careful", "guardrails": {
+                "commands": {"deny": ["npm publish"]},
+                "limits": {"minutes": 90}
+            }})),
+        )
+        .await;
+    assert_eq!(agent.status, StatusCode::CREATED, "{:?}", agent.body);
+    let project = w.call(Method::GET, "/v1/projects", &w.user, None).await;
+    let mut body = project.body["projects"][0].clone();
+    body["guardrails"] = json!({
+        "commands": {"deny": ["git push --force"]},
+        "limits": {"minutes": 30}
+    });
+    let applied = w
+        .call(
+            Method::PUT,
+            "/v1/projects/fogon",
+            &w.admin,
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(applied.status, StatusCode::OK, "{:?}", applied.body);
+    assert_eq!(
+        applied.body["guardrails"]["commands"]["deny"],
+        json!(["git push --force"])
+    );
+
+    let assigned = w
+        .call(
+            Method::PUT,
+            "/v1/projects/fogon/default-agent",
+            &w.admin,
+            Some(json!({"agent": "careful"})),
+        )
+        .await;
+    assert_eq!(assigned.status, StatusCode::OK, "{:?}", assigned.body);
+
+    let (runtime, _) = w.register("mac").await;
+    w.post_first_message("hello").await;
+    let got = w.claim(&runtime).await;
+    assert_eq!(got.status, StatusCode::OK, "{:?}", got.body);
+    assert_eq!(
+        got.body["guardrails"]["commands"]["deny"],
+        json!(["git push --force", "npm publish"]),
+        "{:?}",
+        got.body
+    );
+    assert_eq!(
+        got.body["guardrails"]["limits"]["minutes"], 30,
+        "the stricter"
+    );
+    assert_eq!(got.body["run"]["max_minutes"], 30);
+    assert_eq!(got.body["project"]["guardrails"]["limits"]["minutes"], 30);
+
+    // A bad project guardrail is 400 too.
+    body["guardrails"] = json!({"network": {"allow": ["a.com:443"]}});
+    let bad = w
+        .call(Method::PUT, "/v1/projects/fogon", &w.admin, Some(body))
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{:?}", bad.body);
+    assert!(bad.body.to_string().contains("guardrails.network.allow[0]"));
+}

@@ -12,6 +12,7 @@ mod declared;
 mod dto;
 mod errors;
 mod folders;
+mod guardrails;
 mod render;
 mod skills;
 mod templates;

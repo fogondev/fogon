@@ -7,10 +7,10 @@ use super::ports::{
 };
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, AgentTemplate, Author, CancelEffect, ClaimRequest,
-    DEFAULT_TEMPLATE, DomainError, EventKind, Expiry, Failure, LEASE_TTL_MS, Lease, MAX_ATTEMPTS,
-    Message, MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent, RunId, RunStatus,
-    RunUsage, TalkConfig, Ticket, TicketDraft, TicketId, TicketKey, TicketResult, TicketSession,
-    TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
+    DEFAULT_TEMPLATE, DomainError, EventKind, Expiry, Failure, Guardrails, LEASE_TTL_MS, Lease,
+    MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent, RunId,
+    RunStatus, RunUsage, TalkConfig, Ticket, TicketDraft, TicketId, TicketKey, TicketResult,
+    TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
 };
 
 /// How many times a use case reads and writes again after a conflicting writer got in between.
@@ -174,6 +174,29 @@ pub struct RunTask {
     pub lease: Lease,
     /// The prompt pack (R4 fills it).
     pub prompt: PromptPack,
+    /// The guardrails of the run (S8): the project's layer merged with its agent's
+    /// ([`Guardrails::layered`]), as they were when it was claimed. The `limits` are already
+    /// folded into `run.max_minutes`, `prompt.max_tokens` and the project's profile; `commands`
+    /// and `network` are for the guard and the egress policy.
+    pub guardrails: Guardrails,
+}
+
+/// The guardrails of a run: the project's layer merged with its agent's (S8).
+fn effective_guardrails(project: &Project, agent: Option<&Agent>) -> Guardrails {
+    agent.map_or_else(
+        || project.guardrails.clone(),
+        |agent| Guardrails::layered(&project.guardrails, &agent.guardrails),
+    )
+}
+
+/// The profile with the ceilings of the guardrails folded into its limits, so the watchdog and the
+/// runtime enforce them as they enforce the profile's own.
+fn capped(mut profile: AgentProfile, guardrails: &Guardrails) -> AgentProfile {
+    if guardrails.limits.minutes.is_some() {
+        profile.limits_minutes = Some(guardrails.limits.cap_minutes(profile.max_minutes()));
+    }
+    profile.limits_tokens = guardrails.limits.cap_tokens(profile.limits_tokens);
+    profile
 }
 
 /// The answer to a heartbeat.
@@ -267,6 +290,8 @@ pub struct AgentOverrides {
     pub max_parallel_runs: Option<u32>,
     /// How it talks, instead of the template's.
     pub talk: Option<TalkConfig>,
+    /// Guardrails instead of the template's.
+    pub guardrails: Option<Guardrails>,
 }
 
 /// The control plane (D117): the use cases of the orchestrator over its ports.
@@ -473,6 +498,7 @@ impl ControlPlane {
         agent.skills = overrides.skills.unwrap_or(source.skills);
         agent.max_parallel_runs = overrides.max_parallel_runs.or(source.max_parallel_runs);
         agent.talk = overrides.talk.unwrap_or(source.talk);
+        agent.guardrails = overrides.guardrails.unwrap_or(source.guardrails);
         agent.template = Some(source.name);
         self.store.put_agent(&agent).await?;
         Ok(self
@@ -771,10 +797,10 @@ impl ControlPlane {
         project: &Project,
         named: Option<&AgentName>,
     ) -> Result<AgentProfile, WorkError> {
-        Ok(self
-            .agent_for(project, named)
-            .await?
-            .map_or_else(|| project.profile.clone(), |agent| agent.profile))
+        let agent = self.agent_for(project, named).await?;
+        let guardrails = effective_guardrails(project, agent.as_ref());
+        let profile = agent.map_or_else(|| project.profile.clone(), |agent| agent.profile);
+        Ok(capped(profile, &guardrails))
     }
 
     // ---- tickets and messages
@@ -1185,11 +1211,16 @@ impl ControlPlane {
         let agent = self
             .agent_for(&project, claimed.ticket.agent.as_ref())
             .await?;
+        let guardrails = effective_guardrails(&project, agent.as_ref());
         if let Some(agent) = &agent {
             project.profile = agent.profile.clone();
         }
-        let lease = claimed
-            .run
+        // The ceilings of the guardrails bind the run the way the profile's do: through the
+        // limits the runtime already enforces (S8).
+        project.profile = capped(project.profile, &guardrails);
+        let mut run = claimed.run;
+        run.max_minutes = guardrails.limits.cap_minutes(run.max_minutes);
+        let lease = run
             .lease
             .clone()
             .ok_or_else(|| WorkError::Corrupt("a claimed run has no lease".to_owned()))?;
@@ -1202,26 +1233,28 @@ impl ControlPlane {
             )
             .await?
             .into_iter()
-            .filter(|message| message.seq <= claimed.run.messages_to)
+            .filter(|message| message.seq <= run.messages_to)
             .collect();
-        let prompt = self
+        let mut prompt = self
             .prompts
             .pack_for(&claimed.ticket, &project, agent.as_ref(), &messages)
             .await?;
+        prompt.max_tokens = guardrails.limits.cap_tokens(prompt.max_tokens);
         self.bus.publish(DomainEvent::TicketStatusChanged {
             ticket: claimed.ticket.key.clone(),
             from: TicketStatus::Todo,
             to: TicketStatus::InProgress,
         });
         Ok(Some(RunTask {
-            session: claimed.run.session_in.clone(),
-            run: claimed.run,
+            session: run.session_in.clone(),
+            run,
             ticket: claimed.ticket,
             project,
             agent: agent.map(|agent| agent.name),
             messages,
             lease,
             prompt,
+            guardrails,
         }))
     }
 

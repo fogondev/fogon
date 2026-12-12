@@ -3,9 +3,9 @@
 
 use fogon_core::work::application::wire::{
     AgentDto, AgentRefBody, AgentTemplateDto, AuditEntryDto, CreateAgentBody,
-    CreateRegistrationBody, CreateTicketBody, CreateTokenBody, CreateWorkspaceBody, MessageDto,
-    MoveTicketBody, PostMessageBody, PostedDto, ProfileDto, ProjectDto, ProjectStatsDto,
-    PutAgentBody, RunDto, RuntimeDto, TalkDto, TicketDto, TokenDto, WorkspaceDto,
+    CreateRegistrationBody, CreateTicketBody, CreateTokenBody, CreateWorkspaceBody, GuardrailsDto,
+    MessageDto, MoveTicketBody, PostMessageBody, PostedDto, ProfileDto, ProjectDto,
+    ProjectStatsDto, PutAgentBody, RunDto, RuntimeDto, TalkDto, TicketDto, TokenDto, WorkspaceDto,
 };
 use fogon_core::work::application::{AgentOverrides, CreateTicket, PostMessage, Posted, WorkError};
 use fogon_core::work::domain::{
@@ -524,6 +524,7 @@ impl UserClient {
             talk: overrides.talk.map(|talk| TalkDto {
                 enabled: talk.enabled,
             }),
+            guardrails: overrides.guardrails.as_ref().map(GuardrailsDto::from),
         };
         let dto: AgentDto = self
             .send(Method::POST, &self.scoped("/agents"), &body)
@@ -545,6 +546,7 @@ impl UserClient {
             talk: TalkDto {
                 enabled: agent.talk.enabled,
             },
+            guardrails: GuardrailsDto::from(&agent.guardrails),
             template: None,
         };
         let dto: AgentDto = self

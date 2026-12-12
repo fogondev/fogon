@@ -1076,6 +1076,7 @@ dependencies = [
  "fogon-core",
  "sea-query",
  "sea-query-sqlx",
+ "serde_json",
  "sqlx",
  "tempfile",
  "thiserror",

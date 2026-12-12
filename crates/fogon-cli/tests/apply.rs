@@ -331,3 +331,75 @@ fn export_goes_to_a_file_with_o_and_the_operator_must_name_the_workspace() {
     assert_eq!(ambiguous.status.code(), Some(1));
     assert!(text(&ambiguous.stderr).contains("--workspace"));
 }
+
+const GUARDED: &str = r#"schema: 1
+workspace: default
+agents:
+  - name: dev
+    template: generic
+    instructions: Build the ticket.
+    profile:
+      provider: claude-code
+    skills: []
+    talk:
+      enabled: false
+    guardrails:
+      commands:
+        deny: ["rm -rf", "git push --force"]
+      network:
+        allow: ["github.com", "*.crates.io"]
+      limits:
+        minutes: 60
+      pr:
+        max_lines: 400
+        protected_paths: [".github/**"]
+      before_done: ["make check"]
+projects:
+  - name: shop
+    key_prefix: SHOP
+    repos:
+      - url: https://github.com/acme/shop
+        home: true
+    max_concurrent_runs: 1
+    default_agent: dev
+    agents: [dev]
+    guardrails:
+      commands:
+        deny: ["npm publish"]
+      limits:
+        tokens: 800000
+"#;
+
+#[test]
+fn guardrails_are_applied_stored_and_exported_back() {
+    let rig = Rig::start();
+    let applied = rig.apply(GUARDED, &[]);
+    assert_eq!(applied.status.code(), Some(0), "{}", text(&applied.stderr));
+
+    let client = rig.client();
+    let dev = block_on(client.agent(&AgentName::new("dev").unwrap())).unwrap();
+    assert_eq!(dev.guardrails.limits.minutes, Some(60));
+    assert_eq!(dev.guardrails.commands.deny.len(), 2);
+    assert_eq!(dev.guardrails.pr.max_lines, Some(400));
+    let projects = block_on(client.projects()).unwrap();
+    assert_eq!(projects[0].guardrails.limits.tokens, Some(800_000));
+
+    // The export is the file (in canonical order) and applying it again changes nothing.
+    let exported = rig.export();
+    assert_eq!(exported, canonical(GUARDED));
+    assert!(exported.contains("guardrails:"), "{exported}");
+    let again = rig.apply(&exported, &[]);
+    assert!(
+        text(&again.stdout).contains("No changes"),
+        "{}",
+        text(&again.stdout)
+    );
+
+    // A bad value is refused before anything is sent, naming the field and the value.
+    let bad = GUARDED.replace("\"github.com\"", "\"https://github.com/x\"");
+    let refused = rig.apply(&bad, &[]);
+    assert_ne!(refused.status.code(), Some(0));
+    let message = text(&refused.stderr);
+    assert!(message.contains("guardrails.network.allow[0]"), "{message}");
+    assert!(message.contains("https://github.com/x"), "{message}");
+}

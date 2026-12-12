@@ -13,10 +13,11 @@ use super::{
     TicketOutcome,
 };
 use crate::work::domain::{
-    Agent, AgentName, AgentProfile, Author, ClaimRequest, DomainError, EventKind, Failure,
-    KeyPrefix, Lease, Message, MessageId, Origin, Outcome, Project, Repo, Requirements, Run,
-    RunEvent, RunId, RunStatus, RunUsage, TalkConfig, Ticket, TicketId, TicketResult,
-    TicketSession, TicketStatus, WorkspaceName,
+    Agent, AgentName, AgentProfile, Author, ClaimRequest, CommandPattern, CommandRules,
+    DomainError, EventKind, Failure, GuardLimits, GuardScript, Guardrails, HostPattern, KeyPrefix,
+    Lease, Message, MessageId, NetworkRules, Origin, Outcome, PathPattern, PrRules, Project, Repo,
+    Requirements, Run, RunEvent, RunId, RunStatus, RunUsage, TalkConfig, Ticket, TicketId,
+    TicketResult, TicketSession, TicketStatus, WorkspaceName,
 };
 
 fn unknown(kind: &'static str, name: &str) -> DomainError {
@@ -88,6 +89,179 @@ impl From<ProfileDto> for AgentProfile {
     }
 }
 
+/// The command rules of the guardrails.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandRulesDto {
+    /// Patterns a command must match when the list is not empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+    /// Patterns of commands that never run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<String>,
+}
+
+/// The network rules of the guardrails.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRulesDto {
+    /// Host names or `*.domain` wildcards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+}
+
+/// The ceilings of the guardrails.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardLimitsDto {
+    /// Minutes of wall clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    /// Tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+}
+
+/// The pull request rules of the guardrails.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrRulesDto {
+    /// The most lines a pull request may change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lines: Option<u32>,
+    /// Paths a pull request may not touch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protected_paths: Vec<String>,
+}
+
+/// The guardrails of an agent or a project (S8); absent and empty mean the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardrailsDto {
+    /// Which commands run.
+    #[serde(default)]
+    pub commands: CommandRulesDto,
+    /// Which hosts are reachable.
+    #[serde(default)]
+    pub network: NetworkRulesDto,
+    /// The ceilings on a run.
+    #[serde(default)]
+    pub limits: GuardLimitsDto,
+    /// The pull request rules.
+    #[serde(default)]
+    pub pr: PrRulesDto,
+    /// Scripts that must pass before the run starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_start: Vec<String>,
+    /// Scripts that must pass before the run may finish.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_done: Vec<String>,
+}
+
+impl GuardrailsDto {
+    /// Whether nothing is set (and so nothing is sent).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl From<&Guardrails> for GuardrailsDto {
+    fn from(g: &Guardrails) -> Self {
+        let texts = |items: Vec<&str>| items.into_iter().map(str::to_owned).collect();
+        Self {
+            commands: CommandRulesDto {
+                allow: texts(
+                    g.commands
+                        .allow
+                        .iter()
+                        .map(CommandPattern::as_str)
+                        .collect(),
+                ),
+                deny: texts(g.commands.deny.iter().map(CommandPattern::as_str).collect()),
+            },
+            network: NetworkRulesDto {
+                allow: texts(g.network.allow.iter().map(HostPattern::as_str).collect()),
+            },
+            limits: GuardLimitsDto {
+                minutes: g.limits.minutes,
+                tokens: g.limits.tokens,
+            },
+            pr: PrRulesDto {
+                max_lines: g.pr.max_lines,
+                protected_paths: texts(
+                    g.pr.protected_paths
+                        .iter()
+                        .map(PathPattern::as_str)
+                        .collect(),
+                ),
+            },
+            before_start: texts(g.before_start.iter().map(GuardScript::as_str).collect()),
+            before_done: texts(g.before_done.iter().map(GuardScript::as_str).collect()),
+        }
+    }
+}
+
+/// Parses every entry of a list, naming the field and the index of a bad one.
+fn parse_list<T>(
+    field: &str,
+    items: &[String],
+    parse: impl Fn(&str) -> Result<T, DomainError>,
+) -> Result<Vec<T>, DomainError> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            parse(item).map_err(|error| DomainError::Invalid(format!("{field}[{index}]: {error}")))
+        })
+        .collect()
+}
+
+impl TryFrom<GuardrailsDto> for Guardrails {
+    type Error = DomainError;
+
+    /// The validated, normalized guardrails; the error names the field (and the index in a list)
+    /// and the bad value.
+    fn try_from(dto: GuardrailsDto) -> Result<Self, DomainError> {
+        let guardrails = Self {
+            commands: CommandRules {
+                allow: parse_list(
+                    "guardrails.commands.allow",
+                    &dto.commands.allow,
+                    CommandPattern::new,
+                )?,
+                deny: parse_list(
+                    "guardrails.commands.deny",
+                    &dto.commands.deny,
+                    CommandPattern::new,
+                )?,
+            },
+            network: NetworkRules {
+                allow: parse_list(
+                    "guardrails.network.allow",
+                    &dto.network.allow,
+                    HostPattern::new,
+                )?,
+            },
+            limits: GuardLimits {
+                minutes: dto.limits.minutes,
+                tokens: dto.limits.tokens,
+            },
+            pr: PrRules {
+                max_lines: dto.pr.max_lines,
+                protected_paths: parse_list(
+                    "guardrails.pr.protected_paths",
+                    &dto.pr.protected_paths,
+                    PathPattern::new,
+                )?,
+            },
+            before_start: parse_list(
+                "guardrails.before_start",
+                &dto.before_start,
+                GuardScript::new,
+            )?,
+            before_done: parse_list("guardrails.before_done", &dto.before_done, GuardScript::new)?,
+        };
+        guardrails.validate()?;
+        Ok(guardrails.normalized())
+    }
+}
+
 /// How an agent talks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TalkDto {
@@ -117,6 +291,9 @@ pub struct AgentDto {
     /// How it talks.
     #[serde(default)]
     pub talk: TalkDto,
+    /// What the platform enforces around its runs (S8).
+    #[serde(default, skip_serializing_if = "GuardrailsDto::is_empty")]
+    pub guardrails: GuardrailsDto,
     /// The template it was created from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
@@ -138,6 +315,7 @@ impl From<&Agent> for AgentDto {
             talk: TalkDto {
                 enabled: a.talk.enabled,
             },
+            guardrails: GuardrailsDto::from(&a.guardrails),
             template: a.template.clone(),
             created_at: a.created_at,
             updated_at: a.updated_at,
@@ -159,6 +337,7 @@ impl TryFrom<AgentDto> for Agent {
             talk: TalkConfig {
                 enabled: dto.talk.enabled,
             },
+            guardrails: dto.guardrails.try_into()?,
             template: dto.template,
             created_at: dto.created_at,
             updated_at: dto.updated_at,
@@ -200,6 +379,9 @@ pub struct ProjectDto {
     /// The agent that takes its tickets unless one names another; absent when it has none (D138).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_agent: Option<String>,
+    /// What the platform enforces around every run of the project (S8).
+    #[serde(default, skip_serializing_if = "GuardrailsDto::is_empty")]
+    pub guardrails: GuardrailsDto,
 }
 
 impl From<&Project> for ProjectDto {
@@ -219,6 +401,7 @@ impl From<&Project> for ProjectDto {
                 .collect(),
             profile: ProfileDto::from(&p.profile),
             default_agent: p.default_agent.as_ref().map(ToString::to_string),
+            guardrails: GuardrailsDto::from(&p.guardrails),
         }
     }
 }
@@ -230,6 +413,7 @@ impl TryFrom<ProjectDto> for Project {
         let profile = AgentProfile::from(dto.profile);
         let mut project = Project::new(&dto.name, KeyPrefix::new(&dto.key_prefix)?, profile)
             .in_workspace(WorkspaceName::new(&dto.workspace)?);
+        project.guardrails = dto.guardrails.try_into()?;
         project.max_concurrent_runs = dto.max_concurrent_runs.max(1);
         project.default_agent = dto
             .default_agent
@@ -746,6 +930,9 @@ pub struct TaskDto {
     pub lease: LeaseDto,
     /// The prompt.
     pub prompt: PromptDto,
+    /// The effective guardrails of the run; absent from an older orchestrator.
+    #[serde(default, skip_serializing_if = "GuardrailsDto::is_empty")]
+    pub guardrails: GuardrailsDto,
 }
 
 impl From<&RunTask> for TaskDto {
@@ -763,6 +950,7 @@ impl From<&RunTask> for TaskDto {
                 memory: t.prompt.memory.clone(),
                 max_tokens: t.prompt.max_tokens,
             },
+            guardrails: GuardrailsDto::from(&t.guardrails),
         }
     }
 }
@@ -788,6 +976,7 @@ impl TryFrom<TaskDto> for RunTask {
                 memory: dto.prompt.memory,
                 max_tokens: dto.prompt.max_tokens,
             },
+            guardrails: dto.guardrails.try_into()?,
         })
     }
 }
@@ -1282,13 +1471,18 @@ pub struct CreateAgentBody {
     /// How it talks, instead of the template's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talk: Option<TalkDto>,
+    /// Guardrails instead of the template's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardrails: Option<GuardrailsDto>,
 }
 
 impl CreateAgentBody {
     /// What the body replaces of its template.
-    #[must_use]
-    pub fn overrides(&self) -> super::AgentOverrides {
-        super::AgentOverrides {
+    ///
+    /// # Errors
+    /// [`DomainError`] naming the field and the value of a bad guardrail.
+    pub fn overrides(&self) -> Result<super::AgentOverrides, DomainError> {
+        Ok(super::AgentOverrides {
             instructions: self.instructions.clone(),
             skills: self.skills.clone(),
             profile: self.profile.clone().map(AgentProfile::from),
@@ -1299,7 +1493,12 @@ impl CreateAgentBody {
             talk: self.talk.as_ref().map(|talk| TalkConfig {
                 enabled: talk.enabled,
             }),
-        }
+            guardrails: self
+                .guardrails
+                .clone()
+                .map(Guardrails::try_from)
+                .transpose()?,
+        })
     }
 }
 
@@ -1323,6 +1522,9 @@ pub struct PutAgentBody {
     /// How it talks.
     #[serde(default)]
     pub talk: TalkDto,
+    /// What the platform enforces around its runs (S8).
+    #[serde(default, skip_serializing_if = "GuardrailsDto::is_empty")]
+    pub guardrails: GuardrailsDto,
     /// Ignored.
     #[serde(default, skip_serializing)]
     pub template: Option<String>,
@@ -1347,6 +1549,7 @@ impl PutAgentBody {
         agent.talk = TalkConfig {
             enabled: self.talk.enabled,
         };
+        agent.guardrails = self.guardrails.try_into()?;
         Ok(agent)
     }
 }

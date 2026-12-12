@@ -9,7 +9,9 @@ use crate::work::application::{
     AgentTemplates, Clock, ControlPlane, DomainEvent, EmptyPromptSource, EventBus, IdSource, Ports,
     QueueWaker,
 };
-use crate::work::domain::{AgentProfile, AgentTemplate, KeyPrefix, Project, TalkConfig};
+use crate::work::domain::{
+    AgentProfile, AgentTemplate, Guardrails, KeyPrefix, Project, TalkConfig,
+};
 
 /// A clock that only moves when told.
 #[derive(Debug)]
@@ -117,6 +119,7 @@ impl StaticAgentTemplates {
             profile: AgentProfile::new("claude-code"),
             talk: TalkConfig { enabled: true },
             max_parallel_runs: None,
+            guardrails: Guardrails::default(),
         }])
     }
 }
