@@ -26,6 +26,7 @@ mod secret;
 mod stats;
 mod store;
 mod sync;
+mod ticket;
 mod turn_meter;
 mod workspace;
 
@@ -176,6 +177,14 @@ enum Command {
     /// failed, 2 on a usage error.
     #[command(subcommand)]
     Agent(agent::AgentCommand),
+    /// List and create the tickets of a workspace and of its projects (S5, D142).
+    ///
+    /// A workspace ticket (`ACME-N`, from the workspace's own counter) is the inbox, an epic or a
+    /// plan: no code run ever starts from one. A project ticket (`CHK-N`) is code work, and may be
+    /// the child of a workspace ticket (two levels only); a parent's state is derived from its
+    /// children. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    #[command(subcommand)]
+    Ticket(ticket::TicketCommand),
     /// Set, list and delete the secrets of agents and projects, end to end encrypted (S6, D143).
     ///
     /// A secret is encrypted on this machine to the public key of each runtime that may use it;
@@ -521,6 +530,7 @@ fn main() -> ExitCode {
             | Command::Orchestrator(_)
             | Command::Workspace(_)
             | Command::Agent(_)
+            | Command::Ticket(_)
             | Command::Secret(_)
             | Command::Audit(_)
             | Command::Apply(_)
@@ -589,6 +599,7 @@ fn remote_command(
         }
         Some(Command::Workspace(command)) => Some(workspace::run(out, err, command, keychain)),
         Some(Command::Agent(command)) => Some(agent::run(out, err, command, keychain)),
+        Some(Command::Ticket(command)) => Some(ticket::run(out, err, command, keychain)),
         Some(Command::Secret(command)) => Some(secret::run(out, err, command, keychain)),
         Some(Command::Audit(args)) => Some(audit::run(out, err, &args, keychain)),
         Some(Command::Apply(args)) => Some(apply::run(out, err, &args, keychain)),

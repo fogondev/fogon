@@ -6,9 +6,9 @@ use async_trait::async_trait;
 use super::error::WorkError;
 use crate::work::domain::{
     Agent, AgentName, AgentTemplate, ClaimRequest, Conversation, ConversationId,
-    ConversationMessage, Message, NewConversationMessage, NewMessage, Project, ProposalId,
-    ProposalStatus, PullChange, Run, RunEvent, RunId, RunStatus, Ticket, TicketDraft, TicketId,
-    TicketKey, TicketProposal, TicketStatus, Workspace, WorkspaceName,
+    ConversationMessage, KeyPrefix, Message, NewConversationMessage, NewMessage, Project,
+    ProposalId, ProposalStatus, PullChange, Run, RunEvent, RunId, RunStatus, Ticket, TicketDraft,
+    TicketId, TicketKey, TicketProposal, TicketStatus, Workspace, WorkspaceName, WorkspaceTicket,
 };
 use crate::work::runtime::{ToolCall, ToolReply};
 
@@ -27,6 +27,33 @@ pub struct NewTicket {
     pub conversation: Option<ConversationId>,
     /// When, Unix milliseconds.
     pub created_at: i64,
+}
+
+/// A workspace ticket to create (S5, D142): the store gives it the next number of its workspace's
+/// own counter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWorkspaceTicket {
+    /// Its id.
+    pub id: TicketId,
+    /// The workspace it belongs to; it must have a key prefix.
+    pub workspace: WorkspaceName,
+    /// What it starts from.
+    pub draft: TicketDraft,
+    /// The conversation whose confirmed proposal makes it; none for any other ticket.
+    pub conversation: Option<ConversationId>,
+    /// When, Unix milliseconds.
+    pub created_at: i64,
+}
+
+/// A project ticket that becomes a child of a workspace ticket, in the same step as the tickets
+/// are written (S5): the store refuses a child that is not a project ticket, a parent that is not
+/// a workspace ticket, two different workspaces, and a ticket that already has a parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentLink {
+    /// The project ticket.
+    pub child: TicketId,
+    /// The workspace ticket.
+    pub parent: TicketId,
 }
 
 /// Everything one use case changes, applied as one atomic step. Updated tickets and runs carry the
@@ -49,6 +76,13 @@ pub struct Changes {
     /// no longer pending is a [`WorkError::Conflict`] and nothing is written, so two confirmations
     /// never make two sets of tickets.
     pub proposal_decisions: Vec<ProposalDecision>,
+    /// Workspace tickets to create (they get their number from the workspace's counter), before
+    /// the project tickets, so a child can name a parent made in the same step.
+    pub new_workspace_tickets: Vec<NewWorkspaceTicket>,
+    /// Workspace tickets to update, with the `rev` they were read with.
+    pub workspace_tickets: Vec<WorkspaceTicket>,
+    /// Children to link to their parent, after every ticket is written.
+    pub parents: Vec<ParentLink>,
 }
 
 /// A person's decision on a pending proposal.
@@ -71,6 +105,8 @@ pub struct Committed {
     pub tickets: Vec<Ticket>,
     /// The new messages, numbered.
     pub messages: Vec<Message>,
+    /// The new workspace tickets, with their keys.
+    pub workspace_tickets: Vec<WorkspaceTicket>,
 }
 
 /// A run taken from the queue.
@@ -121,6 +157,49 @@ pub trait WorkStore: Send + Sync {
     /// # Errors
     /// [`WorkError::Unavailable`] and the like.
     async fn workspaces(&self) -> Result<Vec<Workspace>, WorkError>;
+
+    /// Sets or clears the prefix of a workspace's own tickets (S5, D142).
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown workspace; [`WorkError::Conflict`] when another
+    /// workspace or any project has the prefix, or when the workspace has tickets and the prefix
+    /// would change.
+    async fn set_workspace_key_prefix(
+        &self,
+        name: &WorkspaceName,
+        prefix: Option<&KeyPrefix>,
+    ) -> Result<(), WorkError>;
+
+    /// A workspace ticket by id.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn workspace_ticket(&self, id: &TicketId) -> Result<Option<WorkspaceTicket>, WorkError>;
+
+    /// A workspace ticket by key.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn workspace_ticket_by_key(
+        &self,
+        key: &TicketKey,
+    ) -> Result<Option<WorkspaceTicket>, WorkError>;
+
+    /// The tickets of a workspace, newest first, at most `limit`.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn workspace_tickets(
+        &self,
+        workspace: &WorkspaceName,
+        limit: u32,
+    ) -> Result<Vec<WorkspaceTicket>, WorkError>;
+
+    /// The project tickets that are children of a workspace ticket, oldest first.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn children_of(&self, parent: &TicketKey) -> Result<Vec<Ticket>, WorkError>;
 
     /// Creates or updates an agent, keyed by (workspace, name). An agent that exists keeps its
     /// `template` and `created_at`; everything else is replaced (D138).

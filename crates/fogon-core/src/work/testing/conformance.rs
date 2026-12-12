@@ -8,7 +8,9 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::Poll;
 
-use crate::work::application::{Changes, NewTicket, TicketFilter, WorkError, WorkStore};
+use crate::work::application::{
+    Changes, NewTicket, NewWorkspaceTicket, ParentLink, TicketFilter, WorkError, WorkStore,
+};
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimRequest, CommandPattern, EventKind, Failure,
     GuardScript, Guardrails, HostPattern, KeyPrefix, McpServer, McpTransport, MessageId,
@@ -61,6 +63,7 @@ where
     a_capped_agent_never_blocks_the_runs_of_others(&make().await).await;
     claims_without_agent_caps_behave_as_before(&make().await).await;
     an_agent_cap_of_zero_is_refused(&make().await).await;
+    workspace_tickets_have_their_own_keys_prefixes_and_children(&make().await).await;
     super::conversation_conformance::run_all(&make).await;
     super::turn_conformance::run_all(&make).await;
 }
@@ -439,6 +442,231 @@ async fn names_and_prefixes_stay_unique_across_workspaces(store: &impl WorkStore
     ));
     assert_eq!(store.project("alpha").await.expect("get"), Some(alpha));
     assert_eq!(store.projects().await.expect("all").len(), 1);
+}
+
+/// S5 (T7.1): a workspace's own tickets: a prefix unique across workspaces and projects, a counter of
+/// their own, atomic parents and children, and the refusals of the two-level rule.
+async fn workspace_tickets_have_their_own_keys_prefixes_and_children(store: &impl WorkStore) {
+    let default = WorkspaceName::default();
+    make_workspace(store, "other").await;
+    let other = workspace_named("other");
+    store
+        .put_project(&project("site", "SITE"))
+        .await
+        .expect("project");
+    store
+        .put_project(&project("away", "AWAY").in_workspace(other.clone()))
+        .await
+        .expect("away");
+    let acme = KeyPrefix::new("ACME").expect("prefix");
+    let draft = |title: &str| TicketDraft {
+        title: title.to_owned(),
+        description: "d".to_owned(),
+        origin: Origin::Cli,
+        status: TicketStatus::Backlog,
+    };
+    let new_ws = |id: &str, workspace: &WorkspaceName, at: i64| NewWorkspaceTicket {
+        id: TicketId::new(id),
+        workspace: workspace.clone(),
+        draft: draft(id),
+        conversation: None,
+        created_at: at,
+    };
+    // No prefix, no ticket.
+    let refused = store
+        .commit(Changes {
+            new_workspace_tickets: vec![new_ws("w0", &default, 1)],
+            ..Changes::default()
+        })
+        .await;
+    assert!(
+        matches!(refused, Err(WorkError::Conflict(_))),
+        "{refused:?}"
+    );
+    // The prefix is unique across projects and workspaces, and validated before it is stored.
+    assert!(matches!(
+        store
+            .set_workspace_key_prefix(&default, Some(&KeyPrefix::new("SITE").expect("p")))
+            .await,
+        Err(WorkError::Conflict(_))
+    ));
+    store
+        .set_workspace_key_prefix(&default, Some(&acme))
+        .await
+        .expect("set");
+    assert!(matches!(
+        store.set_workspace_key_prefix(&other, Some(&acme)).await,
+        Err(WorkError::Conflict(_))
+    ));
+    assert!(matches!(
+        store.put_project(&project("late", "ACME")).await,
+        Err(WorkError::Conflict(_))
+    ));
+    assert_eq!(
+        store
+            .workspace(&default)
+            .await
+            .expect("get")
+            .expect("ws")
+            .key_prefix,
+        Some(acme.clone())
+    );
+    // Own counter; a project ticket first does not move it.
+    open_ticket(store, "p1", "site", 2).await;
+    let made = store
+        .commit(Changes {
+            new_workspace_tickets: vec![new_ws("w1", &default, 3), new_ws("w2", &default, 4)],
+            ..Changes::default()
+        })
+        .await
+        .expect("commit");
+    assert_eq!(
+        made.workspace_tickets
+            .iter()
+            .map(|t| t.key.to_string())
+            .collect::<Vec<_>>(),
+        ["ACME-1", "ACME-2"]
+    );
+    let w1 = store
+        .workspace_ticket(&TicketId::new("w1"))
+        .await
+        .expect("read")
+        .expect("w1");
+    assert_eq!(w1, made.workspace_tickets[0]);
+    assert_eq!(
+        store
+            .workspace_ticket_by_key(&w1.key)
+            .await
+            .expect("by key"),
+        Some(w1.clone())
+    );
+    assert_eq!(
+        store
+            .workspace_tickets(&default, 10)
+            .await
+            .expect("list")
+            .iter()
+            .map(|t| t.key.to_string())
+            .collect::<Vec<_>>(),
+        ["ACME-2", "ACME-1"],
+        "newest first"
+    );
+    assert!(
+        store
+            .workspace_tickets(&other, 10)
+            .await
+            .expect("other")
+            .is_empty()
+    );
+    // The prefix is fixed once there are tickets.
+    assert!(matches!(
+        store
+            .set_workspace_key_prefix(&default, Some(&KeyPrefix::new("CORP").expect("p")))
+            .await,
+        Err(WorkError::Conflict(_))
+    ));
+    // A stale revision conflicts; a fresh one writes and bumps.
+    let mut moved = w1.clone();
+    moved.status = TicketStatus::Cancelled;
+    store
+        .commit(Changes {
+            workspace_tickets: vec![moved.clone()],
+            ..Changes::default()
+        })
+        .await
+        .expect("move");
+    assert!(matches!(
+        store
+            .commit(Changes {
+                workspace_tickets: vec![moved],
+                ..Changes::default()
+            })
+            .await,
+        Err(WorkError::Conflict(_))
+    ));
+    let w1 = store
+        .workspace_ticket(&TicketId::new("w1"))
+        .await
+        .expect("read")
+        .expect("w1");
+    assert_eq!((w1.status, w1.rev), (TicketStatus::Cancelled, 1));
+    // Children: linked in the same step as the parent that is made with them.
+    let both = store
+        .commit(Changes {
+            new_workspace_tickets: vec![new_ws("w3", &default, 5)],
+            new_tickets: vec![NewTicket {
+                id: TicketId::new("c1"),
+                project: "site".to_owned(),
+                draft: draft("child"),
+                agent: None,
+                conversation: None,
+                created_at: 6,
+            }],
+            parents: vec![ParentLink {
+                child: TicketId::new("c1"),
+                parent: TicketId::new("w3"),
+            }],
+            ..Changes::default()
+        })
+        .await
+        .expect("parent and child");
+    let parent_key = both.workspace_tickets[0].key.clone();
+    assert_eq!(both.tickets[0].parent, Some(parent_key.clone()));
+    let stored = store
+        .ticket(&TicketId::new("c1"))
+        .await
+        .expect("r")
+        .expect("c1");
+    assert_eq!(stored.parent, Some(parent_key.clone()));
+    let children = store.children_of(&parent_key).await.expect("children");
+    assert_eq!(
+        children.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        ["c1"]
+    );
+    // Refusals write nothing: another workspace's project, a second parent, a project ticket as
+    // the parent, and an unknown parent.
+    let away = open_ticket(store, "a1", "away", 7).await;
+    let refusals = [
+        ParentLink {
+            child: away.id.clone(),
+            parent: TicketId::new("w2"),
+        },
+        ParentLink {
+            child: TicketId::new("c1"),
+            parent: TicketId::new("w2"),
+        },
+        ParentLink {
+            child: away.id.clone(),
+            parent: TicketId::new("p1"),
+        },
+        ParentLink {
+            child: away.id.clone(),
+            parent: TicketId::new("nope"),
+        },
+    ];
+    for link in refusals {
+        let refused = store
+            .commit(Changes {
+                new_workspace_tickets: vec![new_ws("never", &default, 8)],
+                parents: vec![link],
+                ..Changes::default()
+            })
+            .await;
+        assert!(refused.is_err(), "{refused:?}");
+    }
+    assert_eq!(
+        store
+            .workspace_tickets(&default, 10)
+            .await
+            .expect("list")
+            .len(),
+        3,
+        "the refused steps wrote no workspace ticket"
+    );
+    assert_eq!(
+        store.ticket(&away.id).await.expect("r").expect("a1").parent,
+        None
+    );
 }
 
 fn project(name: &str, prefix: &str) -> Project {

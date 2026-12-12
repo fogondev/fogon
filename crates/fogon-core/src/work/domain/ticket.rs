@@ -4,6 +4,7 @@ use super::agent::AgentName;
 use super::error::DomainError;
 use super::ids::{ConversationId, TicketId};
 use super::key::TicketKey;
+use super::workspace::WorkspaceName;
 
 /// The longest title, in characters.
 pub const MAX_TITLE_CHARS: usize = 120;
@@ -186,6 +187,9 @@ pub struct Ticket {
     /// The conversation whose proposal a person confirmed to make it (S9, T5.4); none for any
     /// other ticket. A link only: the run reads nothing of that conversation.
     pub conversation: Option<ConversationId>,
+    /// The workspace ticket this one is a child of (S5, D142); none for a ticket with no parent.
+    /// Only a project ticket has one, and only a workspace ticket is one.
+    pub parent: Option<TicketKey>,
     /// When it was created, Unix milliseconds.
     pub created_at: i64,
     /// The last change, Unix milliseconds.
@@ -217,6 +221,7 @@ impl Ticket {
             origin: draft.origin,
             consumed_messages: 0,
             conversation: None,
+            parent: None,
             created_at: now,
             updated_at: now,
             rev: 0,
@@ -259,4 +264,114 @@ pub fn title_from(text: &str) -> String {
         .find(|l| !l.is_empty())
         .unwrap_or("");
     line.chars().take(MAX_TITLE_CHARS).collect()
+}
+
+/// A ticket of a workspace (S5, D142): the inbox, epics and planning that agents read and never
+/// write code for. It has no project, its own `ACME-N` key, and no run: a code run belongs to a
+/// project ticket. Its `status` is what was stored; with children the one that counts is
+/// [`derive_parent_status`] over them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceTicket {
+    /// Its id.
+    pub id: TicketId,
+    /// The workspace it belongs to.
+    pub workspace: WorkspaceName,
+    /// `PREFIX-N`, from the workspace's own counter.
+    pub key: TicketKey,
+    /// The title.
+    pub title: String,
+    /// The description.
+    pub description: String,
+    /// The stored state; a parent with children shows the derived one instead.
+    pub status: TicketStatus,
+    /// Where it was created.
+    pub origin: Origin,
+    /// The conversation whose confirmed proposal made it; none for any other ticket.
+    pub conversation: Option<ConversationId>,
+    /// When it was created, Unix milliseconds.
+    pub created_at: i64,
+    /// The last change, Unix milliseconds.
+    pub updated_at: i64,
+    /// The revision the store checks before it writes.
+    pub rev: u64,
+}
+
+impl WorkspaceTicket {
+    /// A new workspace ticket.
+    #[must_use]
+    pub fn open(
+        id: TicketId,
+        workspace: WorkspaceName,
+        key: TicketKey,
+        draft: &TicketDraft,
+        now: i64,
+    ) -> Self {
+        Self {
+            id,
+            workspace,
+            key,
+            title: title_from(&draft.title),
+            description: draft.description.clone(),
+            status: draft.status,
+            origin: draft.origin,
+            conversation: None,
+            created_at: now,
+            updated_at: now,
+            rev: 0,
+        }
+    }
+
+    /// Moves the ticket along the table, as a ticket of a project does.
+    ///
+    /// # Errors
+    /// [`DomainError::TicketTransition`] for a move the table does not declare.
+    pub fn transition(&mut self, to: TicketStatus, now: i64) -> Result<(), DomainError> {
+        if !self.status.can_become(to) {
+            return Err(DomainError::TicketTransition {
+                from: self.status,
+                to,
+            });
+        }
+        self.status = to;
+        self.updated_at = now;
+        Ok(())
+    }
+}
+
+/// The state of a workspace parent, derived from its children (S5, D142): done exactly when it has
+/// children and every one is done. Otherwise, the first that holds:
+///
+/// 1. every child is cancelled: `cancelled`;
+/// 2. a child is in progress: `in_progress`;
+/// 3. a child is blocked: `blocked`;
+/// 4. a child is in review: `in_review`;
+/// 5. a child is done (and not all of them): `in_progress`, the work started;
+/// 6. a child is waiting for a run: `todo`;
+/// 7. otherwise (only backlog and cancelled children): `backlog`.
+///
+/// A parent with no children has no derived state: `None`, and its stored one stands.
+#[must_use]
+pub fn derive_parent_status(children: &[TicketStatus]) -> Option<TicketStatus> {
+    use TicketStatus::{Backlog, Blocked, Cancelled, Done, InProgress, InReview, Todo};
+    if children.is_empty() {
+        return None;
+    }
+    let any = |status: TicketStatus| children.contains(&status);
+    Some(if children.iter().all(|s| *s == Done) {
+        Done
+    } else if children.iter().all(|s| *s == Cancelled) {
+        Cancelled
+    } else if any(InProgress) {
+        InProgress
+    } else if any(Blocked) {
+        Blocked
+    } else if any(InReview) {
+        InReview
+    } else if any(Done) {
+        InProgress
+    } else if any(Todo) {
+        Todo
+    } else {
+        Backlog
+    })
 }

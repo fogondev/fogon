@@ -30,6 +30,7 @@ mod testing;
 mod tickets;
 mod view;
 mod work;
+mod workspace_tickets;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

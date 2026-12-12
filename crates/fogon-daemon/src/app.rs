@@ -48,7 +48,7 @@ use crate::swap::Swap;
 use crate::sync;
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "2.14.0";
+pub(crate) const CONTRACT_VERSION: &str = "2.15.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [
@@ -157,6 +157,7 @@ pub(crate) fn router(app: Arc<App>) -> Router {
             post(agents::set_default),
         )
         .merge(conversations::routes())
+        .merge(crate::workspace_tickets::routes())
         .merge(secrets::routes())
         .route("/v1/sync/plan", get(sync::plan))
         .route("/v1/sync", post(sync::apply))

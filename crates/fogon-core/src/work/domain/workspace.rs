@@ -1,6 +1,7 @@
 use std::fmt;
 
 use super::error::DomainError;
+use super::key::KeyPrefix;
 
 /// The name of the workspace that local mode and every project from before workspaces live in.
 pub const DEFAULT_WORKSPACE: &str = "default";
@@ -69,12 +70,26 @@ pub struct Workspace {
     pub name: WorkspaceName,
     /// When it was created, Unix milliseconds.
     pub created_at: i64,
+    /// The prefix of its own tickets (`ACME` in `ACME-3`, S5, D142); none until one is set, and
+    /// then the workspace takes no tickets. Unique across the workspaces and the projects.
+    pub key_prefix: Option<KeyPrefix>,
 }
 
 impl Workspace {
-    /// A workspace created at `created_at`.
+    /// A workspace created at `created_at`, with no ticket prefix yet.
     #[must_use]
     pub fn new(name: WorkspaceName, created_at: i64) -> Self {
-        Self { name, created_at }
+        Self {
+            name,
+            created_at,
+            key_prefix: None,
+        }
+    }
+
+    /// The same workspace with the prefix of its tickets.
+    #[must_use]
+    pub fn with_key_prefix(mut self, prefix: Option<KeyPrefix>) -> Self {
+        self.key_prefix = prefix;
+        self
     }
 }
