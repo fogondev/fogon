@@ -27,6 +27,10 @@ fn run_with(
         .expect("projects")
         .remove(0);
     project.guardrails.pr = rules;
+    project.repos = vec![Repo {
+        url: "git@github.com:fogondev/fogon.git".to_owned(),
+        home: true,
+    }];
     block_on(harness.plane.apply_project(project)).expect("apply");
     block_on(harness.plane.post_message(PostMessage {
         project: "fogon".to_owned(),
@@ -142,4 +146,21 @@ fn the_agents_pr_rules_bind_as_the_project_s_do() {
         .expect_err("refused")
         .to_string();
     assert!(text.contains("150 lines"), "{text}");
+}
+
+#[test]
+fn a_pull_request_of_another_repository_is_not_linked_when_rules_are_set() {
+    // Small enough, but not the project's: the rules would be dodged by opening it elsewhere.
+    let (plane, run, _h) = run_with(rules(Some(100), &[]), Ok(change(1, 1, &["a"])));
+    let text = block_on(plane.link_pull_request(&run, "https://github.com/someone/else/pull/3"))
+        .expect_err("refused")
+        .to_string();
+    assert!(
+        text.contains("someone/else") && text.contains("not a repository of the project"),
+        "{text}"
+    );
+    assert_eq!(linked(&plane), Vec::<String>::new());
+    // The project's own, in any spelling of its URL, is linked.
+    block_on(plane.link_pull_request(&run, "https://github.com/FogonDev/fogon/pull/7"))
+        .expect("linked");
 }

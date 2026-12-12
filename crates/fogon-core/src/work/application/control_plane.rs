@@ -1653,6 +1653,21 @@ impl ControlPlane {
         if rules.is_empty() {
             return Ok(());
         }
+        // The rules are the project's: a pull request opened on another repository would dodge them.
+        let own = github_repo_of_pull(url).filter(|pull| {
+            project
+                .repos
+                .iter()
+                .filter_map(|repo| github_repo_of_remote(&repo.url))
+                .any(|mine| mine == *pull)
+        });
+        if own.is_none() {
+            let named = github_repo_of_pull(url)
+                .map_or_else(|| url.to_owned(), |(o, r)| format!("{o}/{r}"));
+            return Err(WorkError::Forbidden(format!(
+                "pull request not linked: {named} is not a repository of the project, so guardrails.pr cannot be checked"
+            )));
+        }
         let why = match self.pull_stats.change_of(url).await {
             Ok(change) => rules.violations(&change).join("; and "),
             // Fail closed: a rule that cannot be checked is not a rule that passed.
@@ -2015,4 +2030,27 @@ impl ControlPlane {
     ) -> Result<Vec<RunEvent>, WorkError> {
         self.store.events(run, after, limit).await
     }
+}
+
+/// `(owner, repo)` of a `https://github.com/<owner>/<repo>/pull/<n>` URL, lowercased.
+fn github_repo_of_pull(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("https://github.com/")?;
+    let mut parts = rest.split('/');
+    let (owner, repo, pull, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    (pull == "pull" && !number.is_empty() && !owner.is_empty() && !repo.is_empty())
+        .then(|| (owner.to_lowercase(), repo.to_lowercase()))
+}
+
+/// `(owner, repo)` of a GitHub remote (`https://github.com/o/r(.git)` or `git@github.com:o/r(.git)`),
+/// lowercased; `None` for any other host.
+fn github_repo_of_remote(remote: &str) -> Option<(String, String)> {
+    let path = remote
+        .strip_prefix("https://github.com/")
+        .or_else(|| remote.strip_prefix("git@github.com:"))
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))?;
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, repo) = path.split_once('/')?;
+    (!owner.is_empty() && !repo.is_empty() && !repo.contains('/'))
+        .then(|| (owner.to_lowercase(), repo.to_lowercase()))
 }

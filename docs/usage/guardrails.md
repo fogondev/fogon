@@ -118,4 +118,5 @@ canonical form), and the claimed task carries the merged result in its `guardrai
 The guard reads the commands the agent runs. It cannot read a script the agent writes and then runs, a
 `sh -c '…'` body where interpreters are allowed, or git plumbing that never runs hooks (`git commit-tree` with
 `git update-ref`); the sandbox, the repository's CI and the reviewer are the backstops for those. The pull request
-rules are checked when the PR is linked: a PR that grows afterwards is not checked again.
+rules are checked when the PR is linked, and only for a PR of one of the project's GitHub repositories (any
+other is refused while `pr` rules are set): a PR that grows afterwards is not checked again.

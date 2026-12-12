@@ -22,7 +22,7 @@ use fogon_core::work::application::{
     MemoryPacks as _, PostMessage, PullStatsError, StaticPullStats, ToolHost as _,
 };
 use fogon_core::work::domain::{
-    AgentName, ClaimRequest, Origin, PathPattern, PullChange, Run, Ticket, TicketStatus,
+    AgentName, ClaimRequest, Origin, PathPattern, PullChange, Repo, Run, Ticket, TicketStatus,
 };
 use fogon_core::work::runtime::{ToolCall, ToolReply};
 use fogon_core::work::testing::Harness;
@@ -215,6 +215,10 @@ async fn link_pr_refuses_a_pull_request_the_pr_guardrails_refuse_and_the_agent_r
     let mut project = harness.plane.projects().await.unwrap().remove(0);
     project.guardrails.pr.max_lines = Some(100);
     project.guardrails.pr.protected_paths = vec![PathPattern::new(".github/**").unwrap()];
+    project.repos = vec![Repo {
+        url: "https://github.com/acme/web.git".to_owned(),
+        home: true,
+    }];
     harness.plane.apply_project(project).await.unwrap();
     let url = "https://github.com/acme/web/pull/9";
     let stats = |change: Result<PullChange, PullStatsError>| {
