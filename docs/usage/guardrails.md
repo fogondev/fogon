@@ -66,6 +66,30 @@ commands, `git commit`/`push` and every delivery tool are blocked, and anything 
 server pass). A turn only starts under the command guard, and only a runtime that claims with `talk` is offered one.
 The lists are in [Conversations](conversations.md#what-a-turn-can-and-cannot-do).
 
+## MCP servers and their tools
+
+An agent can declare MCP servers besides `fogon` (`fogon agent mcp add`, see [CLI](cli.md#mcp-servers-of-an-agent-s7)). The
+guard checks every `mcp__<server>__<tool>` call and fails closed:
+
+- `mcp__fogon__*` passes as before.
+- Any other call passes only when the server is declared by the agent and the tool is in that server's list. An unknown
+  server, a tool not listed, an empty list or a malformed name is blocked, and the block is logged in the run (the tool's
+  result is an error and a refusal event names the tool).
+- There is no wildcard. A conversation turn (`talk` profile) starts no declared server and blocks them all.
+- Behavior change: before servers were declarable the guard let every `mcp__*` call through; an agent with no declared
+  servers now has every non-`fogon` MCP tool blocked.
+- The run's own secret (`FOGON_RUN_SECRET`) is never given to a declared server. A declared server's secrets reach only
+  that server: as environment variables of a `stdio` one, as the bearer token of an `http` one. A config that holds them
+  is written to a private file, never passed inline on a command line.
+
+Where a `stdio` server runs: with the `host` runtime it is refused (a run that needs one fails with
+`mcp_stdio_unsupported`, because there is no sandbox to contain it); with `docker` and the one-run `sbx` launcher it runs
+inside the run's container or sandbox, and an `install` command is refused (`mcp_install_unsupported`); with the pair
+sandbox (`launcher: sbx`) the `install` runs once when the sandbox is created, never per run. If the install fails the
+sandbox is removed and the run fails naming the server. Changing an agent's servers does not install into a sandbox that
+already exists: remove it (`fogon sandbox`) so it is made again; changing the sandbox image recreates it and so reruns the
+installs. Egress is not part of this: a server's network access follows the sandbox's network rules.
+
 ## Pull request rules
 
 When the agent calls `link_pr`, the orchestrator reads the pull request from GitHub (`gh`, additions, deletions and the

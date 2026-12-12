@@ -10,16 +10,17 @@ use std::path::Path;
 use async_trait::async_trait;
 use fogon_core::factory::application::StateError;
 use fogon_core::shared::domain::quote;
-use fogon_core::work::application::wire::GuardrailsDto;
+use fogon_core::work::application::wire::{GuardrailsDto, McpServerDto};
 use fogon_core::work::application::{
     Changes, Claimed, Committed, ConversationFilter, NewTicket, TicketFilter, WorkError, WorkStore,
 };
 use fogon_core::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Conversation,
-    ConversationId, ConversationMessage, Failure, Guardrails, KeyPrefix, Lease, Message, MessageId,
-    NewConversationMessage, NewMessage, Origin, Project, ProposalId, Repo, Requirements, Run,
-    RunEvent, RunId, RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketId, TicketKey,
-    TicketProposal, TicketResult, TicketSession, Workspace, WorkspaceName, apply_claim, plan,
+    ConversationId, ConversationMessage, Failure, Guardrails, KeyPrefix, Lease, McpServer, Message,
+    MessageId, NewConversationMessage, NewMessage, Origin, Project, ProposalId, Repo, Requirements,
+    Run, RunEvent, RunId, RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketId,
+    TicketKey, TicketProposal, TicketResult, TicketSession, Workspace, WorkspaceName, apply_claim,
+    plan,
 };
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
@@ -192,6 +193,27 @@ fn guardrails_to(guardrails: &Guardrails) -> Option<String> {
     serde_json::to_string(&GuardrailsDto::from(guardrails)).ok()
 }
 
+/// The MCP servers of an agent as the column keeps them: JSON, null for none.
+fn mcp_servers_to(servers: &[McpServer]) -> Option<String> {
+    if servers.is_empty() {
+        return None;
+    }
+    let dtos: Vec<McpServerDto> = servers.iter().map(McpServerDto::from).collect();
+    serde_json::to_string(&dtos).ok()
+}
+
+fn mcp_servers_from(row: &SqliteRow) -> Result<Vec<McpServer>, WorkError> {
+    opt_text(row, "mcp_servers")?.map_or_else(
+        || Ok(Vec::new()),
+        |text| {
+            let dtos: Vec<McpServerDto> = serde_json::from_str(&text).map_err(|e| corrupt(&e))?;
+            dtos.into_iter()
+                .map(|dto| McpServer::try_from(dto).map_err(|e| corrupt(&e)))
+                .collect()
+        },
+    )
+}
+
 /// The profile columns a project and an agent share.
 fn profile_from(row: &SqliteRow) -> Result<AgentProfile, WorkError> {
     Ok(AgentProfile {
@@ -237,13 +259,14 @@ fn agent_from(row: &SqliteRow) -> Result<Agent, WorkError> {
         },
         guardrails: guardrails_from(row)?,
         sandbox_image: opt_text(row, "sandbox_image")?,
+        mcp_servers: mcp_servers_from(row)?,
         template: opt_text(row, "template")?,
         created_at: int(row, "created_at")?,
         updated_at: int(row, "updated_at")?,
     })
 }
 
-const AGENT_COLUMNS: [WorkAgents; 23] = [
+const AGENT_COLUMNS: [WorkAgents; 24] = [
     WorkAgents::Workspace,
     WorkAgents::Name,
     WorkAgents::Instructions,
@@ -267,6 +290,7 @@ const AGENT_COLUMNS: [WorkAgents; 23] = [
     WorkAgents::UpdatedAt,
     WorkAgents::Guardrails,
     WorkAgents::SandboxImage,
+    WorkAgents::McpServers,
 ];
 
 /// The repositories as the column keeps them: one per line, `*` before the home one.
@@ -919,6 +943,10 @@ fn agent_values(agent: &Agent) -> Vec<(WorkAgents, Expr)> {
             guardrails_to(&agent.guardrails).into(),
         ),
         (WorkAgents::SandboxImage, agent.sandbox_image.clone().into()),
+        (
+            WorkAgents::McpServers,
+            mcp_servers_to(&agent.mcp_servers).into(),
+        ),
     ]
 }
 

@@ -106,6 +106,10 @@ fogon agent create <name> [--template generic] [--model <m>] [--effort <e>] [--t
                    [--talk-budget <tokens>] [--sandbox-image <image>] [--instructions-file <path>]
 fogon agent update <name> (--sandbox-image <image> | --clear-sandbox-image)
 fogon agent rm <name>
+fogon agent mcp ls <agent>
+fogon agent mcp add <agent> <server> (--command <program> [--arg <a>]... [--install <cmd>] | --url <https-url>)
+                   [--secret <NAME>]... [--tool <tool>]... [--replace]
+fogon agent mcp rm <agent> <server>
 fogon agent templates
 fogon agent assign <agent> <project> [--default]
 fogon agent unassign <agent> <project>
@@ -134,6 +138,24 @@ A run is queued for one agent and keeps it: `take` on a ticket whose run is stil
 queues a new one for the new agent, while a run that is already claimed or running finishes with the agent that started it
 (`take` is refused until it is over, and the next run is queued for the agent the ticket names by then). The agents'
 `max_parallel_runs` count runs by the agent they were queued for.
+
+### MCP servers of an agent (S7)
+
+An agent has the `fogon` MCP server always (its memory and context tools); it is never declared, edited or removed:
+`fogon agent mcp add <agent> fogon` and `rm <agent> fogon` are usage errors (exit 2). `mcp add` declares another one,
+by `--command` (a `stdio` server: one program word, `--arg` once per argument, `--install` a shell command that runs
+once when the sandbox is made) or by `--url` (an `http` server: https, or http for localhost; no credentials in the
+URL). `--secret` names a secret (see [Secrets](secrets.md)) the run injects: an environment variable of that name for a
+`stdio` server, an `Authorization: Bearer` header for an `http` one (one secret at most). `--tool` names one tool the
+agent may call; repeat it for each. The list is explicit: there is no wildcard, and a server with no `--tool` is declared
+but allows none. Adding a name that exists is refused unless `--replace` is given. `mcp ls` prints `fogon  (always
+present)` and then each server; `show` prints `mcp servers:`. The same list is `mcp_servers:` of an agent in
+`fogon.yaml` (`apply` and `export`; a file that leaves it out clears the servers) and `mcp_servers` in the agents API
+(`createAgent` and `updateAgent`: naming it replaces the whole list). A server that needs a secret the workspace does not
+hold fails the run with `secret_missing`, naming the server and the secret. See
+[Guardrails](guardrails.md#mcp-servers-and-their-tools) for what the guard does with the calls and
+[`fogon sandbox`](#fogon-sandbox) for where the install runs.
+
 Exit code 0 when done, 1 when it failed, 2 on a usage error.
 
 ## `fogon audit`
@@ -218,6 +240,13 @@ agents:
       enabled: false
     sandbox:                # optional; the machine's image when absent
       image: "fogon-sandbox:dev"
+    mcp_servers:            # optional; fogon is always present and cannot be listed
+      - name: acme
+        transport: stdio    # stdio (command, args, install) or http (url)
+        command: npx
+        args: ["-y", "@acme/mcp"]
+        secrets: [ACME_TOKEN]
+        tools: [search]     # explicit allow-list, no wildcard
     guardrails:             # optional, see guardrails.md
       commands:
         deny: ["git push --force"]

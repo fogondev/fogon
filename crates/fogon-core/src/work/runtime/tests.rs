@@ -15,8 +15,8 @@ use crate::work::application::{
     WorkError,
 };
 use crate::work::domain::{
-    AgentName, Author, ClaimRequest, DomainError, EventKind, Origin, Run, RunEvent, RunId,
-    RunStatus, TicketKey, TicketStatus, WorkspaceName,
+    AgentName, Author, ClaimRequest, DomainError, EventKind, McpServer, McpTransport, Origin, Run,
+    RunEvent, RunId, RunStatus, TicketKey, TicketStatus, WorkspaceName,
 };
 use crate::work::testing::{Harness, block_on};
 
@@ -1355,6 +1355,142 @@ mod secrets {
             failure.text
         );
         assert_eq!(rig.launcher.launched().len(), 0);
+    }
+
+    fn executor_with(rig: &Rig, launcher: Arc<ScriptedLauncher>) -> RunExecutor {
+        RunExecutor::new(
+            ExecutorPorts {
+                link: rig.link.clone(),
+                launcher,
+                driver: Arc::new(StubDriver),
+                workspace: Arc::new(StubWorkspace {
+                    dir: "/work/fogon/FOGO-1".into(),
+                    refuse: None,
+                }),
+                clock: rig.harness.clock.clone(),
+                gateway: None,
+            },
+            ExecutorConfig::default(),
+        )
+        .with_secrets(Some(Arc::new(Opener) as Arc<dyn SecretOpener>))
+    }
+
+    fn declare(rig: &Rig, servers: Vec<McpServer>) {
+        let project = block_on(rig.harness.plane.projects())
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let mut agent = block_on(
+            rig.harness
+                .plane
+                .agent(&project.workspace, &project.default_agent.unwrap()),
+        )
+        .unwrap()
+        .unwrap();
+        agent.mcp_servers = servers;
+        block_on(rig.harness.plane.put_agent(agent)).unwrap();
+    }
+
+    fn stdio(name: &str, secret: &str, install: Option<&str>) -> McpServer {
+        McpServer {
+            name: name.to_owned(),
+            transport: McpTransport::Stdio {
+                command: "npx".to_owned(),
+                args: vec![],
+                install: install.map(str::to_owned),
+            },
+            secrets: vec![SecretName::new(secret).unwrap()],
+            tools: vec!["search".to_owned()],
+        }
+    }
+
+    #[test]
+    fn a_declared_server_whose_secret_the_run_does_not_hold_fails_the_run_naming_it() {
+        let rig = secret_rig(
+            vec![secret("API_KEY", Some("enc:fine"))],
+            true,
+            Script::ok(&[]),
+        );
+        declare(&rig, vec![stdio("acme", "ACME_TOKEN", None)]);
+        let run = ended(&rig);
+        assert_eq!(run.status, RunStatus::Failed);
+        let failure = run.failure.expect("failure");
+        assert_eq!(failure.code, "secret_missing");
+        assert!(
+            failure.text.contains("ACME_TOKEN") && failure.text.contains("acme"),
+            "{}",
+            failure.text
+        );
+        assert!(!failure.text.contains("API_KEY"), "{}", failure.text);
+        assert_eq!(rig.launcher.launched().len(), 0);
+    }
+
+    #[test]
+    fn a_declared_server_whose_secret_the_run_holds_runs_and_the_owner_carries_its_install() {
+        let rig = secret_rig(
+            vec![secret("ACME_TOKEN", Some("enc:tok"))],
+            true,
+            Script::ok(&["text:done"]),
+        );
+        declare(
+            &rig,
+            vec![stdio("acme", "ACME_TOKEN", Some("npm i -g acme"))],
+        );
+        post(&rig, "work", None);
+        let _ = run_to_end(&rig);
+        let owners = rig.launcher.owners();
+        assert_eq!(
+            owners[0].mcp_installs,
+            vec![McpInstall {
+                server: "acme".to_owned(),
+                command: "npm i -g acme".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_launcher_with_no_isolation_refuses_a_stdio_server() {
+        let rig = secret_rig(
+            vec![secret("ACME_TOKEN", Some("enc:tok"))],
+            true,
+            Script::ok(&["text:done"]),
+        );
+        let host = Arc::new(
+            ScriptedLauncher::new(vec![Script::ok(&["text:done"])])
+                .with_mcp_stdio(McpStdio::Refused),
+        );
+        let mut rig = rig;
+        rig.executor = executor_with(&rig, host.clone());
+        declare(&rig, vec![stdio("acme", "ACME_TOKEN", None)]);
+        let run = ended(&rig);
+        let failure = run.failure.expect("failure");
+        assert_eq!(failure.code, "mcp_stdio_unsupported");
+        assert!(failure.text.contains("acme"), "{}", failure.text);
+        assert_eq!(host.launched().len(), 0);
+    }
+
+    #[test]
+    fn a_launcher_that_cannot_install_refuses_a_server_with_an_install_command() {
+        let rig = secret_rig(
+            vec![secret("ACME_TOKEN", Some("enc:tok"))],
+            true,
+            Script::ok(&[]),
+        );
+        let docker = Arc::new(
+            ScriptedLauncher::new(vec![Script::ok(&["text:done"])]).with_mcp_stdio(McpStdio::Run),
+        );
+        let mut rig = rig;
+        rig.executor = executor_with(&rig, docker.clone());
+        declare(
+            &rig,
+            vec![stdio("acme", "ACME_TOKEN", Some("npm i -g acme"))],
+        );
+        let run = ended(&rig);
+        let failure = run.failure.expect("failure");
+        assert_eq!(failure.code, "mcp_install_unsupported");
+        assert!(failure.text.contains("acme"), "{}", failure.text);
+        assert_eq!(docker.launched().len(), 0);
     }
 
     #[test]

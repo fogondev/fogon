@@ -500,6 +500,7 @@ fn declared_agent(name: &AgentName, fields: &WorkProfile, live: Option<&Agent>) 
             talk: crate::work::domain::TalkConfig::default(),
             guardrails: crate::work::domain::Guardrails::default(),
             sandbox_image: None,
+            mcp_servers: Vec::new(),
         },
         |agent| DeclaredAgent {
             name: agent.name.clone(),
@@ -511,6 +512,7 @@ fn declared_agent(name: &AgentName, fields: &WorkProfile, live: Option<&Agent>) 
             talk: agent.talk.clone(),
             guardrails: agent.guardrails.clone(),
             sandbox_image: agent.sandbox_image.clone(),
+            mcp_servers: agent.mcp_servers.clone(),
         },
     );
     declared.profile.provider.clone_from(&fields.provider);

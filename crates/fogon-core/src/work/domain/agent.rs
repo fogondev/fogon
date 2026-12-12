@@ -182,6 +182,8 @@ pub struct Agent {
     /// The image its sandboxes start from (`sandbox.image`, T3.7, D153); the machine's image
     /// when absent.
     pub sandbox_image: Option<String>,
+    /// The MCP servers it declares besides `fogon`, which is always there (S7, T3.5, D144).
+    pub mcp_servers: Vec<super::McpServer>,
     /// The template it was created from; an edit never changes it.
     pub template: Option<String>,
     /// When it was created, Unix milliseconds.
@@ -205,6 +207,7 @@ impl Agent {
             talk_settings: TalkSettings::default(),
             guardrails: Guardrails::default(),
             sandbox_image: None,
+            mcp_servers: Vec::new(),
             template: None,
             created_at: now,
             updated_at: now,
@@ -227,6 +230,7 @@ impl Agent {
         if let Some(image) = &self.sandbox_image {
             validate_sandbox_image(image)?;
         }
+        super::validate_mcp_servers(&self.mcp_servers)?;
         self.guardrails.validate()
     }
 }

@@ -209,6 +209,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_ticket_proposals(),
         add_run_agents(),
         add_agent_sandbox_image(),
+        add_agent_mcp_servers(),
     ]
 }
 
@@ -328,6 +329,21 @@ fn add_agent_sandbox_image() -> Migration {
         statements: vec![add_to(
             WorkAgents::Table,
             null_text_col(WorkAgents::SandboxImage),
+        )],
+    }
+}
+
+/// Migration 37: the MCP servers of agents (S7, T3.5, D144): one nullable JSON text column on
+/// `work_agents` (null: none declared; `fogon` is never stored, it is always injected). Version 36
+/// is the sandbox image. Additive: no pre-migration backup, but a build that does not know this
+/// migration refuses the file (`NewerSchema`).
+fn add_agent_mcp_servers() -> Migration {
+    Migration {
+        version: 37,
+        name: "add_agent_mcp_servers",
+        statements: vec![add_to(
+            WorkAgents::Table,
+            null_text_col(WorkAgents::McpServers),
         )],
     }
 }

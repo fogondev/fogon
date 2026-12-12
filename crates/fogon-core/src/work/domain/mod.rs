@@ -14,6 +14,7 @@ mod guardrails;
 mod ids;
 mod key;
 mod lease;
+mod mcp;
 mod message;
 mod project;
 mod proposal;
@@ -40,6 +41,11 @@ pub use guardrails::{
 pub use ids::{ConversationId, MessageId, ProposalId, RunId, TicketId};
 pub use key::{KeyPrefix, TicketKey};
 pub use lease::{Expiry, HEARTBEAT_MS, LEASE_TTL_MS, MAX_ATTEMPTS, expiry};
+pub use mcp::{
+    FOGON_SERVER, MAX_MCP_ARGS, MAX_MCP_INSTALL, MAX_MCP_NAME, MAX_MCP_SECRETS, MAX_MCP_SERVERS,
+    MAX_MCP_TEXT, MAX_MCP_TOOL_NAME, MAX_MCP_TOOLS, McpServer, McpTransport, mcp_allowlist,
+    validate_mcp_servers,
+};
 pub use message::{Author, MAX_MESSAGE_BYTES, Message, NewMessage};
 pub use project::{
     AgentProfile, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_MAX_RUN_MINUTES, Project, Repo,

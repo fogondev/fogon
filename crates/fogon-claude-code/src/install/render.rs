@@ -40,6 +40,9 @@ struct PolicyFile<'a> {
     /// `talk` for a conversation turn (S9); written only then.
     #[serde(skip_serializing_if = "Option::is_none")]
     profile: Option<&'static str>,
+    /// The tools of each declared MCP server (S7); written only when the agent declares any.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    mcp: &'a BTreeMap<String, Vec<String>>,
 }
 
 /// The read-only `gh` subcommands of the `talk` profile (see `guard::talk`).
@@ -69,6 +72,7 @@ pub(super) fn talk_policy_json(station: &str) -> String {
         gh: Some(&gh),
         open_commands: false,
         profile: Some("talk"),
+        mcp: &BTreeMap::new(),
     })
 }
 
@@ -84,6 +88,7 @@ pub(super) fn policy_json(policy: &AgentPolicy, open_commands: bool) -> String {
         gh: policy.gh.as_deref(),
         open_commands,
         profile: None,
+        mcp: &policy.mcp,
     })
 }
 
@@ -544,6 +549,7 @@ mod tests {
             gh,
             turn_meter: false,
             limits: None,
+            mcp: BTreeMap::new(),
         }
     }
 

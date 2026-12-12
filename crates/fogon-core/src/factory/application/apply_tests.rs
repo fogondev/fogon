@@ -63,6 +63,7 @@ fn declared_agent(text: &str, model: &str) -> DeclaredAgent {
         talk: TalkConfig::default(),
         guardrails: Guardrails::default(),
         sandbox_image: None,
+        mcp_servers: Vec::new(),
     }
 }
 
@@ -138,6 +139,7 @@ impl DeclarativeTarget for Fake {
         made.talk = overrides.talk.unwrap_or_default();
         made.guardrails = overrides.guardrails.unwrap_or_default();
         made.sandbox_image = overrides.sandbox_image;
+        made.mcp_servers = overrides.mcp_servers.unwrap_or_default();
         made.template = Some(template.unwrap_or("generic").to_owned());
         state.agents.push(made.clone());
         Ok(made)
@@ -729,4 +731,71 @@ async fn an_agent_with_no_image_plans_and_exports_exactly_as_before() {
         .await
         .unwrap();
     assert_eq!(exported.agents[0].sandbox_image, None);
+}
+
+fn docs_server(tools: &[&str]) -> crate::work::domain::McpServer {
+    crate::work::domain::McpServer {
+        name: "docs".to_owned(),
+        transport: crate::work::domain::McpTransport::Http {
+            url: "https://docs.example.com/mcp".to_owned(),
+        },
+        secrets: vec![crate::work::domain::SecretName::new("DOCS_TOKEN").unwrap()],
+        tools: tools.iter().map(|t| (*t).to_owned()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn mcp_servers_are_applied_planned_exported_and_cleared_by_leaving_them_out() {
+    let fake = Fake::default();
+    let mut dev = declared_agent("dev", "sonnet");
+    dev.mcp_servers = vec![docs_server(&["read"])];
+    let declared = file(vec![dev], Vec::new());
+
+    apply_declared(&declared, &fake, "test").await.unwrap();
+    assert_eq!(
+        fake.0.lock().unwrap().agents[0].mcp_servers,
+        vec![docs_server(&["read"])]
+    );
+    assert!(plan(&declared, &fake).await.changes.is_empty(), "a no-op");
+    let exported = export_declared(&WorkspaceName::default(), &fake)
+        .await
+        .unwrap();
+    assert_eq!(exported, declared.clone().canonical());
+
+    // Widening the tools is a plan that names the field and the tools, never a secret value.
+    let mut changed = declared.clone();
+    changed.agents[0].mcp_servers = vec![docs_server(&["read", "write"])];
+    let planned = plan(&changed, &fake).await;
+    assert!(
+        planned.changes[0]
+            .fields
+            .iter()
+            .any(|f| f.name == "mcp_servers"
+                && f.detail.contains("tools: read,write")
+                && f.detail.contains("DOCS_TOKEN")),
+        "{}",
+        planned.render()
+    );
+    apply_declared(&changed, &fake, "test").await.unwrap();
+    assert_eq!(
+        fake.0.lock().unwrap().agents[0].mcp_servers,
+        vec![docs_server(&["read", "write"])]
+    );
+
+    // The file is the whole agent: without servers, none is left.
+    let bare = file(vec![declared_agent("dev", "sonnet")], Vec::new());
+    apply_declared(&bare, &fake, "test").await.unwrap();
+    assert!(fake.0.lock().unwrap().agents[0].mcp_servers.is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_with_no_servers_plans_and_exports_exactly_as_before() {
+    let fake = Fake::default();
+    let declared = file(vec![declared_agent("dev", "sonnet")], Vec::new());
+    apply_declared(&declared, &fake, "test").await.unwrap();
+    assert!(plan(&declared, &fake).await.changes.is_empty());
+    let exported = export_declared(&WorkspaceName::default(), &fake)
+        .await
+        .unwrap();
+    assert!(exported.agents[0].mcp_servers.is_empty());
 }

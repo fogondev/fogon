@@ -151,6 +151,8 @@ impl ControlPlane {
         let budget = self.with_budget(conversation).await?;
         prompt.budget_tokens = Some(budget.budget_tokens.saturating_sub(budget.spent_tokens));
         let sandbox_image = agent.as_ref().and_then(|agent| agent.sandbox_image.clone());
+        // A conversation is read-only (S9): none of the agent's MCP servers is started for it.
+        let mcp_servers = Vec::new();
         Ok(Some(RunTask {
             session: run.session_in.clone(),
             run,
@@ -162,6 +164,7 @@ impl ControlPlane {
             prompt,
             guardrails,
             sandbox_image,
+            mcp_servers,
         }))
     }
 

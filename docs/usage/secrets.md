@@ -33,6 +33,13 @@ run fails before anything is launched, with an error that names the secret and t
 - A runtime added after a secret was set has no ciphertext for it until the secret is set again: the orchestrator cannot
   encrypt on your behalf (it never sees the value). `fogon secret ls` shows which runtimes hold each secret.
 
+## MCP servers
+
+An agent's MCP servers name the secrets they need (`fogon agent mcp add --secret ACME_TOKEN`). The run resolves each from
+the workspace's secrets: a `stdio` server gets an environment variable with the secret's name, an `http` server gets
+`Authorization: Bearer <value>`. A missing secret fails the run with `secret_missing` (naming the server and the secret)
+before anything starts. Declared servers never receive `FOGON_RUN_SECRET`. See [Guardrails](guardrails.md#mcp-servers-and-their-tools).
+
 ## Redaction
 
 Every value of a run is replaced by `[redacted:<name>]` before it leaves the runtime: in the run's events, its result,

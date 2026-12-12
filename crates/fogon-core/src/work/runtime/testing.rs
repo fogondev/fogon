@@ -13,8 +13,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use super::{
-    Canceller, Decoded, DriverError, Invocation, LaunchError, Launcher, Process, ProcessExit,
-    ProviderDriver, RunOwner, StreamDecoder, StreamEnd, Turn, Workspace, WorkspaceError,
+    Canceller, Decoded, DriverError, Invocation, LaunchError, Launcher, McpStdio, Process,
+    ProcessExit, ProviderDriver, RunOwner, StreamDecoder, StreamEnd, Turn, Workspace,
+    WorkspaceError,
 };
 use crate::work::domain::{AgentName, ConversationId, EventKind, RunUsage, TicketKey};
 
@@ -49,6 +50,7 @@ pub struct ScriptedLauncher {
     launched: Mutex<Vec<Invocation>>,
     terminations: Arc<Mutex<Vec<Duration>>>,
     owners: Mutex<Vec<RunOwner>>,
+    mcp_stdio: McpStdio,
 }
 
 impl ScriptedLauncher {
@@ -57,8 +59,16 @@ impl ScriptedLauncher {
     pub fn new(scripts: Vec<Script>) -> Self {
         Self {
             scripts: Mutex::new(scripts.into()),
+            mcp_stdio: McpStdio::RunAndInstall,
             ..Self::default()
         }
+    }
+
+    /// The same launcher saying it does this with `stdio` MCP servers.
+    #[must_use]
+    pub fn with_mcp_stdio(mut self, mcp_stdio: McpStdio) -> Self {
+        self.mcp_stdio = mcp_stdio;
+        self
     }
 
     /// Every invocation launched, in order.
@@ -91,6 +101,10 @@ impl ScriptedLauncher {
 
 #[async_trait]
 impl Launcher for ScriptedLauncher {
+    fn mcp_stdio(&self) -> McpStdio {
+        self.mcp_stdio
+    }
+
     async fn launch_for(
         &self,
         invocation: &Invocation,

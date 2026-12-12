@@ -1015,3 +1015,48 @@ async fn the_sandbox_image_travels_through_the_client_and_reaches_the_claimed_ta
     let task = link.claim(&claim()).await.unwrap().expect("a task");
     assert_eq!(task.sandbox_image.as_deref(), Some("team/img:2"));
 }
+
+#[tokio::test]
+async fn mcp_servers_travel_through_the_client_and_reach_the_claimed_task() {
+    use fogon_core::work::domain::{McpServer, McpTransport, SecretName};
+    let s = serve().await;
+    let admin = UserClient::new(&s.url, &s.admin).unwrap();
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    let name = AgentName::new("dev").unwrap();
+    let acme = McpServer {
+        name: "acme".to_owned(),
+        transport: McpTransport::Stdio {
+            command: "npx".to_owned(),
+            args: vec!["-y".to_owned()],
+            install: Some("npm i -g acme".to_owned()),
+        },
+        secrets: vec![SecretName::new("ACME_TOKEN").unwrap()],
+        tools: vec!["search".to_owned()],
+    };
+    let made = admin
+        .create_agent(
+            &name,
+            None,
+            AgentOverrides {
+                mcp_servers: Some(vec![acme.clone()]),
+                ..AgentOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.mcp_servers, vec![acme.clone()]);
+    let mut bad = made.clone();
+    bad.mcp_servers[0].name = "fogon".to_owned();
+    let error = admin.edit_agent(&bad).await.unwrap_err().to_string();
+    assert!(error.contains("`fogon`"), "{error}");
+    assert_eq!(
+        user.agent(&name).await.unwrap().mcp_servers,
+        vec![acme.clone()]
+    );
+
+    admin.set_default_agent("fogon", &name).await.unwrap();
+    let link = runtime(&s, "mac").await;
+    user.post_message(&say("fogon", "go")).await.unwrap();
+    let task = link.claim(&claim()).await.unwrap().expect("a task");
+    assert_eq!(task.mcp_servers, vec![acme]);
+}

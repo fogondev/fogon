@@ -697,7 +697,7 @@ mod tests {
 
     use fogon_core::work::application::{PostMessage, RunTask, WorkStore};
     use fogon_core::work::domain::Origin;
-    use fogon_core::work::runtime::{LocalLink, Turn};
+    use fogon_core::work::runtime::{LocalLink, Turn, TurnSecrets};
     use fogon_core::work::testing::Harness;
 
     use super::*;
@@ -740,6 +740,7 @@ mod tests {
             resume: None,
             session_lost: false,
             access: None,
+            secrets: TurnSecrets::default(),
         }
     }
 

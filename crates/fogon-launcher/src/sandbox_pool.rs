@@ -6,6 +6,11 @@
 //! reached stops the least recently used idle sandbox, and is refused when every one has a run in
 //! it. A stopped sandbox keeps its disk and starts again on the next `sbx exec`.
 //!
+//! The `install` commands of the agent's `stdio` MCP servers run once, when the sandbox is made,
+//! before the project's `before_start`; a failure removes the sandbox and fails the run. Changing
+//! the servers of an agent later does not install into a sandbox that already exists: remove it
+//! (`fogon sandbox down`, `sbx rm`) to make it again.
+//!
 //! A pair's sandbox is made from the image its agent names (`sandbox.image`), or the machine's.
 //! Changing the image never touches a sandbox with a run in it; the next run that finds it idle
 //! removes it and makes it again from the new image (the project's `before_start` runs again).
@@ -23,6 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use fogon_core::work::runtime::McpInstall;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
@@ -176,6 +182,9 @@ pub struct SandboxRequest {
     pub spec: SandboxSpec,
     /// A script that prepares it the first time, after it is made.
     pub before_start: Option<String>,
+    /// The install commands of the agent's `stdio` MCP servers (S7): each runs once, when the
+    /// sandbox is made and before `before_start`, never again for a run that reuses it.
+    pub installs: Vec<McpInstall>,
 }
 
 #[derive(Debug)]
@@ -562,11 +571,29 @@ impl SandboxPool {
             )
             .await?;
         }
+        self.install_mcp(request).await?;
         if let Some(script) = &request.before_start {
             self.cli
                 .run(&argv(&["exec", name, "sh", "-c", script]), None)
                 .await
                 .map_err(|why| PoolError(format!("before_start of {name} failed: {why}")))?;
+        }
+        Ok(())
+    }
+
+    /// The packages of the agent's `stdio` MCP servers, once, when the sandbox is made: never per run.
+    async fn install_mcp(&self, request: &SandboxRequest) -> Result<(), PoolError> {
+        let name = request.name.as_str();
+        for install in &request.installs {
+            self.cli
+                .run(&argv(&["exec", name, "sh", "-c", &install.command]), None)
+                .await
+                .map_err(|why| {
+                    PoolError(format!(
+                        "the install of the MCP server {} failed in {name}: {why}",
+                        install.server
+                    ))
+                })?;
         }
         Ok(())
     }

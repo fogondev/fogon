@@ -17,6 +17,18 @@
 //!       enabled: false
 //!     sandbox:
 //!       image: "fogon-sandbox:dev" # optional; the machine's image when left out
+//!     mcp_servers:               # optional; `fogon` is always there and never listed
+//!       - name: "acme"
+//!         transport: stdio
+//!         command: "npx"
+//!         args: ["-y", "@acme/mcp"]
+//!         install: "npm i -g @acme/mcp"  # run once when the sandbox is created
+//!         secrets: ["ACME_TOKEN"]        # by name; the values never appear here
+//!         tools: ["search"]              # the only tools the agent may call
+//!       - name: "docs"
+//!         transport: http
+//!         url: "https://docs.example.com/mcp"
+//!         tools: ["read"]
 //! projects:
 //!   - name: "shop"
 //!     key_prefix: "SHOP"
@@ -39,7 +51,8 @@ use fogon_core::factory::application::{
     DECLARED_SCHEMA, Declared, DeclaredAgent, DeclaredProject, FactorySourceError,
 };
 use fogon_core::work::domain::{
-    AgentName, AgentProfile, KeyPrefix, Repo, TalkConfig, WorkspaceName, validate_sandbox_image,
+    AgentName, AgentProfile, KeyPrefix, McpServer, McpTransport, Repo, SecretName, TalkConfig,
+    WorkspaceName, validate_mcp_servers, validate_sandbox_image,
 };
 use serde::Deserialize;
 
@@ -74,6 +87,83 @@ struct AgentDto {
     guardrails: GuardrailsYaml,
     #[serde(default)]
     sandbox: SandboxDto,
+    #[serde(default)]
+    mcp_servers: Vec<McpServerYaml>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpServerYaml {
+    name: String,
+    transport: McpTransportYaml,
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    install: Option<String>,
+    url: Option<String>,
+    #[serde(default)]
+    secrets: Vec<String>,
+    #[serde(default)]
+    tools: Vec<String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum McpTransportYaml {
+    Stdio,
+    Http,
+}
+
+/// The servers of one agent, checked: the fields of the other transport are refused so a typo is
+/// not ignored.
+fn mcp_servers(list: Vec<McpServerYaml>) -> Result<Vec<McpServer>, String> {
+    let servers = list
+        .into_iter()
+        .map(|server| {
+            let name = server.name;
+            let transport = match server.transport {
+                McpTransportYaml::Stdio => {
+                    if server.url.is_some() {
+                        return Err(format!("mcp server {name}: a stdio server has no url"));
+                    }
+                    McpTransport::Stdio {
+                        command: server.command.ok_or_else(|| {
+                            format!("mcp server {name}: a stdio server needs a command")
+                        })?,
+                        args: server.args,
+                        install: server.install,
+                    }
+                }
+                McpTransportYaml::Http => {
+                    if server.command.is_some()
+                        || !server.args.is_empty()
+                        || server.install.is_some()
+                    {
+                        return Err(format!(
+                            "mcp server {name}: an http server has no command, args or install"
+                        ));
+                    }
+                    McpTransport::Http {
+                        url: server.url.ok_or_else(|| {
+                            format!("mcp server {name}: an http server needs a url")
+                        })?,
+                    }
+                }
+            };
+            Ok(McpServer {
+                secrets: server
+                    .secrets
+                    .iter()
+                    .map(|secret| SecretName::new(secret).map_err(|error| error.to_string()))
+                    .collect::<Result<_, _>>()?,
+                name,
+                transport,
+                tools: server.tools,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    validate_mcp_servers(&servers).map_err(|error| error.to_string())?;
+    Ok(servers)
 }
 
 #[derive(Default, Deserialize)]
@@ -197,6 +287,7 @@ pub fn parse_declared(location: &str, text: &str) -> Result<Declared, FactorySou
                             .map_err(|error| malformed(location, error.to_string()))
                     })
                     .transpose()?,
+                mcp_servers: mcp_servers(agent.mcp_servers).map_err(|e| malformed(location, e))?,
             })
         })
         .collect::<Result<Vec<_>, FactorySourceError>>()?;
@@ -318,6 +409,39 @@ pub(crate) fn put_list(out: &mut String, indent: usize, key: &str, items: &[Stri
     }
 }
 
+fn render_mcp_servers(out: &mut String, servers: &[McpServer]) {
+    if servers.is_empty() {
+        return;
+    }
+    out.push_str("    mcp_servers:\n");
+    for server in servers {
+        let _ = writeln!(out, "      - name: {}", quoted(&server.name));
+        match &server.transport {
+            McpTransport::Stdio {
+                command,
+                args,
+                install,
+            } => {
+                out.push_str("        transport: stdio\n");
+                let _ = writeln!(out, "        command: {}", quoted(command));
+                if !args.is_empty() {
+                    put_list(out, 8, "args", args);
+                }
+                put_opt(out, 8, "install", install.as_deref());
+            }
+            McpTransport::Http { url } => {
+                out.push_str("        transport: http\n");
+                let _ = writeln!(out, "        url: {}", quoted(url));
+            }
+        }
+        if !server.secrets.is_empty() {
+            let names: Vec<String> = server.secrets.iter().map(ToString::to_string).collect();
+            put_list(out, 8, "secrets", &names);
+        }
+        put_list(out, 8, "tools", &server.tools);
+    }
+}
+
 /// The text of an apply file for `declared`, in canonical order; reading it back gives the same
 /// value and rendering that again gives the same text.
 #[must_use]
@@ -367,6 +491,7 @@ pub fn render_declared(declared: &Declared) -> String {
             out.push_str("    sandbox:\n");
             let _ = writeln!(out, "      image: {}", quoted(image));
         }
+        render_mcp_servers(&mut out, &agent.mcp_servers);
         render_guardrails(&mut out, 4, &agent.guardrails, false);
     }
     if declared.projects.is_empty() {

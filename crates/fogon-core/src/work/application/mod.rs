@@ -49,6 +49,9 @@ mod conversations_tests;
 #[path = "tests/guardrails.rs"]
 mod guardrails_tests;
 #[cfg(test)]
+#[path = "tests/mcp_servers.rs"]
+mod mcp_servers_tests;
+#[cfg(test)]
 mod prompts_tests;
 #[cfg(test)]
 #[path = "tests/proposals.rs"]
