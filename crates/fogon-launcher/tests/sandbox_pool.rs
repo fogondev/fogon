@@ -1,0 +1,363 @@
+//! The pool of per-pair sandboxes (D141): creation on first use, `before_start` once, idle stop,
+//! `max_vms` with the least recently used stopped. A fake `sbx` and a fake clock: no real sandbox.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::assert_is_empty,
+    clippy::assigning_clones
+)] // test code
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use fogon_launcher::sandbox_pool::{
+    PoolClock, PoolSettings, SandboxPool, SandboxRequest, SandboxSpec, SbxCli,
+};
+
+#[derive(Default)]
+struct FakeSbx {
+    calls: Mutex<Vec<Vec<String>>>,
+    stdin: Mutex<Vec<String>>,
+    existing: Mutex<BTreeSet<String>>,
+    listing: Mutex<String>,
+    fail_exec: Mutex<bool>,
+}
+
+impl FakeSbx {
+    fn calls(&self) -> Vec<Vec<String>> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// The calls whose first word is `verb`.
+    fn of(&self, verb: &str) -> Vec<Vec<String>> {
+        self.calls()
+            .into_iter()
+            .filter(|call| call.first().map(String::as_str) == Some(verb))
+            .collect()
+    }
+
+    fn clear(&self) {
+        self.calls.lock().unwrap().clear();
+    }
+}
+
+#[async_trait]
+impl SbxCli for FakeSbx {
+    async fn run(&self, args: &[String], stdin: Option<&str>) -> Result<String, String> {
+        self.calls.lock().unwrap().push(args.to_vec());
+        if let Some(text) = stdin {
+            self.stdin.lock().unwrap().push(text.to_owned());
+        }
+        let word = |i: usize| args.get(i).map(String::as_str);
+        match word(0) {
+            Some("inspect") => {
+                let name = word(1).unwrap_or_default();
+                if self.existing.lock().unwrap().contains(name) {
+                    Ok(String::new())
+                } else {
+                    Err("no such sandbox".to_owned())
+                }
+            }
+            Some("ls") => Ok(self.listing.lock().unwrap().clone()),
+            Some("create") => {
+                let at = args.iter().position(|a| a == "--name").unwrap();
+                self.existing.lock().unwrap().insert(args[at + 1].clone());
+                Ok(String::new())
+            }
+            Some("rm") => {
+                self.existing
+                    .lock()
+                    .unwrap()
+                    .remove(word(2).unwrap_or_default());
+                Ok(String::new())
+            }
+            Some("exec") if *self.fail_exec.lock().unwrap() && args.iter().any(|a| a == "-c") => {
+                Err("exit 1".to_owned())
+            }
+            _ => Ok(String::new()),
+        }
+    }
+}
+
+struct FakeClock(Mutex<Duration>);
+
+impl FakeClock {
+    fn advance(&self, by: Duration) {
+        *self.0.lock().unwrap() += by;
+    }
+}
+
+impl PoolClock for FakeClock {
+    fn now(&self) -> Duration {
+        *self.0.lock().unwrap()
+    }
+}
+
+struct Rig {
+    cli: Arc<FakeSbx>,
+    clock: Arc<FakeClock>,
+    pool: Arc<SandboxPool>,
+}
+
+const MIN: Duration = Duration::from_secs(60);
+
+fn rig(max_vms: usize, idle: Duration) -> Rig {
+    let cli = Arc::new(FakeSbx::default());
+    *cli.listing.lock().unwrap() = "[]".to_owned();
+    let clock = Arc::new(FakeClock(Mutex::new(Duration::ZERO)));
+    let pool = SandboxPool::new(
+        cli.clone(),
+        clock.clone(),
+        PoolSettings {
+            max_vms,
+            idle_stop: idle,
+        },
+    );
+    Rig { cli, clock, pool }
+}
+
+fn request(name: &str) -> SandboxRequest {
+    SandboxRequest {
+        name: name.to_owned(),
+        owner: format!("owner-of-{name}"),
+        mount: PathBuf::from("/w").join(name),
+        spec: SandboxSpec {
+            template: "fogon-sandbox:dev".to_owned(),
+            memory: Some("4g".to_owned()),
+            cpus: Some(2),
+            mounts: vec!["/cache:ro".to_owned()],
+            network: vec!["localhost:47830".to_owned()],
+            ports: vec![],
+            github_token_file: None,
+            git_identity: vec![("user.name".to_owned(), "Fogon".to_owned())],
+        },
+        before_start: Some("make setup".to_owned()),
+    }
+}
+
+#[tokio::test]
+async fn the_first_run_of_a_pair_creates_its_sandbox_with_its_own_mount_and_prepares_it() {
+    let rig = rig(4, 15 * MIN);
+    let _lease = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    let create = &rig.cli.of("create")[0];
+    assert_eq!(
+        create,
+        &[
+            "create",
+            "--name",
+            "fogon-a",
+            "--pull",
+            "never",
+            "-t",
+            "fogon-sandbox:dev",
+            "--no-progress",
+            "-m",
+            "4g",
+            "--cpus",
+            "2",
+            "claude",
+            "/w/fogon-a",
+            "/cache:ro"
+        ]
+    );
+    let exec = &rig.cli.of("exec");
+    assert!(
+        exec.iter()
+            .any(|c| c == &["exec", "fogon-a", "sh", "-c", "make setup"]),
+        "{exec:?}"
+    );
+    // The creation order: create, rules, git identity, then the project's own preparation.
+    let verbs: Vec<String> = rig.cli.calls().iter().map(|c| c[0].clone()).collect();
+    let create_at = verbs.iter().position(|v| v == "create").unwrap();
+    let before_at = rig
+        .cli
+        .calls()
+        .iter()
+        .position(|c| c.last().map(String::as_str) == Some("make setup"))
+        .unwrap();
+    assert!(create_at < before_at);
+    assert!(
+        rig.cli
+            .of("policy")
+            .iter()
+            .any(|c| c.contains(&"localhost:47830".to_owned())),
+        "the gateway rule goes to this sandbox only"
+    );
+}
+
+#[tokio::test]
+async fn the_second_run_reuses_the_sandbox_and_does_not_prepare_it_again() {
+    let rig = rig(4, 15 * MIN);
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    rig.cli.clear();
+    let _again = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    assert!(rig.cli.calls().is_empty(), "{:?}", rig.cli.calls());
+}
+
+#[tokio::test]
+async fn a_failed_before_start_removes_the_sandbox_and_the_next_run_prepares_it_again() {
+    let rig = rig(4, 15 * MIN);
+    *rig.cli.fail_exec.lock().unwrap() = true;
+    let error = rig.pool.acquire(&request("fogon-a")).await.err().unwrap();
+    assert!(error.0.contains("before_start"), "{error}");
+    assert_eq!(rig.cli.of("rm"), [["rm", "-f", "fogon-a"]]);
+    assert!(rig.pool.running().is_empty());
+    *rig.cli.fail_exec.lock().unwrap() = false;
+    rig.cli.clear();
+    let _lease = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    assert_eq!(rig.cli.of("create").len(), 1);
+}
+
+#[tokio::test]
+async fn a_sandbox_that_already_exists_is_adopted_without_creating_or_preparing_it() {
+    let rig = rig(4, 15 * MIN);
+    rig.cli
+        .existing
+        .lock()
+        .unwrap()
+        .insert("fogon-a".to_owned());
+    let _lease = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    assert!(rig.cli.of("create").is_empty());
+    assert!(rig.cli.of("exec").is_empty());
+}
+
+#[tokio::test]
+async fn an_existing_sandbox_with_a_wider_mount_is_refused() {
+    let rig = rig(4, 15 * MIN);
+    rig.cli
+        .existing
+        .lock()
+        .unwrap()
+        .insert("fogon-a".to_owned());
+    *rig.cli.listing.lock().unwrap() = r#"[{"name":"fogon-a","workspaces":["/w"]}]"#.to_owned();
+    let error = rig.pool.acquire(&request("fogon-a")).await.err().unwrap();
+    assert!(error.0.contains("fogon-a"), "{error}");
+    assert!(rig.pool.running().is_empty());
+}
+
+#[tokio::test]
+async fn an_idle_sandbox_is_stopped_after_the_idle_time_and_not_removed() {
+    let rig = rig(4, 15 * MIN);
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    rig.clock.advance(14 * MIN + Duration::from_secs(59));
+    rig.pool.sweep().await;
+    assert!(rig.cli.of("stop").is_empty(), "not yet");
+    rig.clock.advance(Duration::from_secs(1));
+    rig.pool.sweep().await;
+    assert_eq!(rig.cli.of("stop"), [["stop", "fogon-a"]]);
+    assert!(rig.cli.of("rm").is_empty());
+    assert!(rig.pool.running().is_empty());
+}
+
+#[tokio::test]
+async fn a_sandbox_with_a_run_in_it_is_never_stopped() {
+    let rig = rig(4, 15 * MIN);
+    let lease = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    rig.clock.advance(10 * 60 * MIN);
+    rig.pool.sweep().await;
+    assert!(rig.cli.of("stop").is_empty());
+    drop(lease);
+    // The idle time counts from the end of the last run, not from its start.
+    rig.pool.sweep().await;
+    assert!(rig.cli.of("stop").is_empty());
+    rig.clock.advance(15 * MIN);
+    rig.pool.sweep().await;
+    assert_eq!(rig.cli.of("stop").len(), 1);
+}
+
+#[tokio::test]
+async fn a_stopped_sandbox_comes_back_without_being_created_or_prepared_again() {
+    let rig = rig(4, 15 * MIN);
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    rig.clock.advance(20 * MIN);
+    rig.pool.sweep().await;
+    rig.cli.clear();
+    let _lease = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    assert!(rig.cli.of("create").is_empty());
+    assert!(rig.cli.of("exec").is_empty());
+    assert_eq!(rig.pool.running(), ["fogon-a"]);
+}
+
+#[tokio::test]
+async fn a_zero_idle_time_never_stops_a_sandbox() {
+    let rig = rig(4, Duration::ZERO);
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    rig.clock.advance(1000 * MIN);
+    rig.pool.sweep().await;
+    assert!(rig.cli.of("stop").is_empty());
+}
+
+#[tokio::test]
+async fn at_the_cap_a_new_pair_stops_the_least_recently_used_idle_sandbox() {
+    let rig = rig(2, Duration::ZERO);
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    rig.clock.advance(MIN);
+    drop(rig.pool.acquire(&request("fogon-b")).await.unwrap());
+    rig.clock.advance(MIN);
+    // `a` is used again: now `b` is the least recently used.
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    rig.clock.advance(MIN);
+    rig.cli.clear();
+    let _c = rig.pool.acquire(&request("fogon-c")).await.unwrap();
+    assert_eq!(rig.cli.of("stop"), [["stop", "fogon-b"]]);
+    assert_eq!(rig.pool.running(), ["fogon-a", "fogon-c"]);
+}
+
+#[tokio::test]
+async fn at_the_cap_with_every_sandbox_in_use_a_new_pair_is_refused_and_nothing_is_touched() {
+    let rig = rig(2, 15 * MIN);
+    let _a = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    let _b = rig.pool.acquire(&request("fogon-b")).await.unwrap();
+    rig.cli.clear();
+    let error = rig.pool.acquire(&request("fogon-c")).await.err().unwrap();
+    assert!(
+        error.0.contains("max_vms") && error.0.contains('2'),
+        "{error}"
+    );
+    assert!(rig.cli.of("create").is_empty() && rig.cli.of("stop").is_empty());
+}
+
+#[tokio::test]
+async fn restarting_a_stopped_sandbox_also_respects_the_cap() {
+    let rig = rig(1, 15 * MIN);
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    rig.clock.advance(20 * MIN);
+    rig.pool.sweep().await;
+    let b = rig.pool.acquire(&request("fogon-b")).await.unwrap();
+    // `a` is stopped; bringing it back needs the only slot, which `b` holds.
+    assert!(rig.pool.acquire(&request("fogon-a")).await.is_err());
+    drop(b);
+    rig.clock.advance(MIN);
+    let _a = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    assert_eq!(rig.pool.running(), ["fogon-a"]);
+    assert_eq!(rig.cli.of("stop").last().unwrap(), &["stop", "fogon-b"]);
+}
+
+#[tokio::test]
+async fn a_name_held_by_another_owner_is_refused() {
+    let rig = rig(4, 15 * MIN);
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    let mut other = request("fogon-a");
+    other.owner = "somebody-else".to_owned();
+    let error = rig.pool.acquire(&other).await.err().unwrap();
+    assert!(error.0.contains("fogon-a"), "{error}");
+}
+
+#[tokio::test]
+async fn the_github_token_goes_through_stdin_and_never_on_a_command_line() {
+    let rig = rig(4, 15 * MIN);
+    let dir = tempfile::tempdir().unwrap();
+    let token = dir.path().join("token");
+    std::fs::write(&token, "ghp_SECRET\n").unwrap();
+    let mut req = request("fogon-a");
+    req.spec.github_token_file = Some(token);
+    let _lease = rig.pool.acquire(&req).await.unwrap();
+    assert_eq!(*rig.cli.stdin.lock().unwrap(), ["ghp_SECRET"]);
+    assert!(!format!("{:?}", rig.cli.calls()).contains("ghp_SECRET"));
+}

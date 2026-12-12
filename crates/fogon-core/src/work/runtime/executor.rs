@@ -11,11 +11,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::driver::{ProviderDriver, StreamDecoder, ToolAccess, Turn};
-use super::launcher::{Canceller, Launcher, Process, ProcessExit};
+use super::launcher::{Canceller, Launcher, Process, ProcessExit, RunOwner};
 use super::link::RuntimeLink;
 use super::workspace::Workspace;
 use crate::work::application::{Clock, Completion, HeartbeatReply, RunTask, WorkError};
-use crate::work::domain::{DomainError, MAX_BATCH_EVENTS, Run, RunEvent, RunId, TicketResult};
+use crate::work::domain::{
+    AgentName, DomainError, MAX_BATCH_EVENTS, Run, RunEvent, RunId, TicketResult,
+};
 
 /// Failed flushes of one call that the orchestrator answers with a gap before giving up.
 const MAX_GAP_RETRIES: u32 = 3;
@@ -279,9 +281,18 @@ async fn spawn(
             access: access.map(|a| &a.grant),
         })
         .map_err(|error| ("driver_failed", error.to_string()))?;
+    let owner = RunOwner {
+        workspace: task.project.workspace.to_string(),
+        agent: task.agent.as_ref().map_or_else(
+            || AgentName::derived_from(&task.project.name, |_| false).to_string(),
+            ToString::to_string,
+        ),
+        project: task.project.name.clone(),
+        before_start: None,
+    };
     ports
         .launcher
-        .launch(&invocation)
+        .launch_for(&invocation, &owner)
         .await
         .map_err(|error| ("launch_failed", error.to_string()))
 }

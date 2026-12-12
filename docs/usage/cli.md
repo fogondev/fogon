@@ -189,8 +189,12 @@ Run `fogon sync` afterwards. Closing a project never deletes it from the orchest
 
 ## `fogon sandbox`
 
-One Docker Sandboxes microVM per project, named `<prefix><project>` (`fogon-shop`), settings in
-`~/.fogon/sandbox.yaml` (see `sandbox/sandbox.example.yaml`).
+The runtime keeps one Docker Sandboxes microVM per workspace, agent and project (D149), named
+`<prefix><workspace>-<agent>-<project>-<hash>`, created on the first run of that pair, stopped after `idle_stop_minutes`
+(default 15) without a run and capped at `max_vms` per runtime (default 4: the least recently used idle one is stopped
+first, and the runtime never claims more runs than it has sandboxes for). Settings live in `~/.fogon/sandbox.yaml` (see
+`sandbox/sandbox.example.yaml`). The commands below still manage the older per-project sandboxes `<prefix><project>`;
+moving them to the per-pair ones is task T3.1b.
 
 ```sh
 fogon sandbox build          # builds sandbox/Dockerfile and loads it into sbx (run from the repository root)

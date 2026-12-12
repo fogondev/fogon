@@ -16,7 +16,7 @@ use fogon_core::work::runtime::{
     RuntimeLink, Signal, ToolGateway, Workspace,
 };
 use fogon_launcher::{
-    DockerLauncher, Gateway, GitWorkspace, HostLauncher, ProjectSbxLauncher, SbxLauncher,
+    DockerLauncher, Gateway, GitWorkspace, HostLauncher, PairSbxLauncher, SbxLauncher,
 };
 use fogon_orchestrator_client::{
     ConfigError, RegisterError, Registration, RuntimeClient, RuntimeSpec, Timeouts,
@@ -147,8 +147,9 @@ pub enum LauncherKind {
     Host(HostLauncher),
     /// The project's Docker Sandboxes microVM.
     Sbx(SbxLauncher),
-    /// One microVM per project (D82): the run goes to the sandbox of its project.
-    SbxPerProject(ProjectSbxLauncher),
+    /// One microVM per (workspace, agent, project) pair (D141): the run goes to the sandbox of its
+    /// owner.
+    SbxPerPair(PairSbxLauncher),
     /// One hardened container per run (servers without KVM).
     Docker(DockerLauncher),
 }
@@ -174,7 +175,7 @@ pub fn claude_code_parts(setup: ClaudeCodeSetup) -> RuntimeParts {
     let launcher: Arc<dyn Launcher> = match setup.launcher {
         LauncherKind::Host(host) => Arc::new(host),
         LauncherKind::Sbx(sbx) => Arc::new(sbx),
-        LauncherKind::SbxPerProject(sbx) => Arc::new(sbx),
+        LauncherKind::SbxPerPair(sbx) => Arc::new(sbx),
         LauncherKind::Docker(docker) => Arc::new(docker),
     };
     let workspace = GitWorkspace::new(setup.root, setup.repos).with_git_env(setup.git_env);

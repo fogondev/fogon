@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use fogon_core::work::runtime::{Invocation, Launcher};
-use fogon_launcher::{ProjectSbxLauncher, SbxLauncher, gateway_rules};
+use fogon_launcher::{SbxLauncher, gateway_rules};
 
 fn launcher(dir: &Path) -> SbxLauncher {
     SbxLauncher {
@@ -151,45 +151,6 @@ async fn a_launch_writes_a_private_env_file_feeds_stdin_and_removes_the_file_at_
     assert!(!dir.join("exec-env/run-7.env").exists());
 }
 
-fn per_project(dir: &Path) -> ProjectSbxLauncher {
-    ProjectSbxLauncher {
-        base: launcher(dir),
-        prefix: "fogon-".to_owned(),
-    }
-}
-
-#[test]
-fn each_project_runs_in_its_own_sandbox() {
-    let dir = PathBuf::from("/h");
-    let launcher = per_project(&dir);
-    // The project is the first level below the configured workspaces folder, exactly.
-    assert_eq!(
-        launcher.sandbox_of(&dir.join("workspaces/shop/SHOP-1")),
-        Ok("fogon-shop".to_owned())
-    );
-    assert_eq!(
-        launcher.sandbox_of(&dir.join("workspaces/work/SHOP-1")),
-        Ok("fogon-work".to_owned()),
-        "a folder called work is a project like any other"
-    );
-    let mut work_mount = per_project(&dir);
-    work_mount.base.workspaces = dir.join(".local/share/fogon/work");
-    assert_eq!(
-        work_mount.sandbox_of(&dir.join(".local/share/fogon/work/web/WEB-2")),
-        Ok("fogon-web".to_owned())
-    );
-}
-
-#[test]
-fn a_run_directory_outside_every_project_has_no_sandbox() {
-    let dir = PathBuf::from("/h");
-    let launcher = per_project(&dir);
-    for cwd in ["/elsewhere/x", "/h/workspaces", "/h/workspaces/.staging/x"] {
-        let error = launcher.sandbox_of(Path::new(cwd)).unwrap_err();
-        assert!(error.contains("is not inside a project"), "{cwd}: {error}");
-    }
-}
-
 #[test]
 fn the_gateway_rule_names_both_loopback_hosts_and_the_port_only() {
     assert_eq!(
@@ -226,27 +187,4 @@ fn a_run_file_is_written_inside_the_sandbox_and_its_content_is_only_in_the_env_f
     assert!(!text.contains("S3CRET"), "no secret on the command line");
     assert!(plan.env.names().contains(&"FOGON_FILE_0"));
     assert!(!format!("{plan:?}").contains("S3CRET"));
-}
-
-#[test]
-fn a_project_named_work_keeps_its_own_sandbox_name() {
-    use fogon_launcher::ProjectSbxLauncher;
-    let mut base = launcher(Path::new("/h"));
-    base.workspaces = PathBuf::from("/h/.local/share/fogon/work");
-    let per_project = ProjectSbxLauncher {
-        base,
-        prefix: "fogon-".to_owned(),
-    };
-    assert_eq!(
-        per_project
-            .sandbox_of(Path::new("/h/.local/share/fogon/work/work/WORK-1"))
-            .unwrap(),
-        "fogon-work"
-    );
-    assert_eq!(
-        per_project
-            .sandbox_of(Path::new("/h/.local/share/fogon/work/shop/SHOP-1"))
-            .unwrap(),
-        "fogon-shop"
-    );
 }

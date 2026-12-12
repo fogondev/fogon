@@ -133,6 +133,19 @@ fn ticket_status(rig: &Rig, key: &str) -> TicketStatus {
 }
 
 #[test]
+fn a_launch_names_the_workspace_agent_and_project_that_own_the_run() {
+    let rig = rig(Harness::new(), vec![Script::ok(&["session:s-1"])]);
+    post(&rig, "hello", None);
+    let _ = run_to_end(&rig);
+    let owners = rig.launcher.owners();
+    assert_eq!(owners.len(), 1);
+    assert_eq!(owners[0].workspace, "default");
+    assert_eq!(owners[0].project, "fogon");
+    assert_ne!(owners[0].agent, "");
+    assert_eq!(owners[0].before_start, None);
+}
+
+#[test]
 fn a_successful_turn_stores_its_events_in_order_and_sends_the_ticket_to_review() {
     let rig = rig(
         Harness::new(),

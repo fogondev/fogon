@@ -1,0 +1,533 @@
+//! The microVMs of the `sbx` launcher, one per (workspace, agent, project) pair (D141).
+//!
+//! The pool creates a pair's sandbox on its first run (with the project's own folder as its only
+//! workspace mount, then the project's `before_start`), reuses it afterwards, stops it when no run
+//! has used it for `idle_stop`, and keeps at most `max_vms` running: a new pair that finds the cap
+//! reached stops the least recently used idle sandbox, and is refused when every one has a run in
+//! it. A stopped sandbox keeps its disk and starts again on the next `sbx exec`.
+//!
+//! The state (which sandbox is running, when it was last used) lives in memory: after a restart
+//! the pool adopts a sandbox that already exists on first use, without preparing it again, and does
+//! not know about the ones it left running (they are stopped by `fogon sandbox down`, or by the
+//! next restart of the machine).
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+
+use crate::sandbox_facts::workspace_mismatch;
+
+/// Why the pool cannot give a sandbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoolError(pub String);
+
+impl fmt::Display for PoolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PoolError {}
+
+fn argv(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+/// The `sbx` command line, as a port: the pool never starts a process itself.
+#[async_trait]
+pub trait SbxCli: Send + Sync {
+    /// Runs `sbx <args>` with `stdin` on its standard input; its standard output when it exits 0,
+    /// else the reason.
+    async fn run(&self, args: &[String], stdin: Option<&str>) -> Result<String, String>;
+}
+
+/// The real `sbx` program.
+#[derive(Debug, Clone)]
+pub struct ProcessSbx {
+    /// The program.
+    pub program: String,
+}
+
+#[async_trait]
+impl SbxCli for ProcessSbx {
+    async fn run(&self, args: &[String], stdin: Option<&str>) -> Result<String, String> {
+        let mut command = Command::new(&self.program);
+        command
+            .args(args)
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("{}: {}", self.program, error.kind()))?;
+        if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+            let _ = pipe.write_all(text.as_bytes()).await;
+            let _ = pipe.shutdown().await;
+        }
+        let output = child
+            .wait_with_output()
+            .await
+            .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+        // sbx masks secrets in its messages; the first line that says error is the reason.
+        let why = String::from_utf8_lossy(&output.stderr);
+        let why = why
+            .lines()
+            .find(|line| line.contains("error"))
+            .or_else(|| why.lines().next())
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        Err(format!(
+            "sbx {} failed ({}): {why}",
+            args.first().map_or("", String::as_str),
+            output.status
+        ))
+    }
+}
+
+/// A monotonic clock, injected so tests move time.
+pub trait PoolClock: Send + Sync {
+    /// The time since some fixed start.
+    fn now(&self) -> Duration;
+}
+
+/// The system's monotonic clock.
+#[derive(Debug)]
+pub struct SystemClock(std::time::Instant);
+
+impl SystemClock {
+    /// A clock that starts now.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(std::time::Instant::now())
+    }
+}
+
+impl Default for SystemClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PoolClock for SystemClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+/// The limits of the pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolSettings {
+    /// The most sandboxes running at once.
+    pub max_vms: usize,
+    /// How long a sandbox with no run is left running; zero never stops it.
+    pub idle_stop: Duration,
+}
+
+/// How a new sandbox is made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxSpec {
+    /// The template it starts from.
+    pub template: String,
+    /// Memory limit (`sbx create -m`).
+    pub memory: Option<String>,
+    /// CPUs (`sbx create --cpus`).
+    pub cpus: Option<u32>,
+    /// Extra host paths mounted at the same path, beyond the project's folder.
+    pub mounts: Vec<String>,
+    /// Network allow rules of this sandbox alone (`sbx policy allow network --sandbox`).
+    pub network: Vec<String>,
+    /// Ports published to the host, `HOST:SANDBOX`.
+    pub ports: Vec<String>,
+    /// The file with the agents' GitHub token, handed to the credential proxy of this sandbox.
+    pub github_token_file: Option<PathBuf>,
+    /// `git config --global` pairs.
+    pub git_identity: Vec<(String, String)>,
+}
+
+/// What a run asks of the pool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxRequest {
+    /// The sandbox name.
+    pub name: String,
+    /// Who the name belongs to, in a form that tells two owners apart; a name held by another
+    /// owner is refused.
+    pub owner: String,
+    /// The project's folder: the only workspace the sandbox mounts.
+    pub mount: PathBuf,
+    /// How to make it.
+    pub spec: SandboxSpec,
+    /// A script that prepares it the first time, after it is made.
+    pub before_start: Option<String>,
+}
+
+#[derive(Debug)]
+struct Entry {
+    owner: String,
+    active: usize,
+    last_used: Duration,
+    running: bool,
+}
+
+/// The sandboxes of one runtime.
+pub struct SandboxPool {
+    cli: Arc<dyn SbxCli>,
+    clock: Arc<dyn PoolClock>,
+    settings: PoolSettings,
+    /// Held while a sandbox is made, started or stopped: one change at a time. A run of a
+    /// sandbox that is already running never waits for it.
+    admission: tokio::sync::Mutex<()>,
+    state: Mutex<HashMap<String, Entry>>,
+}
+
+impl fmt::Debug for SandboxPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SandboxPool")
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A run's hold on a sandbox: while it lives the sandbox is not stopped; when it drops the idle
+/// time starts.
+pub struct Lease {
+    pool: Arc<SandboxPool>,
+    name: String,
+}
+
+impl fmt::Debug for Lease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Lease({})", self.name)
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        {
+            let mut state = self.pool.lock();
+            if let Some(entry) = state.get_mut(&self.name) {
+                entry.active = entry.active.saturating_sub(1);
+                entry.last_used = self.pool.clock.now();
+            }
+        }
+        let idle = self.pool.settings.idle_stop;
+        if idle.is_zero() {
+            return;
+        }
+        // The timer that stops it; with no runtime (a plain thread) the next acquire sweeps.
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let pool = self.pool.clone();
+            handle.spawn(async move {
+                tokio::time::sleep(idle).await;
+                pool.sweep().await;
+            });
+        }
+    }
+}
+
+impl SandboxPool {
+    /// A pool over `cli`.
+    #[must_use]
+    pub fn new(
+        cli: Arc<dyn SbxCli>,
+        clock: Arc<dyn PoolClock>,
+        settings: PoolSettings,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            cli,
+            clock,
+            settings,
+            admission: tokio::sync::Mutex::new(()),
+            state: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The names of the running sandboxes, sorted.
+    #[must_use]
+    pub fn running(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .lock()
+            .iter()
+            .filter(|(_, entry)| entry.running)
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A lease on the sandbox of `request`, making, starting or stopping others as needed.
+    ///
+    /// # Errors
+    /// [`PoolError`] when the name belongs to another owner, the sandbox mounts more than its
+    /// project's folder, it cannot be made or prepared, or `max_vms` are running and every one has
+    /// a run in it.
+    pub async fn acquire(self: &Arc<Self>, request: &SandboxRequest) -> Result<Lease, PoolError> {
+        if let Some(lease) = self.reuse(request)? {
+            return Ok(lease);
+        }
+        let _admission = self.admission.lock().await;
+        if let Some(lease) = self.reuse(request)? {
+            return Ok(lease);
+        }
+        self.stop_idle().await;
+        let known = self.lock().contains_key(&request.name);
+        if known {
+            self.make_room().await?;
+        } else if self
+            .cli
+            .run(&argv(&["inspect", &request.name]), None)
+            .await
+            .is_ok()
+        {
+            self.check_mount(request).await?;
+            self.make_room().await?;
+        } else {
+            self.make_room().await?;
+            self.provision(request).await?;
+        }
+        let now = self.clock.now();
+        let mut state = self.lock();
+        let entry = state.entry(request.name.clone()).or_insert_with(|| Entry {
+            owner: request.owner.clone(),
+            active: 0,
+            last_used: now,
+            running: true,
+        });
+        entry.running = true;
+        entry.active += 1;
+        entry.last_used = now;
+        Ok(Lease {
+            pool: self.clone(),
+            name: request.name.clone(),
+        })
+    }
+
+    /// The lease on a sandbox that is already running, or none when it needs the admission.
+    fn reuse(self: &Arc<Self>, request: &SandboxRequest) -> Result<Option<Lease>, PoolError> {
+        let mut state = self.lock();
+        let Some(entry) = state.get_mut(&request.name) else {
+            return Ok(None);
+        };
+        if entry.owner != request.owner {
+            return Err(PoolError(format!(
+                "the sandbox name {} is already held by another workspace, agent and project",
+                request.name
+            )));
+        }
+        if !entry.running {
+            return Ok(None);
+        }
+        entry.active += 1;
+        entry.last_used = self.clock.now();
+        Ok(Some(Lease {
+            pool: self.clone(),
+            name: request.name.clone(),
+        }))
+    }
+
+    /// Stops the sandboxes that no run has used for the idle time.
+    pub async fn sweep(&self) {
+        let _admission = self.admission.lock().await;
+        self.stop_idle().await;
+    }
+
+    async fn stop_idle(&self) {
+        let idle = self.settings.idle_stop;
+        if idle.is_zero() {
+            return;
+        }
+        let now = self.clock.now();
+        let due: Vec<String> = {
+            let mut state = self.lock();
+            let mut names = Vec::new();
+            for (name, entry) in state.iter_mut() {
+                if entry.running && entry.active == 0 && now.saturating_sub(entry.last_used) >= idle
+                {
+                    entry.running = false;
+                    names.push(name.clone());
+                }
+            }
+            names.sort();
+            names
+        };
+        for name in due {
+            self.stop(&name).await;
+        }
+    }
+
+    /// `sbx stop`; a sandbox that would not stop stays counted as running.
+    async fn stop(&self, name: &str) -> bool {
+        let stopped = self.cli.run(&argv(&["stop", name]), None).await.is_ok();
+        if !stopped && let Some(entry) = self.lock().get_mut(name) {
+            entry.running = true;
+        }
+        stopped
+    }
+
+    /// Leaves room for one more running sandbox: stops the least recently used idle one when
+    /// `max_vms` are running.
+    async fn make_room(&self) -> Result<(), PoolError> {
+        loop {
+            let victim = {
+                let mut state = self.lock();
+                let running = state.values().filter(|entry| entry.running).count();
+                if running < self.settings.max_vms {
+                    return Ok(());
+                }
+                let victim = state
+                    .iter()
+                    .filter(|(_, entry)| entry.running && entry.active == 0)
+                    .min_by_key(|(name, entry)| (entry.last_used, (*name).clone()))
+                    .map(|(name, _)| name.clone());
+                let Some(victim) = victim else {
+                    return Err(PoolError(format!(
+                        "max_vms is {} and every running sandbox has a run in it: the run waits for one to finish",
+                        self.settings.max_vms
+                    )));
+                };
+                if let Some(entry) = state.get_mut(&victim) {
+                    entry.running = false;
+                }
+                victim
+            };
+            if !self.stop(&victim).await {
+                return Err(PoolError(format!(
+                    "max_vms is {} and the sandbox {victim} would not stop",
+                    self.settings.max_vms
+                )));
+            }
+        }
+    }
+
+    /// A sandbox made before the per-pair mounts holds a wider folder: refuse to use it.
+    async fn check_mount(&self, request: &SandboxRequest) -> Result<(), PoolError> {
+        let listing = self
+            .cli
+            .run(&argv(&["ls", "--json"]), None)
+            .await
+            .unwrap_or_default();
+        match workspace_mismatch(&listing, &request.name, &request.mount) {
+            Some(found) => Err(PoolError(format!(
+                "the sandbox {} mounts {found:?} and not only {}: remove it with `sbx rm {}` so it is made again with its own folder",
+                request.name,
+                request.mount.display(),
+                request.name
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Makes the sandbox and prepares it; on any failure it is removed, so the next run starts
+    /// over.
+    async fn provision(&self, request: &SandboxRequest) -> Result<(), PoolError> {
+        let result = self.build(request).await;
+        if result.is_err() {
+            let _ = self
+                .cli
+                .run(&argv(&["rm", "-f", &request.name]), None)
+                .await;
+        }
+        result
+    }
+
+    async fn build(&self, request: &SandboxRequest) -> Result<(), PoolError> {
+        let name = request.name.as_str();
+        let spec = &request.spec;
+        let mut create = argv(&[
+            "create",
+            "--name",
+            name,
+            "--pull",
+            "never",
+            "-t",
+            &spec.template,
+            "--no-progress",
+        ]);
+        if let Some(memory) = &spec.memory {
+            create.extend(["-m".to_owned(), memory.clone()]);
+        }
+        if let Some(cpus) = spec.cpus {
+            create.extend(["--cpus".to_owned(), cpus.to_string()]);
+        }
+        create.push("claude".to_owned());
+        create.push(request.mount.display().to_string());
+        create.extend(spec.mounts.iter().cloned());
+        self.must(&create, None).await?;
+        for rule in &spec.network {
+            // A rule that is already there is refused: that is fine.
+            let _ = self
+                .cli
+                .run(
+                    &argv(&["policy", "allow", "network", "--sandbox", name, rule]),
+                    None,
+                )
+                .await;
+        }
+        if let Some(file) = &spec.github_token_file
+            && let Ok(token) = std::fs::read_to_string(file)
+        {
+            self.must(
+                &argv(&[
+                    "--no-input",
+                    "secret",
+                    "set",
+                    "github",
+                    "--force",
+                    "--sandbox",
+                    name,
+                ]),
+                Some(token.trim()),
+            )
+            .await?;
+        }
+        for port in &spec.ports {
+            let _ = self
+                .cli
+                .run(&argv(&["port", "publish", name, port]), None)
+                .await;
+        }
+        for (key, value) in &spec.git_identity {
+            self.must(
+                &argv(&["exec", name, "git", "config", "--global", key, value]),
+                None,
+            )
+            .await?;
+        }
+        if let Some(script) = &request.before_start {
+            self.cli
+                .run(&argv(&["exec", name, "sh", "-c", script]), None)
+                .await
+                .map_err(|why| PoolError(format!("before_start of {name} failed: {why}")))?;
+        }
+        Ok(())
+    }
+
+    async fn must(&self, args: &[String], stdin: Option<&str>) -> Result<(), PoolError> {
+        self.cli
+            .run(args, stdin)
+            .await
+            .map(|_| ())
+            .map_err(PoolError)
+    }
+}
