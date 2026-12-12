@@ -34,6 +34,8 @@ test("opening a folder without .fogon/ creates the project on the orchestrator a
       "page",
     );
     await expect(page.getByRole("heading", { name: "Agent" })).toBeVisible();
+    // Its chat starts with no conversation: one click opens one with the project's agent.
+    await page.getByRole("button", { name: "New conversation" }).first().click();
     await expect(page.getByLabel("Message")).toBeVisible({ timeout: 20_000 });
 
     // The declutter pass screenshots: two projects, the open one lit, the pointer on it (its remove action shows).
