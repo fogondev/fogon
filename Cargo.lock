@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "brasa-cli"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "brasa-core",
  "brasa-sqlite",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "brasa-core"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "brasa-mcp"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "brasa-core",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "brasa-sqlite"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "brasa-core",
@@ -843,7 +843,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "fogon-app"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-brasa"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "brasa-core",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-claude-code"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "fogon-core",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-cli"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "brasa-cli",
@@ -917,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-core"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -928,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-daemon"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-github"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "fogon-core",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-host-runtime"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "fogon-core",
  "serde",
@@ -977,7 +977,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-keyring"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "apple-native-keyring-store",
  "fogon-core",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-launcher"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "fogon-core",
@@ -1002,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-mcp"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "brasa-core",
  "brasa-mcp",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-orchestrator-client"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-orchestrator-http"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-provider-emulator"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1064,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-sqlite"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "async-trait",
  "fogon-core",
@@ -1079,7 +1079,7 @@ dependencies = [
 
 [[package]]
 name = "fogon-yaml"
-version = "0.1.0"
+version = "2026.12.0"
 dependencies = [
  "fogon-core",
  "serde",

@@ -1,6 +1,6 @@
 //! What this `fogon` was built from.
 
-/// What `fogon --version` prints after the name: `0.1.0 (0c1e2f3)`.
+/// What `fogon --version` prints after the name: `2026.12.0 (0c1e2f3)`.
 #[allow(
     dead_code,
     reason = "main.rs wires it into `#[command(version = ...)]`"

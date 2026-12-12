@@ -239,6 +239,20 @@ function ToggleTip({ children }: { children: string }) {
 }
 
 /**
+ * Fogón's version and the commit it was built from, as `fogon --version` prints them ("2026.12.0 (7a53b88)", D137):
+ * the last line of the footer, under the zoom. Not on the rail.
+ */
+function AppVersion() {
+  const shown = `${__FOGON_VERSION__} (${__FOGON_COMMIT__})`;
+  return (
+    <p className="truncate px-2 font-mono text-label text-ink-faint tabular-nums">
+      <span className="sr-only">Fogón version </span>
+      <span>{shown}</span>
+    </p>
+  );
+}
+
+/**
  * The top of the sidebar. Expanded: the brand and, on the right, the collapse toggle. On the rail the brand mark is
  * the toggle: it turns into the "expand" icon under the pointer or the keyboard focus.
  */
@@ -617,6 +631,7 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
         >
           <KitchenEmber compact={rail} />
           <ZoomMenu rail={rail} />
+          {rail ? null : <AppVersion />}
         </div>
       </div>
       {mode === "expanded" ? (
