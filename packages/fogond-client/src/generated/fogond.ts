@@ -1249,6 +1249,10 @@ export interface components {
             /** @description The input plus output tokens a conversation with it may spend; 200000 when null. */
             budget_tokens?: number | null;
         };
+        AgentSandbox: {
+            /** @description The image its sandboxes start from (one word, not starting with `-`); the machine's own image when null. */
+            image: string | null;
+        };
         Agent: {
             workspace: string;
             name: components["schemas"]["AgentName"];
@@ -1260,6 +1264,7 @@ export interface components {
             /** @description How many of its runs may be active at once; no cap when null. */
             max_parallel_runs: number | null;
             talk: components["schemas"]["AgentTalk"];
+            sandbox: components["schemas"]["AgentSandbox"];
             /** @description The projects it is assigned to, by name. */
             projects: string[];
             /** @description The projects that have it as their default agent. */
@@ -1282,6 +1287,11 @@ export interface components {
             effort?: string;
             max_parallel_runs?: number;
             talk?: components["schemas"]["AgentTalk"];
+            sandbox?: components["schemas"]["AgentSandboxUpdate"];
+        };
+        AgentSandboxUpdate: {
+            /** @description The image; null clears it */
+            image?: string | null;
         };
         AgentUpdate: {
             instructions?: string;
@@ -1291,6 +1301,7 @@ export interface components {
             effort?: string | null;
             max_parallel_runs?: number | null;
             talk?: components["schemas"]["AgentTalk"];
+            sandbox?: components["schemas"]["AgentSandboxUpdate"];
         };
         Conversation: {
             id: string;

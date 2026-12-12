@@ -19,6 +19,20 @@ export function isAgentName(value: string): boolean {
   return AGENT_NAME.test(value);
 }
 
+/** The longest sandbox image the daemon takes. */
+const MAX_SANDBOX_IMAGE = 256;
+
+/** Whether `value` is an image the daemon accepts: one word, not starting with `-`, at most 256 characters. */
+export function isSandboxImage(value: string): boolean {
+  return (
+    value !== "" &&
+    value.length <= MAX_SANDBOX_IMAGE &&
+    !value.startsWith("-") &&
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what the rule refuses
+    !/[\s\u0000-\u001f\u007f]/u.test(value)
+  );
+}
+
 /** The path of the agents of `workspace`, or of one of them. */
 export function agentsPath(workspace: string, name?: string): string {
   return buildPath(name === undefined ? ["agents"] : ["agents", name], { workspace });

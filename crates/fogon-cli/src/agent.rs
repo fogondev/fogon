@@ -5,10 +5,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Args, Subcommand};
+use clap::{ArgGroup, Args, Subcommand};
 use fogon_core::factory::application::CredentialStore;
 use fogon_core::work::application::{AgentOverrides, WorkError};
-use fogon_core::work::domain::{Agent, AgentName, TalkSettings, TicketKey};
+use fogon_core::work::domain::{Agent, AgentName, TalkSettings, TicketKey, validate_sandbox_image};
 use fogon_orchestrator_client::UserClient;
 
 use crate::orchestrator::{client, current_thread, failed, usage};
@@ -29,6 +29,12 @@ pub(crate) enum AgentCommand {
     /// the agent records it. `--model`, `--effort` and `--instructions-file` replace what the
     /// template gives. The name is 1 to 64 characters of `a-z0-9-` that start with a letter.
     Create(CreateArgs),
+    /// Change an agent (needs an admin token): its sandbox image, for now.
+    ///
+    /// `--sandbox-image` sets the image its sandboxes start from and `--clear-sandbox-image` goes
+    /// back to the machine's own. A sandbox with a run in it is kept; the next run that finds it
+    /// idle makes it again from the new image.
+    Update(UpdateArgs),
     /// Remove an agent (needs an admin token); refused while a project has it as its default.
     Rm(NameArgs),
     /// List the templates an agent can be created from: name and description.
@@ -105,9 +111,28 @@ pub(crate) struct CreateArgs {
     /// left out. A conversation that spent it takes no more messages.
     #[arg(long, value_name = "TOKENS", value_parser = clap::value_parser!(u64).range(1..))]
     talk_budget: Option<u64>,
+    /// The image its sandboxes start from (one word, not starting with `-`); the machine's own
+    /// image when left out.
+    #[arg(long, value_name = "IMAGE")]
+    sandbox_image: Option<String>,
     /// A file with the agent's instructions, instead of the template's.
     #[arg(long, value_name = "PATH")]
     instructions_file: Option<PathBuf>,
+    #[command(flatten)]
+    conn: Conn,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("change").required(true).args(["sandbox_image", "clear_sandbox_image"])))]
+pub(crate) struct UpdateArgs {
+    /// The agent's name.
+    name: String,
+    /// The image its sandboxes start from (one word, not starting with `-`).
+    #[arg(long, value_name = "IMAGE", conflicts_with = "clear_sandbox_image")]
+    sandbox_image: Option<String>,
+    /// Use the machine's own image again.
+    #[arg(long)]
+    clear_sandbox_image: bool,
     #[command(flatten)]
     conn: Conn,
 }
@@ -152,6 +177,7 @@ struct Create {
     model: Option<String>,
     effort: Option<String>,
     talk: TalkSettings,
+    sandbox_image: Option<String>,
     instructions: Option<String>,
 }
 
@@ -160,6 +186,8 @@ enum Action {
     Ls(Option<String>),
     Show(AgentName),
     Create(Create),
+    /// The image to set (none: clear it).
+    SetSandboxImage(AgentName, Option<String>),
     Rm(AgentName),
     Templates,
     Assign {
@@ -218,8 +246,14 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
         AgentCommand::Ls(args) => (args.conn, Action::Ls(args.project)),
         AgentCommand::Show(args) => (args.conn, Action::Show(name(&args.name)?)),
         AgentCommand::Rm(args) => (args.conn, Action::Rm(name(&args.name)?)),
+        AgentCommand::Update(args) => {
+            let agent = name(&args.name)?;
+            let image = image(args.sandbox_image)?;
+            (args.conn, Action::SetSandboxImage(agent, image))
+        }
         AgentCommand::Create(args) => {
             let name = name(&args.name)?;
+            let sandbox_image = image(args.sandbox_image)?;
             let instructions = match &args.instructions_file {
                 Some(path) => Some(std::fs::read_to_string(path).map_err(|error| {
                     Problem::Failed(format!("cannot read the instructions: {}", error.kind()))
@@ -238,6 +272,7 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
                         effort: args.talk_effort,
                         budget_tokens: args.talk_budget,
                     },
+                    sandbox_image,
                     instructions,
                 }),
             )
@@ -272,6 +307,14 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
             )
         }
     })
+}
+
+/// The image as typed, checked before anything is sent (the server checks it again).
+fn image(typed: Option<String>) -> Result<Option<String>, Problem> {
+    if let Some(image) = &typed {
+        validate_sandbox_image(image).map_err(|error| Problem::Usage(error.to_string()))?;
+    }
+    Ok(typed)
 }
 
 fn refused(err: &mut dyn Write, error: &WorkError) -> ExitCode {
@@ -327,6 +370,7 @@ async fn execute(
             Err(error) => refused(err, &error),
         },
         Action::Create(create) => create_agent(err, client, create).await,
+        Action::SetSandboxImage(name, image) => set_sandbox_image(err, client, &name, image).await,
         Action::Rm(name) => match client.delete_agent(&name).await {
             Ok(()) => {
                 say(err, &format!("removed agent {name}"));
@@ -396,6 +440,27 @@ async fn execute(
     }
 }
 
+/// Sets or clears the sandbox image of an agent; everything else of it is written back as it was.
+async fn set_sandbox_image(
+    err: &mut dyn Write,
+    client: &UserClient,
+    name: &AgentName,
+    image: Option<String>,
+) -> ExitCode {
+    let mut agent = match client.agent(name).await {
+        Ok(agent) => agent,
+        Err(error) => return refused(err, &error),
+    };
+    agent.sandbox_image = image;
+    match client.edit_agent(&agent).await {
+        Ok(_) => {
+            say(err, &format!("updated agent {name}"));
+            ExitCode::SUCCESS
+        }
+        Err(error) => refused(err, &error),
+    }
+}
+
 async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) -> ExitCode {
     let Create {
         name,
@@ -403,6 +468,7 @@ async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) 
         model,
         effort,
         talk,
+        sandbox_image,
         instructions,
     } = create;
     // One request: the profile fields go on top of the template's inside the orchestrator.
@@ -411,6 +477,7 @@ async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) 
         model,
         effort,
         talk_settings: (talk != TalkSettings::default()).then_some(talk),
+        sandbox_image,
         ..AgentOverrides::default()
     };
     let agent = match client.create_agent(&name, Some(&template), overrides).await {
@@ -514,6 +581,13 @@ fn show(out: &mut dyn Write, agent: &Agent) {
             } else {
                 ""
             }
+        ),
+    );
+    say(
+        out,
+        &format!(
+            "sandbox image: {}",
+            agent.sandbox_image.as_deref().unwrap_or("(the machine's)")
         ),
     );
     say(out, "instructions:");

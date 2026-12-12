@@ -34,6 +34,33 @@ fn a_claimed_task_survives_the_wire() {
 }
 
 #[test]
+fn a_task_whose_sandbox_image_would_read_as_a_flag_is_refused_by_the_runtime() {
+    let harness = Harness::new();
+    block_on(harness.plane.post_message(PostMessage {
+        project: "fogon".to_owned(),
+        ticket: None,
+        text: "hello".to_owned(),
+        submission_id: Some("s-2".to_owned()),
+        origin: Origin::Chat,
+    }))
+    .expect("post");
+    let task = block_on(harness.plane.claim_once(&ClaimRequest {
+        runtime: "rt".to_owned(),
+        free_slots: 1,
+        providers: vec!["claude-code".to_owned()],
+        labels: vec![],
+        talk: false,
+    }))
+    .expect("claim")
+    .expect("task");
+    let mut dto = TaskDto::from(&task);
+    dto.sandbox_image = Some("--privileged".to_owned());
+    assert!(RunTask::try_from(through_json(&dto)).is_err());
+    dto.sandbox_image = Some("fogon-sandbox:gpu".to_owned());
+    assert!(RunTask::try_from(through_json(&dto)).is_ok());
+}
+
+#[test]
 fn a_completion_survives_the_wire_and_a_wrong_status_is_refused() {
     let done = Completion::succeeded().delivering(TicketOutcome::Blocked, "need input", &["pr/1"]);
     let back = Completion::try_from(through_json(&CompletionDto::from(&done))).expect("domain");

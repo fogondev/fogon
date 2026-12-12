@@ -499,6 +499,7 @@ fn declared_agent(name: &AgentName, fields: &WorkProfile, live: Option<&Agent>) 
             max_parallel_runs: None,
             talk: crate::work::domain::TalkConfig::default(),
             guardrails: crate::work::domain::Guardrails::default(),
+            sandbox_image: None,
         },
         |agent| DeclaredAgent {
             name: agent.name.clone(),
@@ -509,6 +510,7 @@ fn declared_agent(name: &AgentName, fields: &WorkProfile, live: Option<&Agent>) 
             max_parallel_runs: agent.max_parallel_runs,
             talk: agent.talk.clone(),
             guardrails: agent.guardrails.clone(),
+            sandbox_image: agent.sandbox_image.clone(),
         },
     );
     declared.profile.provider.clone_from(&fields.provider);

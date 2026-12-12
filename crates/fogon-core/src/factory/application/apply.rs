@@ -6,7 +6,8 @@
 //! What the file owns, and what it leaves alone:
 //!
 //! - an agent it lists is owned whole: instructions, profile (provider, model, effort, limits,
-//!   runtime, label, `retry_lost`), skills, `max_parallel_runs` and `talk`. The `template` is
+//!   runtime, label, `retry_lost`), skills, `max_parallel_runs`, `talk`, `guardrails` and the
+//!   `sandbox.image` (left out, the machine's image is used). The `template` is
 //!   informational: it names the template a *new* agent starts from and never changes an agent
 //!   that exists.
 //! - a project it lists owns its `key_prefix` and `repos`. `max_concurrent_runs`, `default_agent`
@@ -54,6 +55,9 @@ pub struct DeclaredAgent {
     /// What the platform enforces around its runs; the file is the whole agent, so none here
     /// clears them.
     pub guardrails: Guardrails,
+    /// The image its sandboxes start from; none: the machine's own (the file is the whole agent,
+    /// so none here clears it).
+    pub sandbox_image: Option<String>,
 }
 
 /// A project as the file declares it.
@@ -398,6 +402,11 @@ fn agent_differences(live: &Agent, desired: &Agent) -> Vec<FieldChange> {
         live.talk.enabled.to_string(),
         desired.talk.enabled.to_string(),
     );
+    push(
+        "sandbox.image",
+        show(live.sandbox_image.as_deref()),
+        show(desired.sandbox_image.as_deref()),
+    );
     if live.instructions != desired.instructions {
         fields.push(FieldChange {
             name: "instructions".to_owned(),
@@ -538,6 +547,7 @@ fn desired_agent(declared: &DeclaredAgent, live: &Agent) -> Agent {
     agent.max_parallel_runs = declared.max_parallel_runs;
     agent.talk = declared.talk.clone();
     agent.guardrails = declared.guardrails.clone();
+    agent.sandbox_image.clone_from(&declared.sandbox_image);
     agent
 }
 
@@ -553,6 +563,7 @@ fn new_agent(declared: &DeclaredAgent, workspace: &WorkspaceName) -> Agent {
     agent.max_parallel_runs = declared.max_parallel_runs;
     agent.talk = declared.talk.clone();
     agent.guardrails = declared.guardrails.clone();
+    agent.sandbox_image.clone_from(&declared.sandbox_image);
     agent.template.clone_from(&declared.template);
     agent
 }
@@ -1016,6 +1027,7 @@ async fn run(op: &Op, target: &dyn DeclarativeTarget) -> Result<(), WorkError> {
                 max_parallel_runs: agent.max_parallel_runs,
                 talk: Some(agent.talk.clone()),
                 guardrails: Some(agent.guardrails.clone()),
+                sandbox_image: agent.sandbox_image.clone(),
                 ..AgentOverrides::default()
             };
             let made = target
@@ -1067,6 +1079,7 @@ pub async fn export_declared(
                 max_parallel_runs: agent.max_parallel_runs,
                 talk: agent.talk,
                 guardrails: agent.guardrails,
+                sandbox_image: agent.sandbox_image,
             }
         })
         .collect();

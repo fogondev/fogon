@@ -630,6 +630,7 @@ async fn the_docker_launcher_keeps_one_container_per_run_whoever_owns_it() {
         agent: "coder".to_owned(),
         project: "fogon".to_owned(),
         before_start: Some("make setup".to_owned()),
+        image: None,
     };
     // The same agent in the same project twice: two runs, two containers, no shared state.
     for id in ["run-1", "run-2"] {

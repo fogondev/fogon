@@ -20,7 +20,7 @@ use fogon_core::factory::application::{DeclarativeTarget, PlaneTarget};
 use fogon_core::work::application::wire::{AgentDto, AgentTemplateDto, ProfileDto};
 use fogon_core::work::application::{AgentOverrides, ControlPlane, WorkError};
 use fogon_core::work::domain::{
-    Agent, AgentName, DomainError, TalkConfig, TalkSettings, WorkspaceName,
+    Agent, AgentName, DomainError, TalkConfig, TalkSettings, WorkspaceName, validate_sandbox_image,
 };
 use fogon_orchestrator_client::UserClient;
 use serde::{Deserialize, Deserializer};
@@ -158,6 +158,7 @@ impl Entry {
                 "effort": dto.talk.effort,
                 "budget_tokens": dto.talk.budget_tokens,
             },
+            "sandbox": {"image": dto.sandbox.image},
             "projects": self.projects,
             "default_for": self.default_for,
             "created_at": rfc3339(dto.created_at),
@@ -326,6 +327,15 @@ impl Talk {
     }
 }
 
+/// The sandbox of an agent (T3.7): absent keeps the image, null clears it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(clippy::option_option)] // absent keeps the value, null clears it
+struct Sandbox {
+    #[serde(default, deserialize_with = "nullable")]
+    image: Option<Option<String>>,
+}
+
 /// The body of `POST /v1/agents`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -339,6 +349,7 @@ struct CreateBody {
     effort: Option<String>,
     max_parallel_runs: Option<u32>,
     talk: Option<Talk>,
+    sandbox: Option<Sandbox>,
 }
 
 /// The body of `POST /v1/agents/{agent}`: what it names changes, the rest stays.
@@ -356,6 +367,7 @@ struct UpdateBody {
     #[serde(default, deserialize_with = "nullable")]
     max_parallel_runs: Option<Option<u32>>,
     talk: Option<Talk>,
+    sandbox: Option<Sandbox>,
 }
 
 /// The body that names an agent.
@@ -385,6 +397,13 @@ fn checked_provider(provider: Option<&String>) -> Result<(), Response> {
         Err(invalid_body("the provider cannot be empty"))
     } else {
         Ok(())
+    }
+}
+
+fn checked_image(sandbox: Option<&Sandbox>) -> Result<(), Response> {
+    match sandbox.and_then(|sandbox| sandbox.image.as_ref()?.as_deref()) {
+        Some(image) => validate_sandbox_image(image).map_err(|e| invalid_body(&e.to_string())),
+        None => Ok(()),
     }
 }
 
@@ -458,6 +477,7 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
     };
     if let Err(response) = checked_cap(request.max_parallel_runs)
         .and_then(|()| checked_provider(request.provider.as_ref()))
+        .and_then(|()| checked_image(request.sandbox.as_ref()))
     {
         return response;
     }
@@ -477,6 +497,10 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
             .map(|enabled| TalkConfig { enabled }),
         talk_settings: request.talk.as_ref().map(Talk::settings),
         guardrails: None,
+        sandbox_image: request
+            .sandbox
+            .as_ref()
+            .and_then(|sandbox| sandbox.image.clone().flatten()),
     };
     let result = async {
         desk.target()
@@ -511,6 +535,7 @@ pub(crate) async fn update(
     };
     if let Err(response) = checked_cap(request.max_parallel_runs.flatten())
         .and_then(|()| checked_provider(request.provider.as_ref()))
+        .and_then(|()| checked_image(request.sandbox.as_ref()))
     {
         return response;
     }
@@ -548,6 +573,9 @@ pub(crate) async fn update(
             if let Some(budget) = talk.budget_tokens {
                 agent.talk_settings.budget_tokens = budget;
             }
+        }
+        if let Some(image) = request.sandbox.and_then(|sandbox| sandbox.image) {
+            agent.sandbox_image = image;
         }
         desk.target().edit_agent(&agent).await?;
         entry(&*desk, &name).await

@@ -236,13 +236,14 @@ fn agent_from(row: &SqliteRow) -> Result<Agent, WorkError> {
                 .transpose()?,
         },
         guardrails: guardrails_from(row)?,
+        sandbox_image: opt_text(row, "sandbox_image")?,
         template: opt_text(row, "template")?,
         created_at: int(row, "created_at")?,
         updated_at: int(row, "updated_at")?,
     })
 }
 
-const AGENT_COLUMNS: [WorkAgents; 22] = [
+const AGENT_COLUMNS: [WorkAgents; 23] = [
     WorkAgents::Workspace,
     WorkAgents::Name,
     WorkAgents::Instructions,
@@ -265,6 +266,7 @@ const AGENT_COLUMNS: [WorkAgents; 22] = [
     WorkAgents::CreatedAt,
     WorkAgents::UpdatedAt,
     WorkAgents::Guardrails,
+    WorkAgents::SandboxImage,
 ];
 
 /// The repositories as the column keeps them: one per line, `*` before the home one.
@@ -916,6 +918,7 @@ fn agent_values(agent: &Agent) -> Vec<(WorkAgents, Expr)> {
             WorkAgents::Guardrails,
             guardrails_to(&agent.guardrails).into(),
         ),
+        (WorkAgents::SandboxImage, agent.sandbox_image.clone().into()),
     ]
 }
 

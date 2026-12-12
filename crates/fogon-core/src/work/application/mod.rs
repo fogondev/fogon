@@ -57,6 +57,9 @@ mod proposals_tests;
 #[path = "tests/pull_request_rules.rs"]
 mod pull_request_rules_tests;
 #[cfg(test)]
+#[path = "tests/sandbox_image.rs"]
+mod sandbox_image_tests;
+#[cfg(test)]
 #[path = "tests/secrets.rs"]
 mod secrets_tests;
 #[cfg(test)]

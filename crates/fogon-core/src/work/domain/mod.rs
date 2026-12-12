@@ -23,8 +23,8 @@ mod ticket;
 mod workspace;
 
 pub use agent::{
-    Agent, AgentName, AgentTemplate, DEFAULT_TALK_BUDGET_TOKENS, DEFAULT_TEMPLATE, TalkConfig,
-    TalkSettings,
+    Agent, AgentName, AgentTemplate, DEFAULT_TALK_BUDGET_TOKENS, DEFAULT_TEMPLATE,
+    MAX_SANDBOX_IMAGE, TalkConfig, TalkSettings, validate_sandbox_image,
 };
 pub use claim::{ClaimContext, ClaimRequest, ClaimStamp, agent_of, apply_claim, plan};
 pub use conversation::{

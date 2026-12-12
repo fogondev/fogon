@@ -27,6 +27,7 @@ struct FakeSbx {
     existing: Mutex<BTreeSet<String>>,
     listing: Mutex<String>,
     fail_exec: Mutex<bool>,
+    fail_rm: Mutex<bool>,
 }
 
 impl FakeSbx {
@@ -70,6 +71,7 @@ impl SbxCli for FakeSbx {
                 self.existing.lock().unwrap().insert(args[at + 1].clone());
                 Ok(String::new())
             }
+            Some("rm") if *self.fail_rm.lock().unwrap() => Err("rm refused".to_owned()),
             Some("rm") => {
                 self.existing
                     .lock()
@@ -396,4 +398,119 @@ async fn an_existing_sandbox_that_also_mounts_another_project_is_refused() {
         r#"[{"name":"fogon-a","workspaces":["/w/fogon-a","/w/fogon-b"]}]"#.to_owned();
     let error = rig.pool.acquire(&request("fogon-a")).await.err().unwrap();
     assert!(error.0.contains("/w/fogon-b"), "{error}");
+}
+
+fn with_image(name: &str, image: &str) -> SandboxRequest {
+    let mut request = request(name);
+    request.spec.template = image.to_owned();
+    request
+}
+
+/// The image `-t` of a `create` call.
+fn image_of(create: &[String]) -> &str {
+    let at = create.iter().position(|a| a == "-t").unwrap();
+    &create[at + 1]
+}
+
+#[tokio::test]
+async fn a_changed_image_keeps_a_busy_sandbox_and_recreates_it_the_next_time_it_is_idle() {
+    let rig = rig(4, 15 * MIN);
+    let busy = rig
+        .pool
+        .acquire(&with_image("fogon-a", "img:old"))
+        .await
+        .unwrap();
+    rig.cli.clear();
+    // A run is in it: the new image waits, and the second run shares the sandbox as it is.
+    let second = rig
+        .pool
+        .acquire(&with_image("fogon-a", "img:new"))
+        .await
+        .unwrap();
+    assert!(rig.cli.calls().is_empty(), "{:?}", rig.cli.calls());
+    drop(busy);
+    // One run is still in it.
+    let third = rig
+        .pool
+        .acquire(&with_image("fogon-a", "img:new"))
+        .await
+        .unwrap();
+    assert!(rig.cli.calls().is_empty(), "{:?}", rig.cli.calls());
+    drop(second);
+    drop(third);
+    // Idle now: the next run removes it, makes it again from the new image and prepares it.
+    let _fresh = rig
+        .pool
+        .acquire(&with_image("fogon-a", "img:new"))
+        .await
+        .unwrap();
+    assert_eq!(rig.cli.of("rm"), [["rm", "-f", "fogon-a"]]);
+    let creates = rig.cli.of("create");
+    assert_eq!(creates.len(), 1);
+    assert_eq!(image_of(&creates[0]), "img:new");
+    assert!(
+        rig.cli
+            .of("exec")
+            .iter()
+            .any(|c| c == &["exec", "fogon-a", "sh", "-c", "make setup"]),
+        "the project's preparation runs again in the new sandbox"
+    );
+    assert_eq!(rig.pool.running(), ["fogon-a"]);
+}
+
+#[tokio::test]
+async fn an_unchanged_image_reuses_the_sandbox_and_a_stopped_one_with_a_new_image_is_recreated() {
+    let rig = rig(4, 15 * MIN);
+    drop(
+        rig.pool
+            .acquire(&with_image("fogon-a", "img:1"))
+            .await
+            .unwrap(),
+    );
+    rig.cli.clear();
+    drop(
+        rig.pool
+            .acquire(&with_image("fogon-a", "img:1"))
+            .await
+            .unwrap(),
+    );
+    assert!(rig.cli.calls().is_empty(), "same image: nothing is touched");
+    rig.clock.advance(20 * MIN);
+    rig.pool.sweep().await;
+    rig.cli.clear();
+    let _lease = rig
+        .pool
+        .acquire(&with_image("fogon-a", "img:2"))
+        .await
+        .unwrap();
+    assert_eq!(rig.cli.of("rm"), [["rm", "-f", "fogon-a"]]);
+    assert_eq!(image_of(&rig.cli.of("create")[0]), "img:2");
+    assert!(rig.cli.of("start").is_empty());
+}
+
+#[tokio::test]
+async fn a_sandbox_that_cannot_be_removed_for_its_new_image_is_not_used_with_the_old_one() {
+    let rig = rig(4, 15 * MIN);
+    drop(
+        rig.pool
+            .acquire(&with_image("fogon-a", "img:1"))
+            .await
+            .unwrap(),
+    );
+    *rig.cli.fail_rm.lock().unwrap() = true;
+    let error = rig
+        .pool
+        .acquire(&with_image("fogon-a", "img:2"))
+        .await
+        .err()
+        .unwrap();
+    assert!(error.0.contains("fogon-a"), "{error}");
+    *rig.cli.fail_rm.lock().unwrap() = false;
+    rig.cli.clear();
+    let _lease = rig
+        .pool
+        .acquire(&with_image("fogon-a", "img:2"))
+        .await
+        .unwrap();
+    assert_eq!(image_of(&rig.cli.of("create")[0]), "img:2", "tried again");
 }

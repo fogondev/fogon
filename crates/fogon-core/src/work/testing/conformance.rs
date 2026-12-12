@@ -101,6 +101,7 @@ async fn agents_round_trip_and_list_sorted_per_workspace(store: &impl WorkStore)
         effort: Some("low".to_owned()),
         budget_tokens: Some(50_000),
     };
+    full.sandbox_image = Some("fogon-sandbox:gpu".to_owned());
     full.updated_at = NOW + 5;
     store.put_agent(&full).await.expect("zed");
     store
