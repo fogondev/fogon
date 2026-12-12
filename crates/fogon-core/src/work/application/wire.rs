@@ -995,6 +995,9 @@ impl TryFrom<TaskDto> for RunTask {
 pub struct ClaimBody {
     /// How many more runs the runtime can take.
     pub free_slots: u32,
+    /// Whether the runtime runs conversation turns; an older runtime omits it (false).
+    #[serde(default)]
+    pub talk: bool,
 }
 
 /// The answer to a heartbeat.
@@ -1426,6 +1429,7 @@ impl From<&ClaimRequest> for ClaimBody {
     fn from(r: &ClaimRequest) -> Self {
         Self {
             free_slots: r.free_slots,
+            talk: r.talk,
         }
     }
 }

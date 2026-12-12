@@ -1212,8 +1212,10 @@ impl ControlPlane {
         workspace: &WorkspaceName,
         request: &ClaimRequest,
     ) -> Result<Option<RunTask>, WorkError> {
-        // A person is waiting on a conversation's turn: it goes before the queue of tickets.
+        // A person is waiting on a conversation's turn: it goes before the queue of tickets. Only
+        // a runtime that talks gets one: an older one would run it as a ticket's work.
         if request.free_slots > 0
+            && request.talk
             && let Some(task) = self.claim_turn(workspace, request).await?
         {
             return Ok(Some(task));

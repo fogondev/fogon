@@ -490,6 +490,7 @@ async fn claim_loop(
             free_slots: 1,
             providers: settings.providers.clone(),
             labels: settings.labels.clone(),
+            talk: true,
         };
         let began = tokio::time::Instant::now();
         let claimed = tokio::select! {
@@ -697,6 +698,7 @@ mod tests {
             free_slots: 1,
             providers: vec!["claude-code".to_owned()],
             labels: Vec::new(),
+            talk: false,
         }
     }
 

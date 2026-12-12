@@ -477,6 +477,7 @@ fn request(runtime: &str) -> ClaimRequest {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec!["gpu".to_owned()],
+        talk: false,
     }
 }
 

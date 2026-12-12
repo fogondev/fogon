@@ -45,6 +45,7 @@ fn run_with(
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }))
     .expect("claim")
     .expect("task");

@@ -70,3 +70,24 @@ fn a_provider_session_id_is_one_token_of_bounded_length() {
     assert!(validate_provider_session(&"s".repeat(201)).is_err());
     assert!(validate_provider_session(&"s".repeat(200)).is_ok());
 }
+
+#[test]
+fn each_conversation_has_its_own_task_key_and_it_is_stable() {
+    let with = |id: &str| {
+        Conversation::open(
+            ConversationId::new(id),
+            WorkspaceName::default(),
+            AgentName::new("helper").expect("agent"),
+            None,
+            "t",
+            10,
+        )
+        .expect("open")
+        .as_ticket()
+        .key
+        .to_string()
+    };
+    assert_ne!(with("c1"), with("c2"));
+    assert_eq!(with("c1"), with("c1"));
+    assert!(with("c1").starts_with("TALK-"));
+}

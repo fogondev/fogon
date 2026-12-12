@@ -438,6 +438,11 @@ impl ProviderDriver for ClaudeCodeDriver {
             .permission_mode
             .trim()
             .eq_ignore_ascii_case("bypassPermissions");
+        if config.guard.is_none() && turn.task.run.is_turn() {
+            return Err(DriverError(
+                "a conversation turn needs the command guard: this driver has none".to_owned(),
+            ));
+        }
         if config.guard.is_none() && !turn.task.guardrails.before_done.is_empty() {
             return Err(DriverError(
                 "before_done needs the guard's run files: this driver has no guard".to_owned(),

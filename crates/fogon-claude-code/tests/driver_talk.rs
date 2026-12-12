@@ -20,6 +20,7 @@ fn claim(harness: &Harness) -> RunTask {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: true,
     }))
     .unwrap()
     .expect("a turn")
@@ -217,4 +218,26 @@ fn a_ticket_run_keeps_its_policy_and_its_tools() {
         .find(|f| f.path.display().to_string().contains("fogon-run-mcp-"))
         .unwrap();
     assert!(!mcp.content.contains("FOGON_TALK"));
+}
+
+#[test]
+fn a_turn_without_a_guard_does_not_start() {
+    let harness = Harness::new();
+    let conversation = block_on(harness.plane.open_conversation(
+        &WorkspaceName::default(),
+        OpenConversation {
+            agent: AgentName::new("fogon-agent").unwrap(),
+            project: Some("fogon".to_owned()),
+            title: None,
+        },
+    ))
+    .unwrap();
+    say(&harness, &conversation.id, "hi");
+    let task = claim(&harness);
+    let unguarded = ClaudeCodeDriver::new(ClaudeCodeConfig::default());
+    let error = unguarded.invocation(&turn(&task, None)).unwrap_err();
+    assert!(
+        error.to_string().contains("needs the command guard"),
+        "{error}"
+    );
 }

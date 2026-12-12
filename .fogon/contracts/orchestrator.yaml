@@ -2237,6 +2237,7 @@ components:
       required: [free_slots]
       properties:
         free_slots: { type: integer, minimum: 0, maximum: 64 }
+        talk: { type: boolean, default: false, description: "The runtime runs conversation turns (read-only, guard profile talk). Without it the orchestrator never offers it a turn." }
 
     Heartbeat:
       type: object

@@ -124,15 +124,20 @@ const TALK_KEY_PREFIX: &str = "TALK";
 impl Conversation {
     /// The ticket the runtime's machinery sees for a turn: a value built here, never stored, so
     /// the prompt, the workspace and the memory read what they always read. Its id is the
-    /// conversation's, its key `TALK-1` and it is in progress.
+    /// conversation's, its key `TALK-<n>` (one per conversation, so the memory's served log of
+    /// one conversation never mixes with another's) and it is in progress.
     ///
     /// # Panics
     /// Never: the prefix and the number are constants the key accepts.
     #[must_use]
     pub fn as_ticket(&self) -> Ticket {
+        // FNV-1a of the conversation id, never zero: stable, and different per conversation.
+        let hash = self.id.as_str().bytes().fold(0x811c_9dc5_u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
         let key = KeyPrefix::new(TALK_KEY_PREFIX)
-            .and_then(|prefix| TicketKey::new(prefix, 1))
-            .unwrap_or_else(|_| unreachable!("TALK-1 is a valid key"));
+            .and_then(|prefix| TicketKey::new(prefix, hash.max(1)))
+            .unwrap_or_else(|_| unreachable!("TALK-<n> is a valid key"));
         let mut ticket = Ticket::open(
             TicketId::new(self.id.as_str()),
             self.project.clone().unwrap_or_default(),

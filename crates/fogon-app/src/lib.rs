@@ -209,6 +209,7 @@ mod tests {
             free_slots: 1,
             providers: vec!["claude-code".to_owned()],
             labels: vec![],
+            talk: false,
         };
         let task = plane
             .claim_once(&request)

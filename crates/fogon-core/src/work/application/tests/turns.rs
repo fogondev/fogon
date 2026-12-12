@@ -20,6 +20,7 @@ fn claim_request() -> ClaimRequest {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: Vec::new(),
+        talk: true,
     }
 }
 
@@ -370,4 +371,25 @@ fn the_runs_of_tickets_are_as_they_were_next_to_a_conversation() {
         1,
         "stats count the ticket's run only"
     );
+}
+
+#[test]
+fn a_runtime_that_does_not_talk_never_gets_a_turn() {
+    let harness = Harness::new();
+    let conversation = open(&harness);
+    post(&harness, &conversation.id, "hello");
+
+    // The turn is queued, but an older runtime would run it as work with the project's guard.
+    let mut old = claim_request();
+    old.talk = false;
+    assert!(
+        block_on(harness.plane.claim_once(&old))
+            .expect("claim")
+            .is_none()
+    );
+
+    let task = block_on(harness.plane.claim_once(&claim_request()))
+        .expect("claim")
+        .expect("the turn");
+    assert!(task.run.is_turn());
 }

@@ -62,7 +62,8 @@ not a URL or a path`.
 ## Conversations are read-only
 
 A conversation turn runs under the `talk` guard profile (`"profile": "talk"` in the policy file): writing tools, writing
-commands, `git commit`/`push` and every delivery tool are blocked, and anything the profile does not list is blocked too.
+commands, `git commit`/`push` and every delivery tool are blocked, and anything the profile does not list is blocked too (only the `recall` and `context_pack` MCP tools of the `fogon`
+server pass). A turn only starts under the command guard, and only a runtime that claims with `talk` is offered one.
 The lists are in [Conversations](conversations.md#what-a-turn-can-and-cannot-do).
 
 ## Pull request rules

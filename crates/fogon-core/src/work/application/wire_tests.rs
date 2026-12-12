@@ -25,6 +25,7 @@ fn a_claimed_task_survives_the_wire() {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }))
     .expect("claim")
     .expect("task");
@@ -100,4 +101,18 @@ fn a_conversation_and_its_messages_survive_the_wire_and_a_bad_status_is_refused(
     let back = ConversationMessage::try_from(through_json(&ConversationMessageDto::from(&message)))
         .expect("domain");
     assert_eq!(back, message);
+}
+
+#[test]
+fn the_claim_body_carries_talk_and_an_older_body_means_false() {
+    let request = ClaimRequest {
+        runtime: "rt".to_owned(),
+        free_slots: 1,
+        providers: vec![],
+        labels: vec![],
+        talk: true,
+    };
+    assert!(through_json(&ClaimBody::from(&request)).talk);
+    let old: ClaimBody = serde_json::from_str(r#"{"free_slots":2}"#).expect("old body");
+    assert!(!old.talk);
 }

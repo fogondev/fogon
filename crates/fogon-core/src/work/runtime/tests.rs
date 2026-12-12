@@ -85,6 +85,7 @@ fn claim(rig: &Rig) -> RunTask {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: true,
     }))
     .expect("claim")
     .expect("a task")
@@ -663,6 +664,7 @@ fn a_run_for_another_provider_is_refused_without_launching() {
         free_slots: 1,
         providers: vec!["codex".to_owned()],
         labels: vec![],
+        talk: true,
     }))
     .unwrap()
     .unwrap();

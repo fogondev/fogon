@@ -132,6 +132,7 @@ fn claim() -> ClaimRequest {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }
 }
 

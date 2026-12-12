@@ -461,6 +461,7 @@ async fn claim(
         free_slots: body.free_slots.min(record.capacity),
         providers: record.providers,
         labels: record.labels,
+        talk: body.talk,
     };
     if claim.free_slots == 0 {
         return no_content();

@@ -12,13 +12,18 @@ fn closed(what: impl std::fmt::Display) -> Check {
 /// The tools that write a file.
 const WRITING_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
-/// The commands a conversation may run: readers only. A command that writes (`touch`, `mkdir`,
+/// The MCP tools a conversation may call: the read tools of the `fogon` server (the gateway's host
+/// refuses the rest too). Any other server, or any other tool, is closed.
+const MCP_READS: [&str; 2] = ["mcp__fogon__recall", "mcp__fogon__context_pack"];
+
+/// The commands a conversation may run: readers only. `uniq` (`uniq IN OUT` writes `OUT`) and
+/// `file` (`-C` writes a `.mgc`) are out. A command that writes (`touch`, `mkdir`,
 /// `cp`, `mv`, `rm`, `tee`, `sed -i`) is not here, and neither is anything that runs another
 /// program (`xargs`, `env`, an interpreter, a build tool).
-const COMMANDS: [&str; 27] = [
-    "cat", "cd", "cut", "diff", "echo", "false", "file", "find", "grep", "head", "jq", "ls",
-    "printf", "pwd", "realpath", "rg", "sort", "stat", "tail", "test", "tr", "true", "uniq", "wc",
-    "which", "[", "git",
+const COMMANDS: [&str; 25] = [
+    "cat", "cd", "cut", "diff", "echo", "false", "find", "grep", "head", "jq", "ls", "printf",
+    "pwd", "realpath", "rg", "sort", "stat", "tail", "test", "tr", "true", "wc", "which", "[",
+    "git",
 ];
 
 /// The `git` subcommands that only read the repository that is already there: a subset of what
@@ -64,6 +69,9 @@ pub(super) fn check_tool(tool: &str) -> Check {
     if WRITING_TOOLS.contains(&tool) {
         return closed(format!("{tool} writes files"));
     }
+    if tool.starts_with("mcp__") && !MCP_READS.contains(&tool) {
+        return closed(format!("{tool} is not a read tool"));
+    }
     Ok(())
 }
 
@@ -86,12 +94,25 @@ pub(super) fn check_command(name: &str, args: &[String]) -> Check {
         "git" => check_git(args),
         "gh" => check_gh(args),
         "find" => check_find(args),
-        "rg" if args.iter().any(|arg| names_option(arg, "--pre")) => {
-            closed("rg --pre runs a program")
+        "rg" if args
+            .iter()
+            .any(|arg| names_option(arg, "--pre") || names_option(arg, "--hostname-bin")) =>
+        {
+            closed("rg --pre and --hostname-bin run a program")
+        }
+        // `sort --out=f`, `--o f` and `-ro f` write a file; `--compress-prog` runs a program.
+        "sort" if args.iter().any(|arg| sort_writes(arg)) => {
+            closed("sort -o and --output write a file, --compress-program runs a program")
         }
         _ if COMMANDS.contains(&name) => Ok(()),
         _ => closed(format!("command not allowed: {name}")),
     }
+}
+
+fn sort_writes(arg: &str) -> bool {
+    names_option(arg, "--output")
+        || names_option(arg, "--compress-program")
+        || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('o'))
 }
 
 fn check_find(args: &[String]) -> Check {

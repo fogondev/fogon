@@ -84,6 +84,7 @@ fn task(harness: &Harness) -> RunTask {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }))
     .unwrap()
     .unwrap()

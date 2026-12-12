@@ -156,3 +156,54 @@ fn a_policy_without_the_profile_is_as_it_was() {
         &json!({"file_path": h.workdir.join("a.txt"), "content": "x"}),
     );
 }
+
+#[test]
+fn sort_cannot_write_through_an_abbreviated_option() {
+    let h = harness();
+    for command in [
+        "sort --out=f g",
+        "sort --o f g",
+        "sort --ou=f g",
+        "sort --output=f g",
+        "sort -ro f g",
+        "sort --compress-prog=cmd g",
+    ] {
+        h.bash_blocked(STATION, command, "talk is read-only");
+    }
+    h.bash_allowed(STATION, "sort -r README.md");
+}
+
+#[test]
+fn uniq_and_file_cannot_write_a_file() {
+    let h = harness();
+    for command in ["uniq in out", "file -C magic", "file --compile magic"] {
+        h.bash_blocked(STATION, command, "talk is read-only");
+    }
+}
+
+#[test]
+fn rg_cannot_run_a_program_through_hostname_bin() {
+    let h = harness();
+    for command in [
+        "rg --hostname-bin=./x hi .",
+        "rg --hostname-b ./x hi .",
+        "rg --host ./x hi .",
+    ] {
+        h.bash_blocked(STATION, command, "talk is read-only");
+    }
+}
+
+#[test]
+fn only_the_read_tools_of_the_fogon_server_pass() {
+    let h = harness();
+    for tool in ["mcp__fogon__recall", "mcp__fogon__context_pack"] {
+        h.allowed(STATION, tool, &json!({}));
+    }
+    for tool in [
+        "mcp__fogon__deliver_result",
+        "mcp__fogon__report_problem",
+        "mcp__other__anything",
+    ] {
+        h.blocked(STATION, tool, &json!({}), "talk is read-only");
+    }
+}

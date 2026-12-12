@@ -56,6 +56,7 @@ async fn claimed() -> (Harness, Run, Ticket) {
             free_slots: 1,
             providers: vec!["claude-code".to_owned()],
             labels: vec![],
+            talk: false,
         })
         .await
         .unwrap()
@@ -1020,6 +1021,7 @@ async fn claimed_turn() -> (Harness, Run) {
             free_slots: 1,
             providers: vec!["claude-code".to_owned()],
             labels: vec![],
+            talk: true,
         })
         .await
         .unwrap()

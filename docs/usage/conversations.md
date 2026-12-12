@@ -62,7 +62,9 @@ the message.
   running. A message written meanwhile waits in the thread; when the turn ends, the next one is queued and carries every
   human message since the last finished turn.
 - **The runtime claims it** like a work run, and gets the conversation, the messages since the last turn and the
-  provider session. Turns go ahead of ticket runs in the queue: a person is waiting.
+  provider session. Turns go ahead of ticket runs in the queue: a person is waiting. Only a runtime that declares
+  `talk` in its claim (`"talk": true` in the claim body) is offered a turn; an older runtime would run it as a ticket's
+  work, so it never gets one. A driver with no command guard refuses to start a turn.
 - **`--resume`.** The first turn records the provider session (only the runtime that holds the turn can); the next one
   resumes it. If the provider lost the session, the turn says so and answers from the thread. The agent's reply is
   appended as an `agent` message; a failure is appended as one too.
@@ -79,11 +81,14 @@ Read-only is enforced, not asked for (D145). Four walls, each failing closed:
 1. Claude Code is told not to use `Write`, `Edit`, `MultiEdit` and `NotebookEdit`.
 2. The guard runs the `talk` profile (a closed allow-list on top of every other rule, see
    [Guardrails](guardrails.md)): the same four tools are blocked; `Bash` may run `ls`, `cat`, `rg`, `grep`, `find`
-   (without `-delete`, `-exec`, `-fprint`), `head`, `tail`, `wc`, `sort`, `jq` and similar readers, `git status`, `log`,
+   (without `-delete`, `-exec`, `-fprint`), `head`, `tail`, `wc`, `sort` (without `-o`, `--output` or `--compress-program`, abbreviations included), `jq` and
+   similar readers (`rg` without `--pre` or `--hostname-bin`), `git status`, `log`,
    `show`, `diff`, `ls-files`, `ls-tree`, `rev-parse`, `cat-file`, `branch` (listing only) and `gh pr view|list|diff|status|checks`,
    `gh issue view|list`, `gh repo view`. Everything else is blocked: redirects (except to `/dev/null`), `tee`, `touch`,
    `rm`, `mv`, `cp`, `sed -i`, `git commit|push|add|checkout|fetch|merge|reset|stash`, `gh pr create|merge`, `gh api`,
-   `curl`, interpreters and build tools. A policy file without the profile behaves as before.
+   `curl`, `uniq` and `file` (they can write a file), interpreters and build tools. MCP tools: only
+   `mcp__fogon__recall` and `mcp__fogon__context_pack` pass; any other tool of any server is blocked. A policy file
+   without the profile behaves as before.
 3. The MCP server of a turn lists two tools only, `recall` and `context_pack`.
 4. The runtime's tool host refuses any other tool of a turn, even if a server listed it: `remember`, `reflect`,
    `consolidate`, `outcomes`, `deliver_result`, `link_pr`, `report_problem` and `get_ticket`.
