@@ -17,7 +17,7 @@ use fogon_core::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Failure,
     KeyPrefix, Lease, Message, MessageId, NewMessage, Origin, Project, Repo, Requirements, Run,
     RunEvent, RunId, RunStatus, RunUsage, TalkConfig, Ticket, TicketId, TicketKey, TicketResult,
-    TicketSession, Workspace, WorkspaceName, apply_claim, plan,
+    TicketSession, Workspace, WorkspaceName, agent_of, apply_claim, plan,
 };
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
@@ -1169,9 +1169,39 @@ async fn claim_in(
         .iter()
         .map(|p| (p.name.clone(), p.max_concurrent_runs))
         .collect();
-    let context = ClaimContext::new(limits, &active);
     let mut queued = queued;
     queued.retain(|run| inside.contains(run.project.as_str()));
+    // The agents' caps of this workspace, and whose agent each ticket in play belongs to; read in
+    // the same transaction as the claim, so two claimers never both see room.
+    let mut agents = Query::select();
+    agents
+        .columns(AGENT_COLUMNS)
+        .from(WorkAgents::Table)
+        .and_where(Expr::col(WorkAgents::Workspace).eq(workspace.as_str()));
+    let caps: std::collections::HashMap<AgentName, u32> = fetch(conn, &agents)
+        .await?
+        .iter()
+        .map(agent_from)
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter_map(|a| a.max_parallel_runs.map(|cap| (a.name, cap)))
+        .collect();
+    let mut owners = std::collections::HashMap::new();
+    if !caps.is_empty() {
+        for run in queued.iter().chain(&active) {
+            let Some(project) = all
+                .iter()
+                .find(|p| p.name == run.project && p.workspace == *workspace)
+            else {
+                continue;
+            };
+            let ticket = one_ticket(conn, &run.ticket).await?;
+            if let Some(agent) = agent_of(&ticket, project.default_agent.as_ref()) {
+                owners.insert(ticket.id, agent);
+            }
+        }
+    }
+    let context = ClaimContext::new(limits, &active).with_agent_caps(caps, owners);
     // A run whose ticket cannot take the claim is skipped: it never blocks the others.
     let (mut run, mut ticket) = loop {
         let Some(id) = plan(request, &queued, &context) else {
@@ -1243,6 +1273,7 @@ impl WorkStore for SqliteWorkStore {
     }
 
     async fn put_agent(&self, agent: &Agent) -> Result<(), WorkError> {
+        agent.validate()?;
         let mut tx = self.state.write().await.map_err(from_state)?;
         put_agent_in(&mut tx, agent).await?;
         tx.commit().await.map_err(|e| driver(&e))

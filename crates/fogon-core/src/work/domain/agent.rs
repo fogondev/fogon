@@ -130,6 +130,20 @@ impl Agent {
             updated_at: now,
         }
     }
+
+    /// Checks what a store must not keep.
+    ///
+    /// # Errors
+    /// [`DomainError::Invalid`] when `max_parallel_runs` is zero: an agent that may never run is
+    /// better off deleted, and `None` is how to say no cap.
+    pub fn validate(&self) -> Result<(), DomainError> {
+        if self.max_parallel_runs == Some(0) {
+            return Err(DomainError::Invalid(
+                "max_parallel_runs must be at least 1 (leave it out for no cap)".to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The name of the template an agent is made from when none is asked for.

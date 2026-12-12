@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use super::agent::AgentName;
 use super::error::DomainError;
 use super::ids::{RunId, TicketId};
 use super::project::DEFAULT_MAX_CONCURRENT_RUNS;
@@ -26,6 +27,10 @@ pub struct ClaimContext {
     max_by_project: HashMap<String, u32>,
     active_by_project: HashMap<String, u32>,
     active_tickets: HashSet<TicketId>,
+    /// The tickets with an active run, one entry per run (for the agents' counts).
+    active_runs: Vec<TicketId>,
+    max_by_agent: HashMap<AgentName, u32>,
+    agent_of_ticket: HashMap<TicketId, AgentName>,
 }
 
 impl ClaimContext {
@@ -34,15 +39,51 @@ impl ClaimContext {
     pub fn new(max_by_project: HashMap<String, u32>, active: &[Run]) -> Self {
         let mut active_by_project: HashMap<String, u32> = HashMap::new();
         let mut active_tickets = HashSet::new();
+        let mut active_runs = Vec::new();
         for run in active.iter().filter(|run| run.status.is_active()) {
             *active_by_project.entry(run.project.clone()).or_default() += 1;
             active_tickets.insert(run.ticket.clone());
+            active_runs.push(run.ticket.clone());
         }
         Self {
             max_by_project,
             active_by_project,
             active_tickets,
+            active_runs,
+            max_by_agent: HashMap::new(),
+            agent_of_ticket: HashMap::new(),
         }
+    }
+
+    /// Adds the agents' caps (`max_parallel_runs`; an agent with no entry has none) and which agent
+    /// each ticket belongs to. A run, queued or active, counts for the agent its ticket names *now*
+    /// (or the project's default agent): a ticket reassigned while its run is active moves that run
+    /// to the new agent's count from the next claim on. A run whose ticket is not in the map is
+    /// counted for no agent and capped by none.
+    #[must_use]
+    pub fn with_agent_caps(
+        mut self,
+        max_by_agent: HashMap<AgentName, u32>,
+        agent_of_ticket: HashMap<TicketId, AgentName>,
+    ) -> Self {
+        self.max_by_agent = max_by_agent;
+        self.agent_of_ticket = agent_of_ticket;
+        self
+    }
+
+    fn has_agent_room(&self, ticket: &TicketId) -> bool {
+        let Some(agent) = self.agent_of_ticket.get(ticket) else {
+            return true;
+        };
+        let Some(limit) = self.max_by_agent.get(agent) else {
+            return true;
+        };
+        let active = self
+            .active_runs
+            .iter()
+            .filter(|t| self.agent_of_ticket.get(*t) == Some(agent))
+            .count();
+        active < *limit as usize
     }
 
     fn has_room(&self, project: &str) -> bool {
@@ -69,13 +110,15 @@ fn eligible(request: &ClaimRequest, run: &Run, context: &ClaimContext) -> bool {
             .as_ref()
             .is_none_or(|label| request.labels.contains(label))
         && context.has_room(&run.project)
+        && context.has_agent_room(&run.ticket)
         && !context.active_tickets.contains(&run.ticket)
 }
 
 /// The claim policy: the oldest queued run (by `queued_at`, then id) that the runtime can take.
 /// Its provider is supported, it names no other runtime, its label is among the runtime's, its
 /// project has fewer active runs than `max_concurrent_runs` (default 1), and its ticket has no
-/// active run. `None` when nothing qualifies or the runtime has no free slot.
+/// active run, and its agent has fewer active runs than its `max_parallel_runs` (none: no cap).
+/// `None` when nothing qualifies or the runtime has no free slot.
 #[must_use]
 pub fn plan(request: &ClaimRequest, queued: &[Run], context: &ClaimContext) -> Option<RunId> {
     if request.free_slots == 0 {
@@ -129,4 +172,10 @@ pub fn apply_claim(
         stamp.ttl_ms,
     )?;
     Ok((run, ticket))
+}
+
+/// The agent a ticket's runs belong to: the one it names, else the project's default.
+#[must_use]
+pub fn agent_of(ticket: &Ticket, project_default: Option<&AgentName>) -> Option<AgentName> {
+    ticket.agent.clone().or_else(|| project_default.cloned())
 }
