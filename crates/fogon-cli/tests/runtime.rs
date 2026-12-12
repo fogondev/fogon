@@ -32,22 +32,31 @@ fn registration_token(machine: &Machine, server: &Server) -> String {
 }
 
 fn register(machine: &Machine, url: &str, name: &str, token: &str) -> std::process::Output {
-    machine.run(
-        &[
-            "runtime",
-            "register",
-            "--orchestrator",
-            url,
-            "--name",
-            name,
-            "--launcher",
-            "host",
-            "--label",
-            "lab",
-            "--token-stdin",
-        ],
-        &format!("{token}\n"),
-    )
+    register_with(machine, url, name, token, &[])
+}
+
+fn register_with(
+    machine: &Machine,
+    url: &str,
+    name: &str,
+    token: &str,
+    extra: &[&str],
+) -> std::process::Output {
+    let mut args = vec![
+        "runtime",
+        "register",
+        "--orchestrator",
+        url,
+        "--name",
+        name,
+        "--launcher",
+        "host",
+        "--label",
+        "lab",
+        "--token-stdin",
+    ];
+    args.extend_from_slice(extra);
+    machine.run(&args, &format!("{token}\n"))
 }
 
 #[test]
@@ -421,7 +430,7 @@ fn serve_for_registered(machine: &Machine, extra: &[&str]) -> (Option<i32>, Stri
 }
 
 #[test]
-fn without_a_keychain_register_stops_before_spending_the_token_and_points_to_print_token() {
+fn without_a_keychain_register_stops_before_spending_the_token_and_shows_both_ways_to_keep_it() {
     let machine = Machine::new();
     let dir = tempfile::tempdir().unwrap();
     let server = Server::start(&machine, dir.path(), &[]);
@@ -449,33 +458,43 @@ fn without_a_keychain_register_stops_before_spending_the_token_and_points_to_pri
     .unwrap();
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1));
-    assert!(
-        text(&out.stderr).contains("--print-token"),
-        "{}",
-        text(&out.stderr)
-    );
+    let said = text(&out.stderr);
+    for needle in [
+        "--save-token /etc/fogon/runtime-token",
+        "systemd-creds encrypt --name=fogon-runtime-token",
+    ] {
+        assert!(said.contains(needle), "{needle}: {said}");
+    }
+    assert!(!said.contains("--print-token"), "{said}");
 }
 
-#[test]
-fn print_token_prints_the_runtime_token_once_with_instructions_and_stores_it_nowhere() {
-    let machine = Machine::new();
-    let dir = tempfile::tempdir().unwrap();
-    let server = Server::start(&machine, dir.path(), &[]);
-    let token = registration_token(&machine, &server);
+fn register_unkeyed(machine: &Machine, url: &str, token: &str, save: &str) -> std::process::Output {
+    register_unkeyed_with(machine, url, token, save, &[])
+}
+
+fn register_unkeyed_with(
+    machine: &Machine,
+    url: &str,
+    token: &str,
+    save: &str,
+    extra: &[&str],
+) -> std::process::Output {
     let mut command = machine.command();
     command
         .args([
             "runtime",
             "register",
             "--orchestrator",
-            &server.url,
+            url,
             "--name",
             "box",
             "--launcher",
             "host",
             "--token-stdin",
-            "--print-token",
+            "--save-token",
+            save,
         ])
+        .args(extra)
         .env("FOGON_TEST_CREDENTIAL_STORE_FAIL", "unavailable")
         .stdin(Stdio::piped());
     let mut child = command.spawn().unwrap();
@@ -484,7 +503,124 @@ fn print_token_prints_the_runtime_token_once_with_instructions_and_stores_it_now
         format!("{token}\n").as_bytes(),
     )
     .unwrap();
-    let out = child.wait_with_output().unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn save_token_to_a_path_writes_a_0600_file_that_serves_through_token_file() {
+    let machine = Machine::new();
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(&machine, dir.path(), &[]);
+    let token = registration_token(&machine, &server);
+    let path = dir.path().join("runtime-token");
+    let out = register_unkeyed(&machine, &server.url, &token, path.to_str().unwrap());
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let saved = std::fs::read_to_string(&path).unwrap();
+    let runtime_token = saved.trim();
+    assert!(runtime_token.len() >= 32 && saved.ends_with('\n'));
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(!said.contains(runtime_token), "{said}");
+    assert!(said.contains(path.to_str().unwrap()), "{said}");
+    assert_eq!(machine.keychain_entries().len(), 0);
+    assert!(machine.home.path().join(".fogon/runtime.json").exists());
+    let status = machine.run(
+        &["runtime", "status", "--token-file", path.to_str().unwrap()],
+        "",
+    );
+    assert_eq!(status.status.code(), Some(0), "{}", text(&status.stderr));
+    assert!(text(&status.stdout).contains("from the token file"));
+}
+
+#[test]
+fn save_token_to_an_existing_path_is_refused_before_the_registration_is_spent() {
+    let machine = Machine::new();
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(&machine, dir.path(), &[]);
+    let token = registration_token(&machine, &server);
+    let path = dir.path().join("runtime-token");
+    std::fs::write(&path, "precious\n").unwrap();
+    let out = register_unkeyed(&machine, &server.url, &token, path.to_str().unwrap());
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let said = text(&out.stderr);
+    assert!(
+        said.contains("already exists") && said.contains("nothing was registered"),
+        "{said}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "precious\n");
+    assert!(!machine.home.path().join(".fogon/runtime.json").exists());
+    // The one-time registration token is still good.
+    let again = register_unkeyed(
+        &machine,
+        &server.url,
+        &token,
+        dir.path().join("other").to_str().unwrap(),
+    );
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+    // A missing parent directory is refused the same way, before registering.
+    let machine2 = Machine::new();
+    let token2 = registration_token(&machine2, &server);
+    let missing = dir.path().join("no-such-dir/token");
+    let out = register_unkeyed(&machine2, &server.url, &token2, missing.to_str().unwrap());
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("nothing was registered"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn a_token_file_that_cannot_be_created_is_found_out_before_the_registration_is_spent() {
+    let machine = Machine::new();
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(&machine, dir.path(), &[]);
+    let token = registration_token(&machine, &server);
+    // The same path for the key and the token: the key takes it, the token could not.
+    let same = dir.path().join("runtime-secret");
+    let same = same.to_str().unwrap();
+    let out = register_unkeyed_with(&machine, &server.url, &token, same, &["--key-file", same]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("nothing was registered"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!machine.home.path().join(".fogon/runtime.json").exists());
+    // A directory nobody may write to: found out before registering, and nothing is left behind.
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o500)).unwrap();
+    let inside = locked.join("runtime-token");
+    let out = register_unkeyed(&machine, &server.url, &token, inside.to_str().unwrap());
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("nothing was registered"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!inside.exists());
+    // The one-time registration token was never spent.
+    let again = register_unkeyed(
+        &machine,
+        &server.url,
+        &token,
+        dir.path().join("fine").to_str().unwrap(),
+    );
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+}
+
+#[test]
+fn save_token_dash_prints_only_the_token_on_a_stdout_that_is_not_a_terminal() {
+    let machine = Machine::new();
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(&machine, dir.path(), &[]);
+    let token = registration_token(&machine, &server);
+    let out = register_unkeyed(&machine, &server.url, &token, "-");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let printed = text(&out.stdout);
     let runtime_token = printed.trim();
@@ -492,17 +628,93 @@ fn print_token_prints_the_runtime_token_once_with_instructions_and_stores_it_now
     let said = text(&out.stderr);
     assert!(!said.contains(runtime_token), "{said}");
     assert!(
-        said.contains("LoadCredential=fogon-runtime-token") && said.contains("--token-file"),
+        said.contains("LoadCredentialEncrypted=fogon-runtime-token")
+            && said.contains("--token-file"),
         "{said}"
     );
     assert_eq!(machine.keychain_entries().len(), 0);
-    assert!(machine.home.path().join(".fogon/runtime.json").exists());
-    // The printed token is the one that serves, through the file way.
     let file = write_token(dir.path(), "t", &format!("{runtime_token}\n"), 0o600);
     let status = machine.run(
         &["runtime", "status", "--token-file", file.to_str().unwrap()],
         "",
     );
     assert_eq!(status.status.code(), Some(0), "{}", text(&status.stderr));
-    assert!(text(&status.stdout).contains("from the token file"));
+}
+
+#[test]
+fn print_token_is_not_a_flag_any_more() {
+    let machine = Machine::new();
+    let out = machine.run(
+        &[
+            "runtime",
+            "register",
+            "--orchestrator",
+            "https://example.test",
+            "--name",
+            "box",
+            "--token-stdin",
+            "--print-token",
+        ],
+        "x\n",
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("--print-token"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn a_fifo_as_the_token_file_is_refused_without_hanging() {
+    let machine = Machine::new();
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("fifo");
+    make_fifo(&fifo);
+    let (code, said) = serve_for(
+        &machine,
+        DEAD,
+        &["--token-file", fifo.to_str().unwrap()],
+        &[],
+        Duration::from_secs(10),
+    );
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("not a regular file"), "{said}");
+}
+
+#[test]
+fn a_fifo_or_a_symlink_as_the_systemd_credential_is_refused_without_hanging() {
+    let machine = Machine::new();
+    let dir = tempfile::tempdir().unwrap();
+    make_fifo(&dir.path().join("fogon-runtime-token"));
+    let (code, said) = serve_for(
+        &machine,
+        DEAD,
+        &[],
+        &[("CREDENTIALS_DIRECTORY", dir.path())],
+        Duration::from_secs(10),
+    );
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("not a regular file"), "{said}");
+
+    let linked = tempfile::tempdir().unwrap();
+    let real = write_token(linked.path(), "real", "tok-secret-link\n", 0o400);
+    std::os::unix::fs::symlink(&real, linked.path().join("fogon-runtime-token")).unwrap();
+    let (code, said) = serve_for(
+        &machine,
+        DEAD,
+        &[],
+        &[("CREDENTIALS_DIRECTORY", linked.path())],
+        Duration::from_secs(10),
+    );
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("symbolic link"), "{said}");
+}
+
+fn make_fifo(path: &Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success());
 }

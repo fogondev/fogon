@@ -1192,6 +1192,7 @@ dependencies = [
  "fogon-orchestrator-client",
  "fogon-sqlite",
  "fogon-yaml",
+ "libc",
  "rpassword",
  "serde_json",
  "tempfile",

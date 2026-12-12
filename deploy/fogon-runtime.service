@@ -7,9 +7,9 @@
 # Register it once first (docs/usage/deploy.md): `fogon runtime register ...` stores the runtime's
 # token in the Secret Service of the user session, and the service reads it from there, so the user
 # session needs a running keyring (gnome-keyring, KeePassXC...). Without a keyring, register with
-# `--print-token` and give the unit the token as a systemd credential named fogon-runtime-token (see
-# LoadCredential below; docs/usage/orchestrator-and-runtimes.md). The unit runs as a plain user, never
-# as root, and listens on no port. The launcher `docker` needs the user to be in the `docker`
+# `--save-token - | systemd-creds encrypt --name=fogon-runtime-token - <file>` and give the unit the token
+# as the systemd credential fogon-runtime-token (see LoadCredential below; docs/usage/deploy.md).
+# The unit runs as a plain user, never as root, and listens on no port. The launcher `docker` needs the user to be in the `docker`
 # group (which is root-equivalent on that machine: use a dedicated user).
 [Unit]
 Description=Fogon runtime
