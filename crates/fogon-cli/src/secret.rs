@@ -9,7 +9,7 @@ use clap::{Args, Subcommand};
 use fogon_core::factory::application::CredentialStore;
 use fogon_core::work::application::WorkError;
 use fogon_core::work::domain::{AgentName, SecretName, SecretScope};
-use fogon_orchestrator_client::{MAX_SECRET_VALUE_BYTES, UserClient};
+use fogon_orchestrator_client::{MAX_SECRET_VALUE_BYTES, UserClient, check_value};
 
 use crate::agent::Conn;
 use crate::orchestrator::{client, current_thread, failed, usage};
@@ -176,14 +176,7 @@ fn read_value(stdin: &mut dyn Read) -> Result<String, String> {
     if text.is_empty() {
         return Err("standard input has no value: pipe it in, for example `pass show x | fogon secret set NAME ...`".to_owned());
     }
-    if text.contains(['\n', '\r', '\0']) {
-        return Err("the value has a line break or a NUL: a secret is a single line".to_owned());
-    }
-    if text.len() > MAX_SECRET_VALUE_BYTES {
-        return Err(format!(
-            "a secret is at most {MAX_SECRET_VALUE_BYTES} bytes"
-        ));
-    }
+    check_value(&text)?;
     Ok(text)
 }
 
@@ -269,5 +262,28 @@ mod tests {
         assert!(read_value(&mut "a\0b".as_bytes()).is_err());
         let big = "x".repeat(MAX_SECRET_VALUE_BYTES + 1);
         assert!(read_value(&mut big.as_bytes()).is_err());
+    }
+
+    /// The checks moved to the client crate so `fogond` applies the same ones: the CLI's words stay.
+    #[test]
+    fn the_refusals_of_the_cli_keep_their_words() {
+        assert_eq!(
+            read_value(&mut "top\nsecret\n".as_bytes()).unwrap_err(),
+            "the value has a line break or a NUL: a secret is a single line"
+        );
+        assert_eq!(
+            read_value(&mut "a\0b".as_bytes()).unwrap_err(),
+            "the value has a line break or a NUL: a secret is a single line"
+        );
+        let big = "x".repeat(MAX_SECRET_VALUE_BYTES + 1);
+        assert_eq!(
+            read_value(&mut big.as_bytes()).unwrap_err(),
+            format!("a secret is at most {MAX_SECRET_VALUE_BYTES} bytes")
+        );
+        assert!(
+            read_value(&mut "\n".as_bytes())
+                .unwrap_err()
+                .starts_with("standard input has no value: pipe it in")
+        );
     }
 }

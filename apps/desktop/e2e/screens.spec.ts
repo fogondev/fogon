@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureWidths } from "./captures.ts";
 import { message, mockConversation, proposal } from "./conversations.ts";
 import { Daemon, type GithubWorld, Kitchen, LocalKitchen, type World } from "./harness.ts";
+import { mockSecrets } from "./secrets.ts";
 
 // The screens harness of the design loop (odd/tasks/desktop-design-system.md, T1): every route of the app with
 // realistic content from the real `fogond` and the orchestrator, captured in both themes at three window widths
@@ -439,6 +440,65 @@ test("captures the agents screen, its create dialog and edit panel, and the proj
     await capture(page, "project-agents", async () => {
       await expect(rows.getByText("reviewer")).toBeVisible({ timeout: 30_000 });
       await expect(rows.getByText("docs-writer")).toBeVisible();
+    });
+  } finally {
+    kitchen.stop();
+  }
+});
+
+test("captures the secrets screen with a pending secret and its set form (S6)", async ({
+  page,
+}) => {
+  test.setTimeout(300_000);
+  const kitchen = new Kitchen([], agentsSeed);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    const hours = (ago: number) => new Date(Date.now() - ago * 3_600_000).toISOString();
+    await mockSecrets(page, {
+      runtimes: [
+        { name: "mac-mini", online: true, has_key: true },
+        { name: "vps-eu", online: true, has_key: true },
+        { name: "laptop", online: false, has_key: false },
+      ],
+      secrets: [
+        {
+          scope: "project:fogon",
+          name: "DEPLOY_TOKEN",
+          runtimes: ["mac-mini"],
+          updated_at: hours(30),
+        },
+        {
+          scope: "project:fogon",
+          name: "SENTRY_DSN",
+          runtimes: ["mac-mini", "vps-eu"],
+          updated_at: hours(70),
+        },
+        {
+          scope: "agent:reviewer",
+          name: "GH_TOKEN",
+          runtimes: ["mac-mini", "vps-eu"],
+          updated_at: hours(5),
+        },
+      ],
+    });
+    const table = page.getByRole("table", { name: "Secrets" });
+    await page.goto("/secrets");
+    await capture(page, "secrets", async () => {
+      await expect(table.getByText("DEPLOY_TOKEN")).toBeVisible({ timeout: 30_000 });
+      await expect(table.getByText("Pending for vps-eu")).toBeVisible();
+    });
+
+    // The form: a masked value and the runtimes that can open it.
+    await capture(page, "secrets-new", async () => {
+      const dialog = page.getByRole("dialog", { name: "New secret" });
+      if (!(await dialog.isVisible())) {
+        await page.getByRole("button", { name: "New secret" }).click();
+      }
+      await dialog.getByLabel("Name").fill("STRIPE_KEY");
+      await dialog.getByLabel("Value").fill("not-a-real-secret");
+      await expect(dialog.getByRole("checkbox", { name: /mac-mini/ })).toBeChecked();
     });
   } finally {
     kitchen.stop();

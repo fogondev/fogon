@@ -21,6 +21,15 @@ a plaintext secret. Only the runtimes you pick can open them.
 If a secret has no ciphertext for the runtime that claimed the run (or the runtime has no key, or the key changed), the
 run fails before anything is launched, with an error that names the secret and the runtime.
 
+## In the desktop app
+
+The **Secrets** screen does the same as `fogon secret set/ls/rm` for the selected workspace and adds the
+pending state: a secret is pending for every runtime that has a key and no ciphertext of it (a runtime that registered
+after the secret was set). The value is typed into a masked field, sent once to `fogond` over the local connection
+and encrypted there with the same code the CLI uses, to every runtime with a key or the ones you tick; only ciphertext
+reaches the orchestrator. `fogond` never answers, logs or stores the value. A value or name that the CLI refuses is
+refused with the same words. Local mode answers `501 not_supported`. See `docs/usage/desktop.md`.
+
 ## Rules
 
 - Scope: `--agent <name>` (every run of that agent) or `--project <name>` (every run of that project). When both define

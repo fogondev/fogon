@@ -25,6 +25,27 @@ use fogon_core::work::runtime::SecretOpener;
 /// The most plaintext a secret may hold, in bytes: a token or a key, not a file.
 pub const MAX_SECRET_VALUE_BYTES: usize = 16 * 1024;
 
+/// Checks a secret's value the way every client does (the CLI and the desktop through `fogond`):
+/// one line, never empty, no NUL, at most [`MAX_SECRET_VALUE_BYTES`] (an environment file cannot
+/// carry a line break).
+///
+/// # Errors
+/// A message that says what is wrong, never the value.
+pub fn check_value(value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err("the value is empty".to_owned());
+    }
+    if value.contains(['\n', '\r', '\0']) {
+        return Err("the value has a line break or a NUL: a secret is a single line".to_owned());
+    }
+    if value.len() > MAX_SECRET_VALUE_BYTES {
+        return Err(format!(
+            "a secret is at most {MAX_SECRET_VALUE_BYTES} bytes"
+        ));
+    }
+    Ok(())
+}
+
 /// The keypair of a runtime. Only the public half ever leaves the machine.
 #[derive(Clone)]
 pub struct RuntimeIdentity(x25519::Identity);
@@ -130,6 +151,17 @@ pub fn encrypt(value: &str, recipients: &[String]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_is_one_line_not_empty_and_not_too_large() {
+        assert!(check_value("abc def").is_ok());
+        assert!(check_value("").is_err());
+        let multi = check_value("top\nsecret").unwrap_err();
+        assert!(multi.contains("a secret is a single line") && !multi.contains("top"));
+        assert!(check_value("a\0b").is_err());
+        assert!(check_value(&"x".repeat(MAX_SECRET_VALUE_BYTES)).is_ok());
+        assert!(check_value(&"x".repeat(MAX_SECRET_VALUE_BYTES + 1)).is_err());
+    }
 
     #[test]
     fn a_value_encrypted_to_two_runtimes_opens_with_each_and_not_with_a_third() {

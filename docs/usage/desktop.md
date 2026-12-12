@@ -1,4 +1,4 @@
-# The desktop app: agents
+# The desktop app: agents and secrets
 
 ## Agents screen
 
@@ -26,3 +26,29 @@ that takes new tickets. The default cannot be unassigned.
 
 All of it goes through fogond (`/v1/agents`, `/v1/agent-templates`, `/v1/projects/{project}/agents`,
 `/v1/projects/{project}/default-agent`, `/v1/agents/{agent}/memory/proposals`), scoped with `?workspace=` like projects.
+
+## Secrets screen
+
+The sidebar has a **Secrets** entry for the selected workspace (it needs an admin token and a remote orchestrator;
+local mode has no runtime keys, so the screen says so). It lists each secret with what it belongs to (an agent or a
+project), the runtimes that can open it and its state:
+
+- **Ready**: every runtime that has a key can open it.
+- **Pending for `<runtime>`**: that runtime registered (or got a new key) after the secret was set, so it holds no
+  ciphertext. The sidebar shows how many secrets are pending, and a notice says so at the top of the screen. A runtime
+  without a key is not pending: nothing can be encrypted to it until you run `fogon runtime key` on it.
+
+Actions:
+
+- **New secret** asks for what it belongs to, its name (letters, digits and `_`, not starting with a digit, never
+  `FOGON_*`), the value (a masked, single-line field) and the runtimes that can open it (every runtime with a key is
+  ticked). The value goes to `fogond` once, over the local connection, and is encrypted there to the keys of the
+  ticked runtimes; the orchestrator only receives ciphertext. The field is cleared when the request ends and nothing
+  shows the value again, not even to you.
+- **Set for pending** (or **Set again**) opens the same form for an existing secret. Setting a secret again replaces
+  it for every runtime, so tick the pending runtimes and the ones that already had it.
+- The trash button asks for confirmation and deletes the secret for every runtime.
+
+Routes (scoped with `?workspace=`): `GET /v1/secrets`, `POST /v1/secrets` (`{scope, name, value, runtimes?}`) and
+`DELETE /v1/secrets/{scope}/{name}`. No route ever answers a value, and `fogond` never logs or stores one. See
+`docs/usage/secrets.md`.

@@ -57,5 +57,10 @@ export const keys = {
   /** What an agent proposed for its memory and a person has not decided (`listAgentMemoryProposals`). */
   agentMemory: (workspace: string, agent: string) =>
     ["fogond", "agent-memory", workspace, agent] as const,
+  /** The secrets of one workspace and its runtimes (`listSecrets`); `secrets()` alone is the prefix of every workspace. */
+  secrets: (workspace?: string) =>
+    workspace === undefined
+      ? (["fogond", "secrets"] as const)
+      : (["fogond", "secrets", workspace] as const),
   syncPlan: () => ["fogond", "sync-plan"] as const,
 };

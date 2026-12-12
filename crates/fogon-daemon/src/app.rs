@@ -41,13 +41,14 @@ use crate::pass::{ActionFailure, MergeRequest, PassFailure};
 use crate::problems::Failure as ProblemFailure;
 use crate::projects::{self, Loaded};
 use crate::query::{self, Pairs};
+use crate::secrets;
 use crate::setup;
 use crate::sse::{Stream, pump};
 use crate::swap::Swap;
 use crate::sync;
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "2.8.0";
+pub(crate) const CONTRACT_VERSION: &str = "2.11.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [
@@ -58,6 +59,9 @@ const APP_ORIGINS: [&str; 3] = [
 
 /// The largest body of a `POST`.
 const MAX_BODY: usize = 16 * 1024;
+/// The body of `POST /v1/secrets`: a value of 16 KiB whose every character JSON escapes with two
+/// bytes, and the rest of the object. A larger value is a `400` of its own, not a `413`.
+const MAX_SECRET_BODY: usize = 40 * 1024;
 
 /// What the handlers and the checks need.
 pub(crate) struct App {
@@ -153,6 +157,7 @@ pub(crate) fn router(app: Arc<App>) -> Router {
             post(agents::set_default),
         )
         .merge(conversations::routes())
+        .merge(secrets::routes())
         .route("/v1/sync/plan", get(sync::plan))
         .route("/v1/sync", post(sync::apply))
         .route("/v1/activity", get(activity))
@@ -577,8 +582,13 @@ async fn check(app: &App, request: Request, origin: Option<&str>, next: Next) ->
             "the body must be application/json",
         );
     }
+    let limit = if request.uri().path() == "/v1/secrets" {
+        MAX_SECRET_BODY
+    } else {
+        MAX_BODY
+    };
     let (parts, body) = request.into_parts();
-    match to_bytes(body, MAX_BODY).await {
+    match to_bytes(body, limit).await {
         Ok(bytes) => {
             next.run(Request::from_parts(parts, Body::from(bytes)))
                 .await
@@ -586,7 +596,7 @@ async fn check(app: &App, request: Request, origin: Option<&str>, next: Next) ->
         Err(_) => failure(
             StatusCode::PAYLOAD_TOO_LARGE,
             "payload_too_large",
-            "the body is larger than 16 KiB",
+            &format!("the body is larger than {} KiB", limit / 1024),
         ),
     }
 }
