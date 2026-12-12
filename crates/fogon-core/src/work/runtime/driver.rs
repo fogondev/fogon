@@ -79,10 +79,77 @@ pub trait StreamDecoder: Send {
     fn end(&self) -> StreamEnd;
 }
 
+/// What a provider offers that Fogón's guardrails stand on (D147). A provider joins only with all
+/// five: [`admit`] refuses the rest, and the conformance suite (`work::testing::driver_conformance`)
+/// proves them through the driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // five independent yes-or-no capabilities, not a state
+pub struct Capabilities {
+    /// A hook before every tool call that can block it (the guard, failing closed).
+    pub blocking_pre_tool_hook: bool,
+    /// A hook when the agent says it is done that can reject it (`before_done`).
+    pub end_hook: bool,
+    /// MCP servers configured per run.
+    pub mcp_per_run: bool,
+    /// Resuming a session.
+    pub resume: bool,
+    /// Structured events: tool calls and token usage.
+    pub structured_events: bool,
+}
+
+impl Capabilities {
+    /// Every capability.
+    pub const ALL: Self = Self {
+        blocking_pre_tool_hook: true,
+        end_hook: true,
+        mcp_per_run: true,
+        resume: true,
+        structured_events: true,
+    };
+
+    /// The names of the capabilities missing, in a fixed order.
+    #[must_use]
+    pub fn missing(self) -> Vec<&'static str> {
+        [
+            (
+                self.blocking_pre_tool_hook,
+                "a pre-tool hook that can block",
+            ),
+            (self.end_hook, "an end hook that can reject done"),
+            (self.mcp_per_run, "MCP servers per run"),
+            (self.resume, "session resume"),
+            (self.structured_events, "structured events"),
+        ]
+        .into_iter()
+        .filter_map(|(has, name)| (!has).then_some(name))
+        .collect()
+    }
+}
+
+/// Whether Fogón may run `driver`'s provider (D147): only with every [`Capabilities`].
+///
+/// # Errors
+/// [`DriverError`] naming the provider and what it lacks.
+pub fn admit(driver: &dyn ProviderDriver) -> Result<(), DriverError> {
+    let missing = driver.capabilities().missing();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(DriverError(format!(
+            "the provider {} cannot run in Fogón: it lacks {}",
+            driver.provider(),
+            missing.join(", ")
+        )))
+    }
+}
+
 /// Everything that knows one provider: how to ask it for a turn and how to read its answer.
 pub trait ProviderDriver: Send + Sync {
     /// The provider's name (`claude-code`), as the profile and the claim name it.
     fn provider(&self) -> &str;
+
+    /// What the provider offers that the guardrails stand on (D147).
+    fn capabilities(&self) -> Capabilities;
 
     /// The invocation of one turn: arguments, `FOGON_*` variables, settings, the prompt on stdin
     /// and `--resume` when the turn has a session.

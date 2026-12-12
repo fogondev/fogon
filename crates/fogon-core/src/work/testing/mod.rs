@@ -6,6 +6,7 @@ mod auth;
 pub mod auth_conformance;
 pub mod conformance;
 mod doubles;
+pub mod driver_conformance;
 mod memory;
 
 pub use auth::{AuthHarness, InMemoryAuthStore, PlainCrypto};

@@ -163,6 +163,10 @@ impl ProviderDriver for StubDriver {
         "claude-code"
     }
 
+    fn capabilities(&self) -> crate::work::runtime::Capabilities {
+        crate::work::runtime::Capabilities::ALL
+    }
+
     fn invocation(&self, turn: &Turn<'_>) -> Result<Invocation, DriverError> {
         let mut args = Vec::new();
         if let Some(id) = turn.resume {

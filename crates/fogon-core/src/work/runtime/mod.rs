@@ -27,7 +27,8 @@ pub mod testing;
 mod tests;
 
 pub use driver::{
-    Decoded, DriverError, ProviderDriver, StreamDecoder, StreamEnd, ToolAccess, Turn,
+    Capabilities, Decoded, DriverError, ProviderDriver, StreamDecoder, StreamEnd, ToolAccess, Turn,
+    admit,
 };
 pub use executor::{
     Abort, ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, RunExecutor, Signal,

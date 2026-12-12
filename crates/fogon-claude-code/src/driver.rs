@@ -323,6 +323,12 @@ impl ProviderDriver for ClaudeCodeDriver {
         PROVIDER
     }
 
+    /// Claude Code has all five (D147): `PreToolUse` (exit 2 blocks; the guard fails closed),
+    /// `Stop` (can send the agent back to work), `--mcp-config`, `--resume` and `stream-json`.
+    fn capabilities(&self) -> fogon_core::work::runtime::Capabilities {
+        fogon_core::work::runtime::Capabilities::ALL
+    }
+
     #[allow(clippy::too_many_lines)] // one linear assembly of argv, env and files
     fn invocation(&self, turn: &Turn<'_>) -> Result<Invocation, DriverError> {
         let config = &self.config;
