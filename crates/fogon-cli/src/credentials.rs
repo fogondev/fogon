@@ -78,7 +78,7 @@ pub(crate) fn resolve(chain: &Chain<'_>, name: &str) -> Result<(Secret, Source),
     }
     if let Some(dir) = &chain.credentials_dir {
         let path = dir.join(CREDENTIAL_NAME);
-        if std::fs::metadata(&path).is_ok() {
+        if std::fs::symlink_metadata(&path).is_ok() {
             return read_credential(&path).map(|secret| (secret, Source::SystemdCredential));
         }
     }
@@ -114,7 +114,7 @@ pub(crate) fn resolve_key(chain: &Chain<'_>) -> Result<Option<(Secret, Source)>,
     }
     if let Some(dir) = &chain.credentials_dir {
         let path = dir.join(KEY_CREDENTIAL_NAME);
-        if std::fs::metadata(&path).is_ok() {
+        if std::fs::symlink_metadata(&path).is_ok() {
             return read_credential(&path).map(|secret| Some((secret, Source::SystemdCredential)));
         }
     }
@@ -132,18 +132,45 @@ pub(crate) fn resolve_key(chain: &Chain<'_>) -> Result<Option<(Secret, Source)>,
 /// A credential systemd loaded: a regular file in a directory only this service can read.
 fn read_credential(path: &Path) -> Result<Secret, String> {
     // Opened once: the checks and the read go on the same file.
-    let file = std::fs::File::open(path)
-        .map_err(|error| format!("cannot read {}: {}", path.display(), error.kind()))?;
+    let file = open_regular(path, "the systemd credential")?;
+    read_secret(file, path, "the systemd credential")
+}
+
+/// Opens `path` once, without following a symbolic link and without blocking on a pipe, and
+/// requires the opened file to be a regular one (D156). Nothing else is read from the path.
+#[cfg(unix)]
+fn open_regular(path: &Path, what: &str) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let shown = path.display();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|error| {
+            if error.raw_os_error() == Some(libc::ELOOP) {
+                format!("{what} {shown} is a symbolic link: pass the path of the file itself")
+            } else {
+                format!("cannot read {what} {shown}: {}", error.kind())
+            }
+        })?;
     let meta = file
         .metadata()
-        .map_err(|error| format!("cannot read {}: {}", path.display(), error.kind()))?;
-    if !meta.is_file() {
-        return Err(format!(
-            "the systemd credential {} is not a regular file",
-            path.display()
-        ));
+        .map_err(|error| format!("cannot read {what} {shown}: {}", error.kind()))?;
+    if meta.is_dir() {
+        return Err(format!("{what} {shown} is a directory, not a regular file"));
     }
-    read_secret(file, path, "the systemd credential")
+    if !meta.is_file() {
+        return Err(format!("{what} {shown} is not a regular file"));
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn open_regular(path: &Path, what: &str) -> Result<std::fs::File, String> {
+    Err(format!(
+        "{what} {} cannot be checked on this system: use the keychain",
+        path.display()
+    ))
 }
 
 /// The token of `--token-file`, refusing a file that anyone else could have read or replaced.
@@ -161,32 +188,10 @@ fn check_token_file(
 ) -> Result<std::fs::File, String> {
     use std::os::unix::fs::MetadataExt;
     let shown = path.display();
-    let link = std::fs::symlink_metadata(path)
-        .map_err(|error| format!("cannot read the token file {shown}: {}", error.kind()))?;
-    if link.file_type().is_symlink() {
-        return Err(format!(
-            "the token file {shown} is a symbolic link: pass the path of the file itself"
-        ));
-    }
-    if link.is_dir() {
-        return Err(format!(
-            "the token file {shown} is a directory, not a regular file"
-        ));
-    }
-    if !link.is_file() {
-        return Err(format!("the token file {shown} is not a regular file"));
-    }
-    // The checks go on the opened file, so a swap after the first look changes nothing.
-    let file = std::fs::File::open(path)
-        .map_err(|error| format!("cannot read the token file {shown}: {}", error.kind()))?;
+    let file = open_regular(path, "the token file")?;
     let meta = file
         .metadata()
         .map_err(|error| format!("cannot read the token file {shown}: {}", error.kind()))?;
-    if !meta.is_file() || meta.dev() != link.dev() || meta.ino() != link.ino() {
-        return Err(format!(
-            "the token file {shown} changed while it was being checked"
-        ));
-    }
     let Some(me) = current_uid() else {
         return Err(format!(
             "cannot tell which user runs this process, so the owner of the token file {shown} \

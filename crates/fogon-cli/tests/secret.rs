@@ -176,7 +176,7 @@ fn a_bad_value_a_bad_name_and_a_runtime_without_a_key_are_refused_without_echoin
     assert_eq!(registered.status.code(), Some(0));
     let (_bare, bare) = rig.runtime_machine(
         "bare",
-        &["--print-token"], // no keychain key and no --key-file: registers without a key
+        &["--save-token", "-"], // no keychain key and no --key-file: registers without a key
     );
     assert_eq!(bare.status.code(), Some(0), "{}", text(&bare.stderr));
     assert!(text(&bare.stderr).contains("no runtime key was made"));
@@ -226,7 +226,7 @@ fn a_bad_value_a_bad_name_and_a_runtime_without_a_key_are_refused_without_echoin
 #[test]
 fn a_runtime_without_a_key_gets_one_from_runtime_key_into_a_private_file() {
     let rig = Rig::start();
-    let (bare, registered) = rig.runtime_machine("bare", &["--print-token"]);
+    let (bare, registered) = rig.runtime_machine("bare", &["--save-token", "-"]);
     assert_eq!(
         registered.status.code(),
         Some(0),

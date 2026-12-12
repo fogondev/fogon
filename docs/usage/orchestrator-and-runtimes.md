@@ -148,7 +148,7 @@ fogon runtime status
 `register` trades the one-time token for the runtime's own token and stores it in the **system keychain**; it is never
 written to a file by `fogon`. `~/.fogon/runtime.json` keeps what is not secret (the orchestrator, the name, the
 launcher, the labels). If the keychain cannot keep the token, `register` stops before spending the registration token
-and says so; on a machine without a keychain (a Linux server) use `--print-token`, see
+and says so; on a machine without a keychain (a Linux server) use `--save-token`, see
 [Where the runtime's token lives](#where-the-runtimes-token-lives).
 
 `serve` claims runs and runs each agent until SIGTERM or SIGINT. `--launcher host` runs the agent as a plain process;
@@ -168,30 +168,41 @@ never prints the token.
 2. **A systemd credential** named `fogon-runtime-token`: the file `$CREDENTIALS_DIRECTORY/fogon-runtime-token`, read only
    when `CREDENTIALS_DIRECTORY` is set (systemd sets it for a unit with `LoadCredential=`).
 3. **A file you pass explicitly**: `--token-file <path>`. There is no default path and nothing is read without the flag.
-   The file must be a regular file (a symbolic link is refused), owned by the user running the runtime, with mode 0600 or
+   The file must be a regular file (a symbolic link, a pipe or a device is refused), owned by the user running the runtime, with mode 0600 or
    stricter (`chmod 600`); anything else is refused and the message says what is wrong. One trailing newline is ignored.
-   Keep it in a directory only you can write: the checks run on the opened file and the token is read from it, but a
-   directory others can write lets them replace the path before it is opened (for example with a pipe that never ends).
+   The file is opened once, without following a link and without blocking (D156), and the checks and the read go on
+   that same opened file, so replacing the path afterwards changes nothing. The systemd credential is read the same way.
 
 If none has a token, `serve` fails and lists these three ways. The token is never an argument (it would show in `ps`),
 never written to a log and never part of an error message.
 
-On a server without a keychain, register once with `--print-token`. It prints the runtime's token **once** on standard
-output and stores it nowhere; keep it in a credential or a 0600 file:
+On a server without a keychain, register once with `--save-token` (D155), in one of two forms. Both show the token
+once and store it nowhere else.
+
+A new 0600 file: `--save-token <path>` creates it (it never overwrites one: an existing path, or a missing directory, is
+refused before the registration token is spent), and you serve with `--token-file <path>`:
 
 ```sh
 printf '%s\n' "$REGISTRATION_TOKEN" | fogon runtime register --orchestrator https://fogon.example.com \
-  --name server-1 --launcher docker --token-stdin --print-token \
-  | systemd-creds encrypt --name=fogon-runtime-token - ~/.config/fogon/runtime-token.cred
+  --name server-1 --launcher docker --token-stdin --save-token /etc/fogon/runtime-token
+```
+
+Or an encrypted systemd credential: `--save-token -` writes the token on standard output, and only when that is not a
+terminal, so pipe it:
+
+```sh
+printf '%s\n' "$REGISTRATION_TOKEN" | fogon runtime register --orchestrator https://fogon.example.com \
+  --name server-1 --launcher docker --token-stdin --save-token - \
+  | systemd-creds encrypt --name=fogon-runtime-token - /etc/credstore.encrypted/fogon-runtime-token
 ```
 
 and load it in the unit (`deploy/fogon-runtime.service` has this commented in):
 
 ```ini
 [Service]
-LoadCredentialEncrypted=fogon-runtime-token:%h/.config/fogon/runtime-token.cred
-# or, for a plain file only this user can read (mode 0600):
-# LoadCredential=fogon-runtime-token:%h/.config/fogon/runtime-token
+LoadCredentialEncrypted=fogon-runtime-token:/etc/credstore.encrypted/fogon-runtime-token
+# or, for the 0600 file of `--save-token <path>`:
+# LoadCredential=fogon-runtime-token:/etc/fogon/runtime-token
 ExecStart=%h/.local/bin/fogon runtime serve --launcher docker --image fogon-agent:latest
 ```
 

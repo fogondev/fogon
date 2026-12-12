@@ -23,6 +23,8 @@ async-trait = "0.1.92"
 # HTTP server of `fogond` (ADR 0015); `fogon-daemon` alone. Minimal features: no `ws`, no `macros`.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
 clap = { version = "4.6.10", features = ["derive"] }
+# Constantes de `open(2)` del archivo del token (D156); `fogon-cli` alone.
+libc = "0.2.191"
 # Linear-time patterns for the role guard, with Unicode `\b`, `\s` and `\w`; `fogon-claude-code` alone (ADR 0005).
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode-perl"] }
 # HTTP client; rustls TLS without a bundled crypto provider: `fogon-orchestrator-client` selects `ring` through `rustls` (ADR 0002).
