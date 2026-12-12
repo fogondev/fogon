@@ -31,8 +31,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fogon_core::work::application::{
-    Clock, ControlPlane, EmptyPromptSource, IdSource, NoopEventBus, NoopQueueWaker, Ports,
-    WorkError,
+    Clock, ControlPlane, EmptyPromptSource, IdSource, NoPullStats, NoopEventBus, NoopQueueWaker,
+    Ports, PullStats, WorkError,
 };
 use fogon_sqlite::SqliteWorkStore;
 use uuid::Uuid;
@@ -94,8 +94,23 @@ pub async fn build_orchestrator(state_path: &Path) -> Result<Orchestrator, WorkE
 
 /// A control plane with the agent templates Fogón ships (T2.3, S12): every plane the app builds
 /// goes through here, so creating an agent without a template always finds the generic one.
+///
+/// It also reads the size of a pull request through the `gh` of this process (S8, T4.3), so the
+/// `pr` guardrails can be checked when a run links one. Without a usable `gh` the plane keeps
+/// [`NoPullStats`]: a project with `pr` rules then links nothing, one without them is unaffected.
 pub(crate) fn control_plane(ports: fogon_core::work::application::Ports) -> ControlPlane {
-    ControlPlane::new(ports).with_templates(Arc::new(fogon_yaml::EmbeddedAgentTemplates))
+    let gh = fogon_host_runtime::CliProbe::from_process().gh_path();
+    ControlPlane::new(ports)
+        .with_templates(Arc::new(fogon_yaml::EmbeddedAgentTemplates))
+        .with_pull_stats(pull_stats(gh))
+}
+
+/// The reader of pull request sizes over the `gh` at `gh`, or the one that refuses every read.
+fn pull_stats(gh: Option<std::path::PathBuf>) -> Arc<dyn PullStats> {
+    match gh.and_then(|path| fogon_github::GhForge::new(path).ok()) {
+        Some(forge) => Arc::new(forge),
+        None => Arc::new(NoPullStats),
+    }
 }
 
 #[cfg(test)]
@@ -106,6 +121,32 @@ mod tests {
     };
 
     use super::*;
+
+    /// With no `gh` the plane's pull request reader refuses (a project with `pr` rules links
+    /// nothing); with one, it reads the pull request through it.
+    #[tokio::test]
+    async fn the_pull_request_reader_is_gh_when_there_is_one_and_refuses_when_there_is_not() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let url = "https://github.com/o/r/pull/7";
+        assert!(pull_stats(None).change_of(url).await.is_err());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gh = dir.path().join("gh");
+        std::fs::write(
+            &gh,
+            "#!/bin/sh\ncase \"$4\" in\n*/files*) echo '[{\"filename\":\"a.rs\"}]';;\n*) echo '{\"additions\":3,\"deletions\":4,\"changed_files\":1}';;\nesac\n",
+        )
+        .expect("write");
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let change = pull_stats(Some(gh)).change_of(url).await.expect("read");
+        assert_eq!((change.additions, change.deletions), (3, 4));
+        assert_eq!(change.files, ["a.rs"]);
+        assert!(
+            pull_stats(Some("relative/gh".into()))
+                .change_of(url)
+                .await
+                .is_err()
+        );
+    }
 
     /// The app's control plane ships the bundled templates: an agent made without one is made
     /// from the generic template (S12).

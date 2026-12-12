@@ -5,8 +5,8 @@ use async_trait::async_trait;
 
 use super::error::WorkError;
 use crate::work::domain::{
-    Agent, AgentName, AgentTemplate, ClaimRequest, Message, NewMessage, Project, Run, RunEvent,
-    RunId, RunStatus, Ticket, TicketDraft, TicketId, TicketKey, TicketStatus, Workspace,
+    Agent, AgentName, AgentTemplate, ClaimRequest, Message, NewMessage, Project, PullChange, Run,
+    RunEvent, RunId, RunStatus, Ticket, TicketDraft, TicketId, TicketKey, TicketStatus, Workspace,
     WorkspaceName,
 };
 use crate::work::runtime::{ToolCall, ToolReply};
@@ -491,6 +491,45 @@ impl ToolHost for NoTools {
             ),
             is_error: true,
         }
+    }
+}
+
+/// Why the size of a pull request could not be read. The text is for the agent and the log: it
+/// never carries the forge's own words.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct PullStatsError(pub String);
+
+/// Reads what a pull request changes, to judge it against the `pr` guardrails before it is linked
+/// (S8, T4.3). The adapter reads GitHub; nothing else in the core talks to a forge.
+#[async_trait]
+pub trait PullStats: Send + Sync {
+    /// The lines and the files of the pull request at `url`.
+    async fn change_of(&self, url: &str) -> Result<PullChange, PullStatsError>;
+}
+
+/// A [`PullStats`] that reads nothing: a run whose project sets `pr` rules cannot link a pull
+/// request through it (the rules cannot be checked, so the link is refused).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoPullStats;
+
+#[async_trait]
+impl PullStats for NoPullStats {
+    async fn change_of(&self, _url: &str) -> Result<PullChange, PullStatsError> {
+        Err(PullStatsError(
+            "no GitHub access is configured to read pull requests".to_owned(),
+        ))
+    }
+}
+
+/// A [`PullStats`] with one fixed answer: what tests and the local wiring use when they know it.
+#[derive(Debug, Clone)]
+pub struct StaticPullStats(pub Result<PullChange, PullStatsError>);
+
+#[async_trait]
+impl PullStats for StaticPullStats {
+    async fn change_of(&self, _url: &str) -> Result<PullChange, PullStatsError> {
+        self.0.clone()
     }
 }
 

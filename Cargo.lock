@@ -852,6 +852,8 @@ dependencies = [
  "fogon-brasa",
  "fogon-claude-code",
  "fogon-core",
+ "fogon-github",
+ "fogon-host-runtime",
  "fogon-launcher",
  "fogon-orchestrator-client",
  "fogon-orchestrator-http",

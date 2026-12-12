@@ -9,9 +9,9 @@
 //!   port. A wildcard matches subdomains, never the bare domain.
 //! * `limits`: ceilings on a run (`minutes`, `tokens`), the same ones the runtime already enforces
 //!   from the profile (D103, D133).
-//! * `pr`, `before_start`, `before_done`: the pull request rules and the scripts of T4.2 and T4.3.
-//!   They are validated and stored with the rest so the config has one shape; nothing enforces
-//!   them yet.
+//! * `pr`: the size and the paths of the pull requests a run links; [`PrRules::violations`]
+//!   judges one change (T4.3).
+//! * `before_start`, `before_done`: the scripts of T4.2.
 //!
 //! The project's layer and the agent's layer merge with [`Guardrails::layered`].
 
@@ -199,6 +199,51 @@ impl PathPattern {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether `path` (relative to the repository, `/`-separated) is the pattern or inside it.
+    /// `*` is any run of characters inside one segment, `?` one character, `**` any number of
+    /// segments (none included); a pattern that names a directory (`migrations`, `migrations/`)
+    /// covers everything under it. The match is anchored at the repository root and keeps case.
+    #[must_use]
+    pub fn matches(&self, path: &str) -> bool {
+        let pattern: Vec<&str> = self.0.trim_end_matches('/').split('/').collect();
+        let path: Vec<&str> = path.trim_start_matches("./").split('/').collect();
+        (1..=path.len()).any(|take| segments_match(&pattern, &path[..take]))
+    }
+}
+
+fn segments_match(pattern: &[&str], path: &[&str]) -> bool {
+    match pattern.split_first() {
+        None => path.is_empty(),
+        Some((&"**", rest)) => (0..=path.len()).any(|skip| segments_match(rest, &path[skip..])),
+        Some((first, rest)) => path
+            .split_first()
+            .is_some_and(|(head, tail)| word_matches(first, head) && segments_match(rest, tail)),
+    }
+}
+
+/// One segment against `*` and `?`.
+fn word_matches(pattern: &str, word: &str) -> bool {
+    let (pattern, word): (Vec<char>, Vec<char>) =
+        (pattern.chars().collect(), word.chars().collect());
+    let (mut p, mut w, mut star, mut resume) = (0, 0, None, 0);
+    while w < word.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == word[w]) {
+            p += 1;
+            w += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            resume = w;
+            p += 1;
+        } else if let Some(at) = star {
+            p = at + 1;
+            resume += 1;
+            w = resume;
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|c| *c == '*')
 }
 
 /// A command line a hook runs (`before_start`, `before_done`): one line.
@@ -281,6 +326,68 @@ pub struct PrRules {
     pub max_lines: Option<u32>,
     /// The paths a pull request may not touch.
     pub protected_paths: Vec<PathPattern>,
+}
+
+/// What a pull request changes: the numbers GitHub reports and the paths of its files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullChange {
+    /// Lines added.
+    pub additions: u64,
+    /// Lines deleted.
+    pub deletions: u64,
+    /// The path of every file it changes (a rename names both the old and the new path).
+    pub files: Vec<String>,
+}
+
+/// The most protected paths a refusal names; the rest is counted.
+const SHOWN_PATHS: usize = 10;
+
+impl PrRules {
+    /// Whether no rule is set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.max_lines.is_none() && self.protected_paths.is_empty()
+    }
+
+    /// Why `change` breaks the rules, one sentence per broken rule naming the numbers or the
+    /// paths; empty when it breaks none. `max_lines` counts additions plus deletions.
+    #[must_use]
+    pub fn violations(&self, change: &PullChange) -> Vec<String> {
+        let mut found = Vec::new();
+        let lines = change.additions.saturating_add(change.deletions);
+        if let Some(max) = self.max_lines
+            && lines > u64::from(max)
+        {
+            found.push(format!(
+                "it changes {lines} lines ({} added + {} deleted), over the {max} that guardrails.pr.max_lines allows",
+                change.additions, change.deletions
+            ));
+        }
+        let mut hits: Vec<String> = Vec::new();
+        for file in &change.files {
+            if let Some(rule) = self.protected_paths.iter().find(|rule| rule.matches(file)) {
+                hits.push(format!(
+                    "{file} (guardrails.pr.protected_paths {:?})",
+                    rule.as_str()
+                ));
+            }
+        }
+        hits.dedup();
+        if !hits.is_empty() {
+            let more = hits.len().saturating_sub(SHOWN_PATHS);
+            hits.truncate(SHOWN_PATHS);
+            let tail = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            found.push(format!(
+                "it touches protected paths: {}{tail}",
+                hits.join(", ")
+            ));
+        }
+        found
+    }
 }
 
 /// What the platform enforces around the runs of an agent or a project.

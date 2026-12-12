@@ -18,8 +18,12 @@ use fogon_brasa::{
     BrasaTools, MemoryTools, ProjectWorkspaces, WorkTools, agent_space, project_identity,
     project_space,
 };
-use fogon_core::work::application::{MemoryPacks as _, PostMessage, ToolHost as _};
-use fogon_core::work::domain::{AgentName, ClaimRequest, Origin, Run, Ticket, TicketStatus};
+use fogon_core::work::application::{
+    MemoryPacks as _, PostMessage, PullStatsError, StaticPullStats, ToolHost as _,
+};
+use fogon_core::work::domain::{
+    AgentName, ClaimRequest, Origin, PathPattern, PullChange, Run, Ticket, TicketStatus,
+};
 use fogon_core::work::runtime::{ToolCall, ToolReply};
 use fogon_core::work::testing::Harness;
 use serde_json::{Value, json};
@@ -203,6 +207,64 @@ async fn link_pr_adds_a_pull_request_once() {
         )
         .await;
     assert!(bad.is_error);
+}
+
+#[tokio::test]
+async fn link_pr_refuses_a_pull_request_the_pr_guardrails_refuse_and_the_agent_reads_why() {
+    let (harness, run, ticket) = claimed().await;
+    let mut project = harness.plane.projects().await.unwrap().remove(0);
+    project.guardrails.pr.max_lines = Some(100);
+    project.guardrails.pr.protected_paths = vec![PathPattern::new(".github/**").unwrap()];
+    harness.plane.apply_project(project).await.unwrap();
+    let url = "https://github.com/acme/web/pull/9";
+    let stats = |change: Result<PullChange, PullStatsError>| {
+        WorkTools::new(
+            harness
+                .plane
+                .clone()
+                .with_pull_stats(Arc::new(StaticPullStats(change))),
+        )
+    };
+    let change = |additions, deletions, file: &str| PullChange {
+        additions,
+        deletions,
+        files: vec![file.to_owned()],
+    };
+    let link = |tools: WorkTools| {
+        let run = run.clone();
+        async move {
+            tools
+                .call(&run, &call("link_pr", &json!({"url": url})))
+                .await
+        }
+    };
+
+    let over = link(stats(Ok(change(90, 60, "src/a.rs")))).await;
+    assert!(over.is_error);
+    assert!(
+        over.content.contains("150 lines (90 added + 60 deleted)"),
+        "{}",
+        over.content
+    );
+    assert!(over.content.contains("100"), "{}", over.content);
+
+    let protected = link(stats(Ok(change(1, 1, ".github/workflows/ci.yml")))).await;
+    assert!(protected.is_error);
+    assert!(
+        protected.content.contains(".github/workflows/ci.yml"),
+        "{}",
+        protected.content
+    );
+
+    let after = harness.plane.ticket(&ticket.key).await.unwrap();
+    assert!(
+        after.result.is_none_or(|r| r.pull_requests.is_empty()),
+        "nothing was linked"
+    );
+    let fine = link(stats(Ok(change(30, 20, "src/a.rs")))).await;
+    assert!(!fine.is_error, "{}", fine.content);
+    let after = harness.plane.ticket(&ticket.key).await.unwrap();
+    assert_eq!(after.result.unwrap().pull_requests, [url]);
 }
 
 #[tokio::test]

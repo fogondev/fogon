@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::error::WorkError;
 use super::ports::{
     AgentTemplates, Changes, Clock, DomainEvent, EventBus, IdSource, NewTicket, NoAgentTemplates,
-    PromptPack, PromptSource, QueueWaker, TicketFilter, WorkStore,
+    NoPullStats, PromptPack, PromptSource, PullStats, QueueWaker, TicketFilter, WorkStore,
 };
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, AgentTemplate, Author, CancelEffect, ClaimRequest,
@@ -304,6 +304,7 @@ pub struct ControlPlane {
     waker: Arc<dyn QueueWaker>,
     prompts: Arc<dyn PromptSource>,
     templates: Arc<dyn AgentTemplates>,
+    pull_stats: Arc<dyn PullStats>,
 }
 
 impl ControlPlane {
@@ -326,7 +327,16 @@ impl ControlPlane {
             waker,
             prompts,
             templates: Arc::new(NoAgentTemplates),
+            pull_stats: Arc::new(NoPullStats),
         }
+    }
+
+    /// Where the size of a pull request is read to judge it against the `pr` guardrails; without
+    /// one, a run under `pr` rules cannot link a pull request.
+    #[must_use]
+    pub fn with_pull_stats(mut self, stats: Arc<dyn PullStats>) -> Self {
+        self.pull_stats = stats;
+        self
     }
 
     /// The catalog agents are created from; without one, every creation is refused.
@@ -1589,8 +1599,13 @@ impl ControlPlane {
 
     /// `link_pr`: records a pull request the agent opened on the ticket's result.
     ///
+    /// With `pr` guardrails (S8, T4.3) the pull request is read first: one over `max_lines` or
+    /// touching a protected path is not linked, the agent gets the reason as the tool's error, which the runtime records in the run's events as
+    /// the tool's result. A pull request that cannot be read is not linked either.
+    ///
     /// # Errors
-    /// [`WorkError::Domain`] for a URL that is not http(s) or when the ticket has too many.
+    /// [`WorkError::Domain`] for a URL that is not http(s) or when the ticket has too many;
+    /// [`WorkError::Forbidden`] for a pull request the guardrails refuse.
     pub async fn link_pull_request(&self, run: &Run, url: &str) -> Result<Ticket, WorkError> {
         if !is_pull_request_url(url) {
             return Err(
@@ -1598,6 +1613,13 @@ impl ControlPlane {
             );
         }
         let mut ticket = self.required_ticket_by_id(&run.ticket).await?;
+        let known = ticket
+            .result
+            .as_ref()
+            .is_some_and(|r| r.pull_requests.iter().any(|known| known == url));
+        if !known {
+            self.check_pull_request_rules(run, &ticket, url).await?;
+        }
         let result = ticket.result.get_or_insert_with(TicketResult::default);
         if !result.pull_requests.iter().any(|known| known == url) {
             if result.pull_requests.len() >= MAX_PULL_REQUESTS {
@@ -1616,6 +1638,32 @@ impl ControlPlane {
             })
             .await?;
         self.required_ticket_by_id(&ticket.id).await
+    }
+
+    /// The `pr` rules of the run's effective guardrails against the pull request at `url`.
+    async fn check_pull_request_rules(
+        &self,
+        run: &Run,
+        ticket: &Ticket,
+        url: &str,
+    ) -> Result<(), WorkError> {
+        let project = self.project(&run.project).await?;
+        let agent = self.agent_for(&project, ticket.agent.as_ref()).await?;
+        let rules = effective_guardrails(&project, agent.as_ref()).pr;
+        if rules.is_empty() {
+            return Ok(());
+        }
+        let why = match self.pull_stats.change_of(url).await {
+            Ok(change) => rules.violations(&change).join("; and "),
+            // Fail closed: a rule that cannot be checked is not a rule that passed.
+            Err(e) => format!("its size cannot be checked against guardrails.pr ({e})"),
+        };
+        if why.is_empty() {
+            return Ok(());
+        }
+        Err(WorkError::Forbidden(format!(
+            "pull request not linked: {why}"
+        )))
     }
 
     // ---- the sweep
