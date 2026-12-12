@@ -1864,6 +1864,7 @@ async fn migration_40_adds_agent_ticket_creation_and_old_rows_read_none() {
 /// Migration 41: the triggers of agents (S13, T8.1). What was there stays, the workspace has no
 /// trigger, and a trigger can be written and read back.
 #[tokio::test]
+#[allow(clippy::assert_is_empty)]
 async fn migration_41_adds_triggers_and_keeps_what_was_there() {
     use fogon_core::work::application::{TriggerStore, WorkStore};
     use fogon_core::work::domain::{

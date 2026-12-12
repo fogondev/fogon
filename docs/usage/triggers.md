@@ -78,9 +78,6 @@ end-to-end encrypted like those in [secrets.md](secrets.md). It lives in its own
 text, and is never listed, exported or returned after creation. Protect the database file and its backups like a
 token store. Encrypting it at rest needs a key store of the orchestrator itself, which is still to be decided.
 
-The text of an event (an issue's title and body, a comment) is written by whoever opened it: the ticket carries it as
-untrusted text, and the agent should treat it as such. Keep the trigger's agent on tight guardrails.
-
 ## Testing note
 
 Real GitHub deliveries cannot be proven from this repository's tests. They send HTTP requests to the server with
