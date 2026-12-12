@@ -47,6 +47,11 @@ where
     rewriting_an_agent_keeps_its_template_and_creation_time(&make().await).await;
     an_agent_in_use_as_a_default_cannot_be_deleted(&make().await).await;
     a_project_keeps_its_default_agent_and_refuses_an_unknown_one(&make().await).await;
+    the_default_agent_is_assigned_with_the_project(&make().await).await;
+    agents_are_assigned_to_projects_of_their_workspace(&make().await).await;
+    the_default_agent_cannot_be_unassigned(&make().await).await;
+    deleting_an_agent_removes_its_assignments_and_clears_its_tickets(&make().await).await;
+    a_ticket_keeps_the_agent_it_is_written_with(&make().await).await;
 }
 
 fn agent_named(workspace: &str, name: &str) -> Agent {
@@ -429,6 +434,7 @@ async fn open_ticket(store: &impl WorkStore, id: &str, project: &str, at: i64) -
                 origin: Origin::Api,
                 status: TicketStatus::Todo,
             },
+            agent: None,
             created_at: at,
         }],
         ..Changes::default()
@@ -532,6 +538,7 @@ async fn keys_are_allocated_per_project(store: &impl WorkStore) {
                     origin: Origin::Api,
                     status: TicketStatus::Todo,
                 },
+                agent: None,
                 created_at: NOW,
             }],
             ..Changes::default()
@@ -1148,4 +1155,263 @@ async fn a_claim_stays_inside_the_runtimes_workspace(store: &impl WorkStore) {
         .expect("claim")
         .expect("default's run");
     assert_eq!(got.run.id.as_str(), "r-home");
+}
+
+async fn assigned(store: &impl WorkStore, project: &str) -> Vec<String> {
+    store
+        .agents_of_project(project)
+        .await
+        .expect("assignments")
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// A project's default agent is assigned from the moment the project is written, with no call;
+/// pointing the default elsewhere assigns the new one and leaves the old one assigned.
+async fn the_default_agent_is_assigned_with_the_project(store: &impl WorkStore) {
+    for name in ["dev", "qa"] {
+        store
+            .put_agent(&agent_named("default", name))
+            .await
+            .expect("agent");
+    }
+    let mut alpha = project("alpha", "ALF");
+    assert_eq!(assigned(store, "alpha").await, Vec::<String>::new());
+    alpha.default_agent = Some(AgentName::new("dev").expect("name"));
+    store.put_project(&alpha).await.expect("project");
+    assert_eq!(assigned(store, "alpha").await, ["dev"]);
+
+    alpha.default_agent = Some(AgentName::new("qa").expect("name"));
+    store.put_project(&alpha).await.expect("repoint");
+    assert_eq!(assigned(store, "alpha").await, ["dev", "qa"]);
+}
+
+/// Assignment is many to many, idempotent, listed sorted both ways, and never crosses workspaces.
+async fn agents_are_assigned_to_projects_of_their_workspace(store: &impl WorkStore) {
+    make_workspace(store, "team").await;
+    for name in ["zed", "dev", "qa"] {
+        store
+            .put_agent(&agent_named("default", name))
+            .await
+            .expect("agent");
+    }
+    store
+        .put_agent(&agent_named("team", "outsider"))
+        .await
+        .expect("agent");
+    store
+        .put_project(&project("beta", "BET"))
+        .await
+        .expect("beta");
+    store
+        .put_project(&project("alpha", "ALF"))
+        .await
+        .expect("alpha");
+    store
+        .put_project(&project("crew", "CRE").in_workspace(workspace_named("team")))
+        .await
+        .expect("crew");
+    let name = |text: &str| AgentName::new(text).expect("name");
+    for (project, agent) in [
+        ("alpha", "zed"),
+        ("alpha", "dev"),
+        ("beta", "dev"),
+        ("alpha", "dev"),
+    ] {
+        store
+            .assign_agent(project, &name(agent))
+            .await
+            .expect("assign");
+    }
+    assert_eq!(assigned(store, "alpha").await, ["dev", "zed"]);
+    assert_eq!(assigned(store, "beta").await, ["dev"]);
+    assert_eq!(
+        store
+            .projects_of_agent(&workspace_named("default"), &name("dev"))
+            .await
+            .expect("projects"),
+        ["alpha", "beta"]
+    );
+    assert_eq!(
+        store
+            .projects_of_agent(&workspace_named("default"), &name("qa"))
+            .await
+            .expect("projects"),
+        Vec::<String>::new()
+    );
+
+    // An agent of another workspace, an unknown agent and an unknown project are NotFound.
+    for (project, agent, kind) in [
+        ("alpha", "outsider", "agent"),
+        ("crew", "dev", "agent"),
+        ("alpha", "ghost", "agent"),
+        ("ghost", "dev", "project"),
+    ] {
+        let refused = store.assign_agent(project, &name(agent)).await;
+        assert!(
+            matches!(&refused, Err(WorkError::NotFound { kind: k, .. }) if *k == kind),
+            "{project}/{agent}: {refused:?}"
+        );
+    }
+    assert_eq!(assigned(store, "crew").await, Vec::<String>::new());
+
+    // Taking an agent off a project removes only that pair; taking it off twice finds nothing.
+    store
+        .unassign_agent("alpha", &name("zed"))
+        .await
+        .expect("unassign");
+    assert_eq!(assigned(store, "alpha").await, ["dev"]);
+    let again = store.unassign_agent("alpha", &name("zed")).await;
+    assert!(
+        matches!(
+            &again,
+            Err(WorkError::NotFound {
+                kind: "assignment",
+                ..
+            })
+        ),
+        "{again:?}"
+    );
+    let unknown = store.unassign_agent("ghost", &name("zed")).await;
+    assert!(
+        matches!(
+            &unknown,
+            Err(WorkError::NotFound {
+                kind: "project",
+                ..
+            })
+        ),
+        "{unknown:?}"
+    );
+}
+
+async fn the_default_agent_cannot_be_unassigned(store: &impl WorkStore) {
+    store
+        .put_agent(&agent_named("default", "dev"))
+        .await
+        .expect("agent");
+    let mut alpha = project("alpha", "ALF");
+    alpha.default_agent = Some(AgentName::new("dev").expect("name"));
+    store.put_project(&alpha).await.expect("project");
+    let refused = store
+        .unassign_agent("alpha", &AgentName::new("dev").expect("name"))
+        .await;
+    assert!(
+        matches!(&refused, Err(WorkError::Conflict(_))),
+        "{refused:?}"
+    );
+    assert_eq!(assigned(store, "alpha").await, ["dev"]);
+}
+
+/// Deleting an agent takes its assignments with it (only those of its own workspace) and the
+/// tickets that named it name no agent; deleting the default stays refused.
+async fn deleting_an_agent_removes_its_assignments_and_clears_its_tickets(store: &impl WorkStore) {
+    make_workspace(store, "team").await;
+    let name = |text: &str| AgentName::new(text).expect("name");
+    for who in ["lead", "spare"] {
+        store
+            .put_agent(&agent_named("default", who))
+            .await
+            .expect("agent");
+    }
+    // The same name in another workspace is another agent.
+    store
+        .put_agent(&agent_named("team", "spare"))
+        .await
+        .expect("agent");
+    let mut alpha = project("alpha", "ALF");
+    alpha.default_agent = Some(name("lead"));
+    store.put_project(&alpha).await.expect("alpha");
+    let mut crew = project("crew", "CRE").in_workspace(workspace_named("team"));
+    crew.default_agent = Some(name("spare"));
+    store.put_project(&crew).await.expect("crew");
+    store
+        .assign_agent("alpha", &name("spare"))
+        .await
+        .expect("assign");
+
+    let mut ticket = open_ticket(store, "a1", "alpha", NOW).await;
+    ticket.agent = Some(name("spare"));
+    store
+        .commit(Changes {
+            tickets: vec![ticket.clone()],
+            ..Changes::default()
+        })
+        .await
+        .expect("assign the ticket");
+
+    let before = store.ticket(&ticket.id).await.expect("get").expect("some");
+    assert_eq!(before.agent, Some(name("spare")));
+    store
+        .delete_agent(&workspace_named("default"), &name("spare"))
+        .await
+        .expect("delete");
+    assert_eq!(assigned(store, "alpha").await, ["lead"]);
+    assert_eq!(
+        assigned(store, "crew").await,
+        ["spare"],
+        "the other workspace's agent stays"
+    );
+    let back = store.ticket(&ticket.id).await.expect("get").expect("some");
+    assert_eq!(back.agent, None);
+    assert_eq!(back.rev, before.rev + 1);
+
+    let refused = store
+        .delete_agent(&workspace_named("default"), &name("lead"))
+        .await;
+    assert!(
+        matches!(&refused, Err(WorkError::Conflict(_))),
+        "{refused:?}"
+    );
+    assert_eq!(assigned(store, "alpha").await, ["lead"]);
+}
+
+/// A new ticket is stored with the agent it is opened for, and an update changes it.
+async fn a_ticket_keeps_the_agent_it_is_written_with(store: &impl WorkStore) {
+    let name = |text: &str| AgentName::new(text).expect("name");
+    for who in ["dev", "qa"] {
+        store
+            .put_agent(&agent_named("default", who))
+            .await
+            .expect("agent");
+    }
+    let mut alpha = project("alpha", "ALF");
+    alpha.default_agent = Some(name("dev"));
+    store.put_project(&alpha).await.expect("alpha");
+    let created = store
+        .commit(Changes {
+            new_tickets: vec![NewTicket {
+                id: TicketId::new("a1"),
+                project: "alpha".to_owned(),
+                draft: TicketDraft {
+                    title: "t".to_owned(),
+                    description: String::new(),
+                    origin: Origin::Api,
+                    status: TicketStatus::Backlog,
+                },
+                agent: Some(name("dev")),
+                created_at: NOW,
+            }],
+            ..Changes::default()
+        })
+        .await
+        .expect("open")
+        .tickets
+        .remove(0);
+    assert_eq!(created.agent, Some(name("dev")));
+    let stored = store.ticket(&created.id).await.expect("get").expect("some");
+    assert_eq!(stored, created);
+
+    let mut moved = stored;
+    moved.agent = Some(name("qa"));
+    store
+        .commit(Changes {
+            tickets: vec![moved.clone()],
+            ..Changes::default()
+        })
+        .await
+        .expect("write");
+    let back = store.ticket(&created.id).await.expect("get").expect("some");
+    assert_eq!(back.agent, Some(name("qa")));
 }

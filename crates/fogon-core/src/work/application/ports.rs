@@ -19,6 +19,8 @@ pub struct NewTicket {
     pub project: String,
     /// What it starts from.
     pub draft: TicketDraft,
+    /// The agent that takes it: the project's default (D138).
+    pub agent: Option<AgentName>,
     /// When, Unix milliseconds.
     pub created_at: i64,
 }
@@ -117,12 +119,46 @@ pub trait WorkStore: Send + Sync {
     ///
     /// # Errors
     /// [`WorkError::NotFound`] when there is no such agent; [`WorkError::Conflict`] while a project
-    /// of the workspace names it as its default; [`WorkError::Unavailable`].
+    /// of the workspace names it as its default; [`WorkError::Unavailable`]. Its assignments go
+    /// with it, and the tickets that named it name no agent.
     async fn delete_agent(
         &self,
         workspace: &WorkspaceName,
         name: &AgentName,
     ) -> Result<(), WorkError>;
+
+    /// Assigns an agent of the project's workspace to the project. One already assigned stays so:
+    /// the call is idempotent. A project's default agent is assigned from the moment it is
+    /// written, with no call.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when the project does not exist, or the agent is not in the
+    /// project's workspace; [`WorkError::Unavailable`].
+    async fn assign_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError>;
+
+    /// Takes an agent off a project. Tickets that already name it keep it; only new assignments
+    /// are checked against what is assigned.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when the project does not exist or the agent is not assigned to
+    /// it; [`WorkError::Conflict`] for the project's default agent; [`WorkError::Unavailable`].
+    async fn unassign_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError>;
+
+    /// The agents assigned to a project, by name; none for a project that does not exist.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn agents_of_project(&self, project: &str) -> Result<Vec<AgentName>, WorkError>;
+
+    /// The names of the projects of `workspace` that an agent is assigned to, sorted.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn projects_of_agent(
+        &self,
+        workspace: &WorkspaceName,
+        agent: &AgentName,
+    ) -> Result<Vec<String>, WorkError>;
 
     /// Creates or updates a project. Names and key prefixes are unique across the whole
     /// orchestrator, not per workspace (D148).
@@ -402,6 +438,22 @@ pub trait PromptSource: Send + Sync {
         project: &Project,
         new_messages: &[Message],
     ) -> Result<PromptPack, WorkError>;
+
+    /// The prompt pack when an agent runs the ticket (D138): what [`pack`](Self::pack) gives,
+    /// plus the agent's own instructions and skills. A source that knows nothing of agents
+    /// answers as `pack` does.
+    ///
+    /// # Errors
+    /// [`WorkError`] when the pack cannot be built.
+    async fn pack_for(
+        &self,
+        ticket: &Ticket,
+        project: &Project,
+        _agent: Option<&Agent>,
+        new_messages: &[Message],
+    ) -> Result<PromptPack, WorkError> {
+        self.pack(ticket, project, new_messages).await
+    }
 }
 
 /// A [`PromptSource`] with nothing to add: the pack is empty until R4 assembles the real one.

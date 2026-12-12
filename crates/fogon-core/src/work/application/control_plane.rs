@@ -6,10 +6,11 @@ use super::ports::{
     QueueWaker, TicketFilter, WorkStore,
 };
 use crate::work::domain::{
-    Agent, AgentName, Author, CancelEffect, ClaimRequest, DomainError, EventKind, Expiry, Failure,
-    LEASE_TTL_MS, Lease, MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin, Outcome, Project,
-    Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId, TicketKey,
-    TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
+    Agent, AgentName, AgentProfile, Author, CancelEffect, ClaimRequest, DomainError, EventKind,
+    Expiry, Failure, LEASE_TTL_MS, Lease, MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin,
+    Outcome, Project, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId,
+    TicketKey, TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events,
+    expiry,
 };
 
 /// How many times a use case reads and writes again after a conflicting writer got in between.
@@ -160,8 +161,11 @@ pub struct RunTask {
     pub run: Run,
     /// Its ticket.
     pub ticket: Ticket,
-    /// The project.
+    /// The project, with the profile of the agent that runs the ticket in place of its own
+    /// (model, effort, limits, provider, runtime pin, label, system prompt; D138).
     pub project: Project,
+    /// The agent that runs the ticket; none when no agent could be found for it.
+    pub agent: Option<AgentName>,
     /// The messages the agent has not seen.
     pub messages: Vec<Message>,
     /// The provider session to resume.
@@ -319,7 +323,8 @@ impl ControlPlane {
     ///
     /// A project without a default agent gets one made from its profile (named after the
     /// project, see [`AgentName::derived_from`]); a project that has one keeps it, and the applied
-    /// profile becomes that agent's profile. Runs still read the project's profile (D138).
+    /// profile becomes that agent's profile. A run reads the profile of its ticket's agent (D138),
+    /// which for the default agent is the one applied here.
     pub async fn apply_project(&self, mut project: Project) -> Result<(), WorkError> {
         let now = self.clock.now_ms();
         if let Some(stored) = self.store.project(&project.name).await? {
@@ -415,6 +420,101 @@ impl ControlPlane {
         name: &AgentName,
     ) -> Result<(), WorkError> {
         self.store.delete_agent(workspace, name).await
+    }
+
+    /// Assigns an agent to a project of the same workspace; assigning twice changes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when the project does not exist in `workspace` or the agent is not
+    /// in it.
+    pub async fn assign_agent(
+        &self,
+        workspace: &WorkspaceName,
+        project: &str,
+        agent: &AgentName,
+    ) -> Result<(), WorkError> {
+        let project = self.project_in(workspace, project).await?;
+        self.store.assign_agent(&project.name, agent).await
+    }
+
+    /// Takes an agent off a project.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when the project does not exist in `workspace` or the agent is not
+    /// assigned to it; [`WorkError::Conflict`] for the project's default agent.
+    pub async fn unassign_agent(
+        &self,
+        workspace: &WorkspaceName,
+        project: &str,
+        agent: &AgentName,
+    ) -> Result<(), WorkError> {
+        let project = self.project_in(workspace, project).await?;
+        self.store.unassign_agent(&project.name, agent).await
+    }
+
+    /// The agents assigned to a project, by name.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when the project does not exist in `workspace`.
+    pub async fn agents_of_project(
+        &self,
+        workspace: &WorkspaceName,
+        project: &str,
+    ) -> Result<Vec<AgentName>, WorkError> {
+        let project = self.project_in(workspace, project).await?;
+        self.store.agents_of_project(&project.name).await
+    }
+
+    /// The projects of `workspace` an agent is assigned to, by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn projects_of_agent(
+        &self,
+        workspace: &WorkspaceName,
+        agent: &AgentName,
+    ) -> Result<Vec<String>, WorkError> {
+        self.store.projects_of_agent(workspace, agent).await
+    }
+
+    /// Gives a ticket to another agent of its project. The ticket starts that agent's work from
+    /// a clean provider session; its earlier runs stay as they were.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown ticket; [`WorkError::Conflict`] when the agent is not
+    /// assigned to the ticket's project, or the ticket has a run that is not over.
+    pub async fn reassign_ticket(
+        &self,
+        key: &TicketKey,
+        agent: &AgentName,
+    ) -> Result<Ticket, WorkError> {
+        let mut ticket = self.required_ticket(key).await?;
+        let project = self.project(&ticket.project).await?;
+        if !self
+            .store
+            .agents_of_project(&project.name)
+            .await?
+            .contains(agent)
+        {
+            return Err(WorkError::Conflict(format!(
+                "the agent {agent} is not assigned to the project {}",
+                project.name
+            )));
+        }
+        let runs = self.store.runs_of_ticket(&ticket.id).await?;
+        if runs.iter().any(|run| !run.status.is_final()) {
+            return Err(WorkError::Conflict(
+                "the ticket has a run that is not over".to_owned(),
+            ));
+        }
+        ticket.reassign(agent.clone(), self.clock.now_ms());
+        self.store
+            .commit(Changes {
+                tickets: vec![ticket],
+                ..Changes::default()
+            })
+            .await?;
+        self.required_ticket(key).await
     }
 
     /// The projects applied.
@@ -535,6 +635,35 @@ impl ControlPlane {
             })
     }
 
+    /// The agent that runs a ticket: the one it names, else the project's default. It is none
+    /// for a ticket of a project with no agent, or whose agent is gone (defensive: applying a
+    /// project and deleting an agent keep both from happening).
+    async fn agent_for(
+        &self,
+        project: &Project,
+        named: Option<&AgentName>,
+    ) -> Result<Option<Agent>, WorkError> {
+        for name in named.into_iter().chain(project.default_agent.as_ref()) {
+            if let Some(agent) = self.store.agent(&project.workspace, name).await? {
+                return Ok(Some(agent));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What a run of the ticket asks and is given: the profile of its agent, and the project's own
+    /// only for a ticket with no agent to be found.
+    async fn profile_of(
+        &self,
+        project: &Project,
+        named: Option<&AgentName>,
+    ) -> Result<AgentProfile, WorkError> {
+        Ok(self
+            .agent_for(project, named)
+            .await?
+            .map_or_else(|| project.profile.clone(), |agent| agent.profile))
+    }
+
     // ---- tickets and messages
 
     /// A human message. Without a ticket it creates one (title: the first line) in `todo`; with
@@ -572,6 +701,7 @@ impl ControlPlane {
                 id: ticket_id.clone(),
                 project: project.name.clone(),
                 draft,
+                agent: project.default_agent.clone(),
                 created_at: now,
             });
         }
@@ -601,12 +731,15 @@ impl ControlPlane {
                 changes.tickets.push(ticket.clone());
             }
         }
+        let profile = self
+            .profile_of(&project, existing.as_ref().and_then(|t| t.agent.as_ref()))
+            .await?;
         let run = queue.then(|| {
             Run::enqueue(
                 RunId::new(self.ids.next_id()),
                 ticket_id.clone(),
                 &project.name,
-                &project.profile,
+                &profile,
                 now,
             )
         });
@@ -739,14 +872,16 @@ impl ControlPlane {
                 origin: create.origin,
                 status,
             },
+            agent: project.default_agent.clone(),
             created_at: now,
         });
+        let profile = self.profile_of(&project, None).await?;
         let run = create.send_to_work.then(|| {
             Run::enqueue(
                 RunId::new(self.ids.next_id()),
                 id,
                 &project.name,
-                &project.profile,
+                &profile,
                 now,
             )
         });
@@ -805,11 +940,12 @@ impl ControlPlane {
             ticket.transition(TicketStatus::Todo, now)?;
             changes.tickets.push(ticket.clone());
         }
+        let profile = self.profile_of(&project, ticket.agent.as_ref()).await?;
         let run = Run::enqueue(
             RunId::new(self.ids.next_id()),
             ticket.id.clone(),
             &project.name,
-            &project.profile,
+            &profile,
             now,
         );
         changes.new_runs.push(run.clone());
@@ -931,7 +1067,14 @@ impl ControlPlane {
         else {
             return Ok(None);
         };
-        let project = self.project(&claimed.ticket.project).await?;
+        let mut project = self.project(&claimed.ticket.project).await?;
+        // The run is the agent's: its profile reaches the runtime in place of the project's.
+        let agent = self
+            .agent_for(&project, claimed.ticket.agent.as_ref())
+            .await?;
+        if let Some(agent) = &agent {
+            project.profile = agent.profile.clone();
+        }
         let lease = claimed
             .run
             .lease
@@ -950,7 +1093,7 @@ impl ControlPlane {
             .collect();
         let prompt = self
             .prompts
-            .pack(&claimed.ticket, &project, &messages)
+            .pack_for(&claimed.ticket, &project, agent.as_ref(), &messages)
             .await?;
         self.bus.publish(DomainEvent::TicketStatusChanged {
             ticket: claimed.ticket.key.clone(),
@@ -962,6 +1105,7 @@ impl ControlPlane {
             run: claimed.run,
             ticket: claimed.ticket,
             project,
+            agent: agent.map(|agent| agent.name),
             messages,
             lease,
             prompt,

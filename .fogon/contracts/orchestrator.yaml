@@ -1228,6 +1228,7 @@ components:
         status: { $ref: "#/components/schemas/TicketStatus" }
         result: { $ref: "#/components/schemas/TicketResult" }
         session: { $ref: "#/components/schemas/Session" }
+        agent: { type: string, description: "The agent that works on the ticket; a new ticket gets its project's default agent. Absent from an older orchestrator." }
         origin: { type: string, enum: [chat, cli, api] }
         consumed_messages: { type: integer, minimum: 0 }
         created_at: { type: integer }
@@ -1365,6 +1366,7 @@ components:
         run: { $ref: "#/components/schemas/Run" }
         ticket: { $ref: "#/components/schemas/Ticket" }
         project: { $ref: "#/components/schemas/Project" }
+        agent: { type: string, description: "The agent that runs the ticket; absent from an older orchestrator." }
         messages: { type: array, items: { $ref: "#/components/schemas/Message" } }
         session: { type: string, description: "The provider session to resume." }
         lease: { $ref: "#/components/schemas/Lease" }

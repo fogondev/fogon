@@ -182,3 +182,54 @@ async fn the_staging_area_is_private_and_holds_no_leftover_after_a_clone() {
     );
     assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
 }
+
+/// Two agents on the same ticket of a project never share a directory (T2.2).
+#[tokio::test]
+async fn each_agent_of_a_ticket_gets_its_own_directory() {
+    use fogon_core::work::domain::AgentName;
+    let scene = scene();
+    let workspace = workspace(&scene, &[URL]);
+    let (builder, reviewer) = (
+        AgentName::new("builder").unwrap(),
+        AgentName::new("reviewer").unwrap(),
+    );
+    let first = workspace
+        .prepare_for("fogon", Some(&builder), &key())
+        .await
+        .unwrap();
+    let second = workspace
+        .prepare_for("fogon", Some(&reviewer), &key())
+        .await
+        .unwrap();
+    let root = scene.root.canonicalize().unwrap_or(scene.root.clone());
+    assert_eq!(first, root.join("work/fogon/builder/FOGO-4"));
+    assert_eq!(second, root.join("work/fogon/reviewer/FOGO-4"));
+    assert!(first.join("kitchen/.git").is_dir());
+    assert!(second.join("kitchen/.git").is_dir());
+}
+
+/// A ticket's directory from before agents (`work/<project>/<KEY>`) moves to the first agent that
+/// prepares it, so work in progress is not left behind by the upgrade (T2.2).
+#[tokio::test]
+async fn the_directory_of_a_ticket_from_before_agents_moves_to_its_agent() {
+    use fogon_core::work::domain::AgentName;
+    let scene = scene();
+    let workspace = workspace(&scene, &[URL]);
+    let legacy = workspace.prepare("fogon", &key()).await.unwrap();
+    std::fs::write(legacy.join("kitchen/wip.txt"), "unsaved").unwrap();
+    let agent = AgentName::new("fogon-agent").unwrap();
+    let dir = workspace
+        .prepare_for("fogon", Some(&agent), &key())
+        .await
+        .unwrap();
+    assert!(
+        dir.ends_with("work/fogon/fogon-agent/FOGO-4"),
+        "{}",
+        dir.display()
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("kitchen/wip.txt")).unwrap(),
+        "unsaved"
+    );
+    assert!(!legacy.exists(), "the old directory is gone");
+}

@@ -25,7 +25,8 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
 use crate::schema::{
-    WorkAgents, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns, WorkTickets, Workspaces,
+    WorkAgentProjects, WorkAgents, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns,
+    WorkTickets, Workspaces,
 };
 use crate::store::SqliteStateStore;
 
@@ -287,6 +288,10 @@ fn ticket_from(row: &SqliteRow) -> Result<Ticket, WorkError> {
         status: text(row, "status")?.parse().map_err(|e| corrupt(&e))?,
         result,
         session,
+        agent: opt_text(row, "agent")?
+            .map(|name| AgentName::new(&name))
+            .transpose()
+            .map_err(|e| corrupt(&e))?,
         origin: Origin::parse(&text(row, "origin")?).map_err(|e| corrupt(&e))?,
         consumed_messages: small(row, "consumed_messages")?,
         created_at: int(row, "created_at")?,
@@ -373,7 +378,7 @@ fn event_from(row: &SqliteRow) -> Result<RunEvent, WorkError> {
 
 // ---- statements
 
-const TICKET_COLUMNS: [WorkTickets; 16] = [
+const TICKET_COLUMNS: [WorkTickets; 17] = [
     WorkTickets::Id,
     WorkTickets::Project,
     WorkTickets::Number,
@@ -390,6 +395,7 @@ const TICKET_COLUMNS: [WorkTickets; 16] = [
     WorkTickets::CreatedAt,
     WorkTickets::UpdatedAt,
     WorkTickets::Rev,
+    WorkTickets::Agent,
 ];
 
 const RUN_COLUMNS: [WorkRuns; 28] = [
@@ -455,6 +461,10 @@ fn ticket_values(ticket: &Ticket) -> Vec<(WorkTickets, Expr)> {
             i64::from(ticket.consumed_messages).into(),
         ),
         (WorkTickets::UpdatedAt, ticket.updated_at.into()),
+        (
+            WorkTickets::Agent,
+            ticket.agent.as_ref().map(AgentName::to_string).into(),
+        ),
     ]
 }
 
@@ -668,7 +678,8 @@ async fn open_ticket(conn: &mut SqliteConnection, new: NewTicket) -> Result<Tick
         .ok_or_else(|| not_found("project", &new.project))?;
     let prefix = KeyPrefix::new(&text(row, "key_prefix")?).map_err(|e| corrupt(&e))?;
     let key = TicketKey::new(prefix, small(row, "next_number")?).map_err(|e| corrupt(&e))?;
-    let ticket = Ticket::open(new.id, new.project, key, new.draft, new.created_at);
+    let mut ticket = Ticket::open(new.id, new.project, key, new.draft, new.created_at);
+    ticket.agent = new.agent;
     let mut columns = vec![
         WorkTickets::Id,
         WorkTickets::Project,
@@ -896,7 +907,112 @@ async fn delete_agent_in(
         .from_table(WorkAgents::Table)
         .and_where(Expr::col(WorkAgents::Workspace).eq(workspace.as_str()))
         .and_where(Expr::col(WorkAgents::Name).eq(name.as_str()));
-    exec(conn, &delete).await.map(|_| ())
+    exec(conn, &delete).await?;
+    // Its assignments and the tickets that named it go with it, inside the same transaction.
+    let projects_of_workspace = Query::select()
+        .column(WorkProjects::Name)
+        .from(WorkProjects::Table)
+        .and_where(Expr::col(WorkProjects::Workspace).eq(workspace.as_str()))
+        .take();
+    let mut unassign = Query::delete();
+    unassign
+        .from_table(WorkAgentProjects::Table)
+        .and_where(Expr::col(WorkAgentProjects::Agent).eq(name.as_str()))
+        .and_where(
+            Expr::col(WorkAgentProjects::Project).in_subquery(projects_of_workspace.clone()),
+        );
+    exec(conn, &unassign).await?;
+    let mut clear = Query::update();
+    clear
+        .table(WorkTickets::Table)
+        .value(WorkTickets::Agent, Option::<String>::None)
+        .value(WorkTickets::Rev, Expr::col(WorkTickets::Rev).add(1))
+        .and_where(Expr::col(WorkTickets::Agent).eq(name.as_str()))
+        .and_where(Expr::col(WorkTickets::Project).in_subquery(projects_of_workspace));
+    exec(conn, &clear).await.map(|_| ())
+}
+
+/// The workspace of a project, or `NotFound`.
+async fn workspace_of(
+    conn: &mut SqliteConnection,
+    project: &str,
+) -> Result<WorkspaceName, WorkError> {
+    let mut select = Query::select();
+    select
+        .column(WorkProjects::Workspace)
+        .from(WorkProjects::Table)
+        .and_where(Expr::col(WorkProjects::Name).eq(project));
+    let rows = fetch(conn, &select).await?;
+    let row = rows.first().ok_or_else(|| not_found("project", project))?;
+    WorkspaceName::new(&text(row, "workspace")?).map_err(|e| corrupt(&e))
+}
+
+/// Writes the pair `(project, agent)` unless it is there.
+async fn insert_assignment(
+    conn: &mut SqliteConnection,
+    project: &str,
+    workspace: &WorkspaceName,
+    agent: &AgentName,
+) -> Result<(), WorkError> {
+    let mut insert = Query::insert();
+    insert
+        .into_table(WorkAgentProjects::Table)
+        .columns([
+            WorkAgentProjects::Project,
+            WorkAgentProjects::Workspace,
+            WorkAgentProjects::Agent,
+        ])
+        .values_panic([
+            project.into(),
+            workspace.as_str().into(),
+            agent.as_str().into(),
+        ])
+        .on_conflict(
+            OnConflict::columns([WorkAgentProjects::Project, WorkAgentProjects::Agent])
+                .do_nothing()
+                .to_owned(),
+        );
+    exec(conn, &insert).await.map(|_| ())
+}
+
+async fn assign_agent_in(
+    conn: &mut SqliteConnection,
+    project: &str,
+    agent: &AgentName,
+) -> Result<(), WorkError> {
+    let workspace = workspace_of(conn, project).await?;
+    if !agent_exists(conn, &workspace, agent).await? {
+        return Err(not_found("agent", agent.as_str()));
+    }
+    insert_assignment(conn, project, &workspace, agent).await
+}
+
+async fn unassign_agent_in(
+    conn: &mut SqliteConnection,
+    project: &str,
+    agent: &AgentName,
+) -> Result<(), WorkError> {
+    let mut select = Query::select();
+    select
+        .column(WorkProjects::DefaultAgent)
+        .from(WorkProjects::Table)
+        .and_where(Expr::col(WorkProjects::Name).eq(project));
+    let rows = fetch(conn, &select).await?;
+    let row = rows.first().ok_or_else(|| not_found("project", project))?;
+    if opt_text(row, "default_agent")?.as_deref() == Some(agent.as_str()) {
+        return Err(WorkError::Conflict(
+            "the default agent of a project stays assigned to it".to_owned(),
+        ));
+    }
+    let mut delete = Query::delete();
+    delete
+        .from_table(WorkAgentProjects::Table)
+        .and_where(Expr::col(WorkAgentProjects::Project).eq(project))
+        .and_where(Expr::col(WorkAgentProjects::Agent).eq(agent.as_str()));
+    if exec(conn, &delete).await? == 0 {
+        return Err(not_found("assignment", agent.as_str()));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_lines)] // one flat upsert of the project's columns
@@ -994,7 +1110,8 @@ async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Resul
             .into_table(WorkProjects::Table)
             .columns(columns)
             .values_panic(row);
-        return exec(conn, &insert).await.map(|_| ());
+        exec(conn, &insert).await?;
+        return assign_default(conn, project).await;
     };
     if text(row, "key_prefix")? != project.key_prefix.as_str() {
         let mut tickets = Query::select();
@@ -1014,7 +1131,16 @@ async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Resul
         .table(WorkProjects::Table)
         .values(values)
         .and_where(Expr::col(WorkProjects::Name).eq(project.name.as_str()));
-    exec(conn, &update).await.map(|_| ())
+    exec(conn, &update).await?;
+    assign_default(conn, project).await
+}
+
+/// A project's default agent is assigned to it from the moment the project is written.
+async fn assign_default(conn: &mut SqliteConnection, project: &Project) -> Result<(), WorkError> {
+    match &project.default_agent {
+        Some(agent) => insert_assignment(conn, &project.name, &project.workspace, agent).await,
+        None => Ok(()),
+    }
 }
 
 async fn claim_in(
@@ -1164,6 +1290,53 @@ impl WorkStore for SqliteWorkStore {
         let mut tx = self.state.write().await.map_err(from_state)?;
         delete_agent_in(&mut tx, workspace, name).await?;
         tx.commit().await.map_err(|e| driver(&e))
+    }
+
+    async fn assign_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        assign_agent_in(&mut tx, project, agent).await?;
+        tx.commit().await.map_err(|e| driver(&e))
+    }
+
+    async fn unassign_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        unassign_agent_in(&mut tx, project, agent).await?;
+        tx.commit().await.map_err(|e| driver(&e))
+    }
+
+    async fn agents_of_project(&self, project: &str) -> Result<Vec<AgentName>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .column(WorkAgentProjects::Agent)
+            .from(WorkAgentProjects::Table)
+            .and_where(Expr::col(WorkAgentProjects::Project).eq(project))
+            .order_by(WorkAgentProjects::Agent, Order::Asc);
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(|row| AgentName::new(&text(row, "agent")?).map_err(|e| corrupt(&e)))
+            .collect()
+    }
+
+    async fn projects_of_agent(
+        &self,
+        workspace: &WorkspaceName,
+        agent: &AgentName,
+    ) -> Result<Vec<String>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .column(WorkAgentProjects::Project)
+            .from(WorkAgentProjects::Table)
+            .and_where(Expr::col(WorkAgentProjects::Workspace).eq(workspace.as_str()))
+            .and_where(Expr::col(WorkAgentProjects::Agent).eq(agent.as_str()))
+            .order_by(WorkAgentProjects::Project, Order::Asc);
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(|row| text(row, "project"))
+            .collect()
     }
 
     async fn put_project(&self, project: &Project) -> Result<(), WorkError> {

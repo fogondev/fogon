@@ -285,6 +285,9 @@ pub struct TicketDto {
     /// Its provider session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionDto>,
+    /// The agent that works on it; absent from an older peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// Where it came from (`chat`, `cli`, `api`).
     pub origin: String,
     /// How many thread messages the agent has seen.
@@ -314,6 +317,7 @@ impl From<&Ticket> for TicketDto {
                 id: s.id.clone(),
                 runtime: s.runtime.clone(),
             }),
+            agent: t.agent.as_ref().map(ToString::to_string),
             origin: t.origin.as_str().to_owned(),
             consumed_messages: t.consumed_messages,
             created_at: t.created_at,
@@ -342,6 +346,7 @@ impl TryFrom<TicketDto> for Ticket {
                 id: s.id,
                 runtime: s.runtime,
             }),
+            agent: dto.agent.as_deref().map(AgentName::new).transpose()?,
             origin: Origin::parse(&dto.origin)?,
             consumed_messages: dto.consumed_messages,
             created_at: dto.created_at,
@@ -724,8 +729,11 @@ pub struct TaskDto {
     pub run: RunDto,
     /// Its ticket.
     pub ticket: TicketDto,
-    /// Its project.
+    /// Its project, with the profile of the agent that runs the ticket.
     pub project: ProjectDto,
+    /// The agent that runs it; absent from an older orchestrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// The messages the agent has not seen.
     pub messages: Vec<MessageDto>,
     /// The session to resume.
@@ -743,6 +751,7 @@ impl From<&RunTask> for TaskDto {
             run: RunDto::from(&t.run),
             ticket: TicketDto::from(&t.ticket),
             project: ProjectDto::from(&t.project),
+            agent: t.agent.as_ref().map(ToString::to_string),
             messages: t.messages.iter().map(MessageDto::from).collect(),
             session: t.session.clone(),
             lease: LeaseDto::from(&t.lease),
@@ -763,6 +772,7 @@ impl TryFrom<TaskDto> for RunTask {
             run: dto.run.try_into()?,
             ticket: dto.ticket.try_into()?,
             project: dto.project.try_into()?,
+            agent: dto.agent.as_deref().map(AgentName::new).transpose()?,
             messages: dto
                 .messages
                 .into_iter()

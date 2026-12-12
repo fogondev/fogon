@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fogon_core::shared::domain::check_repo_url;
-use fogon_core::work::domain::TicketKey;
-use fogon_core::work::runtime::{Workspace, WorkspaceError, workdir};
+use fogon_core::work::domain::{AgentName, TicketKey};
+use fogon_core::work::runtime::{Workspace, WorkspaceError, workdir_for};
 
 /// A staging copy this much older belongs to no running clone (CISO Q3).
 const STALE_AFTER: Duration = Duration::from_secs(600);
@@ -182,7 +182,12 @@ impl GitWorkspace {
         self.root.join(".staging")
     }
 
-    fn prepare_blocking(&self, project: &str, ticket: &TicketKey) -> Result<PathBuf, String> {
+    fn prepare_blocking(
+        &self,
+        project: &str,
+        agent: Option<&AgentName>,
+        ticket: &TicketKey,
+    ) -> Result<PathBuf, String> {
         let plain = |name: &str| {
             !name.is_empty()
                 && !name.starts_with('.')
@@ -193,7 +198,23 @@ impl GitWorkspace {
         if !plain(project) {
             return Err(format!("{project:?} is not a plain project name"));
         }
-        let dir = workdir(&self.root, project, ticket);
+        // Each agent of a ticket works in its own directory (T2.2); an agent name is already
+        // plain (lowercase letters, digits and dashes).
+        let dir = workdir_for(&self.root, project, agent, ticket);
+        if agent.is_some() {
+            // A ticket's directory from before agents moves to the first agent that prepares it
+            // (migration 27 gave every such ticket its project's default agent), so the upgrade
+            // leaves no work in progress behind.
+            let legacy = workdir_for(&self.root, project, None, ticket);
+            if !dir.exists() && is_legacy(&legacy) {
+                if let Some(parent) = dir.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("cannot create {}: {}", parent.display(), e.kind()))?;
+                }
+                std::fs::rename(&legacy, &dir)
+                    .map_err(|e| format!("cannot move {}: {}", legacy.display(), e.kind()))?;
+            }
+        }
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create {}: {}", dir.display(), e.kind()))?;
         let dir = dir
@@ -222,14 +243,31 @@ impl GitWorkspace {
     }
 }
 
+/// Whether `dir` is a ticket directory of the layout from before agents: a real directory, never
+/// a link (a link is left alone, like a link where a clone goes).
+fn is_legacy(dir: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
+}
+
 #[async_trait]
 impl Workspace for GitWorkspace {
     async fn prepare(&self, project: &str, ticket: &TicketKey) -> Result<PathBuf, WorkspaceError> {
+        self.prepare_for(project, None, ticket).await
+    }
+
+    async fn prepare_for(
+        &self,
+        project: &str,
+        agent: Option<&AgentName>,
+        ticket: &TicketKey,
+    ) -> Result<PathBuf, WorkspaceError> {
         let this = self.clone();
-        let (project, ticket) = (project.to_owned(), ticket.clone());
-        tokio::task::spawn_blocking(move || this.prepare_blocking(&project, &ticket))
-            .await
-            .map_err(|e| WorkspaceError(e.to_string()))?
-            .map_err(WorkspaceError)
+        let (project, agent, ticket) = (project.to_owned(), agent.cloned(), ticket.clone());
+        tokio::task::spawn_blocking(move || {
+            this.prepare_blocking(&project, agent.as_ref(), &ticket)
+        })
+        .await
+        .map_err(|e| WorkspaceError(e.to_string()))?
+        .map_err(WorkspaceError)
     }
 }

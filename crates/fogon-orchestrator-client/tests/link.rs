@@ -162,6 +162,11 @@ async fn a_remote_runtime_takes_a_run_from_claim_to_complete() {
     assert_eq!(task.run.status, RunStatus::Claimed);
     assert_eq!(task.ticket.key, posted.ticket.key);
     assert_eq!(task.messages[0].text, "do the thing");
+    // The ticket and the claim name the agent that runs it (D138).
+    let agent = AgentName::new("fogon-agent").unwrap();
+    assert_eq!(posted.ticket.agent, Some(agent.clone()));
+    assert_eq!(task.ticket.agent, Some(agent.clone()));
+    assert_eq!(task.agent, Some(agent));
 
     let run = link.start(&task.run.id).await.unwrap();
     assert_eq!(run.status, RunStatus::Running);

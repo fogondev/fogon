@@ -495,6 +495,11 @@ async fn the_agent_gets_the_prompt_on_stdin_and_orchestration_variables_only() {
     let stdin = std::fs::read_to_string(out.path().join("stdin.txt")).unwrap();
     assert!(stdin.contains("Ticket FOGO-1: Say hi"), "{stdin}");
     let cwd = std::fs::read_to_string(out.path().join("cwd.txt")).unwrap();
-    assert!(cwd.trim().ends_with("/runtime/work/fogon/FOGO-1"), "{cwd}");
+    // The run works in the directory of its agent (T2.2): the project's default one here.
+    assert!(
+        cwd.trim()
+            .ends_with("/runtime/work/fogon/fogon-agent/FOGO-1"),
+        "{cwd}"
+    );
     scene.node.stop().await;
 }

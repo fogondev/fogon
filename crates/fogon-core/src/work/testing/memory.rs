@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -16,6 +16,8 @@ struct State {
     workspaces: BTreeMap<WorkspaceName, Workspace>,
     agents: BTreeMap<(WorkspaceName, AgentName), Agent>,
     projects: BTreeMap<String, Project>,
+    /// `(project, agent)` pairs: the agents assigned to each project.
+    assignments: BTreeSet<(String, AgentName)>,
     tickets: BTreeMap<TicketId, Ticket>,
     next_number: HashMap<String, u32>,
     messages: Vec<Message>,
@@ -31,6 +33,7 @@ impl Default for State {
             workspaces: BTreeMap::from([(default.name.clone(), default)]),
             agents: BTreeMap::new(),
             projects: BTreeMap::new(),
+            assignments: BTreeSet::new(),
             tickets: BTreeMap::new(),
             next_number: HashMap::new(),
             messages: Vec::new(),
@@ -135,7 +138,8 @@ impl State {
         let counter = self.next_number.entry(new.project.clone()).or_insert(0);
         *counter += 1;
         let key = TicketKey::new(project.key_prefix.clone(), *counter)?;
-        let ticket = Ticket::open(new.id, new.project, key, new.draft, new.created_at);
+        let mut ticket = Ticket::open(new.id, new.project, key, new.draft, new.created_at);
+        ticket.agent = new.agent;
         self.tickets.insert(ticket.id.clone(), ticket.clone());
         Ok(ticket)
     }
@@ -230,7 +234,87 @@ impl WorkStore for InMemoryWorkStore {
             return conflict("a project has this agent as its default");
         }
         state.agents.remove(&key);
+        let projects: Vec<String> = state
+            .projects
+            .values()
+            .filter(|p| p.workspace == *workspace)
+            .map(|p| p.name.clone())
+            .collect();
+        state
+            .assignments
+            .retain(|(project, agent)| !(agent == name && projects.contains(project)));
+        for ticket in state.tickets.values_mut() {
+            if ticket.agent.as_ref() == Some(name) && projects.contains(&ticket.project) {
+                ticket.agent = None;
+                ticket.rev += 1;
+            }
+        }
         Ok(())
+    }
+
+    async fn assign_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError> {
+        let mut state = self.lock()?;
+        let workspace = state
+            .projects
+            .get(project)
+            .ok_or_else(|| not_found("project", project))?
+            .workspace
+            .clone();
+        if !state.agents.contains_key(&(workspace, agent.clone())) {
+            return Err(not_found("agent", agent.as_str()));
+        }
+        state
+            .assignments
+            .insert((project.to_owned(), agent.clone()));
+        Ok(())
+    }
+
+    async fn unassign_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError> {
+        let mut state = self.lock()?;
+        let stored = state
+            .projects
+            .get(project)
+            .ok_or_else(|| not_found("project", project))?;
+        if stored.default_agent.as_ref() == Some(agent) {
+            return conflict("the default agent of a project stays assigned to it");
+        }
+        if !state
+            .assignments
+            .remove(&(project.to_owned(), agent.clone()))
+        {
+            return Err(not_found("assignment", agent.as_str()));
+        }
+        Ok(())
+    }
+
+    async fn agents_of_project(&self, project: &str) -> Result<Vec<AgentName>, WorkError> {
+        Ok(self
+            .lock()?
+            .assignments
+            .iter()
+            .filter(|(name, _)| name == project)
+            .map(|(_, agent)| agent.clone())
+            .collect())
+    }
+
+    async fn projects_of_agent(
+        &self,
+        workspace: &WorkspaceName,
+        agent: &AgentName,
+    ) -> Result<Vec<String>, WorkError> {
+        let state = self.lock()?;
+        Ok(state
+            .assignments
+            .iter()
+            .filter(|(project, name)| {
+                name == agent
+                    && state
+                        .projects
+                        .get(project)
+                        .is_some_and(|p| p.workspace == *workspace)
+            })
+            .map(|(project, _)| project.clone())
+            .collect())
     }
 
     async fn put_project(&self, project: &Project) -> Result<(), WorkError> {
@@ -264,6 +348,11 @@ impl WorkStore for InMemoryWorkStore {
             && state.tickets.values().any(|t| t.project == project.name)
         {
             return conflict("the key prefix of a project with tickets cannot change");
+        }
+        if let Some(agent) = &project.default_agent {
+            state
+                .assignments
+                .insert((project.name.clone(), agent.clone()));
         }
         state.projects.insert(project.name.clone(), project.clone());
         Ok(())

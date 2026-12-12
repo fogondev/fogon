@@ -183,7 +183,7 @@ impl RunExecutor {
         let workdir = match self
             .ports
             .workspace
-            .prepare(&task.project.name, &task.ticket.key)
+            .prepare_for(&task.project.name, task.agent.as_ref(), &task.ticket.key)
             .await
         {
             Ok(dir) => dir,
