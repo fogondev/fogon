@@ -10,15 +10,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::driver::{ProviderDriver, StreamDecoder, ToolAccess, Turn};
+use super::driver::{ProviderDriver, StreamDecoder, ToolAccess, Turn, TurnSecrets};
 use super::invocation::Invocation;
-use super::launcher::{Canceller, Launcher, Process, ProcessExit, RunOwner};
+use super::launcher::{Canceller, Launcher, McpInstall, McpStdio, Process, ProcessExit, RunOwner};
 use super::link::RuntimeLink;
 use super::secrets::{self, HeldSecrets, InFlightSecrets, RunSecrets, SecretOpener};
 use super::workspace::Workspace;
 use crate::work::application::{Clock, Completion, HeartbeatReply, RunTask, WorkError};
 use crate::work::domain::{
-    AgentName, DomainError, MAX_BATCH_EVENTS, Run, RunEvent, RunId, TicketResult,
+    AgentName, DomainError, MAX_BATCH_EVENTS, McpTransport, Run, RunEvent, RunId, TicketResult,
 };
 
 /// Failed flushes of one call that the orchestrator answers with a gap before giving up.
@@ -351,6 +351,10 @@ impl RunExecutor {
                 Ok(secrets) => secrets,
                 Err((code, text)) => return self.fail(&run, code, &text).await,
             };
+        // The MCP servers the agent declared (S7): their secrets and where their commands run.
+        if let Err((code, text)) = check_mcp(&task, &secrets, self.ports.launcher.mcp_stdio()) {
+            return self.fail(&run, code, &secrets.scrub(&text)).await;
+        }
         // While the run lives, what its agent sends through the tool gateway is redacted too.
         let held = self.in_flight.hold(&run, &secrets);
         let prepared = match &task.run.conversation {
@@ -591,6 +595,55 @@ impl RunExecutor {
     }
 }
 
+/// Whether the run can start the MCP servers its agent declared: each secret they name is held
+/// by the run (naming the one that is not), and the launcher runs `stdio` commands only where the
+/// agent is isolated and installs them only where there is a sandbox that lives past one run.
+fn check_mcp(
+    task: &RunTask,
+    secrets: &RunSecrets,
+    launcher: McpStdio,
+) -> Result<(), (&'static str, String)> {
+    for server in &task.mcp_servers {
+        if let Some(missing) = server
+            .secrets
+            .iter()
+            .find(|name| !secrets.env.contains_key(name.as_str()))
+        {
+            return Err((
+                "secret_missing",
+                format!(
+                    "the MCP server {} needs the secret {missing}, which this agent and project do not have: set it with `fogon secret set {missing}`",
+                    server.name
+                ),
+            ));
+        }
+        if let McpTransport::Stdio { install, .. } = &server.transport {
+            match (launcher, install) {
+                (McpStdio::Refused, _) => {
+                    return Err((
+                        "mcp_stdio_unsupported",
+                        format!(
+                            "the MCP server {} is a stdio command, which only runs inside a sandbox or a container, and this runtime's launcher has none: use the sbx launcher, or declare an http server",
+                            server.name
+                        ),
+                    ));
+                }
+                (McpStdio::Run, Some(_)) => {
+                    return Err((
+                        "mcp_install_unsupported",
+                        format!(
+                            "the MCP server {} has an install command, which only runs when a sandbox is created, and this launcher makes a container per run: put the server in the sandbox image instead",
+                            server.name
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 fn owner_of(task: &RunTask) -> RunOwner {
     RunOwner {
         workspace: task.project.workspace.to_string(),
@@ -603,6 +656,20 @@ fn owner_of(task: &RunTask) -> RunOwner {
         // launcher's own one-time preparation (the sandbox pool's) has no source.
         before_start: None,
         image: task.sandbox_image.clone(),
+        mcp_installs: task
+            .mcp_servers
+            .iter()
+            .filter_map(|server| match &server.transport {
+                McpTransport::Stdio {
+                    install: Some(command),
+                    ..
+                } => Some(McpInstall {
+                    server: server.name.clone(),
+                    command: command.clone(),
+                }),
+                _ => None,
+            })
+            .collect(),
     }
 }
 
@@ -626,6 +693,7 @@ async fn spawn(
             resume,
             session_lost,
             access: access.map(|a| &a.grant),
+            secrets: TurnSecrets::new(&secrets.env),
         })
         .map_err(|error| ("driver_failed", error.to_string()))?;
     // The secrets of the run travel in its environment (the launchers put that in a private env

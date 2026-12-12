@@ -11,9 +11,10 @@ use std::task::Poll;
 use crate::work::application::{Changes, NewTicket, TicketFilter, WorkError, WorkStore};
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimRequest, CommandPattern, EventKind, Failure,
-    GuardScript, Guardrails, HostPattern, KeyPrefix, MessageId, NewMessage, Origin, PathPattern,
-    Project, Repo, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId,
-    TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName,
+    GuardScript, Guardrails, HostPattern, KeyPrefix, McpServer, McpTransport, MessageId,
+    NewMessage, Origin, PathPattern, Project, Repo, Run, RunEvent, RunId, RunStatus, RunUsage,
+    SecretName, Ticket, TicketDraft, TicketId, TicketResult, TicketSession, TicketStatus,
+    Workspace, WorkspaceName,
 };
 
 const NOW: i64 = 1_000_000;
@@ -102,6 +103,14 @@ async fn agents_round_trip_and_list_sorted_per_workspace(store: &impl WorkStore)
         budget_tokens: Some(50_000),
     };
     full.sandbox_image = Some("fogon-sandbox:gpu".to_owned());
+    full.mcp_servers = vec![McpServer {
+        name: "docs".to_owned(),
+        transport: McpTransport::Http {
+            url: "https://docs.example.com/mcp".to_owned(),
+        },
+        secrets: vec![SecretName::new("DOCS_TOKEN").expect("name")],
+        tools: vec!["read".to_owned(), "search".to_owned()],
+    }];
     full.harness = Some("guided".to_owned());
     full.updated_at = NOW + 5;
     store.put_agent(&full).await.expect("zed");

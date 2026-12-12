@@ -375,7 +375,7 @@ mod tests {
 
     use fogon_core::work::application::PostMessage;
     use fogon_core::work::domain::{ClaimRequest, Origin};
-    use fogon_core::work::runtime::{Invocation, ToolAccess, Turn};
+    use fogon_core::work::runtime::{Invocation, ToolAccess, Turn, TurnSecrets};
     use fogon_core::work::testing::Harness;
 
     use super::*;
@@ -436,6 +436,7 @@ mod tests {
                 resume: None,
                 session_lost: false,
                 access: Some(&access),
+                secrets: TurnSecrets::default(),
             })
             .unwrap()
     }

@@ -16,10 +16,11 @@ use crate::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimRequest, CommandPattern, CommandRules,
     Conversation, ConversationId, ConversationMessage, ConversationStatus,
     DEFAULT_TALK_BUDGET_TOKENS, DomainError, EventKind, Failure, GuardLimits, GuardScript,
-    Guardrails, HostPattern, KeyPrefix, Lease, Message, MessageId, NetworkRules, Origin, Outcome,
-    PathPattern, PrRules, Project, ProposedTicket, Repo, Requirements, Run, RunEvent, RunId,
-    RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketId, TicketResult, TicketSession,
-    TicketStatus, WorkspaceName,
+    Guardrails, HostPattern, KeyPrefix, Lease, McpServer, McpTransport, Message, MessageId,
+    NetworkRules, Origin, Outcome, PathPattern, PrRules, Project, ProposedTicket, Repo,
+    Requirements, Run, RunEvent, RunId, RunStatus, RunUsage, SecretName, TalkConfig, TalkSettings,
+    Ticket, TicketId, TicketResult, TicketSession, TicketStatus, WorkspaceName,
+    validate_mcp_servers,
 };
 
 fn unknown(kind: &'static str, name: &str) -> DomainError {
@@ -328,6 +329,109 @@ impl SandboxDto {
     }
 }
 
+/// How an MCP server is reached on the wire (S7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "transport", rename_all = "lowercase")]
+pub enum McpTransportDto {
+    /// A command started inside the sandbox.
+    Stdio {
+        /// The program.
+        command: String,
+        /// Its arguments.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        /// The install command, run once when the pair's sandbox is created.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        install: Option<String>,
+    },
+    /// A URL.
+    Http {
+        /// The URL.
+        url: String,
+    },
+}
+
+/// An MCP server an agent declares besides `fogon` (S7, T3.5, D144).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerDto {
+    /// Its name.
+    pub name: String,
+    /// How it is reached.
+    #[serde(flatten)]
+    pub transport: McpTransportDto,
+    /// The secrets (names) it needs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
+    /// The tools the agent may call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+}
+
+impl From<&McpServer> for McpServerDto {
+    fn from(server: &McpServer) -> Self {
+        Self {
+            name: server.name.clone(),
+            transport: match &server.transport {
+                McpTransport::Stdio {
+                    command,
+                    args,
+                    install,
+                } => McpTransportDto::Stdio {
+                    command: command.clone(),
+                    args: args.clone(),
+                    install: install.clone(),
+                },
+                McpTransport::Http { url } => McpTransportDto::Http { url: url.clone() },
+            },
+            secrets: server.secrets.iter().map(ToString::to_string).collect(),
+            tools: server.tools.clone(),
+        }
+    }
+}
+
+impl TryFrom<McpServerDto> for McpServer {
+    type Error = DomainError;
+
+    fn try_from(dto: McpServerDto) -> Result<Self, DomainError> {
+        let server = Self {
+            name: dto.name,
+            transport: match dto.transport {
+                McpTransportDto::Stdio {
+                    command,
+                    args,
+                    install,
+                } => McpTransport::Stdio {
+                    command,
+                    args,
+                    install,
+                },
+                McpTransportDto::Http { url } => McpTransport::Http { url },
+            },
+            secrets: dto
+                .secrets
+                .iter()
+                .map(|name| SecretName::new(name))
+                .collect::<Result<_, _>>()?,
+            tools: dto.tools,
+        };
+        server.validate()?;
+        Ok(server)
+    }
+}
+
+/// The servers of a list, checked together (unique names, bounded).
+///
+/// # Errors
+/// [`DomainError::Invalid`] naming the server.
+pub fn mcp_servers_from(dtos: Vec<McpServerDto>) -> Result<Vec<McpServer>, DomainError> {
+    let servers = dtos
+        .into_iter()
+        .map(McpServer::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_mcp_servers(&servers)?;
+    Ok(servers)
+}
+
 /// An agent of a workspace (D138).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDto {
@@ -355,6 +459,9 @@ pub struct AgentDto {
     /// Its sandbox: the image its sandboxes start from.
     #[serde(default, skip_serializing_if = "SandboxDto::is_empty")]
     pub sandbox: SandboxDto,
+    /// The MCP servers it declares besides `fogon` (S7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServerDto>,
     /// How much structure its rendered base prompt carries: `lean` or `guided`; absent: the
     /// legacy profile's, else `lean` (T2.4d).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -382,6 +489,7 @@ impl From<&Agent> for AgentDto {
             sandbox: SandboxDto {
                 image: a.sandbox_image.clone(),
             },
+            mcp_servers: a.mcp_servers.iter().map(McpServerDto::from).collect(),
             harness: a.harness.clone(),
             template: a.template.clone(),
             created_at: a.created_at,
@@ -405,6 +513,7 @@ impl TryFrom<AgentDto> for Agent {
             talk_settings: dto.talk.settings(),
             guardrails: dto.guardrails.try_into()?,
             sandbox_image: dto.sandbox.image,
+            mcp_servers: mcp_servers_from(dto.mcp_servers)?,
             harness: dto.harness,
             template: dto.template,
             created_at: dto.created_at,
@@ -1027,6 +1136,9 @@ pub struct TaskDto {
     /// orchestrator).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_image: Option<String>,
+    /// The MCP servers of the run's agent besides `fogon`; absent from an older orchestrator.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServerDto>,
 }
 
 impl From<&RunTask> for TaskDto {
@@ -1047,6 +1159,7 @@ impl From<&RunTask> for TaskDto {
             },
             guardrails: GuardrailsDto::from(&t.guardrails),
             sandbox_image: t.sandbox_image.clone(),
+            mcp_servers: t.mcp_servers.iter().map(McpServerDto::from).collect(),
         }
     }
 }
@@ -1079,6 +1192,7 @@ impl TryFrom<TaskDto> for RunTask {
             },
             guardrails: dto.guardrails.try_into()?,
             sandbox_image: dto.sandbox_image,
+            mcp_servers: mcp_servers_from(dto.mcp_servers)?,
         })
     }
 }
@@ -1683,6 +1797,9 @@ pub struct CreateAgentBody {
     /// The sandbox image of the agent (the template has none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxDto>,
+    /// The MCP servers of the agent (the template has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<McpServerDto>>,
     /// The harness of the agent: `lean` or `guided` (the template has none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
@@ -1705,6 +1822,7 @@ impl CreateAgentBody {
             talk: self.talk.as_ref().map(TalkDto::config),
             talk_settings: self.talk.as_ref().map(TalkDto::settings),
             sandbox_image: self.sandbox.as_ref().and_then(|s| s.image.clone()),
+            mcp_servers: self.mcp_servers.clone().map(mcp_servers_from).transpose()?,
             harness: self.harness.clone(),
             guardrails: self
                 .guardrails
@@ -1741,6 +1859,9 @@ pub struct PutAgentBody {
     /// Its sandbox: the image its sandboxes start from.
     #[serde(default, skip_serializing_if = "SandboxDto::is_empty")]
     pub sandbox: SandboxDto,
+    /// The MCP servers it declares besides `fogon`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServerDto>,
     /// How much structure its rendered base prompt carries: `lean` or `guided`; absent clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
@@ -1769,6 +1890,7 @@ impl PutAgentBody {
         agent.talk_settings = self.talk.settings();
         agent.guardrails = self.guardrails.try_into()?;
         agent.sandbox_image = self.sandbox.image;
+        agent.mcp_servers = mcp_servers_from(self.mcp_servers)?;
         agent.harness = self.harness;
         Ok(agent)
     }

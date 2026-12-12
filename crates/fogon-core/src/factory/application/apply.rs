@@ -28,8 +28,8 @@ use async_trait::async_trait;
 use super::config_apply::{FieldChange, safe};
 use crate::work::application::{AgentOverrides, WorkError};
 use crate::work::domain::{
-    Agent, AgentName, AgentProfile, DEFAULT_MAX_CONCURRENT_RUNS, Guardrails, KeyPrefix, Project,
-    Repo, TalkConfig, WorkspaceName,
+    Agent, AgentName, AgentProfile, DEFAULT_MAX_CONCURRENT_RUNS, Guardrails, KeyPrefix, McpServer,
+    McpTransport, Project, Repo, SecretName, TalkConfig, WorkspaceName,
 };
 
 /// The version of the file format: `schema: 1`.
@@ -58,6 +58,9 @@ pub struct DeclaredAgent {
     /// The image its sandboxes start from; none: the machine's own (the file is the whole agent,
     /// so none here clears it).
     pub sandbox_image: Option<String>,
+    /// The MCP servers it declares besides `fogon`, which is always there and never part of the
+    /// file (the file is the whole agent, so none here clears them).
+    pub mcp_servers: Vec<McpServer>,
     /// `lean` or `guided` (T2.4d): how much structure the prompt `fogon sync` renders carries;
     /// none: the legacy profile's, else `lean` (the file is the whole agent, so none clears it).
     pub harness: Option<String>,
@@ -350,6 +353,31 @@ fn show<T: std::fmt::Display>(value: Option<T>) -> String {
     value.map_or_else(|| "(unset)".to_owned(), |value| value.to_string())
 }
 
+/// The MCP servers of an agent in one line for a plan: names, where they go, secret names (never
+/// values) and tools.
+fn describe_servers(servers: &[McpServer]) -> String {
+    if servers.is_empty() {
+        return "(none)".to_owned();
+    }
+    servers
+        .iter()
+        .map(|server| {
+            let target = match &server.transport {
+                McpTransport::Stdio { command, .. } => format!("stdio {command}"),
+                McpTransport::Http { url } => format!("http {url}"),
+            };
+            let secrets: Vec<&str> = server.secrets.iter().map(SecretName::as_str).collect();
+            format!(
+                "{}[{target}; secrets: {}; tools: {}]",
+                server.name,
+                secrets.join(","),
+                server.tools.join(",")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The owned fields of an agent that differ, as `old → new`.
 fn agent_differences(live: &Agent, desired: &Agent) -> Vec<FieldChange> {
     let mut fields = Vec::new();
@@ -409,6 +437,11 @@ fn agent_differences(live: &Agent, desired: &Agent) -> Vec<FieldChange> {
         "sandbox.image",
         show(live.sandbox_image.as_deref()),
         show(desired.sandbox_image.as_deref()),
+    );
+    push(
+        "mcp_servers",
+        describe_servers(&live.mcp_servers),
+        describe_servers(&desired.mcp_servers),
     );
     push(
         "harness",
@@ -556,6 +589,7 @@ fn desired_agent(declared: &DeclaredAgent, live: &Agent) -> Agent {
     agent.talk = declared.talk.clone();
     agent.guardrails = declared.guardrails.clone();
     agent.sandbox_image.clone_from(&declared.sandbox_image);
+    agent.mcp_servers.clone_from(&declared.mcp_servers);
     agent.harness.clone_from(&declared.harness);
     agent
 }
@@ -573,6 +607,7 @@ fn new_agent(declared: &DeclaredAgent, workspace: &WorkspaceName) -> Agent {
     agent.talk = declared.talk.clone();
     agent.guardrails = declared.guardrails.clone();
     agent.sandbox_image.clone_from(&declared.sandbox_image);
+    agent.mcp_servers.clone_from(&declared.mcp_servers);
     agent.harness.clone_from(&declared.harness);
     agent.template.clone_from(&declared.template);
     agent
@@ -1038,6 +1073,7 @@ async fn run(op: &Op, target: &dyn DeclarativeTarget) -> Result<(), WorkError> {
                 talk: Some(agent.talk.clone()),
                 guardrails: Some(agent.guardrails.clone()),
                 sandbox_image: agent.sandbox_image.clone(),
+                mcp_servers: Some(agent.mcp_servers.clone()),
                 harness: agent.harness.clone(),
                 ..AgentOverrides::default()
             };
@@ -1091,6 +1127,7 @@ pub async fn export_declared(
                 talk: agent.talk,
                 guardrails: agent.guardrails,
                 sandbox_image: agent.sandbox_image,
+                mcp_servers: agent.mcp_servers,
                 harness: agent.harness,
             }
         })

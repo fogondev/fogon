@@ -446,3 +446,55 @@ fn the_sandbox_image_is_applied_exported_back_changed_and_cleared_by_leaving_it_
     assert_eq!(dev.sandbox_image, None);
     assert!(!rig.export().contains("sandbox:"));
 }
+
+#[test]
+fn mcp_servers_are_applied_exported_back_changed_and_cleared_by_leaving_them_out() {
+    let rig = Rig::start();
+    let servers = "    mcp_servers:\n      - name: \"acme\"\n        transport: stdio\n        command: \"npx\"\n        args:\n          - \"-y\"\n        install: \"npm i -g acme\"\n        secrets:\n          - \"ACME_TOKEN\"\n        tools:\n          - \"search\"\n";
+    let with = FILE.replace(
+        "  - name: dev\n    template: generic",
+        &format!("  - name: dev\n{servers}    template: generic"),
+    );
+    let applied = rig.apply(&with, &[]);
+    assert_eq!(applied.status.code(), Some(0), "{}", text(&applied.stderr));
+    let dev = block_on(rig.client().agent(&AgentName::new("dev").unwrap())).unwrap();
+    assert_eq!(dev.mcp_servers.len(), 1);
+    assert_eq!(dev.mcp_servers[0].name, "acme");
+
+    // The export carries them, and applying the export changes nothing.
+    let exported = rig.export();
+    assert_eq!(exported, canonical(&with));
+    assert!(exported.contains(servers), "{exported}");
+    let again = rig.apply(&exported, &[]);
+    assert!(
+        text(&again.stdout).contains("No changes"),
+        "{}",
+        text(&again.stdout)
+    );
+
+    // A wider tools list is a change that names the field.
+    let wider = with.replace("- \"search\"", "- \"search\"\n          - \"write\"");
+    let plan = rig.apply(&wider, &["--dry-run"]);
+    assert!(
+        text(&plan.stdout).contains("mcp_servers"),
+        "{}",
+        text(&plan.stdout)
+    );
+
+    // `fogon` is always there: a file that declares it is refused whole.
+    let fogon = with.replace("name: \"acme\"", "name: \"fogon\"");
+    let refused = rig.apply(&fogon, &[]);
+    assert_ne!(refused.status.code(), Some(0));
+    assert!(
+        text(&refused.stderr).contains("`fogon` is always present"),
+        "{}",
+        text(&refused.stderr)
+    );
+
+    // A file that leaves them out clears them, and so does its export.
+    let cleared = rig.apply(FILE, &[]);
+    assert_eq!(cleared.status.code(), Some(0), "{}", text(&cleared.stderr));
+    let dev = block_on(rig.client().agent(&AgentName::new("dev").unwrap())).unwrap();
+    assert!(dev.mcp_servers.is_empty());
+    assert!(!rig.export().contains("mcp_servers"));
+}

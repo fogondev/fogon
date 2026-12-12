@@ -252,6 +252,127 @@ describe("the sandbox image of an agent", () => {
   });
 });
 
+describe("the MCP servers of an agent", () => {
+  const acme = {
+    name: "acme",
+    transport: "stdio" as const,
+    command: "npx",
+    args: ["-y", "@acme/mcp"],
+    secrets: ["ACME_TOKEN"],
+    tools: ["search"],
+  };
+  const withServers = {
+    ...SEED,
+    agents: [
+      fakeAgent("reviewer", "default", { mcp_servers: [acme] }),
+      fakeAgent("helper", "default"),
+    ],
+    projects: [demo],
+  };
+
+  it("shows fogon as always on, with no way to remove it, and the declared servers with their tools", async () => {
+    mountFogond("/agents/reviewer", withServers);
+    const panel = await screen.findByRole("region", { name: "reviewer" });
+    const list = within(panel).getByRole("list", { name: "MCP servers" });
+    expect(within(list).getByText("Always on")).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: "Remove fogon" })).toBeNull();
+    expect(within(list).getByText("stdio npx -y @acme/mcp")).toBeTruthy();
+    expect(within(list).getByText("search")).toBeTruthy();
+    expect(within(list).getByText("ACME_TOKEN")).toBeTruthy();
+  });
+
+  it("adds a server, saves the whole list, and an untouched agent never sends it", async () => {
+    const user = userEvent.setup();
+    const { sent } = mountFogond("/agents/helper", withServers);
+    const panel = await screen.findByRole("region", { name: "helper" });
+    await user.type(within(panel).getByLabelText("Server name"), "docs");
+    await user.click(within(panel).getByRole("radio", { name: "URL" }));
+    await user.type(within(panel).getByLabelText("URL"), "https://docs.example.com/mcp");
+    await user.type(within(panel).getByLabelText("Secrets"), "DOCS_KEY");
+    await user.type(within(panel).getByLabelText("Allowed tools"), "read, list");
+    await user.click(within(panel).getByRole("button", { name: "Add server" }));
+    const list = within(panel).getByRole("list", { name: "MCP servers" });
+    expect(within(list).getByText("http https://docs.example.com/mcp")).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "Save changes" }));
+    expect(await within(panel).findByText("Saved.")).toBeTruthy();
+    expect(writes(sent)).toHaveLength(1);
+    expect(writes(sent)[0]?.body).toMatchObject({
+      mcp_servers: [
+        {
+          name: "docs",
+          transport: "http",
+          url: "https://docs.example.com/mcp",
+          secrets: ["DOCS_KEY"],
+          tools: ["read", "list"],
+        },
+      ],
+    });
+  });
+
+  it("adds a stdio server with its arguments and install command", async () => {
+    const user = userEvent.setup();
+    const { sent } = mountFogond("/agents/helper", withServers);
+    const panel = await screen.findByRole("region", { name: "helper" });
+    await user.type(within(panel).getByLabelText("Server name"), "acme");
+    await user.type(within(panel).getByLabelText("Command"), "npx");
+    await user.type(within(panel).getByLabelText("Arguments"), "-y @acme/mcp");
+    await user.type(within(panel).getByLabelText("Install command"), "npm i -g @acme/mcp");
+    await user.type(within(panel).getByLabelText("Allowed tools"), "search");
+    await user.click(within(panel).getByRole("button", { name: "Add server" }));
+    await user.click(within(panel).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(writes(sent)).toHaveLength(1));
+    expect(writes(sent)[0]?.body).toMatchObject({
+      mcp_servers: [
+        {
+          name: "acme",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "@acme/mcp"],
+          install: "npm i -g @acme/mcp",
+          tools: ["search"],
+        },
+      ],
+    });
+  });
+
+  it("removes a server and saves the list without it", async () => {
+    const user = userEvent.setup();
+    const { sent } = mountFogond("/agents/reviewer", withServers);
+    const panel = await screen.findByRole("region", { name: "reviewer" });
+    await user.click(within(panel).getByRole("button", { name: "Remove acme" }));
+    await user.click(within(panel).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(writes(sent)).toHaveLength(1));
+    expect(writes(sent)[0]?.body).toMatchObject({ mcp_servers: [] });
+    expect(within(panel).queryByRole("button", { name: "Remove acme" })).toBeNull();
+  });
+
+  it("does not let fogon, a wildcard, an http url or a repeated name be added", async () => {
+    const user = userEvent.setup();
+    const { sent } = mountFogond("/agents/reviewer", withServers);
+    const panel = await screen.findByRole("region", { name: "reviewer" });
+    const name = within(panel).getByLabelText("Server name");
+    const add = within(panel).getByRole("button", { name: "Add server" }) as HTMLButtonElement;
+    await user.type(name, "fogon");
+    expect(within(panel).getByText(/fogon is always present/)).toBeTruthy();
+    expect(add.disabled).toBe(true);
+    await user.clear(name);
+    await user.type(name, "acme");
+    expect(within(panel).getByText(/already has a server/)).toBeTruthy();
+    await user.clear(name);
+    await user.type(name, "other");
+    await user.type(within(panel).getByLabelText("Command"), "npx");
+    await user.type(within(panel).getByLabelText("Allowed tools"), "*");
+    expect(within(panel).getByText(/no wildcard/)).toBeTruthy();
+    expect(add.disabled).toBe(true);
+    await user.clear(within(panel).getByLabelText("Allowed tools"));
+    await user.click(within(panel).getByRole("radio", { name: "URL" }));
+    await user.type(within(panel).getByLabelText("URL"), "http://example.com/mcp");
+    expect(within(panel).getByText(/Use an https URL/)).toBeTruthy();
+    expect(add.disabled).toBe(true);
+    expect(writes(sent)).toEqual([]);
+  });
+});
+
 describe("deleting an agent", () => {
   it("asks first, says what happens to its projects and tickets, then deletes", async () => {
     const user = userEvent.setup();

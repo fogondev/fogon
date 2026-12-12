@@ -82,6 +82,12 @@
 # running keeps its agent and the reassignment is refused until it is over. 1.11.0 added the field, optional, so a
 # 1.10 client keeps working.
 #
+# The MCP servers of an agent (S7, T3.5, D144; 1.13.0, additive; 1.12.0 is the sandbox image, and the version of another task of
+# the same train may sit between): `Agent`, `CreateAgentBody` and `EditAgentBody` carry an optional `mcp_servers` list (absent: none),
+# and the claimed `Task` carries the agent's `mcp_servers` (absent from a conversation turn, which starts none). `fogon` is
+# always present and is never declared: a server named `fogon`, a bad shape, a wildcard tool, a secret named `FOGON_*` or a
+# name repeated is refused `400`. `EditAgentBody` is the whole agent: without `mcp_servers` it clears them. An older runtime
+# ignores the field and so starts no declared server, and the guard of a run it prepares blocks every `mcp__<other>__*` call.
 # The sandbox image of an agent (S4, T3.7, D153; 1.12.0, additive): `Agent`, `CreateAgentBody` and `EditAgentBody` carry an
 # optional `sandbox` with an `image`, and the claimed `Task` carries `sandbox_image`. Absent means the machine's own image.
 # The image is one word (no whitespace or control characters, not starting with `-`, at most 256 characters); a bad one is
@@ -2280,6 +2286,19 @@ components:
       properties:
         image: { type: string, minLength: 1, maxLength: 256, description: "The image its sandboxes start from; the machine's own when absent. One word, not starting with `-`." }
 
+    McpServer:
+      type: object
+      required: [name, transport]
+      description: An MCP server an agent declares besides `fogon` (S7).
+      properties:
+        name: { type: string, maxLength: 32, description: "`a-z0-9-`, never `fogon`." }
+        transport: { type: string, enum: [stdio, http] }
+        command: { type: string, description: "`stdio`: the program, one word." }
+        args: { type: array, items: { type: string } }
+        install: { type: string, description: "`stdio`: a shell command run once when the pair's sandbox is made, never per run." }
+        url: { type: string, description: "`http`: https, or http for localhost." }
+        secrets: { type: array, items: { type: string }, description: Names of secrets the run injects; an `http` server takes one at most. }
+        tools: { type: array, items: { type: string }, description: The tools the agent may call (the guard enforces it); none listed allows none. }
     AgentHarness:
       type: string
       enum: [lean, guided]
@@ -2298,6 +2317,7 @@ components:
         talk: { $ref: "#/components/schemas/TalkConfig" }
         guardrails: { $ref: "#/components/schemas/Guardrails" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
+        mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
         harness: { $ref: "#/components/schemas/AgentHarness" }
         template: { type: string, description: "The template it was created from; an edit never changes it." }
         created_at: { type: integer }
@@ -2338,6 +2358,7 @@ components:
         talk: { $ref: "#/components/schemas/TalkConfig" }
         guardrails: { $ref: "#/components/schemas/Guardrails" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
+        mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
         harness: { $ref: "#/components/schemas/AgentHarness" }
 
     EditAgentBody:
@@ -2352,6 +2373,7 @@ components:
         talk: { $ref: "#/components/schemas/TalkConfig" }
         guardrails: { $ref: "#/components/schemas/Guardrails" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
+        mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
         harness: { $ref: "#/components/schemas/AgentHarness" }
         template: { type: string, description: "Ignored: an edit never changes the template." }
 
@@ -2642,6 +2664,7 @@ components:
         prompt: { $ref: "#/components/schemas/Prompt" }
         guardrails: { $ref: "#/components/schemas/Guardrails" }
         sandbox_image: { type: string, description: "The image the agent's sandbox starts from; absent: the machine's own." }
+        mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" }, description: "The MCP servers of the run's agent besides `fogon`; absent: none." }
 
     ClaimBody:
       type: object

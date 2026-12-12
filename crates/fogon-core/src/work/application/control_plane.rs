@@ -14,9 +14,10 @@ use super::ports::{
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, AgentTemplate, Author, CancelEffect, ClaimRequest,
     DEFAULT_TEMPLATE, DomainError, EventKind, Expiry, Failure, Guardrails, LEASE_TTL_MS, Lease,
-    MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent, RunId,
-    RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketDraft, TicketId, TicketKey,
-    TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
+    MAX_ATTEMPTS, McpServer, Message, MessageId, NewMessage, Origin, Outcome, Project, Run,
+    RunEvent, RunId, RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketDraft, TicketId,
+    TicketKey, TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events,
+    expiry,
 };
 
 /// The agent a run queued now belongs to: the one the ticket names, else the project's default
@@ -193,6 +194,8 @@ pub struct RunTask {
     pub guardrails: Guardrails,
     /// The image the agent's sandbox starts from (T3.7); none: the machine's image.
     pub sandbox_image: Option<String>,
+    /// The MCP servers of the agent besides `fogon` (S7, T3.5).
+    pub mcp_servers: Vec<McpServer>,
 }
 
 /// The guardrails of a run: the project's layer merged with its agent's (S8).
@@ -310,6 +313,8 @@ pub struct AgentOverrides {
     pub guardrails: Option<Guardrails>,
     /// The image of its sandboxes (the template has none).
     pub sandbox_image: Option<String>,
+    /// MCP servers instead of none (the template has none).
+    pub mcp_servers: Option<Vec<McpServer>>,
     /// Its harness, `lean` or `guided` (the template has none).
     pub harness: Option<String>,
 }
@@ -531,6 +536,7 @@ impl ControlPlane {
         agent.talk_settings = overrides.talk_settings.unwrap_or_default();
         agent.guardrails = overrides.guardrails.unwrap_or(source.guardrails);
         agent.sandbox_image = overrides.sandbox_image;
+        agent.mcp_servers = overrides.mcp_servers.unwrap_or_default();
         agent.harness = overrides.harness;
         agent.template = Some(source.name);
         self.store.put_agent(&agent).await?;
@@ -1348,6 +1354,9 @@ impl ControlPlane {
             to: TicketStatus::InProgress,
         });
         let sandbox_image = agent.as_ref().and_then(|agent| agent.sandbox_image.clone());
+        let mcp_servers = agent
+            .as_ref()
+            .map_or_else(Vec::new, |agent| agent.mcp_servers.clone());
         Ok(Some(RunTask {
             session: run.session_in.clone(),
             run,
@@ -1359,6 +1368,7 @@ impl ControlPlane {
             prompt,
             guardrails,
             sandbox_image,
+            mcp_servers,
         }))
     }
 

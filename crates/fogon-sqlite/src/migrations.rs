@@ -209,6 +209,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_ticket_proposals(),
         add_run_agents(),
         add_agent_sandbox_image(),
+        add_agent_mcp_servers(),
         add_agent_harness(),
     ]
 }
@@ -333,11 +334,25 @@ fn add_agent_sandbox_image() -> Migration {
     }
 }
 
+/// Migration 37: the MCP servers of agents (S7, T3.5, D144): one nullable JSON text column on
+/// `work_agents` (null: none declared; `fogon` is never stored, it is always injected). Version 36
+/// is the sandbox image. Additive: no pre-migration backup, but a build that does not know this
+/// migration refuses the file (`NewerSchema`).
+fn add_agent_mcp_servers() -> Migration {
+    Migration {
+        version: 37,
+        name: "add_agent_mcp_servers",
+        statements: vec![add_to(
+            WorkAgents::Table,
+            null_text_col(WorkAgents::McpServers),
+        )],
+    }
+}
+
 /// Migration 38: the harness of agents (S2, T2.4d, D151): one nullable text column on
-/// `work_agents` (`lean` or `guided`; null: the legacy profile's, else `lean`). Version 37 belongs
-/// to another task of the same release train, so the list has a gap until it merges. Additive: no
-/// pre-migration backup, but a build that does not know this migration refuses the file
-/// (`NewerSchema`).
+/// `work_agents` (`lean` or `guided`; null: the legacy profile's, else `lean`). Version 37 is the
+/// MCP servers. Additive: no pre-migration backup, but a build that does not know this migration
+/// refuses the file (`NewerSchema`).
 fn add_agent_harness() -> Migration {
     Migration {
         version: 38,

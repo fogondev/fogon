@@ -23,6 +23,9 @@ pub struct AgentPolicy {
     pub turn_meter: bool,
     /// The real limits the turn meter shows against (D103); none when the profile sets none.
     pub limits: Option<Limits>,
+    /// The tools of each MCP server the agent declares besides `fogon` (S7): the guard lets a
+    /// `mcp__<server>__<tool>` call through only when the tool is listed. Empty: no server.
+    pub mcp: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// What the agent of a project may write: the repository, except the files that gate the work
@@ -70,6 +73,7 @@ pub fn agent_policy(station: &str, stack: &StackCommands) -> AgentPolicy {
         gh: None,
         turn_meter: false,
         limits: None,
+        mcp: std::collections::BTreeMap::new(),
     }
 }
 

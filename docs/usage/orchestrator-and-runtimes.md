@@ -117,6 +117,11 @@ compares the file with the workspace and calls the agent, project and assignment
 assignments, defaults, unassignments), and export reads them back; `UserClient` implements the core's
 `DeclarativeTarget` port for it.
 
+An agent also carries `mcp_servers` (S7; orchestrator contract 1.13.0): the MCP servers it declares besides `fogon`, with the
+secrets and the allowed tools of each. `PUT` of an agent is the whole agent, so a body without `mcp_servers` clears them; the
+claimed task carries them to the runtime. A runtime older than 1.13.0 starts none of them. See
+[Guardrails](guardrails.md#mcp-servers-and-their-tools).
+
 ### Audit (S3)
 
 Every state-changing request records who did it: when, the workspace, the actor (kind, token id and label: a token

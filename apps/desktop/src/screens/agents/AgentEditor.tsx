@@ -20,11 +20,13 @@ import { ErrorText, isForbidden } from "../../app/projects.tsx";
 import { AgentMemory } from "./AgentMemory.tsx";
 import {
   type Agent,
+  type AgentMcpServer,
   type AgentUpdate,
   agentsPath,
   isSandboxImage,
   useRefreshAgents,
 } from "./data.ts";
+import { McpServers } from "./McpServers.tsx";
 import { useMemoryProposals } from "./memory.ts";
 
 /** The reasoning efforts an agent can ask for; "Default" leaves it to the provider. */
@@ -52,6 +54,7 @@ interface Draft {
   cap: string;
   talk: "on" | "off";
   image: string;
+  mcp: AgentMcpServer[];
 }
 
 function draftOf(agent: Agent): Draft {
@@ -64,6 +67,7 @@ function draftOf(agent: Agent): Draft {
     cap: agent.max_parallel_runs === null ? "" : String(agent.max_parallel_runs),
     talk: agent.talk.enabled ? "on" : "off",
     image: agent.sandbox.image ?? "",
+    mcp: agent.mcp_servers,
   };
 }
 
@@ -82,7 +86,7 @@ function capOf(text: string): number | null | undefined {
   return Number.isInteger(value) && value >= 1 ? value : undefined;
 }
 
-function updateOf(draft: Draft): AgentUpdate | null {
+function updateOf(draft: Draft, unchanged: AgentMcpServer[]): AgentUpdate | null {
   const cap = capOf(draft.cap);
   const image = draft.image.trim();
   if (
@@ -101,6 +105,8 @@ function updateOf(draft: Draft): AgentUpdate | null {
     max_parallel_runs: cap,
     talk: { enabled: draft.talk === "on" },
     sandbox: { image: image === "" ? null : image },
+    // The servers go only when they changed: the daemon replaces the whole list with what it is given.
+    ...(JSON.stringify(draft.mcp) === JSON.stringify(unchanged) ? {} : { mcp_servers: draft.mcp }),
   };
 }
 
@@ -122,7 +128,7 @@ function useAgentDraft(agent: Agent, workspace: string) {
       setSaved(true);
     },
   });
-  const update = updateOf(draft);
+  const update = updateOf(draft, agent.mcp_servers);
   const dirty = JSON.stringify(draft) !== JSON.stringify(draftOf(agent));
   const submit = () => {
     if (update !== null && dirty) {
@@ -273,6 +279,7 @@ function AgentForm({ state }: { state: AgentDraft }) {
           </FieldHint>
         )}
       </div>
+      <McpServers servers={draft.mcp} onChange={(servers) => change("mcp", servers)} />
       {save.isError ? (
         <Notice
           title={

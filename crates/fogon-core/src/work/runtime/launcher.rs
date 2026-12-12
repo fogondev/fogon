@@ -45,6 +45,32 @@ pub struct RunOwner {
     /// The image the environment starts from (the agent's `sandbox.image`, T3.7); none: the
     /// machine's own. A launcher that does not make environments from images ignores it.
     pub image: Option<String>,
+    /// The install commands of the agent's `stdio` MCP servers (S7, T3.5): a launcher that keeps
+    /// an environment per owner runs them once, when it makes the environment, never per run.
+    pub mcp_installs: Vec<McpInstall>,
+}
+
+/// The install command of one `stdio` MCP server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpInstall {
+    /// The server it installs, for the error that names it.
+    pub server: String,
+    /// The shell command.
+    pub command: String,
+}
+
+/// What a launcher does with the `stdio` MCP servers of an agent (S7): they are commands the
+/// agent's process starts, so they only run where the agent is isolated.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum McpStdio {
+    /// None: the agent runs on the host with no sandbox, and a declared command would run there.
+    #[default]
+    Refused,
+    /// They run in the environment of the run (a container per run), but nothing installs them:
+    /// the command must already be in the image.
+    Run,
+    /// They run in the pair's sandbox, and `install` commands run once when it is made.
+    RunAndInstall,
 }
 
 /// Runs an already built [`Invocation`] in an isolated environment (D120): `sbx`, `docker` or
@@ -69,6 +95,11 @@ pub trait Launcher: Send + Sync {
     ) -> Result<Box<dyn Process>, LaunchError> {
         let _ = owner;
         self.launch(invocation).await
+    }
+
+    /// What this launcher does with `stdio` MCP servers; the default refuses them.
+    fn mcp_stdio(&self) -> McpStdio {
+        McpStdio::Refused
     }
 }
 

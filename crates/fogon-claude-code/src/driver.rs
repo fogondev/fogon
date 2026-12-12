@@ -25,9 +25,9 @@ use std::path::{Path, PathBuf};
 use fogon_core::factory::application::agent_policy;
 use fogon_core::factory::domain::{Limits, StackCommands};
 use fogon_core::work::application::RunTask;
-use fogon_core::work::domain::{Author, RunId};
+use fogon_core::work::domain::{Author, McpServer, McpTransport, RunId, mcp_allowlist};
 use fogon_core::work::runtime::{
-    DriverError, Invocation, ProviderDriver, RunFile, StreamDecoder, Turn,
+    DriverError, Invocation, ProviderDriver, RunFile, StreamDecoder, Turn, TurnSecrets,
 };
 
 use crate::install::{agent_policy_file, agent_settings, talk_policy_file};
@@ -139,6 +139,76 @@ fn with_run_access(
     if let Some(servers) = value.get_mut("mcpServers").and_then(|s| s.as_object_mut()) {
         for server in servers.values_mut().filter_map(|s| s.as_object_mut()) {
             server.insert("env".to_owned(), env.clone());
+        }
+    }
+    Ok(value.to_string())
+}
+
+/// The servers the agent declared, added to the run's configuration with their credentials taken
+/// from the run's own secrets: a `stdio` server gets each secret as an environment variable of
+/// its name, an `http` server its one secret as `Authorization: Bearer`. They do not get the run's
+/// gateway secret (that goes to `fogon` alone). A secret the run does not hold names itself in
+/// the refusal; credentials are refused where the configuration would travel inline.
+fn with_declared_servers(
+    config: &str,
+    servers: &[McpServer],
+    secrets: TurnSecrets<'_>,
+    private: bool,
+) -> Result<String, DriverError> {
+    if servers.is_empty() {
+        return Ok(config.to_owned());
+    }
+    let mut value: serde_json::Value = serde_json::from_str(config)
+        .map_err(|_| DriverError("the MCP configuration is not JSON".to_owned()))?;
+    let Some(entries) = value.get_mut("mcpServers").and_then(|s| s.as_object_mut()) else {
+        return Err(DriverError(
+            "the MCP configuration has no mcpServers to add the declared servers to".to_owned(),
+        ));
+    };
+    for server in servers {
+        let mut values = Vec::new();
+        for name in &server.secrets {
+            let value = secrets.get(name.as_str()).ok_or_else(|| {
+                DriverError(format!(
+                    "the MCP server {} needs the secret {name}, which this run does not have",
+                    server.name
+                ))
+            })?;
+            values.push((name.as_str(), value));
+        }
+        if !values.is_empty() && !private {
+            return Err(DriverError(format!(
+                "the MCP server {} has credentials and this run has no private file to keep them in",
+                server.name
+            )));
+        }
+        let entry = match &server.transport {
+            McpTransport::Stdio { command, args, .. } => {
+                let mut entry = serde_json::json!({"command": command, "args": args});
+                if !values.is_empty() {
+                    entry["env"] = values
+                        .into_iter()
+                        .map(|(name, value)| (name.to_owned(), serde_json::json!(value)))
+                        .collect::<serde_json::Map<_, _>>()
+                        .into();
+                }
+                entry
+            }
+            McpTransport::Http { url } => {
+                let mut entry = serde_json::json!({"type": "http", "url": url});
+                if let Some((_, value)) = values.first() {
+                    entry["headers"] =
+                        serde_json::json!({"Authorization": format!("Bearer {value}")});
+                }
+                entry
+            }
+        };
+        // `fogon` is reserved and never declared: a declared server cannot replace it.
+        if entries.insert(server.name.clone(), entry).is_some() {
+            return Err(DriverError(format!(
+                "the MCP server {} is already in the run's configuration",
+                server.name
+            )));
         }
     }
     Ok(value.to_string())
@@ -261,6 +331,9 @@ impl ClaudeCodeDriver {
             &StackCommands::new(guard.stack.clone()),
         );
         policy.turn_meter = true;
+        if !turn.task.run.is_turn() {
+            policy.mcp = mcp_allowlist(&turn.task.mcp_servers);
+        }
         policy.limits = Some(Limits {
             tokens: profile.limits_tokens,
             minutes: profile.limits_minutes.map(u64::from),
@@ -489,6 +562,18 @@ impl ProviderDriver for ClaudeCodeDriver {
             None => config.settings.clone(),
         };
         flag("--settings", settings.as_ref());
+        // A conversation is read-only: none of the agent's declared servers starts in it.
+        let declared: &[McpServer] = if turn.task.run.is_turn() {
+            &[]
+        } else {
+            &turn.task.mcp_servers
+        };
+        if config.mcp_config.is_none() && !declared.is_empty() {
+            return Err(DriverError(
+                "the agent declares MCP servers but this driver has no MCP configuration to hold them"
+                    .to_owned(),
+            ));
+        }
         if let Some(mcp) = config.mcp_config.as_ref() {
             let mcp = match turn.access {
                 Some(access) => {
@@ -496,6 +581,10 @@ impl ProviderDriver for ClaudeCodeDriver {
                 }
                 None => mcp.clone(),
             };
+            // Credentials only ever go into a file nobody else reads, never inline in the argv.
+            let private = turn.access.is_some()
+                && (config.mcp_config_dir.is_some() || config.sandbox_files_dir.is_some());
+            let mcp = with_declared_servers(&mcp, declared, turn.secrets, private)?;
             args.push("--mcp-config".to_owned());
             match (&config.mcp_config_dir, turn.access) {
                 (None, Some(_)) if config.sandbox_files_dir.is_some() => {

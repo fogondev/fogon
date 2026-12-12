@@ -1305,6 +1305,25 @@ export interface components {
             /** @description The image its sandboxes start from (one word, not starting with `-`); the machine's own image when null. */
             image: string | null;
         };
+        /** @description An MCP server an agent declares besides `fogon`. */
+        AgentMcpServer: {
+            /** @description Not `fogon` */
+            name: string;
+            /** @enum {string} */
+            transport: "stdio" | "http";
+            /** @description `stdio` only: the program, one word. */
+            command?: string;
+            /** @description `stdio` only. */
+            args?: string[];
+            /** @description `stdio` only: a shell command run once when the sandbox is made. */
+            install?: string;
+            /** @description `http` only: https, or http for localhost. */
+            url?: string;
+            /** @description Names of secrets; an `http` server takes one at most. */
+            secrets?: string[];
+            /** @description The tools the agent may call; no wildcard. */
+            tools?: string[];
+        };
         Agent: {
             workspace: string;
             name: components["schemas"]["AgentName"];
@@ -1317,6 +1336,7 @@ export interface components {
             max_parallel_runs: number | null;
             talk: components["schemas"]["AgentTalk"];
             sandbox: components["schemas"]["AgentSandbox"];
+            mcp_servers: components["schemas"]["AgentMcpServer"][];
             harness: components["schemas"]["AgentHarness"];
             /** @description The projects it is assigned to, by name. */
             projects: string[];
@@ -1346,6 +1366,8 @@ export interface components {
             max_parallel_runs?: number;
             talk?: components["schemas"]["AgentTalk"];
             sandbox?: components["schemas"]["AgentSandboxUpdate"];
+            /** @description The whole list; it replaces the agent's servers. */
+            mcp_servers?: components["schemas"]["AgentMcpServer"][];
             /** @enum {string} */
             harness?: "lean" | "guided";
         };
@@ -1362,6 +1384,8 @@ export interface components {
             max_parallel_runs?: number | null;
             talk?: components["schemas"]["AgentTalk"];
             sandbox?: components["schemas"]["AgentSandboxUpdate"];
+            /** @description The whole list; it replaces the agent's servers. */
+            mcp_servers?: components["schemas"]["AgentMcpServer"][];
             harness?: components["schemas"]["AgentHarness"];
         };
         Conversation: {

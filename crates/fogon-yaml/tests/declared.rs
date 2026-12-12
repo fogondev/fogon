@@ -163,6 +163,7 @@ fn agent(instructions: &str) -> DeclaredAgent {
         talk: TalkConfig::default(),
         guardrails: Guardrails::default(),
         sandbox_image: None,
+        mcp_servers: Vec::new(),
         harness: None,
     }
 }
@@ -420,6 +421,77 @@ fn a_bad_sandbox_image_in_the_file_is_refused_naming_the_field() {
     }
     let unknown = "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile:\n      provider: claude-code\n    sandbox:\n      color: red\n";
     assert!(parse_declared("apply.yaml", unknown).is_err());
+}
+
+const MCP_FILE: &str = "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile:\n      provider: claude-code\n    mcp_servers:\n      - name: acme\n        transport: stdio\n        command: npx\n        args: [\"-y\", \"@acme/mcp\"]\n        install: npm i -g @acme/mcp\n        secrets: [ACME_TOKEN]\n        tools: [search]\n      - name: docs\n        transport: http\n        url: https://docs.example.com/mcp\n        tools: []\n  - name: plain\n    instructions: x\n    profile:\n      provider: claude-code\n";
+
+#[test]
+fn the_mcp_servers_of_an_agent_are_read_and_written_and_round_trip() {
+    let declared = parse_declared("apply.yaml", MCP_FILE).unwrap();
+    let servers = &declared.agents[0].mcp_servers;
+    assert_eq!(servers.len(), 2);
+    assert_eq!(servers[0].name, "acme");
+    assert_eq!(servers[0].secrets[0].as_str(), "ACME_TOKEN");
+    assert!(declared.agents[1].mcp_servers.is_empty());
+    let rendered = render_declared(&declared);
+    assert_eq!(
+        rendered.matches("    mcp_servers:\n").count(),
+        1,
+        "{rendered}"
+    );
+    assert_eq!(
+        parse_declared("x", &rendered).unwrap(),
+        declared,
+        "{rendered}"
+    );
+    assert_eq!(
+        render_declared(&parse_declared("x", &rendered).unwrap()),
+        rendered
+    );
+}
+
+#[test]
+fn a_bad_mcp_server_in_the_file_is_refused_naming_it() {
+    let with = |server: &str| {
+        format!(
+            "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile:\n      provider: claude-code\n    mcp_servers:\n      - {server}\n"
+        )
+    };
+    for (bad, needle) in [
+        (
+            "name: fogon\n        transport: http\n        url: https://a.example/",
+            "`fogon` is always present",
+        ),
+        ("name: a\n        transport: stdio", "needs a command"),
+        ("name: a\n        transport: http", "needs a url"),
+        (
+            "name: a\n        transport: http\n        url: http://a.example/",
+            "must be https",
+        ),
+        (
+            "name: a\n        transport: http\n        url: https://a.example/\n        command: x",
+            "no command",
+        ),
+        (
+            "name: A\n        transport: stdio\n        command: x",
+            "name",
+        ),
+        (
+            "name: a\n        transport: stdio\n        command: x\n        tools: [\"*\"]",
+            "wildcard",
+        ),
+        (
+            "name: a\n        transport: stdio\n        command: x\n        secrets: [FOGON_RUN]",
+            "reserved",
+        ),
+        (
+            "name: a\n        transport: stdio\n        command: x\n        color: red",
+            "color",
+        ),
+    ] {
+        let message = error(&with(bad));
+        assert!(message.contains(needle), "{bad}: {message}");
+    }
 }
 
 #[test]

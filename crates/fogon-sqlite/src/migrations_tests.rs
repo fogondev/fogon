@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 37);
+    assert_eq!(applied.len(), 38);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -1573,6 +1573,72 @@ async fn migration_36_adds_the_agent_sandbox_image_and_old_agents_read_none() {
     assert_eq!(again.sandbox_image.as_deref(), Some("fogon-sandbox:dev"));
 }
 
+/// Migration 37: the nullable `mcp_servers` column of agents; an agent from before reads it as no
+/// servers, and one written after keeps what it was given, `fogon` never among them.
+#[tokio::test]
+async fn migration_37_adds_the_agent_mcp_servers_and_old_agents_read_none() {
+    use fogon_core::work::application::WorkStore;
+    use fogon_core::work::domain::{McpServer, McpTransport, SecretName};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    {
+        let v36 = SqliteStateStore::open_with(&path, &migrations()[..36])
+            .await
+            .expect("open v36");
+        drop(v36);
+        let mut conn = raw(&path).await;
+        sqlx::query("INSERT INTO workspaces (name, created_at) VALUES ('default', 1) ON CONFLICT DO NOTHING")
+            .execute(&mut conn)
+            .await
+            .expect("workspace");
+        sqlx::query(
+            "INSERT INTO work_agents (workspace, name, instructions, provider, retry_lost, skills, talk_enabled, created_at, updated_at) VALUES ('default', 'dev', '', 'claude-code', 0, '', 0, 1, 1)",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("agent");
+    }
+    let store = crate::SqliteWorkStore::open(&path).await.expect("migrate");
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(38, "add_agent_harness".into()))
+    );
+    let default = fogon_core::work::domain::WorkspaceName::default();
+    let name = fogon_core::work::domain::AgentName::new("dev").expect("name");
+    let mut agent = store
+        .agent(&default, &name)
+        .await
+        .expect("read")
+        .expect("kept");
+    assert_eq!(agent.mcp_servers.len(), 0);
+    let server = McpServer {
+        name: "acme".to_owned(),
+        transport: McpTransport::Stdio {
+            command: "npx".to_owned(),
+            args: vec!["-y".to_owned()],
+            install: Some("npm i -g acme".to_owned()),
+        },
+        secrets: vec![SecretName::new("ACME_TOKEN").expect("name")],
+        tools: vec!["search".to_owned()],
+    };
+    agent.mcp_servers = vec![server.clone()];
+    store.put_agent(&agent).await.expect("write");
+    let again = store
+        .agent(&default, &name)
+        .await
+        .expect("read")
+        .expect("there");
+    assert_eq!(again.mcp_servers, vec![server]);
+    agent.mcp_servers.clear();
+    store.put_agent(&agent).await.expect("clear");
+    let cleared = store
+        .agent(&default, &name)
+        .await
+        .expect("read")
+        .expect("there");
+    assert_eq!(cleared.mcp_servers.len(), 0);
+}
+
 /// Migration 38: the nullable `harness` column of agents; an agent from before reads it as none,
 /// and one written after keeps what it was given.
 #[tokio::test]
@@ -1581,10 +1647,10 @@ async fn migration_38_adds_the_agent_harness_and_old_agents_read_none() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = db_path(&dir);
     {
-        let v36 = SqliteStateStore::open_with(&path, &migrations()[..36])
+        let v37 = SqliteStateStore::open_with(&path, &migrations()[..37])
             .await
-            .expect("open v36");
-        drop(v36);
+            .expect("open v37");
+        drop(v37);
         let mut conn = raw(&path).await;
         sqlx::query("INSERT INTO workspaces (name, created_at) VALUES ('default', 1) ON CONFLICT DO NOTHING")
             .execute(&mut conn)

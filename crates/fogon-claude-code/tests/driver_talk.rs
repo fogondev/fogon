@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use fogon_claude_code::{ClaudeCodeConfig, ClaudeCodeDriver, GuardConfig};
 use fogon_core::work::application::{Completion, OpenConversation, RunTask};
 use fogon_core::work::domain::{AgentName, ClaimRequest, TicketResult, WorkspaceName};
-use fogon_core::work::runtime::{ProviderDriver, ToolAccess, Turn};
+use fogon_core::work::runtime::{ProviderDriver, ToolAccess, Turn, TurnSecrets};
 use fogon_core::work::testing::{Harness, block_on};
 
 const RUNTIME: &str = "local";
@@ -57,6 +57,7 @@ fn turn<'a>(task: &'a RunTask, access: Option<&'a ToolAccess>) -> Turn<'a> {
         resume: task.session.as_deref(),
         session_lost: false,
         access,
+        secrets: TurnSecrets::default(),
     }
 }
 

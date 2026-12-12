@@ -7,6 +7,51 @@ export type Agent = components["schemas"]["Agent"];
 export type AgentTemplate = components["schemas"]["AgentTemplate"];
 export type AgentCreate = components["schemas"]["AgentCreate"];
 export type AgentUpdate = components["schemas"]["AgentUpdate"];
+export type AgentMcpServer = components["schemas"]["AgentMcpServer"];
+
+/** `fogon` is always present: it is never declared, edited or removed. */
+export const FOGON_SERVER = "fogon";
+
+/** The name of an MCP server the daemon accepts: 1 to 32 characters of `a-z0-9-`, not starting or ending with `-`. */
+export function isMcpServerName(value: string): boolean {
+  return /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(value) && value !== FOGON_SERVER;
+}
+
+/** Whether `value` is a URL the daemon takes for an `http` server: https, or http for localhost. */
+export function isMcpUrl(value: string): boolean {
+  if (/[\s@]/.test(value) || value.length > 512) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    if (url.hostname === "") {
+      return false;
+    }
+    return (
+      url.protocol === "https:" ||
+      (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** The words of a field: split on commas or spaces, trimmed, without empty entries or repeats. */
+export function words(text: string, separator: RegExp = /[\s,]+/): string[] {
+  return [...new Set(text.split(separator).map((word) => word.trim()))].filter(
+    (word) => word !== "",
+  );
+}
+
+/** A secret name as the daemon takes it: letters, digits and `_`, not starting with a digit, never `FOGON_*`. */
+export function isSecretName(value: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(value) && !value.toUpperCase().startsWith("FOGON_");
+}
+
+/** A tool name: named one by one, no wildcard. */
+export function isToolName(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,64}$/.test(value);
+}
 
 /** The template an agent starts from when none is picked (S12): it always ships. */
 export const GENERIC_TEMPLATE = "generic";

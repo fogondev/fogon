@@ -2,6 +2,15 @@
 # profile's, else `lean`), which `createAgent` and `updateAgent` take (null clears it on update; a body without `harness`
 # leaves it). Anything else answers `400 invalid_body`. `fogon sync` renders the base prompt of the agent's projects with it.
 #
+# T3.5 (MCP servers per agent, S7, D144; 2.12.0, additive): `Agent` carries
+# `mcp_servers` (`AgentMcpServer`: the servers it declares besides `fogon`, which is always present and never listed),
+# which `createAgent` and `updateAgent` take (naming the list replaces it, `[]` clears it, a body without it leaves it). A
+# server is `stdio` (a `command` with `args`, started inside the sandbox; `install` runs once when the sandbox is made) or
+# `http` (an https `url`, http only for localhost). `secrets` are secret names (S6) the run injects: environment variables
+# for `stdio`, `Authorization: Bearer` for `http` (one secret at most); `tools` is the allow-list the guard enforces on
+# `mcp__<server>__<tool>` calls (no wildcard; empty allows none). `fogon` declared, a bad shape or a repeated name answers
+# `400 invalid_body`.
+#
 # T3.7 (sandbox image per agent, S4, D153; 2.10.0, additive): `Agent` carries `sandbox` (`AgentSandbox`, its `image` is null
 # when unset: the machine's own image), which `createAgent` and `updateAgent` take (null clears it; a body without
 # `sandbox` leaves it). The image is one word (no whitespace or control characters, not starting with `-`, at most 256
@@ -1995,6 +2004,20 @@ components:
           maxLength: 256
           description: The image its sandboxes start from (one word, not starting with `-`); the machine's own image when null.
 
+    AgentMcpServer:
+      type: object
+      required: [name, transport]
+      description: An MCP server an agent declares besides `fogon`.
+      properties:
+        name: { type: string, pattern: "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", maxLength: 32, description: Not `fogon`, which is reserved. }
+        transport: { type: string, enum: [stdio, http] }
+        command: { type: string, maxLength: 512, description: "`stdio` only: the program, one word." }
+        args: { type: array, maxItems: 16, items: { type: string, maxLength: 512 }, description: "`stdio` only." }
+        install: { type: string, maxLength: 1024, description: "`stdio` only: a shell command run once when the sandbox is made." }
+        url: { type: string, maxLength: 512, description: "`http` only: https, or http for localhost." }
+        secrets: { type: array, maxItems: 8, items: { type: string }, description: Names of secrets; an `http` server takes one at most. }
+        tools: { type: array, maxItems: 64, items: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$" }, description: The tools the agent may call; no wildcard. }
+
     Agent:
       type: object
       required:
@@ -2007,6 +2030,7 @@ components:
         - max_parallel_runs
         - talk
         - sandbox
+        - mcp_servers
         - harness
         - projects
         - default_for
@@ -2029,6 +2053,7 @@ components:
           description: How many of its runs may be active at once; no cap when null.
         talk: { $ref: "#/components/schemas/AgentTalk" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
+        mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" } }
         harness: { $ref: "#/components/schemas/AgentHarness" }
         projects:
           type: array
@@ -2070,6 +2095,7 @@ components:
         max_parallel_runs: { type: integer, minimum: 1 }
         talk: { $ref: "#/components/schemas/AgentTalk" }
         sandbox: { $ref: "#/components/schemas/AgentSandboxUpdate" }
+        mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" }, description: The whole list; it replaces the agent's servers. }
         harness: { type: string, enum: [lean, guided] }
 
     AgentSandboxUpdate:
@@ -2092,6 +2118,7 @@ components:
         max_parallel_runs: { type: [integer, "null"], minimum: 1 }
         talk: { $ref: "#/components/schemas/AgentTalk" }
         sandbox: { $ref: "#/components/schemas/AgentSandboxUpdate" }
+        mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" }, description: The whole list; it replaces the agent's servers. }
         harness: { $ref: "#/components/schemas/AgentHarness" }
 
     Conversation:

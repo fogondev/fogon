@@ -182,6 +182,8 @@ pub struct Agent {
     /// The image its sandboxes start from (`sandbox.image`, T3.7, D153); the machine's image
     /// when absent.
     pub sandbox_image: Option<String>,
+    /// The MCP servers it declares besides `fogon`, which is always there (S7, T3.5, D144).
+    pub mcp_servers: Vec<super::McpServer>,
     /// How much structure the base prompt `fogon sync` renders for its projects carries
     /// (`lean` or `guided`, T2.4d, D151); none: the one of the legacy profile, else `lean`.
     pub harness: Option<String>,
@@ -208,6 +210,7 @@ impl Agent {
             talk_settings: TalkSettings::default(),
             guardrails: Guardrails::default(),
             sandbox_image: None,
+            mcp_servers: Vec::new(),
             harness: None,
             template: None,
             created_at: now,
@@ -231,6 +234,7 @@ impl Agent {
         if let Some(image) = &self.sandbox_image {
             validate_sandbox_image(image)?;
         }
+        super::validate_mcp_servers(&self.mcp_servers)?;
         if let Some(harness) = &self.harness {
             validate_harness(harness)?;
         }
