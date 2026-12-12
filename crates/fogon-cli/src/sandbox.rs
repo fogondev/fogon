@@ -61,15 +61,8 @@ fn state_dir(home: &Path) -> PathBuf {
     home.join(".fogon").join("sandbox")
 }
 
-fn program(var: &str, default: &str) -> String {
-    std::env::var(var)
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| default.to_owned())
-}
-
 fn sbx() -> Command {
-    Command::new(program("FOGON_SBX", "sbx"))
+    Command::new(fogon_launcher::sbx_program())
 }
 
 /// Runs one `fogon sandbox` command.
@@ -128,7 +121,7 @@ fn build(
             dockerfile.display()
         ));
     }
-    let docker = program("FOGON_DOCKER", "docker");
+    let docker = fogon_launcher::docker_program();
     say(
         out,
         &format!(
