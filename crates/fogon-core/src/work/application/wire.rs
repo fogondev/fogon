@@ -1043,6 +1043,10 @@ impl TryFrom<TaskDto> for RunTask {
     type Error = DomainError;
 
     fn try_from(dto: TaskDto) -> Result<Self, DomainError> {
+        // The image reaches `sbx create -t`: the runtime checks it too, whoever sent it.
+        if let Some(image) = &dto.sandbox_image {
+            crate::work::domain::validate_sandbox_image(image)?;
+        }
         Ok(Self {
             run: dto.run.try_into()?,
             ticket: dto.ticket.try_into()?,
