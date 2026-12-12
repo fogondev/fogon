@@ -579,6 +579,11 @@ impl StartGuard for StartWatch<'_> {
                     Some(reply) if reply.cancel.contains(&self.run) => {
                         return StartInterrupt::Cancelled;
                     }
+                    // Not renewed: the run left this runtime's leases (a person cancelled it
+                    // while it was only claimed, or it ended elsewhere). Nothing to report.
+                    Some(reply) if !reply.renewed.contains(&self.run) => {
+                        return StartInterrupt::LeaseLost;
+                    }
                     Some(_) => {}
                     None => std::future::pending::<()>().await,
                 },
@@ -798,6 +803,7 @@ mod tests {
         );
         // News of other runs changes nothing; a cancel of this one stops it.
         let other = HeartbeatReply {
+            renewed: vec![task.run.id.clone()],
             cancel: vec![fogon_core::work::domain::RunId::new("other".to_owned())],
             ..HeartbeatReply::default()
         };
@@ -822,6 +828,36 @@ mod tests {
         );
         // The runtime going down is a lost lease: the script dies and the run is requeued.
         shutdown.send(true).unwrap();
+        assert_eq!(
+            within_a_second(&mut guard, Duration::from_secs(60)).await,
+            Some(StartInterrupt::LeaseLost)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_person_cancelling_a_run_still_in_before_start_stops_its_script() {
+        // A claimed run that is cancelled leaves the runtime's leases at once: the next heartbeat
+        // does not renew it, and that is what the watch must hear.
+        let harness = Harness::new();
+        let task = claimed(&harness).await;
+        let (send, mut rx) = mpsc::unbounded_channel();
+        let (mut guard, _shutdown) = watch_over(&mut rx, &task);
+        let renewed = harness
+            .plane
+            .heartbeat(&claim_request().runtime)
+            .await
+            .unwrap();
+        assert_eq!(renewed.renewed, vec![task.run.id.clone()]);
+        send.send(renewed).unwrap();
+        harness.plane.cancel_ticket(&task.ticket.key).await.unwrap();
+        send.send(
+            harness
+                .plane
+                .heartbeat(&claim_request().runtime)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             within_a_second(&mut guard, Duration::from_secs(60)).await,
             Some(StartInterrupt::LeaseLost)
