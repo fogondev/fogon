@@ -61,6 +61,21 @@ refused for any other with a message saying so; `ls` prints one name per line: a
 token's own otherwise. `fogon orchestrator token create|revoke` take `--workspace <name>` to act inside one; see
 [orchestrator-and-runtimes.md](orchestrator-and-runtimes.md). Exit code 0 when done, 1 when it failed, 2 on a usage error.
 
+## `fogon runtime`
+
+```
+fogon runtime register --orchestrator <url> --name <name> [--launcher sbx|docker|host] [--label L] --token-stdin [--print-token]
+fogon runtime serve [--token-file <path>] [...]
+fogon runtime status [--token-file <path>]
+```
+
+`serve` finds the runtime's token in the keychain, else in the systemd credential `fogon-runtime-token`
+(`$CREDENTIALS_DIRECTORY`, `LoadCredential=` in the unit), else in the file of `--token-file`. The flag has no default:
+the file is read only when you pass it, and only if it is a regular file (not a link) owned by you with mode 0600 or
+stricter; one trailing newline is ignored. `register --print-token` is for a machine without a keychain: it prints the
+runtime's token once on standard output and stores it nowhere. See
+[orchestrator-and-runtimes.md](orchestrator-and-runtimes.md). Exit code 0 when done, 1 when it failed, 2 on a usage error.
+
 ## `fogon agent`
 
 ```sh
