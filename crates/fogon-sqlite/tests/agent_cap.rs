@@ -82,7 +82,7 @@ async fn seeded(store: &SqliteWorkStore) {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn racing_claimers_never_exceed_the_agent_cap() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = SqliteWorkStore::open(&dir.path().join("work.db"))

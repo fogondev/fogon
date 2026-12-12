@@ -24,7 +24,7 @@ fogon-core = { path = "../fogon-core", features = ["testing"] }
 # Postgres rendering of the migrations (AC16); no server involved.
 sea-query = { workspace = true, features = ["backend-postgres"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 
 [lints]
 workspace = true
