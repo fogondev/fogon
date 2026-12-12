@@ -21,6 +21,7 @@
 mod config;
 mod conn;
 mod control;
+mod declarative;
 mod runtime;
 mod stream;
 mod user;

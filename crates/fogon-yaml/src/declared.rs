@@ -1,0 +1,370 @@
+//! The file of `fogon apply` and `fogon export` (D139): the agents and projects of one workspace
+//! as versionable text.
+//!
+//! ```yaml
+//! schema: 1
+//! workspace: "acme"
+//! agents:
+//!   - name: "dev"
+//!     template: "generic"        # where a new agent starts; never changes one that exists
+//!     instructions: |
+//!       You are a software agent.
+//!     profile:
+//!       provider: "claude-code"
+//!       model: "sonnet"
+//!     skills: []
+//!     talk:
+//!       enabled: false
+//! projects:
+//!   - name: "shop"
+//!     key_prefix: "SHOP"
+//!     repos:
+//!       - url: "https://github.com/acme/shop"
+//!         home: true
+//!     max_concurrent_runs: 1
+//!     default_agent: "dev"
+//!     agents: ["dev"]
+//! ```
+//!
+//! `schema` is the version of the format (only 1 is known; a file without it is refused) and an
+//! unknown key is an error at every level, so a typo is caught instead of ignored. The rendered
+//! system prompt of a project is not part of the file: `fogon sync` owns it (D133).
+
+use std::fmt::Write as _;
+
+use fogon_core::factory::application::{
+    DECLARED_SCHEMA, Declared, DeclaredAgent, DeclaredProject, FactorySourceError,
+};
+use fogon_core::work::domain::{
+    AgentName, AgentProfile, KeyPrefix, Repo, TalkConfig, WorkspaceName,
+};
+use serde::Deserialize;
+
+use crate::render::quoted;
+use crate::{MAX_FILE_BYTES, errors, options};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileDto {
+    schema: u32,
+    workspace: String,
+    #[serde(default)]
+    agents: Vec<AgentDto>,
+    #[serde(default)]
+    projects: Vec<ProjectDto>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentDto {
+    name: String,
+    template: Option<String>,
+    instructions: String,
+    profile: ProfileDto,
+    #[serde(default)]
+    skills: Vec<String>,
+    max_parallel_runs: Option<u32>,
+    #[serde(default)]
+    talk: TalkDto,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileDto {
+    provider: String,
+    model: Option<String>,
+    effort: Option<String>,
+    limits: Option<LimitsDto>,
+    runtime: Option<String>,
+    label: Option<String>,
+    #[serde(default)]
+    retry_lost: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsDto {
+    minutes: Option<u32>,
+    tokens: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TalkDto {
+    #[serde(default)]
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectDto {
+    name: String,
+    key_prefix: String,
+    #[serde(default)]
+    repos: Vec<RepoDto>,
+    max_concurrent_runs: Option<u32>,
+    default_agent: Option<String>,
+    agents: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepoDto {
+    url: String,
+    #[serde(default)]
+    home: bool,
+}
+
+fn malformed(location: &str, message: impl Into<String>) -> FactorySourceError {
+    FactorySourceError::Malformed {
+        location: location.to_owned(),
+        line: None,
+        column: None,
+        message: message.into(),
+    }
+}
+
+fn agent_name(location: &str, text: &str) -> Result<AgentName, FactorySourceError> {
+    AgentName::new(text).map_err(|error| malformed(location, error.to_string()))
+}
+
+/// Parses the text of an apply file; `location` only names it in errors.
+///
+/// # Errors
+/// [`FactorySourceError::Malformed`] when the text is not a valid file: unreadable YAML, an
+/// unknown key, no `schema` or one that is not 1, a name or key prefix that is not valid.
+pub fn parse_declared(location: &str, text: &str) -> Result<Declared, FactorySourceError> {
+    if text.len() > MAX_FILE_BYTES {
+        return Err(malformed(location, "the file is too large"));
+    }
+    let dto: FileDto = serde_saphyr::from_str_with_options(text, options())
+        .map_err(|error| errors::map(location, &error))?;
+    if dto.schema != DECLARED_SCHEMA {
+        return Err(malformed(location, "unsupported schema (only 1 is known)"));
+    }
+    let workspace = WorkspaceName::new(&dto.workspace)
+        .map_err(|error| malformed(location, error.to_string()))?;
+    let agents = dto
+        .agents
+        .into_iter()
+        .map(|agent| {
+            let mut profile = AgentProfile::new(&agent.profile.provider);
+            profile.model = agent.profile.model;
+            profile.effort = agent.profile.effort;
+            profile.runtime = agent.profile.runtime;
+            profile.label = agent.profile.label;
+            profile.retry_lost = agent.profile.retry_lost;
+            if let Some(limits) = agent.profile.limits {
+                profile.limits_minutes = limits.minutes;
+                profile.limits_tokens = limits.tokens;
+            }
+            Ok(DeclaredAgent {
+                name: agent_name(location, &agent.name)?,
+                template: agent.template,
+                instructions: agent.instructions,
+                profile,
+                skills: agent.skills,
+                max_parallel_runs: agent.max_parallel_runs,
+                talk: TalkConfig {
+                    enabled: agent.talk.enabled,
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, FactorySourceError>>()?;
+    let projects = dto
+        .projects
+        .into_iter()
+        .map(|project| {
+            let names = |list: Vec<String>| {
+                list.iter()
+                    .map(|name| agent_name(location, name))
+                    .collect::<Result<Vec<_>, _>>()
+            };
+            Ok(DeclaredProject {
+                name: project.name,
+                key_prefix: KeyPrefix::new(&project.key_prefix)
+                    .map_err(|error| malformed(location, error.to_string()))?,
+                repos: project
+                    .repos
+                    .into_iter()
+                    .map(|repo| Repo {
+                        url: repo.url,
+                        home: repo.home,
+                    })
+                    .collect(),
+                max_concurrent_runs: project.max_concurrent_runs,
+                default_agent: project
+                    .default_agent
+                    .map(|name| agent_name(location, &name))
+                    .transpose()?,
+                agents: project.agents.map(names).transpose()?,
+            })
+        })
+        .collect::<Result<Vec<_>, FactorySourceError>>()?;
+    Ok(Declared {
+        workspace,
+        agents,
+        projects,
+    })
+}
+
+/// `key: text` as a YAML block scalar when that reads back exactly, else a quoted one.
+fn put_text(out: &mut String, indent: usize, key: &str, text: &str) {
+    let pad = " ".repeat(indent);
+    match block_lines(text) {
+        Some((indicator, lines)) => {
+            let _ = writeln!(out, "{pad}{key}: {indicator}");
+            for line in lines {
+                if line.is_empty() {
+                    out.push('\n');
+                } else {
+                    let _ = writeln!(out, "{pad}  {line}");
+                }
+            }
+        }
+        None => {
+            let _ = writeln!(out, "{pad}{key}: {}", quoted(text));
+        }
+    }
+}
+
+/// The header (`|`, `|-` or `|+`) and the lines of a block scalar for `text`, when it has an exact
+/// one: several lines, a first line that starts with a non-blank character, no control or
+/// invisible formatting character, no line of blanks only (which a block may not keep).
+fn block_lines(text: &str) -> Option<(&'static str, Vec<&str>)> {
+    if !text.contains('\n') {
+        return None;
+    }
+    let body = text.trim_end_matches('\n');
+    let trailing = text.len() - body.len();
+    let first = body.chars().next()?;
+    if first.is_whitespace() {
+        return None;
+    }
+    let plain = body.chars().all(|c| {
+        c == '\n'
+            || (!c.is_control()
+                && (c == ' ' || !c.is_whitespace())
+                && !fogon_core::shared::domain::is_cf(c))
+    });
+    if !plain
+        || body
+            .lines()
+            .any(|line| !line.is_empty() && line.trim().is_empty())
+    {
+        return None;
+    }
+    let mut lines: Vec<&str> = body.split('\n').collect();
+    let indicator = match trailing {
+        0 => "|-",
+        1 => "|",
+        extra => {
+            lines.extend(std::iter::repeat_n("", extra - 1));
+            "|+"
+        }
+    };
+    Some((indicator, lines))
+}
+
+fn put_opt(out: &mut String, indent: usize, key: &str, value: Option<&str>) {
+    if let Some(value) = value {
+        let _ = writeln!(out, "{}{key}: {}", " ".repeat(indent), quoted(value));
+    }
+}
+
+fn put_list(out: &mut String, indent: usize, key: &str, items: &[String]) {
+    let pad = " ".repeat(indent);
+    if items.is_empty() {
+        let _ = writeln!(out, "{pad}{key}: []");
+    } else {
+        let _ = writeln!(out, "{pad}{key}:");
+        for item in items {
+            let _ = writeln!(out, "{pad}  - {}", quoted(item));
+        }
+    }
+}
+
+/// The text of an apply file for `declared`, in canonical order; reading it back gives the same
+/// value and rendering that again gives the same text.
+#[must_use]
+pub fn render_declared(declared: &Declared) -> String {
+    let declared = declared.clone().canonical();
+    let mut out = String::from(
+        "# Agents and projects of a workspace, for `fogon apply -f` (D139). Written by `fogon export`; edit freely.\n",
+    );
+    let _ = writeln!(out, "schema: {DECLARED_SCHEMA}");
+    let _ = writeln!(out, "workspace: {}", quoted(declared.workspace.as_str()));
+    if declared.agents.is_empty() {
+        out.push_str("agents: []\n");
+    } else {
+        out.push_str("agents:\n");
+    }
+    for agent in &declared.agents {
+        let _ = writeln!(out, "  - name: {}", quoted(agent.name.as_str()));
+        put_opt(&mut out, 4, "template", agent.template.as_deref());
+        put_text(&mut out, 4, "instructions", &agent.instructions);
+        let profile = &agent.profile;
+        out.push_str("    profile:\n");
+        let _ = writeln!(out, "      provider: {}", quoted(&profile.provider));
+        put_opt(&mut out, 6, "model", profile.model.as_deref());
+        put_opt(&mut out, 6, "effort", profile.effort.as_deref());
+        if profile.limits_minutes.is_some() || profile.limits_tokens.is_some() {
+            out.push_str("      limits:\n");
+            if let Some(minutes) = profile.limits_minutes {
+                let _ = writeln!(out, "        minutes: {minutes}");
+            }
+            if let Some(tokens) = profile.limits_tokens {
+                let _ = writeln!(out, "        tokens: {tokens}");
+            }
+        }
+        put_opt(&mut out, 6, "runtime", profile.runtime.as_deref());
+        put_opt(&mut out, 6, "label", profile.label.as_deref());
+        if profile.retry_lost {
+            out.push_str("      retry_lost: true\n");
+        }
+        put_list(&mut out, 4, "skills", &agent.skills);
+        if let Some(max) = agent.max_parallel_runs {
+            let _ = writeln!(out, "    max_parallel_runs: {max}");
+        }
+        out.push_str("    talk:\n");
+        let _ = writeln!(out, "      enabled: {}", agent.talk.enabled);
+    }
+    if declared.projects.is_empty() {
+        out.push_str("projects: []\n");
+    } else {
+        out.push_str("projects:\n");
+    }
+    for project in &declared.projects {
+        let _ = writeln!(out, "  - name: {}", quoted(&project.name));
+        let _ = writeln!(
+            out,
+            "    key_prefix: {}",
+            quoted(project.key_prefix.as_str())
+        );
+        if project.repos.is_empty() {
+            out.push_str("    repos: []\n");
+        } else {
+            out.push_str("    repos:\n");
+        }
+        for repo in &project.repos {
+            let _ = writeln!(out, "      - url: {}", quoted(&repo.url));
+            if repo.home {
+                out.push_str("        home: true\n");
+            }
+        }
+        if let Some(max) = project.max_concurrent_runs {
+            let _ = writeln!(out, "    max_concurrent_runs: {max}");
+        }
+        put_opt(
+            &mut out,
+            4,
+            "default_agent",
+            project.default_agent.as_ref().map(AgentName::as_str),
+        );
+        if let Some(agents) = &project.agents {
+            let names: Vec<String> = agents.iter().map(ToString::to_string).collect();
+            put_list(&mut out, 4, "agents", &names);
+        }
+    }
+    out
+}

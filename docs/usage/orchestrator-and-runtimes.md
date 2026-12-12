@@ -106,6 +106,11 @@ The CLI is `fogon agent` ([cli.md](cli.md)); the client has `agents()`, `agent`,
 `delete_agent`, `agent_templates`, `project_agents`, `assign_agent`, `unassign_agent`, `set_default_agent` and
 `reassign_ticket`, all following `with_workspace`.
 
+`fogon apply -f <file>` and `fogon export` ([cli.md](cli.md)) are the declarative mode over these same routes: apply
+compares the file with the workspace and calls the agent, project and assignment routes above in order (agents, projects,
+assignments, defaults, unassignments), and export reads them back; `UserClient` implements the core's
+`DeclarativeTarget` port for it.
+
 The Rust client (`fogon-orchestrator-client`) uses the alias paths unless `UserClient::with_workspace(...)` is set;
 `workspaces()` and `create_workspace(name)` call the workspace routes. The contract is
 `.fogon/contracts/orchestrator.yaml` (1.2.0, which added the agents).
