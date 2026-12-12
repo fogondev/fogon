@@ -52,7 +52,7 @@ use fogon_core::factory::application::{
 };
 use fogon_core::work::domain::{
     AgentName, AgentProfile, KeyPrefix, McpServer, McpTransport, Repo, SecretName, TalkConfig,
-    WorkspaceName, validate_mcp_servers, validate_sandbox_image,
+    WorkspaceName, validate_harness, validate_mcp_servers, validate_sandbox_image,
 };
 use serde::Deserialize;
 
@@ -87,6 +87,7 @@ struct AgentDto {
     guardrails: GuardrailsYaml,
     #[serde(default)]
     sandbox: SandboxDto,
+    harness: Option<String>,
     #[serde(default)]
     mcp_servers: Vec<McpServerYaml>,
 }
@@ -288,6 +289,14 @@ pub fn parse_declared(location: &str, text: &str) -> Result<Declared, FactorySou
                     })
                     .transpose()?,
                 mcp_servers: mcp_servers(agent.mcp_servers).map_err(|e| malformed(location, e))?,
+                harness: agent
+                    .harness
+                    .map(|harness| {
+                        validate_harness(&harness)
+                            .map(|()| harness)
+                            .map_err(|error| malformed(location, error.to_string()))
+                    })
+                    .transpose()?,
             })
         })
         .collect::<Result<Vec<_>, FactorySourceError>>()?;
@@ -492,6 +501,9 @@ pub fn render_declared(declared: &Declared) -> String {
             let _ = writeln!(out, "      image: {}", quoted(image));
         }
         render_mcp_servers(&mut out, &agent.mcp_servers);
+        if let Some(harness) = &agent.harness {
+            let _ = writeln!(out, "    harness: {}", quoted(harness));
+        }
         render_guardrails(&mut out, 4, &agent.guardrails, false);
     }
     if declared.projects.is_empty() {

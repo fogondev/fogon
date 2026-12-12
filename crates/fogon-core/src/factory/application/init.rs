@@ -3,8 +3,7 @@
 
 use super::ports::Environment;
 use crate::factory::domain::{
-    AgentProfileDraft, FactoryDraft, LauncherKind, LocalRuntimeDraft, OrchestratorDraft,
-    OrchestratorMode, ProjectDraft, RepoDraft,
+    FactoryDraft, LauncherKind, LocalRuntimeDraft, OrchestratorDraft, OrchestratorMode,
 };
 
 /// The question about anonymous usage data (D50), word for word.
@@ -28,18 +27,21 @@ pub struct InitAnswers {
     pub provider: String,
     /// Repository of the factory memory, when given.
     pub memory_repo: Option<String>,
-    /// Projects already registered: `(name, url)`; each gets its own agent.
+    /// Projects the person asked to open: `(name, url)`. They are opened as folders and never
+    /// written to `factory.yaml`.
     pub projects: Vec<(String, String)>,
     /// The usage-data answer.
     pub telemetry: bool,
 }
 
-/// The name of the one agent profile `fogon init` writes (D104).
+/// The name of the fallback agent profile every project without its own uses (D104, D151): it is
+/// made from the first provider when `factory.yaml` defines no `agent_profiles`.
 pub const DEFAULT_PROFILE: &str = "default";
 
-/// The `factory.yaml` for these answers: the orchestrator (local with its launcher, or the remote
-/// URL), one agent profile and the projects, each with its own agent (D105). There is no token in
-/// it: the token of a remote orchestrator lives in the system keychain (`fogon login`).
+/// The `factory.yaml` for these answers: machine config only (D151): the orchestrator (local with
+/// its launcher, or the remote URL), the provider, the memory repository and the usage-data
+/// answer. Projects and agents are definitions of the orchestrator, not of this file. There is no
+/// token in it: the token of a remote orchestrator lives in the system keychain (`fogon login`).
 #[must_use]
 pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
     let orchestrator = match answers.mode {
@@ -61,24 +63,6 @@ pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
         orchestrator,
         providers: vec![answers.provider.clone()],
         provider_billing: vec![None],
-        agent_profiles: vec![AgentProfileDraft {
-            name: DEFAULT_PROFILE.to_owned(),
-            provider: answers.provider.clone(),
-            ..AgentProfileDraft::default()
-        }],
-        projects: answers
-            .projects
-            .iter()
-            .map(|(name, url)| ProjectDraft {
-                name: name.clone(),
-                repos: vec![RepoDraft {
-                    url: url.clone(),
-                    home: Some(true),
-                }],
-                agent_profile: Some(DEFAULT_PROFILE.to_owned()),
-                ..ProjectDraft::default()
-            })
-            .collect(),
         memory_repo: answers.memory_repo.clone(),
         telemetry: Some(answers.telemetry),
         ..FactoryDraft::default()
@@ -198,13 +182,25 @@ mod tests {
         let factory = load_factory(&Draft(draft), &Vars(HashMap::new())).expect("valid");
         assert_eq!(factory.orchestrator().mode(), OrchestratorMode::Local);
         assert_eq!(factory.orchestrator().runtime().launcher, LauncherKind::Sbx);
-        assert_eq!(factory.agent_profiles().len(), 1);
-        assert_eq!(factory.projects().len(), 1);
-        assert_eq!(
-            factory.projects()[0].agent_profile.as_str(),
-            DEFAULT_PROFILE
-        );
         assert_eq!(factory.telemetry(), Some(false));
+    }
+
+    #[test]
+    fn the_default_factory_defines_no_projects_and_no_profiles() {
+        let draft = default_draft(&answers());
+        assert!(
+            draft.projects.is_empty(),
+            "projects live in the orchestrator"
+        );
+        assert!(
+            draft.agent_profiles.is_empty(),
+            "agents live in the orchestrator"
+        );
+        let factory = load_factory(&Draft(draft), &Vars(HashMap::new())).expect("valid");
+        // The one agent every project falls back to is made from the provider.
+        assert_eq!(factory.agent_profiles().len(), 1);
+        assert_eq!(factory.agent_profiles()[0].name.as_str(), DEFAULT_PROFILE);
+        assert_eq!(factory.projects().len(), 0);
     }
 
     #[test]
@@ -222,12 +218,14 @@ mod tests {
     }
 
     #[test]
-    fn every_provider_gets_the_same_one_profile() {
+    fn every_provider_gets_the_same_one_fallback_profile() {
         for provider in ["claude-code", "codex"] {
             let mut other = answers();
             other.provider = provider.to_owned();
             let draft = default_draft(&other);
-            assert_eq!(draft.agent_profiles[0].provider, provider);
+            assert_eq!(draft.providers, vec![provider.to_owned()]);
+            let factory = load_factory(&Draft(draft), &Vars(HashMap::new())).expect("valid");
+            assert_eq!(factory.agent_profiles()[0].provider.id(), provider);
         }
     }
 

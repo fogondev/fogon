@@ -184,6 +184,9 @@ pub struct Agent {
     pub sandbox_image: Option<String>,
     /// The MCP servers it declares besides `fogon`, which is always there (S7, T3.5, D144).
     pub mcp_servers: Vec<super::McpServer>,
+    /// How much structure the base prompt `fogon sync` renders for its projects carries
+    /// (`lean` or `guided`, T2.4d, D151); none: the one of the legacy profile, else `lean`.
+    pub harness: Option<String>,
     /// The template it was created from; an edit never changes it.
     pub template: Option<String>,
     /// When it was created, Unix milliseconds.
@@ -208,6 +211,7 @@ impl Agent {
             guardrails: Guardrails::default(),
             sandbox_image: None,
             mcp_servers: Vec::new(),
+            harness: None,
             template: None,
             created_at: now,
             updated_at: now,
@@ -231,7 +235,28 @@ impl Agent {
             validate_sandbox_image(image)?;
         }
         super::validate_mcp_servers(&self.mcp_servers)?;
+        if let Some(harness) = &self.harness {
+            validate_harness(harness)?;
+        }
         self.guardrails.validate()
+    }
+}
+
+/// The values `harness` accepts.
+pub const HARNESSES: [&str; 2] = ["lean", "guided"];
+
+/// Checks the `harness` of an agent: `lean` or `guided`.
+///
+/// # Errors
+/// [`DomainError::Invalid`] naming the field and the accepted values.
+pub fn validate_harness(harness: &str) -> Result<(), DomainError> {
+    if HARNESSES.contains(&harness) {
+        Ok(())
+    } else {
+        Err(DomainError::Invalid(format!(
+            "harness {} is not one of: lean, guided",
+            crate::shared::domain::quote(harness)
+        )))
     }
 }
 

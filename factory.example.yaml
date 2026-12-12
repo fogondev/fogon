@@ -37,51 +37,14 @@ providers:
 # `fogon permissions install` (unless `--stack-commands` is given).
 # stack_commands: [cargo, make]
 
-# Agent profiles (D105): how a project's agent runs. Each project has ONE agent, built from the
-# profile it picks; it loads skills when the task touches their area and delegates to sub-agents
-# when the work splits by context. Several profiles can be declared (for example one with a larger
-# model for hard projects). `provider` must be listed in `providers`. With a single profile, every project uses it unless it names another.
-agent_profiles:
-  - name: default
-    provider: claude-code
-    # Optional. Without it the agent uses the provider's own default model.
-    # model: opus
-    # Optional: low, medium or high.
-    # effort: high
-    # Optional: `lean` (goal, reasons and done criteria; for frontier models) or `guided` (the same plus a
-    # working loop, the skills listed and a fixed final report; for small models; D104). Without it:
-    # `lean` when the model is a frontier model of the provider (or `model` is not set), `guided` for a
-    # local or unknown model (D111). A value set here always wins.
-    # harness: lean
-    # Optional. The real limits of one task run, shown to the agent by the turn meter (D103). Both are
-    # advisory (the agent's prompt and the meter's lines) except that, on Claude Code, the meter stops
-    # the run at 120 % of either number. Budgets under 100000 tokens or 5 minutes are refused.
-    # limits:
-    #   tokens: 400000
-    #   minutes: 60
-    # Optional: `use_budget` (the default: spend what the task needs, on checking) or `finish_fast`.
-    # pace: use_budget
-
-# Projects the factory works on, each with its own agent (named like the project). Projects can
-# also live in their own repository: `fogon project add <folder>` opens a folder with a
-# `.fogon/project.yaml` (the fields of one entry below plus `schema: 1`; D93, D94). The opened
-# folders are listed in `~/.fogon/folders.yaml`, beside this file when it lives in `~/.fogon/`.
-projects:
-  - name: my-project
-    # At least one repo, exactly one with `home: true` (the repo that holds the project's memory).
-    repos:
-      - url: https://github.com/example/my-project
-        home: true
-    # The profile of the project's agent; optional when only one profile is declared.
-    agent_profile: default
-    # What "done" means here, in the agent's prompt (up to 20 short lines). Optional.
-    done_criteria:
-      - CI is green
-      - the change is covered by tests
-    # The branch pull requests must target; default `develop`.
-    # base_branch: develop
-    # Prefix of the ticket keys (2 to 6 of A-Z and 0-9). Without it, derived from the name.
-    key_prefix: MYPR
+# Projects and agents are NOT defined here (D151): they live in the orchestrator.
+#   fogon project add <folder> --name <name>   opens a folder with a `.fogon/project.yaml`
+#   fogon agent create <name> [--harness lean|guided] ...   or the Agents screen of the app
+#   fogon apply -f fogon.yaml / fogon export    the same, as a versionable file
+# `.fogon/project.yaml` keeps what belongs to the repo (`base_branch`, `done_criteria`) and seeds the
+# project's name and repositories when the folder is added. Files that still list `projects:` and
+# `agent_profiles:` keep loading with a warning: run `fogon export` to migrate them.
+# A project without an agent of its own uses the one made from the first of `providers`.
 
 # Preferences of the human who runs the factory.
 human:

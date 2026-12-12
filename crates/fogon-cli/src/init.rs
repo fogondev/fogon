@@ -60,11 +60,12 @@ pub(crate) struct InitArgs {
     /// Remote mode: read the token from one line of standard input.
     #[arg(long)]
     pub(crate) token_stdin: bool,
-    /// Provider of the default agent profile.
+    /// Provider of the agents that have no profile of their own (the first of `providers:`).
     /// Without it: the first agent CLI found (claude first) when asking, else `claude-code`.
     #[arg(long, value_name = "PROVIDER", value_parser = ["claude-code"])]
     pub(crate) provider: Option<String>,
-    /// A local clone to add as a project (repeatable).
+    /// A local clone to open as a project (repeatable): it is added to `~/.fogon/folders.yaml`
+    /// like `fogon project add`, never to `factory.yaml`. The folder must be inside your home.
     #[arg(long, value_name = "PATH")]
     pub(crate) project: Vec<PathBuf>,
     /// Repository that holds the factory memory.
@@ -169,6 +170,7 @@ pub(crate) fn init(
             .clone()
             .unwrap_or_else(|| "claude-code".to_owned()),
         projects: Vec::new(),
+        folders: Vec::new(),
     };
     match flow.steps(now) {
         Ok(()) => ExitCode::SUCCESS,
@@ -188,6 +190,8 @@ struct Flow<'o, 's, 'p> {
     provider: String,
     /// The projects added so far.
     projects: Vec<ProjectCandidate>,
+    /// The folder of each project added so far, by name: opened once the file is settled.
+    folders: Vec<(String, PathBuf)>,
 }
 
 impl Flow<'_, '_, '_> {
@@ -198,7 +202,7 @@ impl Flow<'_, '_, '_> {
         let known = self.known_telemetry(exists)?;
         say(self.out, "2. Orchestrator");
         let (mode, url, launcher) = self.orchestrator_step()?;
-        say(self.out, "3. factory.yaml: one agent profile");
+        say(self.out, "3. factory.yaml: machine config");
         let memory_repo = self.projects_step()?;
         say(self.out, "5. Usage data");
         let telemetry = match known {
@@ -232,7 +236,29 @@ impl Flow<'_, '_, '_> {
             telemetry,
         };
         self.write_step(&action, &answers)?;
+        self.open_folders()?;
         self.finish(&answers)
+    }
+
+    /// Opens each `--project` clone as a project folder (D93): projects are definitions of the
+    /// orchestrator, not lines of `factory.yaml` (D151).
+    fn open_folders(&mut self) -> Result<(), ExitCode> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        for (name, path) in std::mem::take(&mut self.folders) {
+            // A folder that already has its project file names the project itself.
+            let seeded = path.join(".fogon/project.yaml").exists();
+            let code = crate::project::open_folder(
+                (&mut *self.out, &mut *self.err),
+                self.place.config,
+                home.as_deref(),
+                &path,
+                (!seeded).then_some(name.as_str()),
+            );
+            if code != ExitCode::SUCCESS {
+                return Err(code);
+            }
+        }
+        Ok(())
     }
 
     /// Step 1: which agent CLIs this machine has. Informational: it never stops `init`.
@@ -290,9 +316,16 @@ impl Flow<'_, '_, '_> {
                 return Err(usage(self.err, &format!("{shown}: that name is taken too")));
             }
         }
+        if !inside_home(path) {
+            return Err(usage(
+                self.err,
+                &format!("{shown}: a project folder must be inside your home (D93)"),
+            ));
+        }
         if !path.join(".fogon").is_dir() && !self.offer_init_project(path, &shown)? {
             return Ok(());
         }
+        self.folders.push((candidate.name.clone(), path.to_owned()));
         self.projects.push(candidate);
         Ok(())
     }
@@ -664,6 +697,15 @@ impl Flow<'_, '_, '_> {
     }
 }
 
+/// Whether `path` is strictly inside the home directory (both resolved), the rule of D93.
+fn inside_home(path: &Path) -> bool {
+    let Some(home) = std::env::var_os("HOME").and_then(|home| std::fs::canonicalize(home).ok())
+    else {
+        return false;
+    };
+    std::fs::canonicalize(path).is_ok_and(|path| path != home && path.starts_with(&home))
+}
+
 /// Why the origin URL of a clone could not be read.
 enum GitProblem {
     /// `git` is not installed.
@@ -728,10 +770,9 @@ fn plan_line(action: &FactoryFileAction, path: &Path, answers: &InitAnswers) -> 
     let path = path.display();
     match action {
         FactoryFileAction::Create => format!(
-            "  create   {path}   ({}; 1 agent profile; {} project{})",
+            "  create   {path}   ({}; machine config only){}",
             orchestrator_text(answers),
-            answers.projects.len(),
-            if answers.projects.len() == 1 { "" } else { "s" }
+            opened_text(answers)
         ),
         FactoryFileAction::Keep => {
             format!("  keep     {path}   (exists; pass --replace to replace it)")
@@ -739,6 +780,15 @@ fn plan_line(action: &FactoryFileAction, path: &Path, answers: &InitAnswers) -> 
         FactoryFileAction::Replace { backup } => {
             format!("  replace  {path}   (the current file is kept as {backup})")
         }
+    }
+}
+
+/// What the plan says about the folders `init` opens as projects.
+fn opened_text(answers: &InitAnswers) -> String {
+    match answers.projects.len() {
+        0 => String::new(),
+        1 => "; opens 1 project folder".to_owned(),
+        n => format!("; opens {n} project folders"),
     }
 }
 
