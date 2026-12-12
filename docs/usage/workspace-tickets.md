@@ -131,7 +131,7 @@ the API (`can_create` of the agent). A project of another workspace answers as i
 | --- | --- |
 | Chain depth | The ticket of the run is already at depth 2. A ticket a person made is at depth 0; one an agent makes from a run is one deeper than that run's ticket |
 | Per run | The run already created 10 tickets (projects and workspace together) |
-| Tainted run | The run's project has an agent that reads text from outside (D67): it creates nothing, so an injected prompt cannot become queued work |
+| Tainted run | The run's project has an agent that reads text from outside (D67): it creates nothing, so an injected prompt cannot become queued work. Today no reader of outside text is wired, so no run is tainted yet: the other limits still apply |
 | Scope | `can_create` does not cover the target |
 
 A refusal is an error of the tool with the reason, and nothing is created. The API never makes a ticket of origin `agent`: a
