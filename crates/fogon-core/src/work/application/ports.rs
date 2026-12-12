@@ -5,7 +5,8 @@ use async_trait::async_trait;
 
 use super::error::WorkError;
 use crate::work::domain::{
-    Agent, AgentName, AgentTemplate, ClaimRequest, Message, NewMessage, Project, PullChange, Run,
+    Agent, AgentName, AgentTemplate, ClaimRequest, Conversation, ConversationId,
+    ConversationMessage, Message, NewConversationMessage, NewMessage, Project, PullChange, Run,
     RunEvent, RunId, RunStatus, Ticket, TicketDraft, TicketId, TicketKey, TicketStatus, Workspace,
     WorkspaceName,
 };
@@ -69,6 +70,15 @@ pub struct TicketFilter {
     pub project: Option<String>,
     /// Only in this state.
     pub status: Option<TicketStatus>,
+}
+
+/// Which conversations to list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConversationFilter {
+    /// Only this agent's.
+    pub agent: Option<AgentName>,
+    /// Only about this project.
+    pub project: Option<String>,
 }
 
 /// Where the orchestrator's work lives (D123). SQL, if any, never leaves the adapter.
@@ -245,6 +255,76 @@ pub trait WorkStore: Send + Sync {
         project: &str,
         submission_id: &str,
     ) -> Result<Option<Message>, WorkError>;
+
+    /// Stores a new conversation (S9). Its agent must exist in its workspace, and its project, if
+    /// it has one, must be a project of that workspace.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for a workspace, agent or project that is not there (or is in
+    /// another workspace); [`WorkError::Conflict`] when the id is taken; [`WorkError::Unavailable`].
+    async fn open_conversation(&self, conversation: &Conversation) -> Result<(), WorkError>;
+
+    /// A conversation by id, whatever its workspace (the caller checks it).
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn conversation(&self, id: &ConversationId) -> Result<Option<Conversation>, WorkError>;
+
+    /// The conversations of a workspace matching `filter`, most recently updated first (then by
+    /// id), at most `limit`.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn conversations(
+        &self,
+        workspace: &WorkspaceName,
+        filter: &ConversationFilter,
+        limit: u32,
+    ) -> Result<Vec<Conversation>, WorkError>;
+
+    /// Appends a message to an open conversation, numbering it after the last one, and moves the
+    /// conversation's `updated_at` to the message's time. It never touches a ticket or a run.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown conversation; [`WorkError::Conflict`] when it is
+    /// closed.
+    async fn append_conversation_message(
+        &self,
+        message: NewConversationMessage,
+    ) -> Result<ConversationMessage, WorkError>;
+
+    /// The messages of a conversation with `seq` above `after`, in order.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn conversation_messages(
+        &self,
+        id: &ConversationId,
+        after: u32,
+        limit: u32,
+    ) -> Result<Vec<ConversationMessage>, WorkError>;
+
+    /// Stores the provider session of a conversation (T5.2 writes it after the first turn).
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown conversation; [`WorkError::Conflict`] when it is
+    /// closed.
+    async fn set_conversation_session(
+        &self,
+        id: &ConversationId,
+        session: &str,
+        now: i64,
+    ) -> Result<Conversation, WorkError>;
+
+    /// Closes a conversation; closing a closed one changes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown conversation.
+    async fn close_conversation(
+        &self,
+        id: &ConversationId,
+        now: i64,
+    ) -> Result<Conversation, WorkError>;
 
     /// A run by id.
     ///

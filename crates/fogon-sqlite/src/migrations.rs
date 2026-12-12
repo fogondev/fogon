@@ -24,8 +24,9 @@ use crate::schema::{
     MetricGuardRefusals, MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges,
     MetricUsage, OrchRuntimes, Problems, ProjectMembers, Projects, RegistryRepos, Routing,
     RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations,
-    SkillLoads, SyncChanges, SyncRuns, WorkAgentProjects, WorkAgents, WorkMessages, WorkProjects,
-    WorkRunEvents, WorkRuns, WorkTickets, Workflows, Workspaces,
+    SkillLoads, SyncChanges, SyncRuns, WorkAgentProjects, WorkAgents, WorkConversationMessages,
+    WorkConversations, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns, WorkTickets, Workflows,
+    Workspaces,
 };
 
 /// One schema statement of a migration.
@@ -201,6 +202,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_ticket_agents(),
         add_audit_log(),
         add_guardrails(),
+        add_conversations(),
     ]
 }
 
@@ -224,6 +226,62 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 30: conversations (S9, D145), their own entity and not a ticket. `work_conversations`
+/// holds one row per conversation: its workspace, its agent, its project (null for a conversation
+/// of the whole workspace), its title, the provider session its turns resume (null until the
+/// first turn), whether it is `open` or `closed`, and when it was created and last touched.
+/// `work_conversation_messages` is its thread, keyed by `(conversation, seq)`. No foreign keys, as
+/// in migration 27: the store checks that the agent and the project are in the workspace when it
+/// opens the conversation. The index serves the newest-first listing of a workspace. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`).
+fn add_conversations() -> Migration {
+    Migration {
+        version: 30,
+        name: "add_conversations",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(WorkConversations::Table)
+                    .col(text_col(WorkConversations::Id))
+                    .col(text_col(WorkConversations::Workspace))
+                    .col(text_col(WorkConversations::Agent))
+                    .col(null_text_col(WorkConversations::Project))
+                    .col(text_col(WorkConversations::Title))
+                    .col(null_text_col(WorkConversations::ProviderSession))
+                    .col(text_col(WorkConversations::Status))
+                    .col(big_col(WorkConversations::CreatedAt))
+                    .col(big_col(WorkConversations::UpdatedAt))
+                    .primary_key(Index::create().col(WorkConversations::Id))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_conversations_workspace")
+                    .table(WorkConversations::Table)
+                    .col(WorkConversations::Workspace)
+                    .col(WorkConversations::UpdatedAt)
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(WorkConversationMessages::Table)
+                    .col(text_col(WorkConversationMessages::Conversation))
+                    .col(big_col(WorkConversationMessages::Seq))
+                    .col(text_col(WorkConversationMessages::Author))
+                    .col(text_col(WorkConversationMessages::Text))
+                    .col(big_col(WorkConversationMessages::At))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkConversationMessages::Conversation)
+                            .col(WorkConversationMessages::Seq),
+                    )
+                    .take(),
+            ),
+        ],
     }
 }
 

@@ -71,6 +71,7 @@ The user and admin routes live under `/v1/workspaces/{ws}/`:
 | `/v1/workspaces/{ws}/runtimes` (and `/{runtime}`, `/tokens`), `.../tokens` (and `/{id}`) | The registry, and the tokens (admin) |
 | `/v1/workspaces/{ws}/stats`, `.../events` | Runs by project, and the event stream |
 | `/v1/workspaces/{ws}/agents` (and `/{agent}`), `.../agent-templates`, `.../projects/{project}/agents` (and `/{agent}`), `.../projects/{project}/default-agent`, `.../tickets/{key}/agent` | Agents, their templates, their assignment, the project's default and a ticket's agent (see below) |
+| `/v1/workspaces/{ws}/conversations` (and `/{conversation}`, `/messages`, `/close`) | Conversations with an agent: not a ticket, see [Conversations](conversations.md) |
 | `GET /v1/workspaces`, `POST /v1/workspaces` | List the workspaces; create one (operator only, body `{"name": "acme"}`) |
 
 - **Alias.** The old paths without the prefix (`/v1/projects`, `/v1/tickets/{key}`, ...) stay and mean "my own

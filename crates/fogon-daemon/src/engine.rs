@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use crate::agents::{AgentDesk, LocalDesk, RemoteDesk};
 use crate::approvals::{AgentsSetup, Approvals, Live};
 use crate::chat::Chat;
+use crate::conversations::{ConversationDesk, LocalConversations, RemoteConversations};
 use crate::events::EventLog;
 use crate::pass::{ActionFailure, MergeRequest, PassFailure, PassHub, PassSetup, Round, Tuning};
 use crate::problems::Problems;
@@ -120,6 +121,9 @@ pub(crate) trait WorkspaceList: Send + Sync {
 
     /// The agents of one workspace (S1, D140), for the desktop.
     fn desk(&self, workspace: &WorkspaceName) -> Box<dyn AgentDesk>;
+
+    /// The conversations of one workspace (S9, D145), for the desktop.
+    fn conversations(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk>;
 }
 
 /// Local mode: the control plane inside this process.
@@ -150,6 +154,10 @@ impl WorkspaceList for LocalWorkspaces {
             self.1.clone(),
         ))
     }
+
+    fn conversations(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk> {
+        Box::new(LocalConversations::new(self.0.clone(), workspace.clone()))
+    }
 }
 
 /// Remote mode: the workspaces the user's token can see.
@@ -168,6 +176,10 @@ impl WorkspaceList for RemoteWorkspaces {
 
     fn desk(&self, workspace: &WorkspaceName) -> Box<dyn AgentDesk> {
         Box::new(RemoteDesk(self.0.in_workspace(workspace.clone())))
+    }
+
+    fn conversations(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk> {
+        Box::new(RemoteConversations(self.0.in_workspace(workspace.clone())))
     }
 }
 
@@ -363,6 +375,11 @@ impl Engine {
     /// The agents of `workspace` (S1, D140).
     pub(crate) fn agent_desk(&self, workspace: &WorkspaceName) -> Box<dyn AgentDesk> {
         self.reach.workspaces.desk(workspace)
+    }
+
+    /// The conversations of `workspace` (S9, D145).
+    pub(crate) fn conversation_desk(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk> {
+        self.reach.workspaces.conversations(workspace)
     }
 
     /// What `fogon sync` would change in the orchestrator for `factory` (D95). Reads only.

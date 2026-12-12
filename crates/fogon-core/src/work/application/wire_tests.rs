@@ -73,3 +73,31 @@ fn a_project_with_a_bad_prefix_is_refused() {
     dto.key_prefix = "x".to_owned();
     assert!(Project::try_from(dto).is_err());
 }
+
+#[test]
+fn a_conversation_and_its_messages_survive_the_wire_and_a_bad_status_is_refused() {
+    let conversation = Conversation::open(
+        ConversationId::new("c-1"),
+        WorkspaceName::default(),
+        AgentName::new("helper").expect("agent"),
+        Some("fogon".to_owned()),
+        "Pricing",
+        7,
+    )
+    .expect("conversation");
+    let dto = through_json(&ConversationDto::from(&conversation));
+    assert_eq!(
+        Conversation::try_from(dto.clone()).expect("domain"),
+        conversation
+    );
+    let mut bad = dto;
+    bad.status = "paused".to_owned();
+    assert!(Conversation::try_from(bad).is_err());
+
+    let message = NewConversationMessage::new(ConversationId::new("c-1"), Author::Agent, "hi", 9)
+        .expect("message")
+        .numbered(2);
+    let back = ConversationMessage::try_from(through_json(&ConversationMessageDto::from(&message)))
+        .expect("domain");
+    assert_eq!(back, message);
+}

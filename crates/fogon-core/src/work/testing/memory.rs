@@ -4,12 +4,13 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 
 use crate::work::application::{
-    Changes, Claimed, Committed, NewTicket, TicketFilter, WorkError, WorkStore,
+    Changes, Claimed, Committed, ConversationFilter, NewTicket, TicketFilter, WorkError, WorkStore,
 };
 use crate::work::domain::{
-    Agent, AgentName, ClaimContext, ClaimRequest, ClaimStamp, Message, Project, Run, RunEvent,
-    RunId, RunStatus, Ticket, TicketId, TicketKey, Workspace, WorkspaceName, agent_of, apply_claim,
-    plan,
+    Agent, AgentName, ClaimContext, ClaimRequest, ClaimStamp, Conversation, ConversationId,
+    ConversationMessage, ConversationStatus, Message, NewConversationMessage, Project, Run,
+    RunEvent, RunId, RunStatus, Ticket, TicketId, TicketKey, Workspace, WorkspaceName, agent_of,
+    apply_claim, plan,
 };
 
 #[derive(Debug, Clone)]
@@ -24,6 +25,8 @@ struct State {
     messages: Vec<Message>,
     runs: BTreeMap<RunId, Run>,
     events: BTreeMap<(RunId, u64), RunEvent>,
+    conversations: BTreeMap<ConversationId, Conversation>,
+    conversation_messages: Vec<ConversationMessage>,
 }
 
 impl Default for State {
@@ -40,6 +43,8 @@ impl Default for State {
             messages: Vec::new(),
             runs: BTreeMap::new(),
             events: BTreeMap::new(),
+            conversations: BTreeMap::new(),
+            conversation_messages: Vec::new(),
         }
     }
 }
@@ -528,6 +533,142 @@ impl WorkStore for InMemoryWorkStore {
                         .is_some_and(|t| t.project == project)
             })
             .cloned())
+    }
+
+    async fn open_conversation(&self, conversation: &Conversation) -> Result<(), WorkError> {
+        let mut state = self.lock()?;
+        if !state.workspaces.contains_key(&conversation.workspace) {
+            return Err(not_found("workspace", conversation.workspace.as_str()));
+        }
+        if !state
+            .agents
+            .contains_key(&(conversation.workspace.clone(), conversation.agent.clone()))
+        {
+            return Err(not_found("agent", conversation.agent.as_str()));
+        }
+        if let Some(name) = &conversation.project {
+            match state.projects.get(name) {
+                Some(project) if project.workspace == conversation.workspace => {}
+                _ => return Err(not_found("project", name)),
+            }
+        }
+        if state.conversations.contains_key(&conversation.id) {
+            return conflict("the conversation already exists");
+        }
+        state
+            .conversations
+            .insert(conversation.id.clone(), conversation.clone());
+        Ok(())
+    }
+
+    async fn conversation(&self, id: &ConversationId) -> Result<Option<Conversation>, WorkError> {
+        Ok(self.lock()?.conversations.get(id).cloned())
+    }
+
+    async fn conversations(
+        &self,
+        workspace: &WorkspaceName,
+        filter: &ConversationFilter,
+        limit: u32,
+    ) -> Result<Vec<Conversation>, WorkError> {
+        let state = self.lock()?;
+        let mut found: Vec<Conversation> = state
+            .conversations
+            .values()
+            .filter(|c| c.workspace == *workspace)
+            .filter(|c| filter.agent.as_ref().is_none_or(|a| c.agent == *a))
+            .filter(|c| {
+                filter
+                    .project
+                    .as_ref()
+                    .is_none_or(|p| c.project.as_ref() == Some(p))
+            })
+            .cloned()
+            .collect();
+        found.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        found.truncate(limit as usize);
+        Ok(found)
+    }
+
+    async fn append_conversation_message(
+        &self,
+        message: NewConversationMessage,
+    ) -> Result<ConversationMessage, WorkError> {
+        let mut state = self.lock()?;
+        let conversation = state
+            .conversations
+            .get_mut(&message.conversation)
+            .ok_or_else(|| not_found("conversation", message.conversation.as_str()))?;
+        if conversation.status == ConversationStatus::Closed {
+            return conflict("the conversation is closed");
+        }
+        conversation.updated_at = conversation.updated_at.max(message.at);
+        let count = state
+            .conversation_messages
+            .iter()
+            .filter(|m| m.conversation == message.conversation)
+            .count();
+        let stored = message.numbered(u32::try_from(count).unwrap_or(u32::MAX) + 1);
+        state.conversation_messages.push(stored.clone());
+        Ok(stored)
+    }
+
+    async fn conversation_messages(
+        &self,
+        id: &ConversationId,
+        after: u32,
+        limit: u32,
+    ) -> Result<Vec<ConversationMessage>, WorkError> {
+        let state = self.lock()?;
+        let mut found: Vec<ConversationMessage> = state
+            .conversation_messages
+            .iter()
+            .filter(|m| m.conversation == *id && m.seq > after)
+            .cloned()
+            .collect();
+        found.sort_by_key(|m| m.seq);
+        found.truncate(limit as usize);
+        Ok(found)
+    }
+
+    async fn set_conversation_session(
+        &self,
+        id: &ConversationId,
+        session: &str,
+        now: i64,
+    ) -> Result<Conversation, WorkError> {
+        let mut state = self.lock()?;
+        let conversation = state
+            .conversations
+            .get_mut(id)
+            .ok_or_else(|| not_found("conversation", id.as_str()))?;
+        if conversation.status == ConversationStatus::Closed {
+            return conflict("the conversation is closed");
+        }
+        conversation.provider_session = Some(session.to_owned());
+        conversation.updated_at = conversation.updated_at.max(now);
+        Ok(conversation.clone())
+    }
+
+    async fn close_conversation(
+        &self,
+        id: &ConversationId,
+        now: i64,
+    ) -> Result<Conversation, WorkError> {
+        let mut state = self.lock()?;
+        let conversation = state
+            .conversations
+            .get_mut(id)
+            .ok_or_else(|| not_found("conversation", id.as_str()))?;
+        if conversation.status == ConversationStatus::Open {
+            conversation.status = ConversationStatus::Closed;
+            conversation.updated_at = conversation.updated_at.max(now);
+        }
+        Ok(conversation.clone())
     }
 
     async fn run(&self, id: &RunId) -> Result<Option<Run>, WorkError> {

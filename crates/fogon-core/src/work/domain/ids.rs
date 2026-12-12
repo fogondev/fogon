@@ -31,5 +31,7 @@ id_type!(
     /// The id of a run.
     RunId,
     /// The id of a message.
-    MessageId
+    MessageId,
+    /// The id of a conversation.
+    ConversationId
 );

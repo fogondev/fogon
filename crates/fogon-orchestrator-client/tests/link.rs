@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fogon_core::work::application::{
-    AgentOverrides, AuthService, Completion, ControlPlane, CreateTicket, EmptyPromptSource, Ports,
-    PostMessage, TokenKind, WorkError,
+    AgentOverrides, AuthService, Completion, ControlPlane, ConversationFilter, CreateTicket,
+    EmptyPromptSource, OpenConversation, Ports, PostMessage, TokenKind, WorkError,
 };
 use fogon_core::work::domain::{
     AgentName, AgentProfile, ClaimRequest, CommandPattern, DomainError, EventKind, Guardrails,
@@ -266,6 +266,60 @@ async fn the_user_routes_through_the_client() {
     assert_eq!(user.stats().await.unwrap().len(), 1);
     let empty = user.post_message(&say("fogon", "  ")).await.unwrap_err();
     assert_eq!(empty, WorkError::Domain(DomainError::EmptyMessage));
+}
+
+#[tokio::test]
+async fn conversations_go_through_the_client_without_a_ticket() {
+    use fogon_core::work::domain::{Author, ConversationStatus};
+    let s = serve().await;
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    let agent = AgentName::new("fogon-agent").unwrap();
+    let opened = user
+        .open_conversation(&OpenConversation {
+            agent: agent.clone(),
+            project: Some("fogon".to_owned()),
+            title: Some("Pricing".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(opened.title, "Pricing");
+    assert_eq!(opened.status, ConversationStatus::Open);
+    let first = user
+        .post_conversation_message(&opened.id, "hello")
+        .await
+        .unwrap();
+    assert_eq!((first.seq, first.author), (1, Author::Human));
+    user.post_conversation_message(&opened.id, "again")
+        .await
+        .unwrap();
+    let page = user.conversation_messages(&opened.id, 1, 10).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].text, "again");
+    let listed = user
+        .conversations(
+            &ConversationFilter {
+                agent: Some(agent),
+                project: Some("fogon".to_owned()),
+            },
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, opened.id);
+    assert_eq!(user.conversation(&opened.id).await.unwrap().id, opened.id);
+    assert_eq!(user.tickets("fogon", None, 10).await.unwrap(), []);
+    let closed = user.close_conversation(&opened.id).await.unwrap();
+    assert_eq!(closed.status, ConversationStatus::Closed);
+    assert!(matches!(
+        user.post_conversation_message(&opened.id, "late").await,
+        Err(WorkError::Conflict(_))
+    ));
+    assert_eq!(
+        user.post_conversation_message(&opened.id, " ").await,
+        Err(WorkError::Domain(DomainError::EmptyMessage)),
+        "a closed conversation still says the text is empty first"
+    );
 }
 
 #[tokio::test]

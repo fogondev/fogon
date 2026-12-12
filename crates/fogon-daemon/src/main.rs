@@ -9,6 +9,7 @@ mod app;
 mod approvals;
 mod chat;
 mod connection;
+mod conversations;
 mod engine;
 mod events;
 mod factory_file;

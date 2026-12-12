@@ -526,3 +526,29 @@ pub(crate) enum OrchRuntimes {
     LastSeenAt,
     DeregisteredAt,
 }
+
+/// The conversations with an agent (migration 30, S9): their own entity, not a ticket.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkConversations {
+    Table,
+    Id,
+    Workspace,
+    Agent,
+    Project,
+    Title,
+    ProviderSession,
+    Status,
+    CreatedAt,
+    UpdatedAt,
+}
+
+/// The thread of each conversation (migration 30); the key is `(conversation, seq)`.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkConversationMessages {
+    Table,
+    Conversation,
+    Seq,
+    Author,
+    Text,
+    At,
+}

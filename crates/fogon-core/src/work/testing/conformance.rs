@@ -59,6 +59,7 @@ where
     a_capped_agent_never_blocks_the_runs_of_others(&make().await).await;
     claims_without_agent_caps_behave_as_before(&make().await).await;
     an_agent_cap_of_zero_is_refused(&make().await).await;
+    super::conversation_conformance::run_all(&make).await;
 }
 
 fn agent_named(workspace: &str, name: &str) -> Agent {

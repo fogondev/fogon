@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+mod conversations;
+pub use conversations::OpenConversation;
+
 use super::error::WorkError;
 use super::ports::{
     AgentTemplates, Changes, Clock, DomainEvent, EventBus, IdSource, NewTicket, NoAgentTemplates,
