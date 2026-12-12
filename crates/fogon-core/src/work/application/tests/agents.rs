@@ -239,6 +239,11 @@ fn the_agent_wire_shape_round_trips_and_defaults_what_an_older_peer_omits() {
     full.skills = vec!["qa".to_owned()];
     full.max_parallel_runs = Some(2);
     full.talk.enabled = true;
+    full.talk_settings = TalkSettings {
+        model: Some("sonnet".to_owned()),
+        effort: Some("low".to_owned()),
+        budget_tokens: Some(1_000),
+    };
     full.template = Some("developer".to_owned());
     full.created_at = 5;
     full.updated_at = 7;
@@ -246,6 +251,9 @@ fn the_agent_wire_shape_round_trips_and_defaults_what_an_older_peer_omits() {
     assert_eq!(json["workspace"], "team");
     assert_eq!(json["name"], "dev");
     assert_eq!(json["talk"]["enabled"], true);
+    assert_eq!(json["talk"]["model"], "sonnet");
+    assert_eq!(json["talk"]["effort"], "low");
+    assert_eq!(json["talk"]["budget_tokens"], 1_000);
     assert_eq!(json["profile"]["model"], "opus");
     let back: AgentDto = serde_json::from_value(json).expect("dto");
     assert_eq!(Agent::try_from(back).expect("domain"), full);
@@ -259,6 +267,7 @@ fn the_agent_wire_shape_round_trips_and_defaults_what_an_older_peer_omits() {
     assert!(minimal.instructions.is_empty() && minimal.skills.is_empty());
     assert_eq!((minimal.max_parallel_runs, minimal.template), (None, None));
     assert!(!minimal.talk.enabled);
+    assert_eq!(minimal.talk_settings, TalkSettings::default());
 
     let mut bad = AgentDto::from(&full);
     bad.name = "Not Valid".to_owned();

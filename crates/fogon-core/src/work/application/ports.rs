@@ -552,6 +552,10 @@ pub struct PromptPack {
     pub memory: Option<String>,
     /// The profile's token limit (D103); the runtime stops the run at 120 % of it.
     pub max_tokens: Option<u64>,
+    /// What is left of a conversation's token budget when its turn is claimed (T5.3): the
+    /// runtime stops the turn once its input plus output tokens pass it, with no margin. None for
+    /// the runs of tickets.
+    pub budget_tokens: Option<u64>,
 }
 
 /// The seam where R4 assembles the prompt of a claimed run.

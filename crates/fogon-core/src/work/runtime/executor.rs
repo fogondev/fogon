@@ -230,6 +230,8 @@ pub enum StopReason {
     Limit,
     /// It passed its tokens (D103).
     TokenLimit,
+    /// A conversation's turn passed what was left of the conversation's token budget (T5.3).
+    BudgetExhausted,
     /// The orchestrator was unreachable for so long that the events no longer fit.
     EventsLost,
 }
@@ -721,6 +723,14 @@ impl ActiveRun {
         if self.ports.clock.now_ms() - self.started_ms > limit_ms {
             return Signal::Stop(StopReason::Limit);
         }
+        if let Some(left) = self.task.prompt.budget_tokens {
+            // The budget counts what the person is billed for: input plus output, and it is a
+            // ceiling, not a target, so there is no margin on it.
+            let usage = self.decoder.usage();
+            if usage.input_tokens.saturating_add(usage.output_tokens) > left {
+                return Signal::Stop(StopReason::BudgetExhausted);
+            }
+        }
         if let Some(max) = self.task.prompt.max_tokens {
             let usage = self.decoder.usage();
             let used = usage
@@ -817,6 +827,13 @@ impl ActiveRun {
                     "the run reached {}% of its {} tokens and was stopped",
                     self.config.limit_percent,
                     self.task.prompt.max_tokens.unwrap_or_default()
+                ),
+            ),
+            Some(StopReason::BudgetExhausted) => Completion::failed(
+                "budget_exhausted",
+                &format!(
+                    "the turn passed the {} tokens left of the conversation's budget and was stopped",
+                    self.task.prompt.budget_tokens.unwrap_or_default()
                 ),
             ),
             Some(StopReason::EventsLost) => Completion::failed(

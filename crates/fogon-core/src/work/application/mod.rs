@@ -52,6 +52,9 @@ mod prompts_tests;
 #[path = "tests/pull_request_rules.rs"]
 mod pull_request_rules_tests;
 #[cfg(test)]
+#[path = "tests/talk_settings.rs"]
+mod talk_settings_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 #[path = "tests/ticket_agents.rs"]

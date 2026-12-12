@@ -1,3 +1,8 @@
+# T5.3 (talk settings and the token budget, S9, D145; 2.7.0, additive): `AgentTalk` also carries `model`, `effort` and
+# `budget_tokens` (null when unset: the agent's own model and effort, and the default budget of 200000 tokens), which
+# `createAgent` and `updateAgent` take (null clears one). `Conversation` shows `spent_tokens` and `budget_tokens`: the
+# input plus output tokens its turns have spent and what it may spend. `postConversationMessage` answers
+# `409 budget_exhausted` once the budget is spent: nothing is stored and no turn is queued.
 # T5.1 (conversations, S9, D145; 2.6.0, additive): `listConversations`, `openConversation`, `getConversation`,
 # `listConversationMessages`, `postConversationMessage` and `closeConversation` are new, with the schemas `Conversation`,
 # `ConversationList`, `ConversationMessage`, `ConversationMessageList`, `ConversationOpen` and `ConversationPost`. A
@@ -86,7 +91,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 2.6.0
+  version: 2.7.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -1452,7 +1457,8 @@ paths:
       summary: A human message of the conversation, at most 16 KiB.
       description: >-
         It only appends to the thread: no ticket is created and no run is queued. `400 invalid_body` for an empty text
-        or one over 16 KiB, `409 conflict` when the conversation is closed.
+        or one over 16 KiB, `409 conflict` when the conversation is closed, `409 budget_exhausted` when its turns spent
+        the conversation's token budget (nothing is stored and no turn is queued).
       requestBody:
         required: true
         content:
@@ -1558,7 +1564,7 @@ components:
         Any error. Status and `code`: 400 `invalid_query`, `invalid_period`, `invalid_role`, `invalid_reason`,
         `invalid_comment`, `invalid_title`, `invalid_path`, `invalid_name`, `invalid_token`, `invalid_body`,
         `invalid_choice`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`,
-        `origin_not_allowed`, `forbidden` (the orchestrator refused the action for this token's role); 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`;
+        `origin_not_allowed`, `forbidden` (the orchestrator refused the action for this token's role); 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`, `budget_exhausted`;
         413 `payload_too_large`;
         415 `unsupported_media_type`; 501 `not_supported`; 502 `orchestrator_unavailable`, `github_unavailable`; 503 `too_many_streams`;
         500 `internal`.
@@ -1810,6 +1816,16 @@ components:
       required: [enabled]
       properties:
         enabled: { type: boolean, description: Whether the agent can be talked to. }
+        model:
+          type: [string, "null"]
+          description: The model of its conversation turns; its own model when null.
+        effort:
+          type: [string, "null"]
+          description: The reasoning effort of its turns (`low`, `medium`, `high`); its own when null.
+        budget_tokens:
+          type: [integer, "null"]
+          minimum: 1
+          description: The input plus output tokens a conversation with it may spend; 200000 when null.
 
     Agent:
       type: object
@@ -1893,7 +1909,7 @@ components:
 
     Conversation:
       type: object
-      required: [id, workspace, agent, project, title, status, created_at, updated_at]
+      required: [id, workspace, agent, project, title, status, spent_tokens, budget_tokens, created_at, updated_at]
       properties:
         id: { type: string }
         workspace: { type: string }
@@ -1903,6 +1919,8 @@ components:
           description: The project it is about; null for a conversation of the whole workspace.
         title: { type: string, maxLength: 120, x-fogon-untrusted: true }
         status: { type: string, enum: [open, closed] }
+        spent_tokens: { type: integer, minimum: 0, description: The input plus output tokens its turns have spent. }
+        budget_tokens: { type: integer, minimum: 1, description: "What it may spend: its agent's talk budget, or 200000." }
         created_at: { $ref: "#/components/schemas/Timestamp" }
         updated_at: { $ref: "#/components/schemas/Timestamp" }
 

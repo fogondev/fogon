@@ -193,6 +193,8 @@ fn conversation_json(conversation: &Conversation) -> Value {
         "project": conversation.project,
         "title": conversation.title,
         "status": conversation.status.as_str(),
+        "spent_tokens": conversation.spent_tokens,
+        "budget_tokens": conversation.budget_tokens,
         "created_at": rfc3339(conversation.created_at),
         "updated_at": rfc3339(conversation.updated_at),
     })

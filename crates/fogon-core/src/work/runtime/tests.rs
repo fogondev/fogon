@@ -11,11 +11,12 @@ use async_trait::async_trait;
 use super::testing::{Script, ScriptedLauncher, StubDriver, StubWorkspace};
 use super::*;
 use crate::work::application::{
-    Completion, EventsAck, HeartbeatReply, NoopQueueWaker, PostMessage, RunTask, WorkError,
+    Completion, EventsAck, HeartbeatReply, NoopQueueWaker, OpenConversation, PostMessage, RunTask,
+    WorkError,
 };
 use crate::work::domain::{
-    ClaimRequest, DomainError, EventKind, Origin, Run, RunEvent, RunId, RunStatus, TicketKey,
-    TicketStatus,
+    AgentName, Author, ClaimRequest, DomainError, EventKind, Origin, Run, RunEvent, RunId,
+    RunStatus, TicketKey, TicketStatus, WorkspaceName,
 };
 use crate::work::testing::{Harness, block_on};
 
@@ -566,6 +567,68 @@ fn a_run_is_cut_at_120_percent_of_the_guardrail_minutes() {
     };
     assert_eq!(closed.status, RunStatus::Failed);
     assert_eq!(closed.failure.expect("failure").code, "limit_exceeded");
+}
+
+#[test]
+fn a_turn_is_cut_when_it_passes_what_is_left_of_the_conversation_budget() {
+    let rig = rig(
+        Harness::new(),
+        vec![Script::ok(&["usage:500", "usage:501"])],
+    );
+    let mut agent = block_on(rig.harness.plane.agent(
+        &WorkspaceName::default(),
+        &AgentName::new("fogon-agent").expect("agent"),
+    ))
+    .expect("agent")
+    .expect("the default agent");
+    agent.talk_settings.budget_tokens = Some(500);
+    block_on(rig.harness.plane.put_agent(agent)).expect("put");
+    let conversation = block_on(rig.harness.plane.open_conversation(
+        &WorkspaceName::default(),
+        OpenConversation {
+            agent: AgentName::new("fogon-agent").expect("agent"),
+            project: Some("fogon".to_owned()),
+            title: None,
+        },
+    ))
+    .expect("open");
+    block_on(rig.harness.plane.post_conversation_message(
+        &WorkspaceName::default(),
+        &conversation.id,
+        "hello",
+    ))
+    .expect("post");
+    let task = claim(&rig);
+    assert!(task.run.is_turn());
+    assert_eq!(task.prompt.budget_tokens, Some(500));
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    assert_eq!(
+        run.check_limit(),
+        Signal::Continue,
+        "exactly the budget is still inside"
+    );
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    let signal = run.check_limit();
+    assert_eq!(signal, Signal::Stop(StopReason::BudgetExhausted));
+    block_on(run.abort(signal).expect("an abort").run());
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert_eq!(closed.failure.expect("failure").code, "budget_exhausted");
+    let thread = block_on(rig.harness.plane.conversation_messages_in(
+        &WorkspaceName::default(),
+        &conversation.id,
+        0,
+        10,
+    ))
+    .expect("thread");
+    let last = thread.last().expect("a line");
+    assert_eq!(last.author, Author::Agent);
+    assert!(last.text.contains("token budget"), "{}", last.text);
 }
 
 #[test]

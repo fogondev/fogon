@@ -940,6 +940,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_turn_runs_with_the_talk_model_and_effort_and_falls_back_to_the_agents() {
+        use fogon_core::work::application::OpenConversation;
+        use fogon_core::work::domain::{AgentName, WorkspaceName};
+
+        let harness = Harness::with_profile(|profile| {
+            profile.model = Some("opus".to_owned());
+            profile.effort = Some("high".to_owned());
+        });
+        let workspace = WorkspaceName::default();
+        let name = AgentName::new("fogon-agent").unwrap();
+        let mut agent = harness
+            .plane
+            .agent(&workspace, &name)
+            .await
+            .unwrap()
+            .unwrap();
+        agent.talk_settings.model = Some("sonnet".to_owned());
+        harness.plane.put_agent(agent).await.unwrap();
+        let conversation = harness
+            .plane
+            .open_conversation(
+                &workspace,
+                OpenConversation {
+                    agent: name,
+                    project: Some("fogon".to_owned()),
+                    title: None,
+                },
+            )
+            .await
+            .unwrap();
+        harness
+            .plane
+            .post_conversation_message(&workspace, &conversation.id, "hello")
+            .await
+            .unwrap();
+        let mut request = claim_request();
+        request.talk = true;
+        let task = harness.plane.claim_once(&request).await.unwrap().unwrap();
+        assert!(task.run.is_turn());
+        let base = ClaudeCodeConfig {
+            mcp_config: Some(r#"{"mcpServers":{}}"#.to_owned()),
+            sandbox_files_dir: Some(PathBuf::from("/run/fogon-run-files")),
+            guard: Some(fogon_claude_code::GuardConfig {
+                program: "/opt/fogon/bin/fogon".to_owned(),
+                open_commands: true,
+                stack: Vec::new(),
+            }),
+            ..ClaudeCodeConfig::default()
+        };
+        let args = args(&ProfileDriver::new(base), &task);
+        assert_eq!(pair(&args, "--model").as_deref(), Some("sonnet"));
+        assert_eq!(
+            pair(&args, "--effort").as_deref(),
+            Some("high"),
+            "no talk effort: the agent's own"
+        );
+    }
+
+    #[tokio::test]
     async fn a_profile_without_a_model_keeps_the_runtime_default() {
         let harness = Harness::new();
         let task = claimed(&harness).await;

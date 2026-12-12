@@ -204,6 +204,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_guardrails(),
         add_conversations(),
         add_conversation_turns(),
+        add_talk_settings(),
     ]
 }
 
@@ -227,6 +228,25 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 32: the talk settings of agents (S9, T5.3): the model and effort of the conversation
+/// turns and the token budget of a conversation, three nullable columns on `work_agents` (null:
+/// the agent's own model and effort, and the default budget). Additive: no pre-migration backup,
+/// but a build that does not know this migration refuses the file (`NewerSchema`).
+fn add_talk_settings() -> Migration {
+    Migration {
+        version: 32,
+        name: "add_talk_settings",
+        statements: vec![
+            add_to(WorkAgents::Table, null_text_col(WorkAgents::TalkModel)),
+            add_to(WorkAgents::Table, null_text_col(WorkAgents::TalkEffort)),
+            add_to(
+                WorkAgents::Table,
+                null_big_col(WorkAgents::TalkBudgetTokens),
+            ),
+        ],
     }
 }
 

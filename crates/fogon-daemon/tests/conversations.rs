@@ -102,6 +102,8 @@ fn a_conversation_is_opened_posted_to_read_and_closed_with_no_ticket() {
     assert_eq!(conversation["project"], project.as_str());
     assert_eq!(conversation["title"], "Pricing");
     assert_eq!(conversation["status"], "open");
+    assert_eq!(conversation["spent_tokens"], 0);
+    assert_eq!(conversation["budget_tokens"], 200_000);
     assert!(conversation["created_at"].as_str().unwrap().ends_with('Z'));
     let id = conversation["id"].as_str().unwrap().to_owned();
 

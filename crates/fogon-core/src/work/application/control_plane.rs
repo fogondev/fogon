@@ -13,8 +13,8 @@ use crate::work::domain::{
     Agent, AgentName, AgentProfile, AgentTemplate, Author, CancelEffect, ClaimRequest,
     DEFAULT_TEMPLATE, DomainError, EventKind, Expiry, Failure, Guardrails, LEASE_TTL_MS, Lease,
     MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent, RunId,
-    RunStatus, RunUsage, TalkConfig, Ticket, TicketDraft, TicketId, TicketKey, TicketResult,
-    TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
+    RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketDraft, TicketId, TicketKey,
+    TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
 };
 
 /// How many times a use case reads and writes again after a conflicting writer got in between.
@@ -294,6 +294,8 @@ pub struct AgentOverrides {
     pub max_parallel_runs: Option<u32>,
     /// How it talks, instead of the template's.
     pub talk: Option<TalkConfig>,
+    /// The model, effort and budget of its conversations (the template has none).
+    pub talk_settings: Option<TalkSettings>,
     /// Guardrails instead of the template's.
     pub guardrails: Option<Guardrails>,
 }
@@ -512,6 +514,7 @@ impl ControlPlane {
         agent.skills = overrides.skills.unwrap_or(source.skills);
         agent.max_parallel_runs = overrides.max_parallel_runs.or(source.max_parallel_runs);
         agent.talk = overrides.talk.unwrap_or(source.talk);
+        agent.talk_settings = overrides.talk_settings.unwrap_or_default();
         agent.guardrails = overrides.guardrails.unwrap_or(source.guardrails);
         agent.template = Some(source.name);
         self.store.put_agent(&agent).await?;

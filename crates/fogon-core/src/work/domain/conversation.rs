@@ -75,6 +75,12 @@ pub struct Conversation {
     pub created_at: i64,
     /// The last change (a message, a session, the close), Unix milliseconds.
     pub updated_at: i64,
+    /// The tokens (input plus output) its turns have spent. The control plane fills it from the
+    /// turns when it hands a conversation out; a store keeps no copy, so it reads zero there.
+    pub spent_tokens: u64,
+    /// The tokens it may spend over all its turns: the agent's `talk.budget_tokens`, or the
+    /// default. Filled like `spent_tokens`.
+    pub budget_tokens: u64,
 }
 
 impl Conversation {
@@ -114,7 +120,15 @@ impl Conversation {
             status: ConversationStatus::Open,
             created_at: now,
             updated_at: now,
+            spent_tokens: 0,
+            budget_tokens: super::DEFAULT_TALK_BUDGET_TOKENS,
         })
+    }
+
+    /// Whether its turns have spent all the budget.
+    #[must_use]
+    pub fn budget_spent(&self) -> bool {
+        self.spent_tokens >= self.budget_tokens
     }
 }
 

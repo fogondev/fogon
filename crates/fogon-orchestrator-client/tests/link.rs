@@ -36,6 +36,7 @@ struct Server {
     auth_store: Arc<InMemoryAuthStore>,
     clock: Arc<FixedClock>,
     auth: AuthService,
+    plane: ControlPlane,
 }
 
 async fn serve() -> Server {
@@ -82,6 +83,7 @@ async fn serve() -> Server {
         ))
         .await
         .unwrap();
+    let served = plane.clone();
     let router = OrchestratorApi::new(plane, auth.clone(), waker, hub)
         .with_audit_log(Arc::new(InMemoryAuditLog::default()))
         .with_long_poll_ms(200)
@@ -99,6 +101,7 @@ async fn serve() -> Server {
         auth_store,
         clock,
         auth,
+        plane: served,
     }
 }
 
@@ -267,6 +270,85 @@ async fn the_user_routes_through_the_client() {
     assert_eq!(user.stats().await.unwrap().len(), 1);
     let empty = user.post_message(&say("fogon", "  ")).await.unwrap_err();
     assert_eq!(empty, WorkError::Domain(DomainError::EmptyMessage));
+}
+
+#[tokio::test]
+async fn talk_settings_and_the_budget_travel_through_the_client() {
+    use fogon_core::work::application::Completion;
+    use fogon_core::work::domain::{ClaimRequest, TalkSettings};
+    let s = serve().await;
+    let admin = UserClient::new(&s.url, &s.admin).unwrap();
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    let name = AgentName::new("fogon-agent").unwrap();
+
+    // Created with them, read back, and a bad one is refused by the server.
+    let made = admin
+        .create_agent(
+            &AgentName::new("talker").unwrap(),
+            None,
+            AgentOverrides {
+                talk_settings: Some(TalkSettings {
+                    model: Some("sonnet".to_owned()),
+                    effort: Some("low".to_owned()),
+                    budget_tokens: Some(1_000),
+                }),
+                ..AgentOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.talk_settings.model.as_deref(), Some("sonnet"));
+    assert_eq!(made.talk_settings.budget_tokens, Some(1_000));
+    let mut agent = user.agent(&name).await.unwrap();
+    agent.talk_settings.effort = Some("extreme".to_owned());
+    assert!(admin.edit_agent(&agent).await.is_err());
+    agent.talk_settings = TalkSettings {
+        budget_tokens: Some(1_000),
+        ..TalkSettings::default()
+    };
+    let edited = admin.edit_agent(&agent).await.unwrap();
+    assert_eq!(edited.talk_settings, agent.talk_settings);
+
+    // The conversation shows its budget, and a spent one is refused with the typed error.
+    let opened = user
+        .open_conversation(&OpenConversation {
+            agent: name,
+            project: Some("fogon".to_owned()),
+            title: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!((opened.spent_tokens, opened.budget_tokens), (0, 1_000));
+    user.post_conversation_message(&opened.id, "hello")
+        .await
+        .unwrap();
+    let task = s
+        .plane
+        .claim_once(&ClaimRequest {
+            runtime: "rt".to_owned(),
+            free_slots: 1,
+            providers: vec!["claude-code".to_owned()],
+            labels: Vec::new(),
+            talk: true,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    s.plane.start(&task.run.id, "rt").await.unwrap();
+    let mut done = Completion::succeeded();
+    done.outcome.usage.output_tokens = 1_000;
+    s.plane.complete(&task.run.id, "rt", done).await.unwrap();
+    assert_eq!(
+        user.conversation(&opened.id).await.unwrap().spent_tokens,
+        1_000
+    );
+    assert_eq!(
+        user.post_conversation_message(&opened.id, "more").await,
+        Err(WorkError::Domain(DomainError::BudgetExhausted {
+            spent: 1_000,
+            budget: 1_000
+        }))
+    );
 }
 
 #[tokio::test]

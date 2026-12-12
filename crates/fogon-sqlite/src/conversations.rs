@@ -47,6 +47,8 @@ fn conversation_from(row: &SqliteRow) -> Result<Conversation, WorkError> {
         status: ConversationStatus::parse(&text(row, "status")?).map_err(|e| corrupt(&e))?,
         created_at: int(row, "created_at")?,
         updated_at: int(row, "updated_at")?,
+        spent_tokens: 0,
+        budget_tokens: fogon_core::work::domain::DEFAULT_TALK_BUDGET_TOKENS,
     })
 }
 

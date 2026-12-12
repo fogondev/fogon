@@ -10,9 +10,10 @@ does changes the project: it can read the checkout, read memory and answer, noth
 
 | Done | Not yet |
 | --- | --- |
-| Open, list, read, post to and close a conversation, in the orchestrator and through `fogond` | The talk model and effort, and the token budget per conversation (T5.3) |
-| A thread numbered from 1, paged by `seq`, with a stored provider session id | `propose_ticket` and the desktop chat on conversations (T5.4) |
-| The agent's turn: `--resume`, warm sandbox, the `talk` guard profile, read-only memory tools, the default branch fetched | A conversation of a whole workspace, which has no project to read (T7.3) |
+| Open, list, read, post to and close a conversation, in the orchestrator and through `fogond` | `propose_ticket` and the desktop chat on conversations (T5.4) |
+| A thread numbered from 1, paged by `seq`, with a stored provider session id | A conversation of a whole workspace, which has no project to read (T7.3) |
+| The agent's turn: `--resume`, warm sandbox, the `talk` guard profile, read-only memory tools, the default branch fetched | The talk model, effort and budget in `fogon apply` / `fogon export` files |
+| A talk model and effort for the agent's turns, and a token budget per conversation enforced by the control plane and the runtime (T5.3) | |
 | Isolation between workspaces, and an audit entry for every write | |
 
 ## What a conversation is
@@ -25,6 +26,7 @@ does changes the project: it can read the checkout, read memory and answer, noth
 | `title` | 1 to 120 characters on one line; blank or absent is `New conversation` |
 | `provider_session` | The provider session its turns resume; absent until the first turn. Only a runtime writes it |
 | `status` | `open`, or `closed`: a closed conversation stays readable and takes no more messages |
+| `spent_tokens`, `budget_tokens` | The input plus output tokens its turns have spent, and what it may spend (see [Model, effort and token budget](#model-effort-and-token-budget)) |
 | `created_at`, `updated_at` | Unix milliseconds; `updated_at` moves with each message, session and the close |
 
 A message has a `seq` (from 1 inside its conversation), an `author` (`human` or `agent`), its `text` (at most 16 KiB)
@@ -45,7 +47,7 @@ another workspace is `404 not_found`, exactly as for one that does not exist.
 | `GET /conversations` | The workspace's, most recently updated first. Filters: `agent`, `project`, `limit` |
 | `GET /conversations/{conversation}` | One conversation |
 | `GET /conversations/{conversation}/messages` | The thread after `after` (a `seq`), in order, at most `limit` |
-| `POST /conversations/{conversation}/messages` | A human message: `{"text"}`. `201`; empty or over 16 KiB `400`; closed, or a conversation of a whole workspace (no turns yet, T7.3), `409` |
+| `POST /conversations/{conversation}/messages` | A human message: `{"text"}`. `201`; empty or over 16 KiB `400`; closed, or a conversation of a whole workspace (no turns yet, T7.3), `409 conflict`; budget spent `409 budget_exhausted` |
 | `POST /conversations/{conversation}/close` | Close it. Closing a closed one changes nothing |
 
 Every write is in the audit trail as `conversation.open`, `conversation.message` or `conversation.close`, with no text of
@@ -74,6 +76,37 @@ the message.
   cloned when missing and then fetched at every turn, and left on the **default branch of origin** (detached, so there
   is no branch to write to). It is never a ticket's branch.
 
+## Model, effort and token budget
+
+An agent's `talk` has three optional settings besides `enabled` (T5.3; orchestrator contract 1.8.0, `fogond` 2.7.0):
+
+| Setting | Meaning |
+| --- | --- |
+| `talk.model` | The model its conversation turns run with. Same rules as the agent's `model` (letters, digits and `- _ . : / [ ]`, at most 100 characters). Unset: the agent's own model |
+| `talk.effort` | The reasoning effort of its turns: `low`, `medium` or `high`. Unset: the agent's own effort |
+| `talk.budget_tokens` | The tokens (input plus output, at least 1) a conversation with it may spend over all its turns. Unset: **200000** |
+
+Each is validated when the agent is written (`400` naming the field) and set where the agent is edited: `fogon agent
+create --talk-model --talk-effort --talk-budget`, the orchestrator's agent routes (`talk` object), and `fogond`'s. A
+work run never reads them: a ticket's run keeps the agent's own model and effort.
+
+**The budget.** What a conversation has spent is the sum of the input and output tokens the runtime reported for each
+of its turns. Cache tokens are not counted: a resumed session re-reads its whole context from the cache every turn, so
+counting them would spend the budget in a few messages. It is enforced twice:
+
+1. **When you write.** A message to a conversation that has spent its budget is refused with `409 budget_exhausted`
+   (the error carries `spent_tokens` and `budget_tokens`). The message is **not stored** and no turn is queued, so no
+   work ever starts without budget. Raising the agent's `talk.budget_tokens` lets the conversation go on.
+2. **While a turn runs.** The claim carries what is left (`prompt.budget_tokens` = budget minus spent). The runtime
+   stops the turn as soon as its own input plus output tokens pass that, with no margin (unlike `limits.tokens`, which
+   has 20 %). The turn ends as failed with code `budget_exhausted`, and the thread gets one line from the agent:
+   `This conversation spent its token budget (N of M tokens), so it takes no more messages. Open a new conversation, or
+   raise the agent's talk budget.` The turn that crossed the line is counted in full, so `spent_tokens` may end above
+   `budget_tokens` by what the last reports added.
+
+A message that arrived while the last turn was running, when that turn spent the budget, waits unanswered and the same
+line explains why. The budget is not reset by closing or by time; open a new conversation to start again.
+
 ## What a turn can and cannot do
 
 Read-only is enforced, not asked for (D145). Four walls, each failing closed:
@@ -100,12 +133,15 @@ A conversation about a whole workspace (no project) takes no message yet: a turn
 The desktop reaches the same operations through `fogond`, in local mode and against a remote orchestrator, scoped to a
 workspace with `?workspace=` (`default` when left out): `GET|POST /v1/conversations`, `GET /v1/conversations/{id}`,
 `GET|POST /v1/conversations/{id}/messages` and `POST /v1/conversations/{id}/close`. Times are RFC 3339 there, and the
-provider session is not exposed. The contract is `.fogon/contracts/fogond.yaml`.
+provider session is not exposed. A conversation there carries `spent_tokens` and `budget_tokens`, an agent's `talk` carries
+`model`, `effort` and `budget_tokens` (`null` when unset) and a spent budget answers `409 budget_exhausted`. The contract is
+`.fogon/contracts/fogond.yaml`.
 
 ## Where it lives
 
 `fogon-core`: `Conversation`, `ConversationMessage` and the `ControlPlane` use cases (`open_conversation`,
 `conversations_in`, `conversation_in`, `conversation_messages_in`, `post_conversation_message`,
 `record_provider_session`, `close_conversation`). `fogon-sqlite`: migration 30 (`work_conversations` and
-`work_conversation_messages`) and migration 31 (`work_conversation_turns`). The guard profile is in `fogon-claude-code`
+`work_conversation_messages`), migration 31 (`work_conversation_turns`) and migration 32 (the three talk columns of
+`work_agents`). The guard profile is in `fogon-claude-code`
 (`guard/talk.rs`), the checkout in `fogon-launcher` (`GitWorkspace::prepare_talk`). Deleting an agent does not delete its conversations.

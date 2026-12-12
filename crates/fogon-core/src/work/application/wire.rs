@@ -14,11 +14,12 @@ use super::{
 };
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimRequest, CommandPattern, CommandRules,
-    Conversation, ConversationId, ConversationMessage, ConversationStatus, DomainError, EventKind,
-    Failure, GuardLimits, GuardScript, Guardrails, HostPattern, KeyPrefix, Lease, Message,
-    MessageId, NetworkRules, Origin, Outcome, PathPattern, PrRules, Project, Repo, Requirements,
-    Run, RunEvent, RunId, RunStatus, RunUsage, TalkConfig, Ticket, TicketId, TicketResult,
-    TicketSession, TicketStatus, WorkspaceName,
+    Conversation, ConversationId, ConversationMessage, ConversationStatus,
+    DEFAULT_TALK_BUDGET_TOKENS, DomainError, EventKind, Failure, GuardLimits, GuardScript,
+    Guardrails, HostPattern, KeyPrefix, Lease, Message, MessageId, NetworkRules, Origin, Outcome,
+    PathPattern, PrRules, Project, Repo, Requirements, Run, RunEvent, RunId, RunStatus, RunUsage,
+    TalkConfig, TalkSettings, Ticket, TicketId, TicketResult, TicketSession, TicketStatus,
+    WorkspaceName,
 };
 
 fn unknown(kind: &'static str, name: &str) -> DomainError {
@@ -269,6 +270,46 @@ pub struct TalkDto {
     /// Whether the agent can be talked to.
     #[serde(default)]
     pub enabled: bool,
+    /// The model of its conversation turns; the agent's own when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The reasoning effort of its turns; the agent's own when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The tokens a conversation may spend; the default budget when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_tokens: Option<u64>,
+}
+
+impl TalkDto {
+    /// The dto of the talk config and settings of an agent.
+    #[must_use]
+    pub fn of(talk: &TalkConfig, settings: &TalkSettings) -> Self {
+        Self {
+            enabled: talk.enabled,
+            model: settings.model.clone(),
+            effort: settings.effort.clone(),
+            budget_tokens: settings.budget_tokens,
+        }
+    }
+
+    /// The talk config it carries.
+    #[must_use]
+    pub fn config(&self) -> TalkConfig {
+        TalkConfig {
+            enabled: self.enabled,
+        }
+    }
+
+    /// The talk settings it carries.
+    #[must_use]
+    pub fn settings(&self) -> TalkSettings {
+        TalkSettings {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            budget_tokens: self.budget_tokens,
+        }
+    }
 }
 
 /// An agent of a workspace (D138).
@@ -313,9 +354,7 @@ impl From<&Agent> for AgentDto {
             profile: ProfileDto::from(&a.profile),
             skills: a.skills.clone(),
             max_parallel_runs: a.max_parallel_runs,
-            talk: TalkDto {
-                enabled: a.talk.enabled,
-            },
+            talk: TalkDto::of(&a.talk, &a.talk_settings),
             guardrails: GuardrailsDto::from(&a.guardrails),
             template: a.template.clone(),
             created_at: a.created_at,
@@ -335,9 +374,8 @@ impl TryFrom<AgentDto> for Agent {
             profile: dto.profile.into(),
             skills: dto.skills,
             max_parallel_runs: dto.max_parallel_runs,
-            talk: TalkConfig {
-                enabled: dto.talk.enabled,
-            },
+            talk: dto.talk.config(),
+            talk_settings: dto.talk.settings(),
             guardrails: dto.guardrails.try_into()?,
             template: dto.template,
             created_at: dto.created_at,
@@ -916,6 +954,9 @@ pub struct PromptDto {
     /// The profile's token limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
+    /// What is left of the conversation's token budget (turns only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_tokens: Option<u64>,
 }
 
 /// What a claim hands a runtime.
@@ -958,6 +999,7 @@ impl From<&RunTask> for TaskDto {
                 system: t.prompt.system.clone(),
                 memory: t.prompt.memory.clone(),
                 max_tokens: t.prompt.max_tokens,
+                budget_tokens: t.prompt.budget_tokens,
             },
             guardrails: GuardrailsDto::from(&t.guardrails),
         }
@@ -984,6 +1026,7 @@ impl TryFrom<TaskDto> for RunTask {
                 system: dto.prompt.system,
                 memory: dto.prompt.memory,
                 max_tokens: dto.prompt.max_tokens,
+                budget_tokens: dto.prompt.budget_tokens,
             },
             guardrails: dto.guardrails.try_into()?,
         })
@@ -1503,9 +1546,8 @@ impl CreateAgentBody {
             model: self.model.clone(),
             effort: self.effort.clone(),
             max_parallel_runs: self.max_parallel_runs,
-            talk: self.talk.as_ref().map(|talk| TalkConfig {
-                enabled: talk.enabled,
-            }),
+            talk: self.talk.as_ref().map(TalkDto::config),
+            talk_settings: self.talk.as_ref().map(TalkDto::settings),
             guardrails: self
                 .guardrails
                 .clone()
@@ -1559,9 +1601,8 @@ impl PutAgentBody {
         agent.instructions = self.instructions;
         agent.skills = self.skills;
         agent.max_parallel_runs = self.max_parallel_runs;
-        agent.talk = TalkConfig {
-            enabled: self.talk.enabled,
-        };
+        agent.talk = self.talk.config();
+        agent.talk_settings = self.talk.settings();
         agent.guardrails = self.guardrails.try_into()?;
         Ok(agent)
     }
@@ -1600,6 +1641,16 @@ pub struct ConversationDto {
     pub created_at: i64,
     /// The last change.
     pub updated_at: i64,
+    /// The tokens (input plus output) its turns have spent; zero from an older orchestrator.
+    #[serde(default)]
+    pub spent_tokens: u64,
+    /// The tokens it may spend; the default budget from an older orchestrator.
+    #[serde(default = "default_talk_budget")]
+    pub budget_tokens: u64,
+}
+
+fn default_talk_budget() -> u64 {
+    DEFAULT_TALK_BUDGET_TOKENS
 }
 
 impl From<&Conversation> for ConversationDto {
@@ -1614,6 +1665,8 @@ impl From<&Conversation> for ConversationDto {
             status: c.status.as_str().to_owned(),
             created_at: c.created_at,
             updated_at: c.updated_at,
+            spent_tokens: c.spent_tokens,
+            budget_tokens: c.budget_tokens,
         }
     }
 }
@@ -1632,6 +1685,8 @@ impl TryFrom<ConversationDto> for Conversation {
             status: ConversationStatus::parse(&dto.status)?,
             created_at: dto.created_at,
             updated_at: dto.updated_at,
+            spent_tokens: dto.spent_tokens,
+            budget_tokens: dto.budget_tokens,
         })
     }
 }

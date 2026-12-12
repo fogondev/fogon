@@ -45,10 +45,19 @@
 # one about a whole workspace (no project to read yet), takes no message (`409 conflict`). 1.6.0 added them: new routes
 # and schemas, so a 1.5 client keeps working. 1.7.0 added the optional `conversation` of a run (the conversation a turn
 # belongs to; `ticket` then holds the conversation id): a 1.6 client keeps working.
+#
+# Talk settings and the token budget (S9, T5.3): an agent's `talk` also carries optional `model`, `effort` and
+# `budget_tokens`. The turns of its conversations run with the talk model and effort, each falling back to the
+# profile's own when unset. A conversation may spend `budget_tokens` (200000 when unset) in input plus output tokens
+# over all its turns; `Conversation` shows `spent_tokens` and `budget_tokens`. A message to a conversation that spent
+# its budget is `409 budget_exhausted` (with `spent_tokens` and `budget_tokens`): nothing is stored and no turn is
+# queued. A claimed turn carries what is left in `prompt.budget_tokens`; the runtime stops the turn once its input
+# plus output tokens pass it (failure `budget_exhausted`, and a line in the thread). 1.8.0 added them: optional
+# fields, so a 1.7 client keeps working.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.7.0
+  version: 1.8.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -1559,7 +1568,8 @@ paths:
       summary: "A human message of a conversation. At most 16 KiB."
       description: >-
         Appends to the thread and moves the conversation's `updated_at`. It creates no ticket and queues no run.
-        `409 conflict` when the conversation is closed.
+        `409 conflict` when the conversation is closed; `409 budget_exhausted` when its turns spent its token budget
+        (nothing is stored, no turn is queued).
       parameters: [{ $ref: "#/components/parameters/Conversation" }]
       requestBody:
         required: true
@@ -1680,7 +1690,8 @@ paths:
       summary: "A human message of a conversation. At most 16 KiB."
       description: >-
         Appends to the thread and moves the conversation's `updated_at`. It creates no ticket and queues no run.
-        `409 conflict` when the conversation is closed.
+        `409 conflict` when the conversation is closed; `409 budget_exhausted` when its turns spent its token budget
+        (nothing is stored, no turn is queued).
       parameters: [{ $ref: "#/components/parameters/Conversation" }]
       requestBody:
         required: true
@@ -1800,7 +1811,8 @@ components:
       description: |
         Any error: `{ "error": { "code", "message" } }`. Status and `code`: 400 `invalid_request`, `invalid_key`,
         `empty_message`, `message_too_long`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `forbidden`;
-        404 `not_found`; 409 `conflict`, `invalid_transition`, `lease_lost`, `seq_gap` (with `expected_seq`);
+        404 `not_found`; 409 `conflict`, `invalid_transition`, `lease_lost`, `seq_gap` (with `expected_seq`),
+        `budget_exhausted` (with `spent_tokens` and `budget_tokens`);
         413 `payload_too_large`, `batch_too_large`, `event_too_large`; 415 `unsupported_media_type`;
         426 `protocol_unsupported` (with `supported`); 500 `internal`; 503 `unavailable`, `too_many_streams`.
       content:
@@ -1819,6 +1831,8 @@ components:
             code: { type: string }
             message: { type: string }
             expected_seq: { type: integer, minimum: 1, description: "Only on `seq_gap`." }
+            spent_tokens: { type: integer, minimum: 0, description: "Only on `budget_exhausted`." }
+            budget_tokens: { type: integer, minimum: 1, description: "Only on `budget_exhausted`." }
             supported: { type: array, items: { type: integer }, description: "Only on `protocol_unsupported`." }
 
     Health:
@@ -1931,6 +1945,9 @@ components:
       type: object
       properties:
         enabled: { type: boolean, default: false, description: "Whether the agent can be talked to." }
+        model: { type: string, description: "The model of its conversation turns; the profile's own when absent. Same rules as the profile's." }
+        effort: { type: string, enum: [low, medium, high], description: "The reasoning effort of its turns; the profile's own when absent." }
+        budget_tokens: { type: integer, minimum: 1, description: "The input plus output tokens a conversation with it may spend over all its turns; 200000 when absent." }
 
     Agent:
       type: object
@@ -2070,6 +2087,8 @@ components:
         title: { type: string, minLength: 1, maxLength: 120, x-fogon-untrusted: true }
         provider_session: { type: string, description: "The provider session its turns resume; absent until the first turn." }
         status: { type: string, enum: [open, closed] }
+        spent_tokens: { type: integer, minimum: 0, description: "The input plus output tokens its turns have spent. Absent from a 1.7 orchestrator." }
+        budget_tokens: { type: integer, minimum: 1, description: "What it may spend: the agent's `talk.budget_tokens`, or 200000. Absent from a 1.7 orchestrator." }
         created_at: { type: integer }
         updated_at: { type: integer }
 
@@ -2217,6 +2236,7 @@ components:
         system: { type: string }
         memory: { type: string, x-fogon-untrusted: true }
         max_tokens: { type: integer, minimum: 1, description: "The token limit of the project's profile; the runtime stops the run at 120% of it." }
+        budget_tokens: { type: integer, minimum: 0, description: "Only on a conversation turn: what is left of the conversation's token budget. The runtime stops the turn once its input plus output tokens pass it, with no margin." }
 
     Task:
       type: object

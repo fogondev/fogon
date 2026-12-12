@@ -656,9 +656,14 @@ impl UserClient {
             effort: overrides.effort,
             skills: overrides.skills,
             max_parallel_runs: overrides.max_parallel_runs,
-            talk: overrides.talk.map(|talk| TalkDto {
-                enabled: talk.enabled,
-            }),
+            talk: if overrides.talk.is_some() || overrides.talk_settings.is_some() {
+                Some(TalkDto::of(
+                    &overrides.talk.unwrap_or_default(),
+                    &overrides.talk_settings.unwrap_or_default(),
+                ))
+            } else {
+                None
+            },
             guardrails: overrides.guardrails.as_ref().map(GuardrailsDto::from),
         };
         let dto: AgentDto = self
@@ -678,9 +683,7 @@ impl UserClient {
             profile: ProfileDto::from(&agent.profile),
             skills: agent.skills.clone(),
             max_parallel_runs: agent.max_parallel_runs,
-            talk: TalkDto {
-                enabled: agent.talk.enabled,
-            },
+            talk: TalkDto::of(&agent.talk, &agent.talk_settings),
             guardrails: GuardrailsDto::from(&agent.guardrails),
             template: None,
         };
