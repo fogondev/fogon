@@ -209,3 +209,19 @@ fn a_secret_in_the_environment_is_only_in_the_env_file_never_in_the_arguments() 
         "Debug shows names only"
     );
 }
+
+#[test]
+fn the_list_of_secret_names_is_in_the_env_file_next_to_them_without_values() {
+    let dir = PathBuf::from("/h");
+    let mut run = invocation(&dir);
+    run.env
+        .insert("API_KEY".to_owned(), "hunter2-plaintext".to_owned());
+    run.env
+        .insert("FOGON_SECRET_NAMES".to_owned(), "API_KEY".to_owned());
+    let plan = launcher(&dir)
+        .plan(&run, None, &|_| None, "fallback")
+        .unwrap();
+    let text = plan.env.render();
+    assert!(text.contains("FOGON_SECRET_NAMES=API_KEY\n"), "{text}");
+    assert!(!plan.args.iter().any(|arg| arg.contains("API_KEY")));
+}

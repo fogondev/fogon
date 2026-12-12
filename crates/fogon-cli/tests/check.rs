@@ -100,7 +100,9 @@ impl World {
             r#"#!/bin/sh
 D={data}
 case "$1" in
-  pr) echo "$@" >> $D/pr-calls; echo 7;;
+  pr)
+    if [ "$2" = diff ]; then echo "$@" >> $D/diff-calls; cat $D/diff; exit 0; fi
+    echo "$@" >> $D/pr-calls; echo 7;;
   api)
     case "$4" in
       repos/acme/shop/pulls/7) cat $D/pull;;
@@ -126,12 +128,23 @@ esac
         self.fogon_on(&path, args)
     }
 
+    /// `fogon check` inside a run: these variables (the secrets and their list) are set.
+    fn fogon_in_run(&self, env: &[(&str, &str)], args: &[&str]) -> Run {
+        let path = format!("{}:/usr/bin:/bin", self.root().join("bin").display());
+        self.fogon_with(&path, env, args)
+    }
+
     fn fogon_on(&self, path: &str, args: &[&str]) -> Run {
+        self.fogon_with(path, &[], args)
+    }
+
+    fn fogon_with(&self, path: &str, env: &[(&str, &str)], args: &[&str]) -> Run {
         let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
             .current_dir(self.work())
             .env_clear()
             .env("HOME", self.root())
             .env("PATH", path)
+            .envs(env.iter().copied())
             .arg("check")
             .args(args)
             .output()
@@ -352,4 +365,145 @@ fn it_is_listed_in_the_help() {
     for needle in ["--pr", "--wait", "--json", "Exit code 0 only when"] {
         assert!(help.contains(needle), "{needle} in {help}");
     }
+}
+
+// ---- the secret scan (S6, T3.4)
+
+const SECRET: &str = "hunter2-very-secret";
+
+/// A unified diff that adds `line` to `src/config.rs` at line 4.
+fn adding(line: &str) -> String {
+    format!(
+        "diff --git a/src/config.rs b/src/config.rs\n--- a/src/config.rs\n+++ b/src/config.rs\n@@ -1,3 +1,5 @@\n fn a() {{}}\n fn b() {{}}\n fn c() {{}}\n+{line}\n+// done\n"
+    )
+}
+
+/// A green, covered pull request whose diff is `diff`.
+fn world_with_diff(diff: &str) -> World {
+    let world = World::new(&["CI is green"]);
+    let body = criteria(&format!(
+        "- ac: AC1\n  test: {TEST_A}\n- ac: DC1\n  check: lint"
+    ));
+    world.gh(&pull_json(&body, "true"), &[&green()], &log(&[TEST_A]));
+    std::fs::write(world.root().join("data/diff"), diff).unwrap();
+    world
+}
+
+fn in_run<'a>(extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut env = vec![("FOGON_SECRET_NAMES", "API_KEY")];
+    env.extend_from_slice(extra);
+    env
+}
+
+fn assert_leak(run: &Run, needle: &str) {
+    assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
+    let all = format!("{}{}", run.stdout, run.stderr);
+    assert!(all.contains("API_KEY"), "{all}");
+    assert!(all.contains("src/config.rs:4"), "{all}");
+    assert!(all.contains(needle), "{all}");
+    assert!(!all.contains(SECRET), "the value is printed:\n{all}");
+}
+
+#[test]
+fn a_held_secret_added_as_written_fails_the_check_naming_it_and_the_line() {
+    let world = world_with_diff(&adding(&format!("const KEY: &str = \"{SECRET}\";")));
+    let run = world.fogon_in_run(&in_run(&[("API_KEY", SECRET)]), &[]);
+    assert_leak(&run, "as written");
+    assert!(run.stdout.contains("Verdict: PASS"), "{}", run.stdout);
+    let calls = std::fs::read_to_string(world.root().join("data/diff-calls")).unwrap();
+    assert_eq!(calls.trim(), "pr diff 7 --repo acme/shop --color never");
+}
+
+#[test]
+fn a_base64_spelling_of_a_held_secret_fails_too() {
+    // base64("hunter2-very-secret")
+    let world = world_with_diff(&adding("token: aHVudGVyMi12ZXJ5LXNlY3JldA=="));
+    let run = world.fogon_in_run(&in_run(&[("API_KEY", SECRET)]), &[]);
+    assert_leak(&run, "base64-encoded");
+}
+
+#[test]
+fn a_url_encoded_spelling_of_a_held_secret_fails_too() {
+    let secret = "p@ss word/very-long";
+    let world = world_with_diff(&adding("url: https://x/?k=p%40ss%20word%2Fvery-long"));
+    let run = world.fogon_in_run(&in_run(&[("API_KEY", secret)]), &[]);
+    assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
+    let all = format!("{}{}", run.stdout, run.stderr);
+    assert!(
+        all.contains("API_KEY in src/config.rs:4 (URL-encoded)"),
+        "{all}"
+    );
+    assert!(!all.contains(secret) && !all.contains("p%40ss"), "{all}");
+}
+
+#[test]
+fn json_reports_the_findings_without_the_value() {
+    let world = world_with_diff(&adding(SECRET));
+    let run = world.fogon_in_run(&in_run(&[("API_KEY", SECRET)]), &["--json"]);
+    assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
+    assert!(!run.stdout.contains(SECRET), "{}", run.stdout);
+    let value = json(&run);
+    assert_eq!(value["secret_scan"]["findings"][0]["name"], "API_KEY");
+    assert_eq!(value["secret_scan"]["findings"][0]["line"], 4);
+}
+
+#[test]
+fn a_diff_that_only_removes_the_secret_or_lacks_it_passes() {
+    let removing = format!(
+        "diff --git a/src/config.rs b/src/config.rs\n--- a/src/config.rs\n+++ b/src/config.rs\n@@ -1,3 +1,2 @@\n fn a() {{}}\n-let k = \"{SECRET}\";\n fn c() {{}}\n"
+    );
+    for diff in [removing, adding("let nothing = 1;")] {
+        let world = world_with_diff(&diff);
+        let run = world.fogon_in_run(&in_run(&[("API_KEY", SECRET)]), &[]);
+        assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+        assert!(run.stdout.contains("Verdict: PASS"), "{}", run.stdout);
+        assert!(!run.stderr.contains("API_KEY"), "{}", run.stderr);
+    }
+}
+
+#[test]
+fn outside_a_run_the_scan_is_skipped_in_one_line_and_the_diff_is_not_read() {
+    let world = world_with_diff(&adding(SECRET));
+    let run = world.fogon(&[]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert_eq!(
+        run.stderr.trim(),
+        "secret scan skipped: not inside a run (FOGON_SECRET_NAMES is not set)"
+    );
+    assert!(!world.root().join("data/diff-calls").exists());
+}
+
+#[test]
+fn a_value_shorter_than_8_bytes_is_not_scanned_and_the_check_says_so() {
+    let world = world_with_diff(&adding("let pin = \"1234567\";"));
+    let run = world.fogon_in_run(&in_run(&[("API_KEY", "1234567")]), &[]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(
+        run.stderr.contains("API_KEY") && run.stderr.contains("shorter than 8 bytes"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn a_diff_that_cannot_be_read_inside_a_run_is_not_a_pass() {
+    let world = world_with_diff("");
+    // A gh whose `pr diff` fails.
+    let gh = world.root().join("bin/gh");
+    let script = std::fs::read_to_string(&gh)
+        .unwrap()
+        .replace("cat $D/diff; exit 0;", "exit 1;");
+    std::fs::write(&gh, script).unwrap();
+    let run = world.fogon_in_run(&in_run(&[("API_KEY", SECRET)]), &[]);
+    assert_eq!(run.code, Some(4), "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("diff"), "{}", run.stderr);
+}
+
+#[test]
+fn outside_a_run_the_output_is_what_it_was_before_the_scan_existed() {
+    let world = world_with_diff(&adding(SECRET));
+    let table = world.fogon(&[]);
+    assert!(!table.stdout.contains("Secret scan"), "{}", table.stdout);
+    let value = json(&world.fogon(&["--json"]));
+    assert!(value.get("secret_scan").is_none(), "{value}");
 }
