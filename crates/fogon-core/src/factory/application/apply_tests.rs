@@ -546,3 +546,44 @@ async fn changing_a_project_and_its_default_at_once_leaves_each_agent_its_own_pr
     }
     assert!(plan(&changed, &fake).await.changes.is_empty());
 }
+
+#[tokio::test]
+async fn a_new_project_never_wipes_the_prompt_of_the_default_agent_it_shares() {
+    let fake = Fake::default();
+    let first = file(
+        vec![declared_agent("dev", "sonnet")],
+        vec![declared_project("shop", "SHOP", "dev", &["dev"])],
+    );
+    apply_declared(&first, &fake, "test").await.unwrap();
+    // Sync rendered the agent's prompt since (D133).
+    fake.0.lock().unwrap().agents[0].profile.system_prompt = Some("rendered".to_owned());
+    let second = file(
+        vec![declared_agent("dev", "sonnet")],
+        vec![
+            declared_project("shop", "SHOP", "dev", &["dev"]),
+            declared_project("cart", "CART", "dev", &["dev"]),
+        ],
+    );
+    apply_declared(&second, &fake, "test").await.unwrap();
+    assert_eq!(
+        fake.0.lock().unwrap().agents[0]
+            .profile
+            .system_prompt
+            .as_deref(),
+        Some("rendered")
+    );
+}
+
+#[tokio::test]
+async fn skills_are_compared_one_by_one_not_as_joined_text() {
+    let fake = Fake::default();
+    let mut one = declared_agent("dev", "sonnet");
+    one.skills = vec!["a, b".to_owned()];
+    apply_declared(&file(vec![one], Vec::new()), &fake, "test")
+        .await
+        .unwrap();
+    let mut two = declared_agent("dev", "sonnet");
+    two.skills = vec!["a".to_owned(), "b".to_owned()];
+    let planned = plan(&file(vec![two], Vec::new()), &fake).await;
+    assert!(!planned.changes.is_empty(), "{}", planned.render());
+}

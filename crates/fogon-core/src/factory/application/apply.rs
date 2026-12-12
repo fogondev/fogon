@@ -326,7 +326,11 @@ fn agent_differences(live: &Agent, desired: &Agent) -> Vec<FieldChange> {
         show(a.limits_tokens),
         show(b.limits_tokens),
     );
-    push("skills", live.skills.join(", "), desired.skills.join(", "));
+    push(
+        "skills",
+        format!("{:?}", live.skills),
+        format!("{:?}", desired.skills),
+    );
     push(
         "max_parallel_runs",
         show(live.max_parallel_runs),
@@ -570,7 +574,9 @@ pub async fn plan_declared(
         if let Some(profile) = at_apply.as_ref().and_then(|d| profiles.get(d)) {
             desired.profile = profile.clone();
         }
-        desired.profile.system_prompt = prompt;
+        // A new project has no rendered prompt yet: its default agent keeps its own, so a project
+        // that shares the agent never wipes the prompt sync rendered for it (D133).
+        desired.profile.system_prompt = prompt.or_else(|| desired.profile.system_prompt.take());
         match live {
             None => {
                 desired.default_agent.clone_from(&wanted.default_agent);
