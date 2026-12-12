@@ -2,13 +2,13 @@
 //! `ControlPlane` port of `fogond`.
 
 use fogon_core::work::application::wire::{
-    CreateRegistrationBody, CreateTicketBody, CreateTokenBody, MessageDto, MoveTicketBody,
-    PostMessageBody, PostedDto, ProjectDto, ProjectStatsDto, RunDto, RuntimeDto, TicketDto,
-    TokenDto,
+    CreateRegistrationBody, CreateTicketBody, CreateTokenBody, CreateWorkspaceBody, MessageDto,
+    MoveTicketBody, PostMessageBody, PostedDto, ProjectDto, ProjectStatsDto, RunDto, RuntimeDto,
+    TicketDto, TokenDto, WorkspaceDto,
 };
 use fogon_core::work::application::{CreateTicket, PostMessage, Posted, WorkError};
 use fogon_core::work::domain::{
-    Message, Project, Run, RunEvent, RunId, Ticket, TicketKey, TicketStatus,
+    Message, Project, Run, RunEvent, RunId, Ticket, TicketKey, TicketStatus, WorkspaceName,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -22,6 +22,9 @@ use crate::stream::EventStream;
 #[derive(Debug)]
 pub struct UserClient {
     conn: Connection,
+    /// The workspace the routes name; none uses the paths without one, which mean the token's
+    /// own workspace (`default` for a token from before workspaces, and for the operator's).
+    workspace: Option<WorkspaceName>,
 }
 
 fn posted(dto: PostedDto) -> Result<Posted, WorkError> {
@@ -93,7 +96,60 @@ impl UserClient {
     ) -> Result<Self, ConfigError> {
         Ok(Self {
             conn: Connection::new(base_url, token, timeouts)?,
+            workspace: None,
         })
+    }
+
+    /// The same client working in `workspace`: every route goes under
+    /// `/v1/workspaces/{workspace}` (D140). The operator's token may use any workspace; any other
+    /// token only its own, and the server answers `404` for another one.
+    #[must_use]
+    pub fn with_workspace(mut self, workspace: WorkspaceName) -> Self {
+        self.workspace = Some(workspace);
+        self
+    }
+
+    /// The workspace the client names, if any.
+    #[must_use]
+    pub fn workspace(&self) -> Option<&WorkspaceName> {
+        self.workspace.as_ref()
+    }
+
+    /// The path of a route of the user or admin side: under the workspace when one is set.
+    fn scoped(&self, tail: &str) -> String {
+        match &self.workspace {
+            Some(workspace) => format!("/v1/workspaces/{workspace}{tail}"),
+            None => format!("/v1{tail}"),
+        }
+    }
+
+    /// The workspaces the token can see: all of them for the operator, its own for any other.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn workspaces(&self) -> Result<Vec<WorkspaceDto>, WorkError> {
+        #[derive(Deserialize)]
+        struct Workspaces {
+            workspaces: Vec<WorkspaceDto>,
+        }
+        let found: Workspaces = self.get("/v1/workspaces").await?;
+        Ok(found.workspaces)
+    }
+
+    /// Creates a workspace; one that exists is returned as it is. Needs the operator's token.
+    ///
+    /// # Errors
+    /// [`WorkError::Domain`] for an invalid name; [`WorkError::Unavailable`] when the token is
+    /// refused (only the operator creates workspaces).
+    pub async fn create_workspace(&self, name: &str) -> Result<WorkspaceDto, WorkError> {
+        self.send(
+            Method::POST,
+            "/v1/workspaces",
+            &CreateWorkspaceBody {
+                name: name.to_owned(),
+            },
+        )
+        .await
     }
 
     async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, WorkError> {
@@ -132,7 +188,7 @@ impl UserClient {
     /// # Errors
     /// [`WorkError::Unavailable`] and the like.
     pub async fn projects(&self) -> Result<Vec<Project>, WorkError> {
-        let found: Projects = self.get("/v1/projects").await?;
+        let found: Projects = self.get(&self.scoped("/projects")).await?;
         Ok(found
             .projects
             .into_iter()
@@ -148,7 +204,7 @@ impl UserClient {
         let dto: ProjectDto = self
             .send(
                 Method::PUT,
-                &format!("/v1/projects/{}", project.name),
+                &self.scoped(&format!("/projects/{}", project.name)),
                 &ProjectDto::from(project),
             )
             .await?;
@@ -160,7 +216,7 @@ impl UserClient {
     /// # Errors
     /// [`WorkError::Unavailable`] and the like.
     pub async fn runtimes(&self) -> Result<Vec<RuntimeDto>, WorkError> {
-        let found: Runtimes = self.get("/v1/runtimes").await?;
+        let found: Runtimes = self.get(&self.scoped("/runtimes")).await?;
         Ok(found.runtimes)
     }
 
@@ -178,7 +234,7 @@ impl UserClient {
         let dto: PostedDto = self
             .send(
                 Method::POST,
-                &format!("/v1/projects/{}/tickets", create.project),
+                &self.scoped(&format!("/projects/{}/tickets", create.project)),
                 &body,
             )
             .await?;
@@ -196,8 +252,8 @@ impl UserClient {
             origin: Some(post.origin.as_str().to_owned()),
         };
         let path = match &post.ticket {
-            Some(key) => format!("/v1/tickets/{key}/messages"),
-            None => format!("/v1/projects/{}/messages", post.project),
+            Some(key) => self.scoped(&format!("/tickets/{key}/messages")),
+            None => self.scoped(&format!("/projects/{}/messages", post.project)),
         };
         let dto: PostedDto = self.send(Method::POST, &path, &body).await?;
         posted(dto)
@@ -213,7 +269,7 @@ impl UserClient {
         status: Option<TicketStatus>,
         limit: u32,
     ) -> Result<Vec<Ticket>, WorkError> {
-        let mut path = format!("/v1/projects/{project}/tickets?limit={limit}");
+        let mut path = self.scoped(&format!("/projects/{project}/tickets?limit={limit}"));
         if let Some(status) = status {
             path.push_str("&status=");
             path.push_str(status.as_str());
@@ -231,7 +287,7 @@ impl UserClient {
     /// # Errors
     /// [`WorkError::NotFound`].
     pub async fn ticket(&self, key: &TicketKey) -> Result<Ticket, WorkError> {
-        let dto: TicketDto = self.get(&format!("/v1/tickets/{key}")).await?;
+        let dto: TicketDto = self.get(&self.scoped(&format!("/tickets/{key}"))).await?;
         Ok(Ticket::try_from(dto)?)
     }
 
@@ -247,7 +303,7 @@ impl UserClient {
         let dto: TicketDto = self
             .send(
                 Method::PATCH,
-                &format!("/v1/tickets/{key}"),
+                &self.scoped(&format!("/tickets/{key}")),
                 &MoveTicketBody {
                     status: to.as_str().to_owned(),
                 },
@@ -265,7 +321,7 @@ impl UserClient {
             .conn
             .json(
                 Method::POST,
-                &format!("/v1/tickets/{key}/cancel"),
+                &self.scoped(&format!("/tickets/{key}/cancel")),
                 None::<&()>,
                 Wait::Request,
                 Subject::default(),
@@ -285,9 +341,9 @@ impl UserClient {
         limit: u32,
     ) -> Result<Vec<Message>, WorkError> {
         let found: Messages = self
-            .get(&format!(
-                "/v1/tickets/{key}/messages?after={after}&limit={limit}"
-            ))
+            .get(&self.scoped(&format!(
+                "/tickets/{key}/messages?after={after}&limit={limit}"
+            )))
             .await?;
         Ok(found
             .messages
@@ -301,7 +357,9 @@ impl UserClient {
     /// # Errors
     /// [`WorkError::NotFound`].
     pub async fn runs(&self, key: &TicketKey) -> Result<Vec<Run>, WorkError> {
-        let found: Runs = self.get(&format!("/v1/tickets/{key}/runs")).await?;
+        let found: Runs = self
+            .get(&self.scoped(&format!("/tickets/{key}/runs")))
+            .await?;
         Ok(found
             .runs
             .into_iter()
@@ -320,9 +378,7 @@ impl UserClient {
         limit: u32,
     ) -> Result<Vec<RunEvent>, WorkError> {
         let found: Events = self
-            .get(&format!(
-                "/v1/runs/{run}/events?after={after}&limit={limit}"
-            ))
+            .get(&self.scoped(&format!("/runs/{run}/events?after={after}&limit={limit}")))
             .await?;
         found
             .events
@@ -337,7 +393,7 @@ impl UserClient {
     /// # Errors
     /// [`WorkError::Unavailable`] and the like.
     pub async fn stats(&self) -> Result<Vec<ProjectStatsDto>, WorkError> {
-        let found: Stats = self.get("/v1/stats").await?;
+        let found: Stats = self.get(&self.scoped("/stats")).await?;
         Ok(found.projects)
     }
 
@@ -350,7 +406,7 @@ impl UserClient {
             .conn
             .send_with(
                 Method::GET,
-                "/v1/events",
+                &self.scoped("/events"),
                 None::<&()>,
                 Wait::Open,
                 Subject::default(),
@@ -367,7 +423,7 @@ impl UserClient {
     pub async fn create_token(&self, label: &str, admin: bool) -> Result<TokenDto, WorkError> {
         self.send(
             Method::POST,
-            "/v1/tokens",
+            &self.scoped("/tokens"),
             &CreateTokenBody {
                 label: label.to_owned(),
                 admin,
@@ -387,7 +443,7 @@ impl UserClient {
     ) -> Result<TokenDto, WorkError> {
         self.send(
             Method::POST,
-            "/v1/runtimes/tokens",
+            &self.scoped("/runtimes/tokens"),
             &CreateRegistrationBody {
                 label: label.to_owned(),
                 ttl_seconds,
@@ -405,7 +461,7 @@ impl UserClient {
         self.conn
             .send(
                 Method::DELETE,
-                &format!("/v1/runtimes/{runtime}"),
+                &self.scoped(&format!("/runtimes/{runtime}")),
                 None::<&()>,
                 Wait::Request,
                 Subject::default(),
@@ -422,7 +478,7 @@ impl UserClient {
         self.conn
             .send(
                 Method::DELETE,
-                &format!("/v1/tokens/{id}"),
+                &self.scoped(&format!("/tokens/{id}")),
                 None::<&()>,
                 Wait::Request,
                 Subject::default(),

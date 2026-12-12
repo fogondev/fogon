@@ -276,11 +276,15 @@ pub enum DomainEvent {
     RuntimeOnline {
         /// Its name.
         runtime: String,
+        /// The workspace it belongs to.
+        workspace: WorkspaceName,
     },
     /// A runtime left or was removed.
     RuntimeOffline {
         /// Its name.
         runtime: String,
+        /// The workspace it belongs to.
+        workspace: WorkspaceName,
     },
 }
 

@@ -573,3 +573,43 @@ fn the_registration_request_is_validated() {
         ok = spec("mac-mini.1");
     }
 }
+
+#[test]
+fn revoking_and_listing_within_a_workspace_stays_in_it() {
+    let h = AuthHarness::new();
+    let alpha = ws("alpha");
+    h.store.add_workspace(&alpha);
+    let mine = block_on(h.auth.issue_in(TokenKind::User, Some(&alpha), "mine", None)).expect("a");
+    let theirs = block_on(h.auth.issue(TokenKind::User, "theirs", None)).expect("d");
+    // The operator names the workspace it works in: a token of another one is not there.
+    assert!(matches!(
+        block_on(h.auth.revoke_in(&alpha, &theirs.record.id)),
+        Err(AuthError::Work(WorkError::NotFound { kind: "token", .. }))
+    ));
+    block_on(h.auth.revoke_in(&alpha, &mine.record.id)).expect("own workspace");
+    assert!(block_on(h.auth.authenticate(&theirs.secret)).is_ok());
+
+    let plane = &h.work.plane;
+    registered(&h, "plain");
+    let listed = |workspace: &WorkspaceName| {
+        block_on(h.auth.runtimes_in(workspace))
+            .expect("list")
+            .into_iter()
+            .map(|view| view.runtime.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&WorkspaceName::default()), ["plain"]);
+    assert!(listed(&alpha).is_empty());
+    assert!(matches!(
+        block_on(h.auth.revoke_runtime_in(&alpha, plane, "plain")),
+        Err(AuthError::Work(WorkError::NotFound {
+            kind: "runtime",
+            ..
+        }))
+    ));
+    block_on(
+        h.auth
+            .revoke_runtime_in(&WorkspaceName::default(), plane, "plain"),
+    )
+    .expect("own workspace");
+}

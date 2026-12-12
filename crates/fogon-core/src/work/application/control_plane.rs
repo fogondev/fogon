@@ -301,6 +301,14 @@ impl ControlPlane {
         self.store.workspaces().await
     }
 
+    /// A workspace by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn workspace(&self, name: &WorkspaceName) -> Result<Option<Workspace>, WorkError> {
+        self.store.workspace(name).await
+    }
+
     // ---- projects
 
     /// Applies a project's configuration (create or update).
@@ -318,6 +326,106 @@ impl ControlPlane {
     /// [`WorkError::Unavailable`] and the like.
     pub async fn projects(&self) -> Result<Vec<Project>, WorkError> {
         self.store.projects().await
+    }
+
+    /// The projects of one workspace, by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn projects_in(&self, workspace: &WorkspaceName) -> Result<Vec<Project>, WorkError> {
+        let mut projects = self.store.projects().await?;
+        projects.retain(|project| project.workspace == *workspace);
+        Ok(projects)
+    }
+
+    /// A project of `workspace`; one of another workspace answers as if it did not exist, so
+    /// a caller of one workspace learns nothing of the others (D140).
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn project_in(
+        &self,
+        workspace: &WorkspaceName,
+        name: &str,
+    ) -> Result<Project, WorkError> {
+        let project = self.project(name).await?;
+        if project.workspace == *workspace {
+            Ok(project)
+        } else {
+            Err(WorkError::NotFound {
+                kind: "project",
+                id: crate::shared::domain::quote(name),
+            })
+        }
+    }
+
+    /// A ticket of `workspace` by key; one of another answers as if it did not exist.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn ticket_in(
+        &self,
+        workspace: &WorkspaceName,
+        key: &TicketKey,
+    ) -> Result<Ticket, WorkError> {
+        let ticket = self.required_ticket(key).await?;
+        match self.project_in(workspace, &ticket.project).await {
+            Ok(_) => Ok(ticket),
+            Err(WorkError::NotFound { .. }) => Err(WorkError::NotFound {
+                kind: "ticket",
+                id: key.to_string(),
+            }),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// A run of `workspace` by id; one of another answers as if it did not exist.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn run_in(&self, workspace: &WorkspaceName, id: &RunId) -> Result<Run, WorkError> {
+        let run = self.required_run(id).await?;
+        match self.project_in(workspace, &run.project).await {
+            Ok(_) => Ok(run),
+            Err(WorkError::NotFound { .. }) => Err(WorkError::NotFound {
+                kind: "run",
+                id: id.to_string(),
+            }),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// The workspace a ticket belongs to (through its project); none when it is gone.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn workspace_of_ticket(
+        &self,
+        key: &TicketKey,
+    ) -> Result<Option<WorkspaceName>, WorkError> {
+        let Some(ticket) = self.store.ticket_by_key(key).await? else {
+            return Ok(None);
+        };
+        Ok(self
+            .store
+            .project(&ticket.project)
+            .await?
+            .map(|project| project.workspace))
+    }
+
+    /// The workspace a run belongs to (through its project); none when it is gone.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn workspace_of_run(&self, id: &RunId) -> Result<Option<WorkspaceName>, WorkError> {
+        let Some(run) = self.store.run(id).await? else {
+            return Ok(None);
+        };
+        Ok(self
+            .store
+            .project(&run.project)
+            .await?
+            .map(|project| project.workspace))
     }
 
     async fn project(&self, name: &str) -> Result<Project, WorkError> {
@@ -1268,7 +1376,34 @@ impl ControlPlane {
     /// # Errors
     /// [`WorkError::Unavailable`] and the like.
     pub async fn stats(&self) -> Result<Vec<ProjectStats>, WorkError> {
-        let runs = self.store.runs_in(&RunStatus::ALL).await?;
+        self.stats_of(None).await
+    }
+
+    /// [`stats`](Self::stats) of the projects of one workspace.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn stats_in(
+        &self,
+        workspace: &WorkspaceName,
+    ) -> Result<Vec<ProjectStats>, WorkError> {
+        self.stats_of(Some(workspace)).await
+    }
+
+    async fn stats_of(
+        &self,
+        workspace: Option<&WorkspaceName>,
+    ) -> Result<Vec<ProjectStats>, WorkError> {
+        let mut runs = self.store.runs_in(&RunStatus::ALL).await?;
+        if let Some(workspace) = workspace {
+            let own: std::collections::HashSet<String> = self
+                .projects_in(workspace)
+                .await?
+                .into_iter()
+                .map(|project| project.name)
+                .collect();
+            runs.retain(|run| own.contains(&run.project));
+        }
         let mut by_project: std::collections::BTreeMap<String, ProjectStats> =
             std::collections::BTreeMap::new();
         for run in runs {

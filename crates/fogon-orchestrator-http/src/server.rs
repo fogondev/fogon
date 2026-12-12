@@ -14,16 +14,18 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use fogon_core::work::application::wire::{
-    ClaimBody, CompletionDto, CreateRegistrationBody, CreateTicketBody, CreateTokenBody, EventDto,
-    EventsAckDto, EventsBatchDto, HeartbeatDto, MessageDto, MoveTicketBody, PostMessageBody,
-    PostedDto, ProjectDto, ProjectStatsDto, RegisterBody, RegisteredDto, RunDto, RuntimeDto,
-    TaskDto, TicketDto, TokenDto,
+    ClaimBody, CompletionDto, CreateRegistrationBody, CreateTicketBody, CreateTokenBody,
+    CreateWorkspaceBody, EventDto, EventsAckDto, EventsBatchDto, HeartbeatDto, MessageDto,
+    MoveTicketBody, PostMessageBody, PostedDto, ProjectDto, ProjectStatsDto, RegisterBody,
+    RegisteredDto, RunDto, RuntimeDto, TaskDto, TicketDto, TokenDto, WorkspaceDto,
 };
 use fogon_core::work::application::{
-    AuthService, Completion, ControlPlane, CreateTicket, NoTools, PostMessage, Principal,
-    QueueWaker, RegisterRuntime, TicketFilter, TokenKind, ToolHost,
+    AuthError, AuthService, Completion, ControlPlane, CreateTicket, NoTools, PostMessage,
+    Principal, QueueWaker, RegisterRuntime, TicketFilter, TokenKind, ToolHost,
 };
-use fogon_core::work::domain::{ClaimRequest, Origin, Project, RunId, TicketKey, TicketStatus};
+use fogon_core::work::domain::{
+    ClaimRequest, DEFAULT_WORKSPACE, Origin, Project, RunId, TicketKey, TicketStatus, WorkspaceName,
+};
 use fogon_core::work::runtime::ToolCall;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -35,10 +37,10 @@ use crate::caller::{
     AsAdmin, AsRuntime, AsUser, Caller, P, PROTOCOL, Q, check_protocol, json_body,
 };
 use crate::error::ApiError;
-use crate::hub::{EventHub, Start};
+use crate::hub::{EventHub, Logged, Start, Subject};
 
 /// The contract version this server implements (`info.version` of `orchestrator.yaml`).
-pub const CONTRACT_VERSION: &str = "1.0.0";
+pub const CONTRACT_VERSION: &str = "1.1.0";
 
 /// A JSON body of most routes.
 const BODY_MAX: usize = 1024 * 1024;
@@ -142,27 +144,7 @@ fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/v1/runs/{run}/tools/{tool}", post(call_tool))
         .route("/v1/runs/{run}/complete", post(complete_run))
-        .route("/v1/projects", get(list_projects))
-        .route("/v1/projects/{project}", axum::routing::put(apply_project))
-        .route("/v1/runtimes", get(list_runtimes))
-        .route("/v1/runtimes/{runtime}", delete(revoke_runtime))
-        .route(
-            "/v1/projects/{project}/tickets",
-            post(create_ticket).get(list_tickets),
-        )
-        .route("/v1/projects/{project}/messages", post(start_thread))
-        .route("/v1/tickets/{key}", get(get_ticket).patch(move_ticket))
-        .route(
-            "/v1/tickets/{key}/messages",
-            post(post_message).get(list_messages),
-        )
-        .route("/v1/tickets/{key}/cancel", post(cancel_ticket))
-        .route("/v1/tickets/{key}/runs", get(list_runs))
-        .route("/v1/stats", get(stats))
-        .route("/v1/events", get(stream_events))
-        .route("/v1/tokens", post(create_token))
-        .route("/v1/runtimes/tokens", post(create_registration_token))
-        .route("/v1/tokens/{id}", delete(revoke_token))
+        .merge(user_routes())
         .fallback(|| async { ApiError::not_found() })
         .method_not_allowed_fallback(|| async {
             ApiError::new(
@@ -173,6 +155,80 @@ fn router(shared: Arc<Shared>) -> Router {
         })
         .layer(middleware::map_response(headers))
         .with_state(shared)
+}
+
+/// The user and admin routes. Each comes twice: namespaced by workspace, and as the alias that
+/// means the caller's own workspace (D140). `Caller` resolves the scope once for every handler.
+fn user_routes() -> Router<Arc<Shared>> {
+    Router::new()
+        .route(
+            "/v1/workspaces",
+            get(list_workspaces).post(create_workspace),
+        )
+        .route("/v1/projects", get(list_projects))
+        .route("/v1/workspaces/{ws}/projects", get(list_projects))
+        .route("/v1/projects/{project}", axum::routing::put(apply_project))
+        .route(
+            "/v1/workspaces/{ws}/projects/{project}",
+            axum::routing::put(apply_project),
+        )
+        .route("/v1/runtimes", get(list_runtimes))
+        .route("/v1/workspaces/{ws}/runtimes", get(list_runtimes))
+        .route("/v1/runtimes/{runtime}", delete(revoke_runtime))
+        .route(
+            "/v1/workspaces/{ws}/runtimes/{runtime}",
+            delete(revoke_runtime),
+        )
+        .route(
+            "/v1/projects/{project}/tickets",
+            post(create_ticket).get(list_tickets),
+        )
+        .route(
+            "/v1/workspaces/{ws}/projects/{project}/tickets",
+            post(create_ticket).get(list_tickets),
+        )
+        .route("/v1/projects/{project}/messages", post(start_thread))
+        .route(
+            "/v1/workspaces/{ws}/projects/{project}/messages",
+            post(start_thread),
+        )
+        .route("/v1/tickets/{key}", get(get_ticket).patch(move_ticket))
+        .route(
+            "/v1/workspaces/{ws}/tickets/{key}",
+            get(get_ticket).patch(move_ticket),
+        )
+        .route(
+            "/v1/tickets/{key}/messages",
+            post(post_message).get(list_messages),
+        )
+        .route(
+            "/v1/workspaces/{ws}/tickets/{key}/messages",
+            post(post_message).get(list_messages),
+        )
+        .route("/v1/tickets/{key}/cancel", post(cancel_ticket))
+        .route(
+            "/v1/workspaces/{ws}/tickets/{key}/cancel",
+            post(cancel_ticket),
+        )
+        .route("/v1/tickets/{key}/runs", get(list_runs))
+        .route("/v1/workspaces/{ws}/tickets/{key}/runs", get(list_runs))
+        .route(
+            "/v1/workspaces/{ws}/runs/{run}/events",
+            get(list_run_events),
+        )
+        .route("/v1/stats", get(stats))
+        .route("/v1/workspaces/{ws}/stats", get(stats))
+        .route("/v1/events", get(stream_events))
+        .route("/v1/workspaces/{ws}/events", get(stream_events))
+        .route("/v1/tokens", post(create_token))
+        .route("/v1/workspaces/{ws}/tokens", post(create_token))
+        .route("/v1/runtimes/tokens", post(create_registration_token))
+        .route(
+            "/v1/workspaces/{ws}/runtimes/tokens",
+            post(create_registration_token),
+        )
+        .route("/v1/tokens/{id}", delete(revoke_token))
+        .route("/v1/workspaces/{ws}/tokens/{id}", delete(revoke_token))
 }
 
 /// The headers every response carries.
@@ -438,14 +494,51 @@ async fn complete_run(
 
 // ---- the user's routes
 
-async fn list_projects(State(shared): State<Arc<Shared>>, _: Caller<AsUser>) -> Reply {
-    let projects = shared.plane.projects().await?;
+async fn list_workspaces(State(shared): State<Arc<Shared>>, caller: Caller<AsUser>) -> Reply {
+    let all = shared.plane.workspaces().await?;
+    // The operator sees every workspace; anybody else only their own (D140).
+    let seen: Vec<WorkspaceDto> = all
+        .iter()
+        .filter(|workspace| {
+            caller
+                .principal
+                .workspace()
+                .is_none_or(|own| *own == workspace.name)
+        })
+        .map(WorkspaceDto::from)
+        .collect();
+    ok(&json!({"workspaces": seen}))
+}
+
+async fn create_workspace(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsAdmin>,
+    request: Request,
+) -> Reply {
+    // Only the operator creates workspaces.
+    if !matches!(caller.principal, Principal::Operator { .. }) {
+        return Err(AuthError::Forbidden.into());
+    }
+    let body: CreateWorkspaceBody = json_body(request, BODY_MAX).await?;
+    let name = WorkspaceName::new(&body.name)?;
+    let existed = shared.plane.workspace(&name).await?.is_some();
+    let workspace = shared.plane.create_workspace(name).await?;
+    let status = if existed {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    with_status(status, &WorkspaceDto::from(&workspace))
+}
+
+async fn list_projects(State(shared): State<Arc<Shared>>, caller: Caller<AsUser>) -> Reply {
+    let projects = shared.plane.projects_in(&caller.workspace).await?;
     ok(&json!({"projects": projects.iter().map(ProjectDto::from).collect::<Vec<_>>()}))
 }
 
 async fn apply_project(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsUser>,
+    caller: Caller<AsUser>,
     P(name): P<String>,
     request: Request,
 ) -> Reply {
@@ -453,13 +546,20 @@ async fn apply_project(
     if body.name != name {
         return Err(ApiError::invalid("the project name must be the path's"));
     }
-    let project = Project::try_from(body)?;
+    // A project lives in the workspace of the route; a body that names another one is a mistake.
+    if body.workspace != DEFAULT_WORKSPACE && body.workspace != caller.workspace.as_str() {
+        return Err(ApiError::invalid(
+            "the project's workspace must be the route's",
+        ));
+    }
+    let project = Project::try_from(body)?.in_workspace(caller.workspace.clone());
+    // The name may belong to a project of another workspace: the store answers 409 (D148).
     shared.plane.apply_project(project.clone()).await?;
     ok(&ProjectDto::from(&project))
 }
 
-async fn list_runtimes(State(shared): State<Arc<Shared>>, _: Caller<AsUser>) -> Reply {
-    let runtimes = shared.auth.runtimes().await?;
+async fn list_runtimes(State(shared): State<Arc<Shared>>, caller: Caller<AsUser>) -> Reply {
+    let runtimes = shared.auth.runtimes_in(&caller.workspace).await?;
     ok(&json!({"runtimes": runtimes.iter().map(RuntimeDto::from).collect::<Vec<_>>()}))
 }
 
@@ -470,7 +570,7 @@ async fn revoke_runtime(
 ) -> Reply {
     shared
         .auth
-        .revoke_runtime_as(&caller.principal, &shared.plane, &runtime)
+        .revoke_runtime_in(&caller.workspace, &shared.plane, &runtime)
         .await?;
     no_content()
 }
@@ -487,10 +587,11 @@ fn posted(post: &fogon_core::work::application::Posted) -> PostedDto {
 
 async fn create_ticket(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsUser>,
+    caller: Caller<AsUser>,
     P(project): P<String>,
     request: Request,
 ) -> Reply {
+    shared.plane.project_in(&caller.workspace, &project).await?;
     let body: CreateTicketBody = json_body(request, TEXT_MAX).await?;
     let made = shared
         .plane
@@ -507,10 +608,11 @@ async fn create_ticket(
 
 async fn list_tickets(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsUser>,
+    caller: Caller<AsUser>,
     P(project): P<String>,
     Q(query): Q<TicketQuery>,
 ) -> Reply {
+    shared.plane.project_in(&caller.workspace, &project).await?;
     let status = query
         .status
         .as_deref()
@@ -531,10 +633,11 @@ async fn list_tickets(
 
 async fn start_thread(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsUser>,
+    caller: Caller<AsUser>,
     P(project): P<String>,
     request: Request,
 ) -> Reply {
+    shared.plane.project_in(&caller.workspace, &project).await?;
     let body: PostMessageBody = json_body(request, TEXT_MAX).await?;
     let made = shared
         .plane
@@ -556,36 +659,39 @@ async fn start_thread(
 
 async fn get_ticket(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsUser>,
+    caller: Caller<AsUser>,
     P(key): P<String>,
 ) -> Reply {
     ok(&TicketDto::from(
-        &shared.plane.ticket(&key_of(&key)?).await?,
+        &shared
+            .plane
+            .ticket_in(&caller.workspace, &key_of(&key)?)
+            .await?,
     ))
 }
 
 async fn move_ticket(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsUser>,
-    P(key): P<String>,
-    request: Request,
-) -> Reply {
-    let body: MoveTicketBody = json_body(request, BODY_MAX).await?;
-    let to = body.status.parse::<TicketStatus>()?;
-    ok(&TicketDto::from(
-        &shared.plane.move_ticket(&key_of(&key)?, to).await?,
-    ))
-}
-
-async fn post_message(
-    State(shared): State<Arc<Shared>>,
-    _: Caller<AsUser>,
+    caller: Caller<AsUser>,
     P(key): P<String>,
     request: Request,
 ) -> Reply {
     let key = key_of(&key)?;
+    shared.plane.ticket_in(&caller.workspace, &key).await?;
+    let body: MoveTicketBody = json_body(request, BODY_MAX).await?;
+    let to = body.status.parse::<TicketStatus>()?;
+    ok(&TicketDto::from(&shared.plane.move_ticket(&key, to).await?))
+}
+
+async fn post_message(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsUser>,
+    P(key): P<String>,
+    request: Request,
+) -> Reply {
+    let key = key_of(&key)?;
+    let ticket = shared.plane.ticket_in(&caller.workspace, &key).await?;
     let body: PostMessageBody = json_body(request, TEXT_MAX).await?;
-    let ticket = shared.plane.ticket(&key).await?;
     let made = shared
         .plane
         .post_message(PostMessage {
@@ -606,45 +712,46 @@ async fn post_message(
 
 async fn list_messages(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsUser>,
+    caller: Caller<AsUser>,
     P(key): P<String>,
     Q(paging): Q<Paging>,
 ) -> Reply {
+    let key = key_of(&key)?;
+    shared.plane.ticket_in(&caller.workspace, &key).await?;
     let after = u32::try_from(paging.after.unwrap_or(0)).unwrap_or(u32::MAX);
-    let messages = shared
-        .plane
-        .thread(&key_of(&key)?, after, page(paging.limit))
-        .await?;
+    let messages = shared.plane.thread(&key, after, page(paging.limit)).await?;
     ok(&json!({"messages": messages.iter().map(MessageDto::from).collect::<Vec<_>>()}))
 }
 
 async fn cancel_ticket(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsUser>,
+    caller: Caller<AsUser>,
     P(key): P<String>,
 ) -> Reply {
-    ok(&TicketDto::from(
-        &shared.plane.cancel_ticket(&key_of(&key)?).await?,
-    ))
+    let key = key_of(&key)?;
+    shared.plane.ticket_in(&caller.workspace, &key).await?;
+    ok(&TicketDto::from(&shared.plane.cancel_ticket(&key).await?))
 }
 
 async fn list_runs(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsUser>,
+    caller: Caller<AsUser>,
     P(key): P<String>,
 ) -> Reply {
-    let runs = shared.plane.runs(&key_of(&key)?).await?;
+    let key = key_of(&key)?;
+    shared.plane.ticket_in(&caller.workspace, &key).await?;
+    let runs = shared.plane.runs(&key).await?;
     ok(&json!({"runs": runs.iter().map(RunDto::from).collect::<Vec<_>>()}))
 }
 
 async fn list_run_events(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsUser>,
+    caller: Caller<AsUser>,
     P(run): P<String>,
     Q(paging): Q<Paging>,
 ) -> Reply {
     let run = RunId::new(run);
-    shared.plane.run(&run).await?;
+    shared.plane.run_in(&caller.workspace, &run).await?;
     let events = shared
         .plane
         .run_events(&run, paging.after.unwrap_or(0), page(paging.limit))
@@ -652,8 +759,8 @@ async fn list_run_events(
     ok(&json!({"events": events.iter().map(EventDto::from).collect::<Vec<_>>()}))
 }
 
-async fn stats(State(shared): State<Arc<Shared>>, _: Caller<AsUser>) -> Reply {
-    let stats = shared.plane.stats().await?;
+async fn stats(State(shared): State<Arc<Shared>>, caller: Caller<AsUser>) -> Reply {
+    let stats = shared.plane.stats_in(&caller.workspace).await?;
     ok(&json!({"projects": stats.iter().map(ProjectStatsDto::from).collect::<Vec<_>>()}))
 }
 
@@ -663,12 +770,26 @@ fn frame(id: String, kind: &str, data: &str) -> SseEvent {
     SseEvent::default().id(id).event(kind).data(data)
 }
 
+/// Whether the event is about something of `scope`: what the stream of a workspace carries (D140).
+/// What cannot be placed (it is gone) is not sent.
+async fn in_scope(shared: &Shared, scope: &WorkspaceName, event: &Logged) -> bool {
+    let owner = match &event.subject {
+        Subject::Ticket(key) => shared.plane.workspace_of_ticket(key).await.ok().flatten(),
+        Subject::Run(run) => shared.plane.workspace_of_run(run).await.ok().flatten(),
+        Subject::Workspace(workspace) => Some(workspace.clone()),
+    };
+    owner.as_ref() == Some(scope)
+}
+
+#[allow(clippy::too_many_lines)] // one story: open, replay, filter, recheck the token
 async fn stream_events(
     State(shared): State<Arc<Shared>>,
     caller: Caller<AsUser>,
     headers: HeaderMap,
 ) -> Reply {
     let principal = caller.principal.clone();
+    let scope = caller.workspace.clone();
+    let shared_for_scope = shared.clone();
     let auth = shared.auth.clone();
     let hub = shared.hub.clone();
     let Some(guard) = hub.open_stream() else {
@@ -699,6 +820,9 @@ async fn stream_events(
             return;
         }
         for event in &subscription.replay {
+            if !in_scope(&shared_for_scope, &scope, event).await {
+                continue;
+            }
             if tx
                 .send(frame(hub.id(event.seq), event.kind, &event.data))
                 .await
@@ -726,6 +850,9 @@ async fn stream_events(
             };
             let sent = match next {
                 Ok(event) => {
+                    if !in_scope(&shared_for_scope, &scope, &event).await {
+                        continue;
+                    }
                     tx.send(frame(hub.id(event.seq), event.kind, &event.data))
                         .await
                 }
@@ -796,6 +923,6 @@ async fn revoke_token(
     caller: Caller<AsAdmin>,
     P(id): P<String>,
 ) -> Reply {
-    shared.auth.revoke_as(&caller.principal, &id).await?;
+    shared.auth.revoke_in(&caller.workspace, &id).await?;
     no_content()
 }

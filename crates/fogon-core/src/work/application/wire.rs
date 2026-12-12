@@ -67,21 +67,13 @@ fn default_workspace() -> String {
     crate::work::domain::DEFAULT_WORKSPACE.to_owned()
 }
 
-fn is_default_workspace(name: &str) -> bool {
-    name == crate::work::domain::DEFAULT_WORKSPACE
-}
-
 /// A project with its profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectDto {
     /// Its name.
     pub name: String,
-    /// The workspace it belongs to; `default` when an older peer sends none, and left out of the
-    /// payload when it is `default`, so what the contract declares today does not change.
-    #[serde(
-        default = "default_workspace",
-        skip_serializing_if = "is_default_workspace"
-    )]
+    /// The workspace it belongs to; `default` when an older peer sends none.
+    #[serde(default = "default_workspace")]
     pub workspace: String,
     /// The prefix of its ticket keys.
     pub key_prefix: String,
@@ -982,6 +974,31 @@ impl From<&super::RuntimeView> for RuntimeDto {
             online: v.online,
         }
     }
+}
+
+/// A workspace on the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceDto {
+    /// Its name.
+    pub name: String,
+    /// When it was created, Unix milliseconds.
+    pub created_at: i64,
+}
+
+impl From<&crate::work::domain::Workspace> for WorkspaceDto {
+    fn from(workspace: &crate::work::domain::Workspace) -> Self {
+        Self {
+            name: workspace.name.to_string(),
+            created_at: workspace.created_at,
+        }
+    }
+}
+
+/// The body of `POST /v1/workspaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateWorkspaceBody {
+    /// The new workspace's name.
+    pub name: String,
 }
 
 /// The body of `POST /v1/tokens`.

@@ -292,11 +292,27 @@ impl AuthService {
     /// # Errors
     /// [`AuthError::Work`] with `NotFound` when there is no such token for the actor.
     pub async fn revoke_as(&self, actor: &Principal, id: &str) -> Result<(), AuthError> {
-        let reachable = self.store.token(id).await?.is_some_and(|record| {
-            actor
-                .workspace()
-                .is_none_or(|own| record.workspace.as_ref() == Some(own))
-        });
+        self.revoke_within(actor.workspace(), id).await
+    }
+
+    /// Revokes a token of `workspace`, whoever asks: one of another workspace answers as if it
+    /// did not exist.
+    ///
+    /// # Errors
+    /// [`AuthError::Work`] with `NotFound` when there is no such token in the workspace.
+    pub async fn revoke_in(&self, workspace: &WorkspaceName, id: &str) -> Result<(), AuthError> {
+        self.revoke_within(Some(workspace), id).await
+    }
+
+    async fn revoke_within(
+        &self,
+        within: Option<&WorkspaceName>,
+        id: &str,
+    ) -> Result<(), AuthError> {
+        let reachable =
+            self.store.token(id).await?.is_some_and(|record| {
+                within.is_none_or(|own| record.workspace.as_ref() == Some(own))
+            });
         if !reachable {
             return Err(WorkError::NotFound {
                 kind: "token",
@@ -350,6 +366,7 @@ impl AuthService {
             .await?;
         self.bus.publish(DomainEvent::RuntimeOnline {
             runtime: runtime.name.clone(),
+            workspace: runtime.workspace.clone(),
         });
         Ok(Registered {
             runtime,
@@ -379,6 +396,7 @@ impl AuthService {
         plane.release_runtime(&runtime.name).await?;
         self.bus.publish(DomainEvent::RuntimeOffline {
             runtime: runtime.name,
+            workspace: runtime.workspace,
         });
         Ok(())
     }
@@ -408,6 +426,21 @@ impl AuthService {
         id_or_name: &str,
     ) -> Result<(), AuthError> {
         self.remove_runtime(actor.workspace(), plane, id_or_name)
+            .await
+    }
+
+    /// Removes a runtime of `workspace`, by id or name, as [`revoke_runtime_as`](Self::revoke_runtime_as)
+    /// does for an actor.
+    ///
+    /// # Errors
+    /// [`AuthError::Work`] with `NotFound` when the workspace has no such runtime.
+    pub async fn revoke_runtime_in(
+        &self,
+        workspace: &WorkspaceName,
+        plane: &ControlPlane,
+        id_or_name: &str,
+    ) -> Result<(), AuthError> {
+        self.remove_runtime(Some(workspace), plane, id_or_name)
             .await
     }
 
@@ -450,12 +483,31 @@ impl AuthService {
     /// # Errors
     /// [`AuthError::Work`] from the store.
     pub async fn runtimes(&self) -> Result<Vec<RuntimeView>, AuthError> {
+        self.runtimes_of(None).await
+    }
+
+    /// The runtimes of one workspace.
+    ///
+    /// # Errors
+    /// [`AuthError::Work`] from the store.
+    pub async fn runtimes_in(
+        &self,
+        workspace: &WorkspaceName,
+    ) -> Result<Vec<RuntimeView>, AuthError> {
+        self.runtimes_of(Some(workspace)).await
+    }
+
+    async fn runtimes_of(
+        &self,
+        workspace: Option<&WorkspaceName>,
+    ) -> Result<Vec<RuntimeView>, AuthError> {
         let now = self.clock.now_ms();
         Ok(self
             .store
             .runtimes()
             .await?
             .into_iter()
+            .filter(|runtime| workspace.is_none_or(|own| runtime.workspace == *own))
             .map(|runtime| RuntimeView {
                 online: now - runtime.last_seen_at <= ONLINE_WINDOW_MS,
                 runtime,
