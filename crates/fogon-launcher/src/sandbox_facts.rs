@@ -8,13 +8,9 @@ use fogon_core::factory::application::SandboxFact;
 use crate::config::{DEFAULT_GATEWAY_PORT, SandboxConfig};
 use crate::sbx::gateway_rules;
 
-/// The `sbx` program: `$FOGON_SBX` or the one on the PATH.
+/// The `sbx` program (`crate::sbx_program`).
 fn sbx() -> Command {
-    let program = std::env::var("FOGON_SBX")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "sbx".to_owned());
-    Command::new(program)
+    Command::new(crate::sbx_program())
 }
 
 /// The facts of the sandbox of each of `projects`: whether it exists and runs, `claude --version`

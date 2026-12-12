@@ -283,7 +283,7 @@ pub fn production_runtime_with(
         }
         Placement::Sbx(config) => LauncherKind::SbxPerProject(ProjectSbxLauncher {
             base: SbxLauncher {
-                program: "sbx".to_owned(),
+                program: fogon_launcher::sbx_program(),
                 sandbox: String::new(),
                 workspaces: config.workspaces.clone(),
                 env_dir: env_file::dir_of(&setup.home),

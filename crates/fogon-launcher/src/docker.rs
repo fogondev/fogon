@@ -77,7 +77,7 @@ impl DockerLauncher {
     #[must_use]
     pub fn new(image: &str, env_dir: PathBuf, home: &Path) -> Self {
         Self {
-            program: "docker".to_owned(),
+            program: crate::docker_program(),
             image: image.to_owned(),
             user: None,
             cpus: "2".to_owned(),

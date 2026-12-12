@@ -150,6 +150,12 @@ impl OrchestratorMode {
     }
 }
 
+/// The directories where the installers of the tools Fogón runs (`sbx`, `docker`, `gh`, `claude`)
+/// put them: Homebrew on Apple silicon, then Homebrew on Intel, Docker Desktop and Linux. They are
+/// searched after `PATH` to resolve a tool to an absolute path, because a daemon the desktop app
+/// starts has `PATH=/usr/bin:/bin`; the `PATH` of the processes Fogón starts is never widened.
+pub const TOOL_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+
 /// How the local runtime isolates the agent (D118).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LauncherKind {

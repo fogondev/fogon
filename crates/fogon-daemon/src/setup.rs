@@ -41,7 +41,7 @@ pub(crate) async fn serialized<T>(lock: &Mutex<()>, work: impl Future<Output = T
 /// `GET /v1/setup/check`.
 pub(crate) async fn setup_check(State(app): State<Arc<App>>) -> Response {
     let body = serialized(&app.check_lock, async {
-        tokio::task::spawn_blocking(|| check_body(&CliProbe::from_process(), GH_DEADLINE)).await
+        tokio::task::spawn_blocking(|| check_body(&CliProbe::of_daemon(), GH_DEADLINE)).await
     })
     .await;
     match body {

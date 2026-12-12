@@ -14,7 +14,7 @@ pub use model::{
     AgentProfile, DEFAULT_MAX_CONCURRENT, Factory, HarnessProfile, Human, LanguageTag,
     LauncherKind, Level, Limits, LocalRuntime, MAX_CONCURRENT_LIMIT, MAX_LIMIT_MINUTES,
     MAX_LIMIT_TOKENS, MIN_LIMIT_MINUTES, MIN_LIMIT_TOKENS, Orchestrator, OrchestratorMode, Pace,
-    Project, Provider, Repo,
+    Project, Provider, Repo, TOOL_DIRS,
 };
 pub use permissions::{AllowRule, GhCommands, GitScope, StackCommands, StackCommandsError};
 pub use price::{Billing, Price, PriceError, parse_micro_usd};

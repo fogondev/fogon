@@ -3,11 +3,11 @@
 //! By file existence only: an executable on the search path, and a credential file or variable.
 //! No content is read and no CLI is run.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use fogon_core::factory::application::{AgentCli, CliLogin, ProviderProbe};
-use fogon_core::factory::domain::Provider;
+use fogon_core::factory::domain::{Provider, TOOL_DIRS};
 
 use crate::lookup::find;
 
@@ -48,6 +48,16 @@ impl CliProbe {
         }
     }
 
+    /// The probe of the daemon: [`Self::from_process`] with [`TOOL_DIRS`] after `PATH`, so a
+    /// `fogond` the desktop app starts (`PATH=/usr/bin:/bin`) finds `gh` and `claude` where their
+    /// installers put them.
+    #[must_use]
+    pub fn of_daemon() -> Self {
+        let mut probe = Self::from_process();
+        probe.search_path = search_path(&probe.search_path);
+        probe
+    }
+
     fn claude_login(&self) -> CliLogin {
         let file = ".credentials.json";
         let home_claude = self.home.as_ref().map(|home| home.join(".claude"));
@@ -79,6 +89,19 @@ fn exists_in(base: Option<&Path>, relative: &str) -> bool {
     base.is_some_and(|base| base.join(relative).is_file())
 }
 
+/// `path` followed by every [`TOOL_DIRS`] entry it does not already have.
+fn search_path(path: &OsStr) -> OsString {
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .collect();
+    for dir in TOOL_DIRS.map(PathBuf::from) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
 impl ProviderProbe for CliProbe {
     fn probe(&self) -> Vec<AgentCli> {
         let installed = |name: &str| find(name, &self.search_path).is_some();
@@ -104,6 +127,24 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn the_search_path_ends_with_the_tool_directories_once() {
+        let minimal = search_path(OsStr::new("/usr/bin:/bin"));
+        assert_eq!(
+            minimal,
+            OsString::from("/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin")
+        );
+        let has_one = search_path(OsStr::new("/usr/local/bin:/usr/bin"));
+        assert_eq!(
+            has_one,
+            OsString::from("/usr/local/bin:/usr/bin:/opt/homebrew/bin")
+        );
+        assert_eq!(
+            search_path(OsStr::new("")),
+            OsString::from("/opt/homebrew/bin:/usr/local/bin")
+        );
+    }
 
     /// A stub that leaves a marker if it is ever run.
     fn stub(dir: &Path, name: &str, marker: &Path) {

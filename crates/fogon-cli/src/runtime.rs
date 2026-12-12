@@ -504,7 +504,7 @@ fn sbx(args: &ServeArgs, home: &Path) -> Result<SbxLauncher, String> {
     let config =
         SandboxConfig::load(&home.join(".fogon/sandbox.yaml"), home).map_err(|error| error.0)?;
     Ok(SbxLauncher {
-        program: "sbx".to_owned(),
+        program: fogon_launcher::sbx_program(),
         sandbox,
         workspaces: config.workspaces.clone(),
         env_dir: home.join(".fogon/run/exec-env"),
