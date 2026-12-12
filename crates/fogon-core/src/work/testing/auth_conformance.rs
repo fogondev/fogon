@@ -53,6 +53,7 @@ fn runtime(id: &str, name: &str) -> RuntimeRecord {
         launchers: vec!["host".to_owned(), "docker".to_owned()],
         capacity: 3,
         workspace: WorkspaceName::default(),
+        public_key: None,
         registered_at: NOW,
         last_seen_at: NOW,
         deregistered_at: None,

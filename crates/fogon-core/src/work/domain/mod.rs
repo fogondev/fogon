@@ -17,6 +17,7 @@ mod lease;
 mod message;
 mod project;
 mod run;
+mod secret;
 mod ticket;
 mod workspace;
 
@@ -45,6 +46,10 @@ pub use project::{
 pub use run::{
     CancelEffect, ClaimGrant, Failure, Lease, Outcome, Requirements, Run, RunStatus, RunUsage,
     WATCHDOG_GRACE_MS,
+};
+pub use secret::{
+    AGE_ARMOR_HEADER, MAX_CIPHERTEXT_BYTES, MAX_SECRET_NAME_CHARS, MAX_SECRET_RECIPIENTS,
+    RunSecret, SecretName, SecretScope, SecretSummary, check_ciphertexts,
 };
 pub use ticket::{
     MAX_TITLE_CHARS, Origin, Ticket, TicketDraft, TicketResult, TicketSession, TicketStatus,

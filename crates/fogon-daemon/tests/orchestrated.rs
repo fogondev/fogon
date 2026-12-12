@@ -70,6 +70,7 @@ impl Orchestrator {
             providers: vec!["claude-code".to_owned()],
             launchers: vec!["host".to_owned()],
             capacity: 1,
+            public_key: None,
         };
         RuntimeClient::register(&self.url, &token.token, &spec, Timeouts::default())
             .await

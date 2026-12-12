@@ -13,6 +13,9 @@ use crate::orchestrator::keychain_problem;
 /// `$CREDENTIALS_DIRECTORY/fogon-runtime-token`.
 pub(crate) const CREDENTIAL_NAME: &str = "fogon-runtime-token";
 
+/// The name of the systemd credential with the runtime's private key (S6).
+pub(crate) const KEY_CREDENTIAL_NAME: &str = "fogon-runtime-key";
+
 /// The most a token file may hold (a token is a few dozen bytes).
 const MAX_TOKEN_BYTES: u64 = 4096;
 
@@ -91,6 +94,39 @@ pub(crate) fn resolve(chain: &Chain<'_>, name: &str) -> Result<(Secret, Source),
          (3) a file only you can read, passed explicitly: `--token-file <path>` (mode 0600, owned \
          by you; there is no default path)"
     ))
+}
+
+/// The runtime's private key (S6): the keychain, else the systemd credential `fogon-runtime-key`,
+/// else the file of `--key-file`, read like a token file. `chain.key` is the key's keychain entry
+/// and `chain.token_file` the key file.
+///
+/// `Ok(None)` when none of them has one: the runtime then serves without secrets.
+///
+/// # Errors
+///
+/// A message, never carrying the key, when one that was given is not usable.
+pub(crate) fn resolve_key(chain: &Chain<'_>) -> Result<Option<(Secret, Source)>, String> {
+    let mut keychain_note = None;
+    match chain.store.get(chain.key) {
+        Ok(Some(secret)) => return Ok(Some((secret, Source::Keychain))),
+        Ok(None) => {}
+        Err(error) => keychain_note = Some(keychain_problem(chain.store, error)),
+    }
+    if let Some(dir) = &chain.credentials_dir {
+        let path = dir.join(KEY_CREDENTIAL_NAME);
+        if std::fs::metadata(&path).is_ok() {
+            return read_credential(&path).map(|secret| Some((secret, Source::SystemdCredential)));
+        }
+    }
+    if let Some(file) = chain.token_file {
+        return read_token_file(file, chain.current_uid)
+            .map(|secret| Some((secret, Source::TokenFile)));
+    }
+    match keychain_note {
+        // Unreadable keychain and nothing else: do not pretend there is no key.
+        Some(note) => Err(format!("the runtime key could not be looked up: {note}")),
+        None => Ok(None),
+    }
 }
 
 /// A credential systemd loaded: a regular file in a directory only this service can read.
@@ -400,5 +436,60 @@ mod tests {
                 .unwrap_err()
                 .contains("empty")
         );
+    }
+
+    fn key_run(
+        store: &Fake,
+        credentials_dir: Option<PathBuf>,
+        key_file: Option<&Path>,
+    ) -> Result<Option<(String, Source)>, String> {
+        let key = CredentialKey::orchestrator("runtime-key/x@u");
+        let probe = tempfile::tempdir().unwrap();
+        let uid = std::fs::metadata(probe.path()).unwrap().uid();
+        let me = move || Some(uid);
+        let chain = Chain {
+            store,
+            key: &key,
+            credentials_dir,
+            token_file: key_file,
+            current_uid: &me,
+        };
+        resolve_key(&chain)
+            .map(|found| found.map(|(secret, source)| (secret.expose().to_owned(), source)))
+    }
+
+    #[test]
+    fn the_runtime_key_follows_the_same_chain_and_is_none_when_nothing_has_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_key = file(dir.path(), "k", "from-file", 0o600);
+        file(dir.path(), KEY_CREDENTIAL_NAME, "from-systemd", 0o400);
+        let store = |entry, broken| Fake { entry, broken };
+        let all = key_run(
+            &store(Some("kc"), false),
+            Some(dir.path().into()),
+            Some(&file_key),
+        );
+        assert_eq!(all.unwrap(), Some(("kc".to_owned(), Source::Keychain)));
+        let credential = key_run(
+            &store(None, false),
+            Some(dir.path().into()),
+            Some(&file_key),
+        );
+        assert_eq!(
+            credential.unwrap(),
+            Some(("from-systemd".to_owned(), Source::SystemdCredential))
+        );
+        let file_only = key_run(&store(None, false), None, Some(&file_key));
+        assert_eq!(
+            file_only.unwrap(),
+            Some(("from-file".to_owned(), Source::TokenFile))
+        );
+        assert_eq!(key_run(&store(None, false), None, None).unwrap(), None);
+        // A keychain that cannot be read, with nothing else: an error, not "no key".
+        let broken = key_run(&store(None, true), None, None).unwrap_err();
+        assert!(broken.contains("runtime key"), "{broken}");
+        // A key file others can read is refused like a token file.
+        let open = file(dir.path(), "open", "x", 0o644);
+        assert!(key_run(&store(None, false), None, Some(&open)).is_err());
     }
 }

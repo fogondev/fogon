@@ -113,6 +113,9 @@ pub struct RuntimeRecord {
     pub capacity: u32,
     /// The workspace it belongs to: the one of the registration token it registered with.
     pub workspace: WorkspaceName,
+    /// Its public `age` key (S6, D143): what clients encrypt the secrets of its runs to. None
+    /// until the runtime gives one. Not a secret.
+    pub public_key: Option<String>,
     /// When it registered.
     pub registered_at: i64,
     /// The last time it claimed or sent a heartbeat.
@@ -134,6 +137,30 @@ pub struct RegisterRuntime {
     pub launchers: Vec<String>,
     /// How many runs at once.
     pub capacity: u32,
+    /// Its public `age` key, when it has one (see [`check_public_key`]).
+    pub public_key: Option<String>,
+}
+
+/// Checks the public key of a runtime: an `age` X25519 recipient, `age1` and 58 lowercase letters
+/// and digits. The orchestrator only stores it; a key that does not parse as one is the client's
+/// problem, but a text that cannot be a key is refused here.
+///
+/// # Errors
+/// [`AuthError::Invalid`] when it is not shaped like one.
+pub fn check_public_key(key: &str) -> Result<(), AuthError> {
+    let shaped = key.len() == 62
+        && key.starts_with("age1")
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if shaped {
+        Ok(())
+    } else {
+        Err(AuthError::Invalid(
+            "the public key is an age recipient: `age1` and 58 lowercase letters and digits"
+                .to_owned(),
+        ))
+    }
 }
 
 impl RegisterRuntime {
@@ -172,6 +199,9 @@ impl RegisterRuntime {
         }
         if !(1..=64).contains(&self.capacity) {
             return Err(AuthError::Invalid("the capacity is 1 to 64".to_owned()));
+        }
+        if let Some(key) = &self.public_key {
+            check_public_key(key)?;
         }
         Ok(())
     }

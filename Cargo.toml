@@ -16,6 +16,9 @@ publish = false
 # One version per dependency for the whole workspace. Production dependencies
 # are chosen by the human (D39); add them here when a crate first uses them.
 [workspace.dependencies]
+# End-to-end encryption of agent and project secrets to several runtimes (D143, H1); `fogon-orchestrator-client` alone. Armored output and X25519
+# recipients (`legacy` is the feature that has them in 0.13); no ssh, plugin or CLI extras.
+age = { version = "0.13.0", default-features = false, features = ["armor", "legacy"] }
 async-trait = "0.1.92"
 # HTTP server of `fogond` (ADR 0015); `fogon-daemon` alone. Minimal features: no `ws`, no `macros`.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }

@@ -53,15 +53,15 @@ pub(crate) enum AgentCommand {
 pub(crate) struct Conn {
     /// The orchestrator (`https`, or `http` on loopback).
     #[arg(long, value_name = "URL")]
-    orchestrator: String,
+    pub(crate) orchestrator: String,
     /// Work in this workspace (D140). The operator may name any; anybody else only their own.
     /// Without it, the workspace of the token that asks.
     #[arg(long, value_name = "WORKSPACE")]
-    workspace: Option<String>,
+    pub(crate) workspace: Option<String>,
     /// Read the token from one line of standard input (else it comes from the keychain entry of
     /// `--orchestrator`, see `fogon login`).
     #[arg(long)]
-    token_stdin: bool,
+    pub(crate) token_stdin: bool,
 }
 
 #[derive(Debug, Args)]

@@ -14,7 +14,7 @@ mod service;
 pub use error::AuthError;
 pub use model::{
     Access, ONLINE_WINDOW_MS, Principal, RegisterRuntime, RuntimeRecord, TokenKind, TokenRecord,
-    authorize, authorize_in,
+    authorize, authorize_in, check_public_key,
 };
 pub use ports::{AuthStore, TokenCrypto};
 pub use service::{AuthService, IssuedToken, LONG_POLL_MAX_MS, Registered, RuntimeView};

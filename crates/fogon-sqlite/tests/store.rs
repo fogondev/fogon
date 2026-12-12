@@ -99,7 +99,8 @@ async fn ac1_open_creates_file_and_directory_and_applies_migration_1() {
         .fetch_all(&mut conn)
         .await
         .expect("select");
-    assert_eq!(rows.len(), 32);
+    assert_eq!(rows.len(), 33);
+    assert_eq!(rows[32].get::<String, _>(1), "add_secrets");
     assert_eq!(rows[31].get::<String, _>(1), "add_talk_settings");
     assert_eq!(rows[29].get::<String, _>(1), "add_conversations");
     assert_eq!(rows[28].get::<String, _>(1), "add_guardrails");

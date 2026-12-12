@@ -515,6 +515,20 @@ pub(crate) enum AuthTokens {
     RevokedAt,
 }
 
+/// The secrets of agents and projects (migration 29): one row per runtime the secret is encrypted
+/// to, holding that runtime's armored `age` ciphertext. Never a plaintext.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum OrchSecrets {
+    Table,
+    Workspace,
+    Scope,
+    Name,
+    Runtime,
+    Ciphertext,
+    CreatedAt,
+    UpdatedAt,
+}
+
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum OrchRuntimes {
     Table,
@@ -528,6 +542,7 @@ pub(crate) enum OrchRuntimes {
     RegisteredAt,
     LastSeenAt,
     DeregisteredAt,
+    PublicKey,
 }
 
 /// The conversations with an agent (migration 30, S9): their own entity, not a ticket.

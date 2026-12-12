@@ -1119,6 +1119,240 @@ fn two_agents_on_the_same_ticket_key_never_share_a_directory() {
     );
 }
 
+// ---- secrets (S6, D143)
+
+mod secrets {
+    use super::*;
+    use crate::work::domain::{RunSecret, SecretName, SecretScope};
+
+    /// A link that gives the run these secrets and otherwise is the local one.
+    struct SecretLink {
+        inner: Arc<dyn RuntimeLink>,
+        secrets: Vec<RunSecret>,
+    }
+
+    #[async_trait]
+    impl RuntimeLink for SecretLink {
+        async fn claim(&self, request: &ClaimRequest) -> Result<Option<RunTask>, WorkError> {
+            self.inner.claim(request).await
+        }
+        async fn heartbeat(&self) -> Result<HeartbeatReply, WorkError> {
+            self.inner.heartbeat().await
+        }
+        async fn start(&self, run: &RunId) -> Result<Run, WorkError> {
+            self.inner.start(run).await
+        }
+        async fn events(&self, run: &RunId, batch: &[RunEvent]) -> Result<EventsAck, WorkError> {
+            self.inner.events(run, batch).await
+        }
+        async fn tool(&self, run: &RunId, call: &ToolCall) -> Result<ToolReply, WorkError> {
+            self.inner.tool(run, call).await
+        }
+        async fn secrets(&self, _run: &RunId) -> Result<Vec<RunSecret>, WorkError> {
+            Ok(self.secrets.clone())
+        }
+        async fn complete(&self, run: &RunId, c: Completion) -> Result<Run, WorkError> {
+            self.inner.complete(run, c).await
+        }
+    }
+
+    /// Opens `enc:<plain>` and refuses anything else.
+    struct Opener;
+
+    impl SecretOpener for Opener {
+        fn open(&self, ciphertext: &str) -> Result<String, String> {
+            ciphertext
+                .strip_prefix("enc:")
+                .map(str::to_owned)
+                .ok_or_else(|| "not for this key".to_owned())
+        }
+    }
+
+    fn secret(name: &str, ciphertext: Option<&str>) -> RunSecret {
+        RunSecret {
+            scope: SecretScope::Project("fogon".to_owned()),
+            name: SecretName::new(name).expect("name"),
+            ciphertext: ciphertext.map(str::to_owned),
+        }
+    }
+
+    fn secret_rig(secrets: Vec<RunSecret>, opener: bool, script: Script) -> Rig {
+        let harness = Harness::new();
+        let link: Arc<dyn RuntimeLink> = Arc::new(SecretLink {
+            inner: local_link(&harness),
+            secrets,
+        });
+        let mut rig = rig_with(harness, vec![script], link, None);
+        rig.executor = rig
+            .executor
+            .with_secrets(opener.then(|| Arc::new(Opener) as Arc<dyn SecretOpener>));
+        rig
+    }
+
+    fn ended(rig: &Rig) -> Run {
+        post(rig, "work", None);
+        let task = claim(rig);
+        let Begun::Ended(run) = block_on(rig.executor.begin(task)).expect("begin") else {
+            panic!("the run should have ended");
+        };
+        *run
+    }
+
+    #[test]
+    fn a_secret_reaches_the_run_in_its_environment_and_nowhere_else() {
+        let rig = secret_rig(
+            vec![secret("API_KEY", Some("enc:hunter2-value"))],
+            true,
+            Script::ok(&["text:done"]),
+        );
+        post(&rig, "use the key", None);
+        let _ = run_to_end(&rig);
+        let launched = rig.launcher.launched();
+        assert_eq!(launched.len(), 1);
+        let invocation = &launched[0];
+        assert_eq!(
+            invocation.env.get("API_KEY").map(String::as_str),
+            Some("hunter2-value")
+        );
+        assert!(invocation.args.iter().all(|arg| !arg.contains("hunter2")));
+        assert!(
+            !invocation
+                .stdin
+                .as_deref()
+                .unwrap_or_default()
+                .contains("hunter2")
+        );
+        assert!(
+            invocation
+                .files
+                .iter()
+                .all(|f| !f.content.contains("hunter2"))
+        );
+        assert!(!format!("{invocation:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn a_secret_an_agent_sends_through_its_tools_is_redacted_before_it_leaves_the_runtime() {
+        let harness = Harness::new();
+        let local = LocalLink::new(harness.plane.clone(), "local", Arc::new(NoopQueueWaker))
+            .with_tools(Arc::new(Echo));
+        let link: Arc<dyn RuntimeLink> = Arc::new(SecretLink {
+            inner: Arc::new(local),
+            secrets: vec![secret("API_KEY", Some("enc:hunter2-value"))],
+        });
+        let in_flight = InFlightSecrets::default();
+        // The gateway calls through this one.
+        let gateway_link = RedactingLink::new(link.clone(), in_flight.clone());
+        let mut rig = rig_with(harness, vec![Script::ok(&["text:done"])], link, None);
+        rig.executor = rig
+            .executor
+            .with_secrets(Some(Arc::new(Opener) as Arc<dyn SecretOpener>))
+            .with_in_flight(in_flight.clone());
+        post(&rig, "use the key", None);
+        let task = claim(&rig);
+        let id = task.run.id.clone();
+        let run = active(block_on(rig.executor.begin(task)).expect("begin"));
+        let call = ToolCall {
+            tool: "deliver_result".to_owned(),
+            arguments: r#"{"summary":"the key is hunter2-value"}"#.to_owned(),
+        };
+        let reply = block_on(gateway_link.tool(&id, &call)).expect("a reply");
+        assert!(!reply.content.contains("hunter2"), "{}", reply.content);
+        assert!(
+            reply.content.contains("[redacted:API_KEY]"),
+            "{}",
+            reply.content
+        );
+        // The run's hold ends with it.
+        drop(run);
+        assert_eq!(in_flight.len(), 0);
+    }
+
+    #[test]
+    fn every_secret_value_is_redacted_from_the_events_and_the_result() {
+        let rig = secret_rig(
+            vec![secret("API_KEY", Some("enc:hunter2-value"))],
+            true,
+            Script::ok(&[
+                "text:the key is hunter2-value, twice hunter2-value",
+                "text:quoted \\\"hunter2-value\\\"",
+            ]),
+        );
+        post(&rig, "echo it", None);
+        let run = run_to_end(&rig);
+        let events = events_of(&rig, &run.id);
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0].payload,
+            "the key is [redacted:API_KEY], twice [redacted:API_KEY]"
+        );
+        for event in &events {
+            assert!(!event.payload.contains("hunter2"), "{}", event.payload);
+        }
+        let ticket = block_on(rig.harness.plane.ticket(&"FOGO-1".parse().unwrap())).unwrap();
+        let summary = ticket.result.expect("a result").summary;
+        assert!(!summary.contains("hunter2"), "{summary}");
+        assert!(summary.contains("[redacted:API_KEY]"));
+    }
+
+    #[test]
+    fn a_secret_not_encrypted_to_this_runtime_fails_the_run_naming_it_and_launches_nothing() {
+        let rig = secret_rig(
+            vec![
+                secret("API_KEY", Some("enc:fine")),
+                secret("DB_PASSWORD", None),
+            ],
+            true,
+            Script::ok(&[]),
+        );
+        let run = ended(&rig);
+        assert_eq!(run.status, RunStatus::Failed);
+        let failure = run.failure.expect("failure");
+        assert_eq!(failure.code, "secret_missing");
+        assert!(failure.text.contains("DB_PASSWORD"), "{}", failure.text);
+        assert!(
+            failure.text.contains("local"),
+            "names the runtime: {}",
+            failure.text
+        );
+        assert!(
+            !failure.text.contains("API_KEY"),
+            "only the missing one: {}",
+            failure.text
+        );
+        assert_eq!(rig.launcher.launched().len(), 0);
+    }
+
+    #[test]
+    fn a_runtime_without_a_key_cannot_read_the_secrets_of_a_run() {
+        let rig = secret_rig(
+            vec![secret("API_KEY", Some("enc:x"))],
+            false,
+            Script::ok(&[]),
+        );
+        let run = ended(&rig);
+        let failure = run.failure.expect("failure");
+        assert_eq!(failure.code, "secret_key_missing");
+        assert!(failure.text.contains("API_KEY"));
+        assert_eq!(rig.launcher.launched().len(), 0);
+    }
+
+    #[test]
+    fn a_ciphertext_the_key_cannot_open_fails_the_run_without_leaking_it() {
+        let rig = secret_rig(
+            vec![secret("API_KEY", Some("garbage"))],
+            true,
+            Script::ok(&[]),
+        );
+        let run = ended(&rig);
+        let failure = run.failure.expect("failure");
+        assert_eq!(failure.code, "secret_undecryptable");
+        assert!(failure.text.contains("API_KEY") && failure.text.contains("local"));
+        assert!(!failure.text.contains("garbage"));
+        assert_eq!(rig.launcher.launched().len(), 0);
+    }
+}
+
 // ---- before_start and before_done (S8, T4.2)
 
 fn script_of(text: &str) -> Script {

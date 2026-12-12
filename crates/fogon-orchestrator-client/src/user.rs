@@ -6,20 +6,22 @@ use fogon_core::work::application::wire::{
     ConversationMessageDto, CreateAgentBody, CreateRegistrationBody, CreateTicketBody,
     CreateTokenBody, CreateWorkspaceBody, GuardrailsDto, MessageDto, MoveTicketBody,
     OpenConversationBody, PostConversationMessageBody, PostMessageBody, PostedDto, ProfileDto,
-    ProjectDto, ProjectStatsDto, PutAgentBody, RunDto, RuntimeDto, TalkDto, TicketDto, TokenDto,
-    WorkspaceDto,
+    ProjectDto, ProjectStatsDto, PutAgentBody, PutSecretBody, RunDto, RuntimeDto, SecretDto,
+    TalkDto, TicketDto, TokenDto, WorkspaceDto,
 };
 use fogon_core::work::application::{
     AgentOverrides, ConversationFilter, CreateTicket, OpenConversation, PostMessage, Posted,
     WorkError,
 };
 use fogon_core::work::domain::{
-    Agent, AgentName, Conversation, ConversationId, ConversationMessage, Message, Project, Run,
-    RunEvent, RunId, Ticket, TicketKey, TicketStatus, WorkspaceName,
+    Agent, AgentName, Conversation, ConversationId, ConversationMessage, DomainError, Message,
+    Project, Run, RunEvent, RunId, SecretName, SecretScope, Ticket, TicketKey, TicketStatus,
+    WorkspaceName,
 };
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use crate::config::ConfigError;
 use crate::conn::{Connection, Subject, Timeouts, Wait};
@@ -790,6 +792,97 @@ impl UserClient {
             )
             .await?;
         Ok(Ticket::try_from(dto)?)
+    }
+
+    /// The secrets of the workspace: names, scopes and which runtimes hold one; never a
+    /// ciphertext. Needs an admin token.
+    ///
+    /// # Errors
+    /// A refusal for a member's token; [`WorkError::Unavailable`] and the like.
+    pub async fn secrets(&self) -> Result<Vec<SecretDto>, WorkError> {
+        #[derive(Deserialize)]
+        struct Secrets {
+            secrets: Vec<SecretDto>,
+        }
+        let found: Secrets = self.get(&self.scoped("/secrets")).await?;
+        Ok(found.secrets)
+    }
+
+    /// Sets a secret end to end encrypted (S6): `value` is encrypted here, once for each runtime
+    /// of `runtimes` (by name; every runtime of the workspace that has a public key when none),
+    /// to that runtime's own key. The orchestrator receives ciphertext only. The ciphertexts
+    /// replace the ones the secret had. Needs an admin token.
+    ///
+    /// # Errors
+    /// [`WorkError::Domain`] (invalid) when no runtime has a key, a named runtime does not exist
+    /// or has no key, or the value is too large (the message names runtimes, never the value);
+    /// [`WorkError::NotFound`] for an unknown agent or project.
+    pub async fn set_secret(
+        &self,
+        scope: &SecretScope,
+        name: &SecretName,
+        value: &str,
+        runtimes: Option<&[String]>,
+    ) -> Result<SecretDto, WorkError> {
+        let invalid = |text: String| WorkError::from(DomainError::Invalid(text));
+        let known = self.runtimes().await?;
+        let chosen: Vec<&RuntimeDto> = match runtimes {
+            Some(names) => names
+                .iter()
+                .map(|wanted| {
+                    known
+                        .iter()
+                        .find(|runtime| runtime.name == *wanted)
+                        .ok_or_else(|| {
+                            invalid(format!("the workspace has no runtime named {wanted}"))
+                        })
+                })
+                .collect::<Result<_, _>>()?,
+            None => known.iter().collect(),
+        };
+        let mut ciphertexts = BTreeMap::new();
+        let mut keyless = Vec::new();
+        for runtime in chosen {
+            match &runtime.public_key {
+                Some(key) => {
+                    let sealed = crate::secrets::encrypt(value, std::slice::from_ref(key))
+                        .map_err(invalid)?;
+                    ciphertexts.insert(runtime.name.clone(), sealed);
+                }
+                None => keyless.push(runtime.name.clone()),
+            }
+        }
+        if runtimes.is_some() && !keyless.is_empty() {
+            return Err(invalid(format!(
+                "runtime {} has no public key: run `fogon runtime key` on it first",
+                keyless.join(", ")
+            )));
+        }
+        if ciphertexts.is_empty() {
+            return Err(invalid(
+                "no runtime of the workspace has a public key to encrypt to: run `fogon runtime key` on a runtime first"
+                    .to_owned(),
+            ));
+        }
+        self.send(
+            Method::PUT,
+            &self.scoped(&format!("/secrets/{scope}/{name}")),
+            &PutSecretBody { ciphertexts },
+        )
+        .await
+    }
+
+    /// Deletes a secret. Needs an admin token.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when there is no such secret.
+    pub async fn delete_secret(
+        &self,
+        scope: &SecretScope,
+        name: &SecretName,
+    ) -> Result<(), WorkError> {
+        self.no_body(Method::DELETE, &format!("/secrets/{scope}/{name}"))
+            .await
     }
 
     /// A call with no body whose answer has none.

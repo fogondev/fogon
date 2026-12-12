@@ -88,11 +88,16 @@ fn concrete(path: &str) -> String {
         .replace("{tool}", "get_ticket")
         .replace("{project}", "fogon")
         .replace("{agent}", "fogon-agent")
+        .replace("{scope}", "project:fogon")
+        .replace("{name}", "API_KEY")
         .replace("{key}", "FOGO-1")
         .replace("{id}", "id-9")
         .replace("{runtime}", "id-9")
         .replace("{conversation}", "id-9")
 }
+
+/// A well-formed `age` recipient (the server only checks the shape of a public key).
+const TEST_KEY: &str = "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
 
 /// A body that parses for the route (it may still be refused by a rule).
 fn body_for(path: &str) -> Option<Value> {
@@ -127,6 +132,8 @@ fn body_for(path: &str) -> Option<Value> {
             json!({"agent": "fogon-agent"})
         }
         "/v1/tokens" | "/v1/runtimes/tokens" => json!({"label": "x"}),
+        "/v1/runtime/key" => json!({"public_key": TEST_KEY}),
+        "/v1/secrets/{scope}/{name}" => json!({"ciphertexts": {}}),
         _ => return None,
     })
 }

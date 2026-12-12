@@ -11,6 +11,7 @@ mod location;
 mod migrations;
 mod problems;
 mod schema;
+mod secrets;
 mod store;
 mod turns;
 mod work;

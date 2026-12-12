@@ -14,6 +14,7 @@ use super::driver::{ProviderDriver, StreamDecoder, ToolAccess, Turn};
 use super::invocation::Invocation;
 use super::launcher::{Canceller, Launcher, Process, ProcessExit, RunOwner};
 use super::link::RuntimeLink;
+use super::secrets::{self, HeldSecrets, InFlightSecrets, RunSecrets, SecretOpener};
 use super::workspace::Workspace;
 use crate::work::application::{Clock, Completion, HeartbeatReply, RunTask, WorkError};
 use crate::work::domain::{
@@ -284,13 +285,36 @@ pub enum Finish {
 pub struct RunExecutor {
     ports: ExecutorPorts,
     config: ExecutorConfig,
+    secrets: Option<Arc<dyn SecretOpener>>,
+    in_flight: InFlightSecrets,
 }
 
 impl RunExecutor {
     /// An executor over its ports.
     #[must_use]
     pub fn new(ports: ExecutorPorts, config: ExecutorConfig) -> Self {
-        Self { ports, config }
+        Self {
+            ports,
+            config,
+            secrets: None,
+            in_flight: InFlightSecrets::default(),
+        }
+    }
+
+    /// Holds the secrets of each run in `in_flight` while it runs, for the [`super::RedactingLink`]
+    /// the tool gateway calls through.
+    #[must_use]
+    pub fn with_in_flight(mut self, in_flight: InFlightSecrets) -> Self {
+        self.in_flight = in_flight;
+        self
+    }
+
+    /// Decrypts the secrets of every run with `opener` (the runtime's own key, S6). Without one a
+    /// run that has secrets fails before anything starts, naming them.
+    #[must_use]
+    pub fn with_secrets(mut self, opener: Option<Arc<dyn SecretOpener>>) -> Self {
+        self.secrets = opener;
+        self
     }
 
     /// Prepares the workspace, asks the driver for the invocation, launches it and tells the
@@ -318,14 +342,17 @@ impl RunExecutor {
         guard: &mut dyn StartGuard,
     ) -> Result<Begun, WorkError> {
         let run = task.run.id.clone();
-        if task.run.requirements.provider != self.ports.driver.provider() {
-            let text = format!(
-                "this runtime drives {}, the run asks for {}",
-                self.ports.driver.provider(),
-                task.run.requirements.provider
-            );
+        if let Some(text) = self.provider_mismatch(&task) {
             return self.fail(&run, "provider_mismatch", &text).await;
         }
+        // Before anything is prepared or started: a secret this runtime cannot read ends the run.
+        let secrets =
+            match secrets::load(self.ports.link.as_ref(), self.secrets.as_deref(), &task).await {
+                Ok(secrets) => secrets,
+                Err((code, text)) => return self.fail(&run, code, &text).await,
+            };
+        // While the run lives, what its agent sends through the tool gateway is redacted too.
+        let held = self.in_flight.hold(&run, &secrets);
         let prepared = match &task.run.conversation {
             Some(conversation) => {
                 self.ports
@@ -362,11 +389,17 @@ impl RunExecutor {
             return self.halted(&run, halt).await;
         }
         let process = match self
-            .spawn(&task, &workdir, (resume.as_deref(), false), access.as_ref())
+            .spawn(
+                &task,
+                &workdir,
+                (resume.as_deref(), false),
+                access.as_ref(),
+                &secrets,
+            )
             .await
         {
             Ok(process) => process,
-            Err((code, text)) => return self.fail(&run, code, &text).await,
+            Err((code, text)) => return self.fail(&run, code, &secrets.scrub(&text)).await,
         };
         let canceller = process.canceller();
         if let Err(error) = self.ports.link.start(&run).await {
@@ -400,7 +433,20 @@ impl RunExecutor {
             fell_back: false,
             exit: None,
             access,
+            secrets,
+            _held: held,
         })))
+    }
+
+    /// Why this runtime cannot drive `task`'s provider, if it cannot.
+    fn provider_mismatch(&self, task: &RunTask) -> Option<String> {
+        (task.run.requirements.provider != self.ports.driver.provider()).then(|| {
+            format!(
+                "this runtime drives {}, the run asks for {}",
+                self.ports.driver.provider(),
+                task.run.requirements.provider
+            )
+        })
     }
 
     /// The scripts of the run's guardrails before the agent starts: tells the gateway the run
@@ -532,14 +578,16 @@ impl RunExecutor {
         Ok(Begun::Ended(Box::new(closed)))
     }
 
+    #[allow(clippy::too_many_arguments)] // the run's inputs, each a different kind
     async fn spawn(
         &self,
         task: &RunTask,
         workdir: &std::path::Path,
         resume: (Option<&str>, bool),
         access: Option<&Access>,
+        secrets: &RunSecrets,
     ) -> Result<Box<dyn Process>, (&'static str, String)> {
-        spawn(&self.ports, task, workdir, resume, access).await
+        spawn(&self.ports, task, workdir, resume, access, secrets).await
     }
 }
 
@@ -557,14 +605,16 @@ fn owner_of(task: &RunTask) -> RunOwner {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the run's inputs, each a different kind
 async fn spawn(
     ports: &ExecutorPorts,
     task: &RunTask,
     workdir: &std::path::Path,
     (resume, session_lost): (Option<&str>, bool),
     access: Option<&Access>,
+    secrets: &RunSecrets,
 ) -> Result<Box<dyn Process>, (&'static str, String)> {
-    let invocation = ports
+    let mut invocation = ports
         .driver
         .invocation(&Turn {
             task,
@@ -574,6 +624,11 @@ async fn spawn(
             access: access.map(|a| &a.grant),
         })
         .map_err(|error| ("driver_failed", error.to_string()))?;
+    // The secrets of the run travel in its environment (the launchers put that in a private env
+    // file, never on a command line) and nowhere else: not the prompt, not the arguments.
+    invocation
+        .env
+        .extend(secrets.env.iter().map(|(k, v)| (k.clone(), v.clone())));
     let owner = owner_of(task);
     ports
         .launcher
@@ -601,6 +656,10 @@ pub struct ActiveRun {
     exit: Option<ProcessExit>,
     /// Held for its `Drop`: the gateway forgets the run's secret with it.
     access: Option<Access>,
+    /// The run's decrypted secrets: redacted from everything the run reports.
+    secrets: RunSecrets,
+    /// Its hold on them for the tool gateway's link, released when the run ends.
+    _held: HeldSecrets,
 }
 
 impl ActiveRun {
@@ -618,12 +677,14 @@ impl ActiveRun {
     /// `text` without the run's secret: the agent's tool server holds it (and a sandbox's command
     /// line may), so whatever comes back can too, and nothing of it may leave the runtime.
     fn scrub(&self, text: &str) -> String {
-        match &self.access {
+        let text = match &self.access {
             Some(access) if !access.grant.secret.is_empty() => {
                 text.replace(&access.grant.secret, "[redacted]")
             }
             _ => text.to_owned(),
-        }
+        };
+        // The run's own secrets (S6): each value becomes `[redacted:<name>]`.
+        self.secrets.scrub(&text)
     }
 
     /// Decodes one line into events and buffers them with the next seqs.
@@ -793,6 +854,7 @@ impl ActiveRun {
                 &self.workdir,
                 (None, true),
                 self.access.as_ref(),
+                &self.secrets,
             )
             .await
             {
@@ -804,6 +866,7 @@ impl ActiveRun {
                     Ok(Finish::Relaunched)
                 }
                 Err((code, text)) => {
+                    let text = self.scrub(&text);
                     self.close(Completion::failed(code, &cut(&text, MAX_FAILURE_TEXT)))
                         .await
                 }

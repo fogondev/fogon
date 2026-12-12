@@ -91,6 +91,12 @@ pub trait AuthStore: Send + Sync {
     /// [`WorkError::Unavailable`] and the like.
     async fn runtimes(&self) -> Result<Vec<RuntimeRecord>, WorkError>;
 
+    /// Sets the public key of a registered runtime; `false` when it is not registered.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn set_runtime_key(&self, id: &str, public_key: &str) -> Result<bool, WorkError>;
+
     /// Records that the runtime was heard from.
     ///
     /// # Errors

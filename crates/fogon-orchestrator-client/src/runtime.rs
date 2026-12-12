@@ -4,11 +4,11 @@ use std::fmt;
 
 use async_trait::async_trait;
 use fogon_core::work::application::wire::{
-    ClaimBody, CompletionDto, EventDto, EventsAckDto, EventsBatchDto, HeartbeatDto, RegisterBody,
-    RegisteredDto, RunDto, TaskDto,
+    ClaimBody, CompletionDto, EventDto, EventsAckDto, EventsBatchDto, HeartbeatDto, PutKeyBody,
+    RegisterBody, RegisteredDto, RunDto, RunSecretDto, TaskDto,
 };
 use fogon_core::work::application::{Completion, EventsAck, HeartbeatReply, RunTask, WorkError};
-use fogon_core::work::domain::{ClaimRequest, Run, RunEvent, RunId};
+use fogon_core::work::domain::{ClaimRequest, Run, RunEvent, RunId, RunSecret};
 use fogon_core::work::runtime::{RuntimeLink, ToolCall, ToolReply};
 use reqwest::Method;
 use reqwest::StatusCode;
@@ -68,6 +68,8 @@ pub struct RuntimeSpec {
     pub launchers: Vec<String>,
     /// How many runs at once.
     pub capacity: u32,
+    /// Its public `age` key (S6): what clients encrypt its secrets to.
+    pub public_key: Option<String>,
 }
 
 /// The [`RuntimeLink`] of a runtime that is not in the orchestrator's process: it only ever calls
@@ -121,6 +123,7 @@ impl RuntimeClient {
             providers: spec.providers.clone(),
             launchers: spec.launchers.clone(),
             capacity: spec.capacity,
+            public_key: spec.public_key.clone(),
         };
         let done: RegisteredDto = conn
             .json(
@@ -141,6 +144,27 @@ impl RuntimeClient {
             long_poll_max_ms: done.long_poll_max_ms,
         };
         Ok((client, registration))
+    }
+
+    /// Gives the orchestrator the runtime's public `age` key (S6): for a runtime that registered
+    /// without one, or that has a new one. Secrets made for an older key stop opening.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] when the server cannot be reached or refuses the token or the
+    /// key.
+    pub async fn put_key(&self, public_key: &str) -> Result<(), WorkError> {
+        self.conn
+            .send(
+                Method::PUT,
+                "/v1/runtime/key",
+                Some(&PutKeyBody {
+                    public_key: public_key.to_owned(),
+                }),
+                Wait::Request,
+                Subject::default(),
+            )
+            .await
+            .map(|_| ())
     }
 
     /// The runtime leaves: its token stops working and the runs it holds go back.
@@ -295,6 +319,26 @@ impl RuntimeLink for RuntimeClient {
                 "the orchestrator sent an unreadable tool reply".to_owned(),
             )),
         }
+    }
+
+    async fn secrets(&self, run: &RunId) -> Result<Vec<RunSecret>, WorkError> {
+        let reply: Value = self
+            .conn
+            .json(
+                Method::GET,
+                &format!("/v1/runs/{run}/secrets"),
+                None::<&()>,
+                Wait::Request,
+                subject(run),
+            )
+            .await?;
+        let unreadable =
+            || WorkError::Unavailable("the orchestrator sent unreadable secrets".to_owned());
+        let list: Vec<RunSecretDto> =
+            serde_json::from_value(reply["secrets"].clone()).map_err(|_| unreadable())?;
+        list.into_iter()
+            .map(|dto| RunSecret::try_from(dto).map_err(|_| unreadable()))
+            .collect()
     }
 
     async fn complete(&self, run: &RunId, completion: Completion) -> Result<Run, WorkError> {

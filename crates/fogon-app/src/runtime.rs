@@ -12,8 +12,9 @@ use fogon_claude_code::{ClaudeCodeConfig, ClaudeCodeDriver, PROVIDER};
 use fogon_core::work::application::{Clock, HeartbeatReply};
 use fogon_core::work::domain::{ClaimRequest, HEARTBEAT_MS, RunId};
 use fogon_core::work::runtime::{
-    ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, Launcher, ProviderDriver, RunExecutor,
-    RuntimeLink, Signal, StartGuard, StartInterrupt, ToolGateway, Workspace,
+    ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, InFlightSecrets, Launcher,
+    ProviderDriver, RedactingLink, RunExecutor, RuntimeLink, SecretOpener, Signal, StartGuard,
+    StartInterrupt, ToolGateway, Workspace,
 };
 use fogon_launcher::{
     DockerLauncher, Gateway, GitWorkspace, HostLauncher, PairSbxLauncher, SbxLauncher,
@@ -51,6 +52,9 @@ pub struct RuntimeSettings {
     pub executor: ExecutorConfig,
     /// Where it reports what it could not do (the loop never fails on it).
     pub report: Arc<dyn Fn(&str) + Send + Sync>,
+    /// What decrypts the secrets of its runs, with the key only this runtime holds (S6, D143);
+    /// none until it has one, and a run that has secrets then fails naming them.
+    pub secrets: Option<Arc<dyn SecretOpener>>,
 }
 
 impl RuntimeSettings {
@@ -65,6 +69,7 @@ impl RuntimeSettings {
             heartbeat_every: Duration::from_millis(HEARTBEAT_MS.unsigned_abs()),
             executor: ExecutorConfig::default(),
             report: Arc::new(|_| {}),
+            secrets: None,
         }
     }
 }
@@ -403,10 +408,14 @@ pub fn start_runtime(
         }),
         None => link,
     };
-    // The gateway is the runtime's: it listens on the loopback only and goes down with it.
+    // The gateway is the runtime's: it listens on the loopback only and goes down with it. Its
+    // calls go through a link that redacts the secrets of the run they come from (S6).
+    let in_flight = InFlightSecrets::default();
+    let tools_link: Arc<dyn RuntimeLink> =
+        Arc::new(RedactingLink::new(link.clone(), in_flight.clone()));
     let gateway = parts.gateway.and_then(|plan| {
         let bind = std::net::SocketAddr::new(plan.bind, plan.port);
-        match Gateway::start_now(link.clone(), bind, plan.advertise()) {
+        match Gateway::start_now(tools_link, bind, plan.advertise()) {
             Ok(gateway) => Some(Arc::new(gateway)),
             Err(error) => {
                 (settings.report)(&format!("the tool gateway did not start: {error}"));
@@ -426,7 +435,9 @@ pub fn start_runtime(
                 .map(|gateway| gateway as Arc<dyn ToolGateway>),
         },
         settings.executor.clone(),
-    );
+    )
+    .with_secrets(settings.secrets.clone())
+    .with_in_flight(in_flight);
     let heartbeat = tokio::spawn(heartbeat_loop(
         link.clone(),
         channels.clone(),

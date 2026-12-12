@@ -197,6 +197,13 @@ ExecStart=%h/.local/bin/fogon runtime serve --launcher docker --image fogon-agen
 
 Without systemd: `chmod 600 token && fogon runtime serve --token-file ./token`.
 
+### The runtime's key for secrets
+
+`register` also makes the runtime's keypair (age X25519) so agent and project secrets can be encrypted to it; the
+private key lives where the token does (keychain, else the systemd credential `fogon-runtime-key`, else
+`serve --key-file <path>`). A runtime registered before secrets existed runs `fogon runtime key`. See
+[secrets.md](secrets.md).
+
 ### Sandboxes per workspace, agent and project (local mode, `launcher: sbx`)
 
 In local mode with the `sbx` launcher (D141) every (workspace, agent, project) pair has its own microVM:

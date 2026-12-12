@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
 use crate::work::application::{Completion, EventsAck, HeartbeatReply, RunTask, WorkError};
-use crate::work::domain::{ClaimRequest, Run, RunEvent, RunId};
+use crate::work::domain::{ClaimRequest, Run, RunEvent, RunId, RunSecret};
 
 /// One call from the agent to one of its work tools (`get_ticket`, `deliver_result`,
 /// `report_problem`, `link_pr`, the memory tools), relayed by the runtime's gateway (D122).
@@ -59,6 +59,18 @@ pub trait RuntimeLink: Send + Sync {
     /// # Errors
     /// [`WorkError::LeaseLost`]; [`WorkError`] when the control plane cannot be reached.
     async fn tool(&self, run: &RunId, call: &ToolCall) -> Result<ToolReply, WorkError>;
+
+    /// The secrets of a run the runtime holds, with this runtime's own ciphertext of each (S6).
+    /// The default has none: a link that does not reach an orchestrator with secrets (the local
+    /// mode) gives a run none.
+    ///
+    /// # Errors
+    /// [`WorkError::LeaseLost`] when the runtime no longer holds the run; [`WorkError`] when the
+    /// control plane cannot be reached.
+    async fn secrets(&self, run: &RunId) -> Result<Vec<RunSecret>, WorkError> {
+        let _ = run;
+        Ok(Vec::new())
+    }
 
     /// Closes the run.
     ///

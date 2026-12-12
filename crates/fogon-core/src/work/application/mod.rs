@@ -9,13 +9,14 @@ mod control_plane;
 mod error;
 mod ports;
 mod prompts;
+mod secrets;
 pub mod wire;
 
 pub use audit::{Actor, ActorKind, AuditEntry, AuditLog, AuditOutcome, AuditQuery, NoAuditLog};
 pub use auth::{
     Access, AuthError, AuthService, AuthStore, IssuedToken, LONG_POLL_MAX_MS, ONLINE_WINDOW_MS,
     Principal, RegisterRuntime, Registered, RuntimeRecord, RuntimeView, TokenCrypto, TokenKind,
-    TokenRecord, authorize, authorize_in,
+    TokenRecord, authorize, authorize_in, check_public_key,
 };
 pub use control_plane::{
     AgentOverrides, Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply,
@@ -33,6 +34,7 @@ pub use prompts::{
     HarnessCatalog, HarnessPromptSource, MemoryPacks, RenderedHarness, StaticHarnessCatalog,
     task_name,
 };
+pub use secrets::{SecretService, SecretStore};
 
 #[cfg(test)]
 #[path = "tests/agent_templates.rs"]
@@ -51,6 +53,9 @@ mod prompts_tests;
 #[cfg(test)]
 #[path = "tests/pull_request_rules.rs"]
 mod pull_request_rules_tests;
+#[cfg(test)]
+#[path = "tests/secrets.rs"]
+mod secrets_tests;
 #[cfg(test)]
 #[path = "tests/talk_settings.rs"]
 mod talk_settings_tests;
