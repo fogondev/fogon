@@ -10,9 +10,10 @@ use std::task::Poll;
 
 use crate::work::application::{Changes, NewTicket, TicketFilter, WorkError, WorkStore};
 use crate::work::domain::{
-    Agent, AgentName, AgentProfile, Author, ClaimRequest, EventKind, Failure, KeyPrefix, MessageId,
-    NewMessage, Origin, Project, Repo, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket,
-    TicketDraft, TicketId, TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName,
+    Agent, AgentName, AgentProfile, Author, ClaimRequest, CommandPattern, EventKind, Failure,
+    GuardScript, Guardrails, HostPattern, KeyPrefix, MessageId, NewMessage, Origin, PathPattern,
+    Project, Repo, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId,
+    TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName,
 };
 
 const NOW: i64 = 1_000_000;
@@ -31,6 +32,7 @@ where
     a_stale_revision_conflicts_and_writes_nothing(&make().await).await;
     every_field_round_trips(&make().await).await;
     the_applied_configuration_round_trips(&make().await).await;
+    guardrails_round_trip_clear_and_are_validated(&make().await).await;
     queries_filter_and_order(&make().await).await;
     events_are_unique_ordered_and_ranged(&make().await).await;
     claims_follow_the_policy(&make().await).await;
@@ -508,6 +510,93 @@ async fn the_applied_configuration_round_trips(store: &impl WorkStore) {
     assert_eq!(
         store.project("alpha").await.expect("read"),
         Some(configured)
+    );
+}
+
+fn sample_guardrails() -> Guardrails {
+    let mut g = Guardrails::default();
+    g.commands.allow = vec![
+        CommandPattern::new("cargo").expect("pattern"),
+        CommandPattern::new("git").expect("pattern"),
+    ];
+    g.commands.deny = vec![CommandPattern::new("git push --force").expect("pattern")];
+    g.network.allow = vec![
+        HostPattern::new("*.crates.io").expect("host"),
+        HostPattern::new("github.com").expect("host"),
+    ];
+    g.limits.minutes = Some(60);
+    g.limits.tokens = Some(5_000_000_000);
+    g.pr.max_lines = Some(400);
+    g.pr.protected_paths = vec![PathPattern::new(".github/**").expect("path")];
+    g.before_start = vec![GuardScript::new("make deps").expect("script")];
+    g.before_done = vec![
+        GuardScript::new("make check").expect("script"),
+        GuardScript::new("make lint").expect("script"),
+    ];
+    g
+}
+
+/// The guardrails of a project and of an agent come back as written, can be cleared, and a store
+/// refuses ones that are not valid (S8).
+async fn guardrails_round_trip_clear_and_are_validated(store: &impl WorkStore) {
+    let mut project = project("guarded", "GRD");
+    project.guardrails = sample_guardrails();
+    store.put_project(&project).await.expect("put project");
+    assert_eq!(
+        store.project("guarded").await.expect("read"),
+        Some(project.clone())
+    );
+    let mut agent = agent_named("default", "careful");
+    agent.guardrails = sample_guardrails();
+    store.put_agent(&agent).await.expect("put agent");
+    let name = AgentName::new("careful").expect("name");
+    let stored = store
+        .agent(&workspace_named("default"), &name)
+        .await
+        .expect("read")
+        .expect("exists");
+    assert_eq!(stored.guardrails, sample_guardrails());
+
+    project.guardrails = Guardrails::default();
+    store.put_project(&project).await.expect("clear project");
+    assert!(
+        store
+            .project("guarded")
+            .await
+            .expect("read")
+            .expect("exists")
+            .guardrails
+            .is_empty()
+    );
+    agent.guardrails = Guardrails::default();
+    agent.guardrails.limits.minutes = Some(5);
+    store.put_agent(&agent).await.expect("update agent");
+    let stored = store
+        .agent(&workspace_named("default"), &name)
+        .await
+        .expect("read")
+        .expect("exists");
+    assert_eq!(stored.guardrails.limits.minutes, Some(5));
+    assert_eq!(stored.guardrails.limits.tokens, None);
+
+    let mut bad = agent.clone();
+    bad.guardrails.limits.minutes = Some(0);
+    assert!(
+        store.put_agent(&bad).await.is_err(),
+        "an agent with zero minutes"
+    );
+    let mut bad_project = project;
+    bad_project.guardrails.pr.max_lines = Some(0);
+    assert!(store.put_project(&bad_project).await.is_err());
+    let after = store
+        .agent(&workspace_named("default"), &name)
+        .await
+        .expect("read")
+        .expect("exists");
+    assert_eq!(
+        after.guardrails.limits.minutes,
+        Some(5),
+        "nothing was written"
     );
 }
 

@@ -320,6 +320,7 @@ impl WorkStore for InMemoryWorkStore {
     }
 
     async fn put_project(&self, project: &Project) -> Result<(), WorkError> {
+        project.validate()?;
         let mut state = self.lock()?;
         if !state.workspaces.contains_key(&project.workspace) {
             return Err(not_found("workspace", project.workspace.as_str()));

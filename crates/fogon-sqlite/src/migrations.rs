@@ -200,6 +200,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_agents(),
         add_ticket_agents(),
         add_audit_log(),
+        add_guardrails(),
     ]
 }
 
@@ -223,6 +224,22 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 29: the guardrails of agents and projects (S8, T4.1). One nullable JSON text column on
+/// each of `work_agents` and `work_projects` (null: no guardrails), written and read through the
+/// wire shape of `fogon-core` so the stored text is validated like any request. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`).
+fn add_guardrails() -> Migration {
+    Migration {
+        version: 29,
+        name: "add_guardrails",
+        statements: vec![
+            add_to(WorkAgents::Table, null_text_col(WorkAgents::Guardrails)),
+            add_to(WorkProjects::Table, null_text_col(WorkProjects::Guardrails)),
+        ],
     }
 }
 

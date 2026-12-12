@@ -10,14 +10,15 @@ use std::path::Path;
 use async_trait::async_trait;
 use fogon_core::factory::application::StateError;
 use fogon_core::shared::domain::quote;
+use fogon_core::work::application::wire::GuardrailsDto;
 use fogon_core::work::application::{
     Changes, Claimed, Committed, NewTicket, TicketFilter, WorkError, WorkStore,
 };
 use fogon_core::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Failure,
-    KeyPrefix, Lease, Message, MessageId, NewMessage, Origin, Project, Repo, Requirements, Run,
-    RunEvent, RunId, RunStatus, RunUsage, TalkConfig, Ticket, TicketId, TicketKey, TicketResult,
-    TicketSession, Workspace, WorkspaceName, agent_of, apply_claim, plan,
+    Guardrails, KeyPrefix, Lease, Message, MessageId, NewMessage, Origin, Project, Repo,
+    Requirements, Run, RunEvent, RunId, RunStatus, RunUsage, TalkConfig, Ticket, TicketId,
+    TicketKey, TicketResult, TicketSession, Workspace, WorkspaceName, agent_of, apply_claim, plan,
 };
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
@@ -164,7 +165,27 @@ fn project_from(row: &SqliteRow) -> Result<Project, WorkError> {
         default_agent: opt_text(row, "default_agent")?
             .map(|name| AgentName::new(&name).map_err(|e| corrupt(&e)))
             .transpose()?,
+        guardrails: guardrails_from(row)?,
     })
+}
+
+/// The guardrails column of a project or an agent: JSON in the wire shape, null for none.
+fn guardrails_from(row: &SqliteRow) -> Result<Guardrails, WorkError> {
+    opt_text(row, "guardrails")?.map_or_else(
+        || Ok(Guardrails::default()),
+        |text| {
+            let dto: GuardrailsDto = serde_json::from_str(&text).map_err(|e| corrupt(&e))?;
+            Guardrails::try_from(dto).map_err(|e| corrupt(&e))
+        },
+    )
+}
+
+/// What the guardrails column keeps: null for none.
+fn guardrails_to(guardrails: &Guardrails) -> Option<String> {
+    if guardrails.is_empty() {
+        return None;
+    }
+    serde_json::to_string(&GuardrailsDto::from(guardrails)).ok()
 }
 
 /// The profile columns a project and an agent share.
@@ -203,13 +224,14 @@ fn agent_from(row: &SqliteRow) -> Result<Agent, WorkError> {
         talk: TalkConfig {
             enabled: flag(row, "talk_enabled")?,
         },
+        guardrails: guardrails_from(row)?,
         template: opt_text(row, "template")?,
         created_at: int(row, "created_at")?,
         updated_at: int(row, "updated_at")?,
     })
 }
 
-const AGENT_COLUMNS: [WorkAgents; 18] = [
+const AGENT_COLUMNS: [WorkAgents; 19] = [
     WorkAgents::Workspace,
     WorkAgents::Name,
     WorkAgents::Instructions,
@@ -228,6 +250,7 @@ const AGENT_COLUMNS: [WorkAgents; 18] = [
     WorkAgents::Template,
     WorkAgents::CreatedAt,
     WorkAgents::UpdatedAt,
+    WorkAgents::Guardrails,
 ];
 
 /// The repositories as the column keeps them: one per line, `*` before the home one.
@@ -836,6 +859,10 @@ fn agent_values(agent: &Agent) -> Vec<(WorkAgents, Expr)> {
             i64::from(agent.talk.enabled).into(),
         ),
         (WorkAgents::UpdatedAt, agent.updated_at.into()),
+        (
+            WorkAgents::Guardrails,
+            guardrails_to(&agent.guardrails).into(),
+        ),
     ]
 }
 
@@ -1017,6 +1044,7 @@ async fn unassign_agent_in(
 
 #[allow(clippy::too_many_lines)] // one flat upsert of the project's columns
 async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Result<(), WorkError> {
+    project.validate()?;
     let mut known = Query::select();
     known
         .column(Workspaces::Name)
@@ -1089,6 +1117,10 @@ async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Resul
             project.profile.system_prompt.clone().into(),
         ),
         (WorkProjects::Repos, repos_to(&project.repos).into()),
+        (
+            WorkProjects::Guardrails,
+            guardrails_to(&project.guardrails).into(),
+        ),
         (
             WorkProjects::DefaultAgent,
             project
@@ -1599,7 +1631,7 @@ impl WorkStore for SqliteWorkStore {
     }
 }
 
-const PROJECT_COLUMNS: [WorkProjects; 15] = [
+const PROJECT_COLUMNS: [WorkProjects; 16] = [
     WorkProjects::Name,
     WorkProjects::Workspace,
     WorkProjects::KeyPrefix,
@@ -1615,6 +1647,7 @@ const PROJECT_COLUMNS: [WorkProjects; 15] = [
     WorkProjects::SystemPrompt,
     WorkProjects::Repos,
     WorkProjects::DefaultAgent,
+    WorkProjects::Guardrails,
 ];
 
 const MESSAGE_COLUMNS: [WorkMessages; 8] = [

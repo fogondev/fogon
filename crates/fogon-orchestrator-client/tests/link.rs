@@ -15,8 +15,8 @@ use fogon_core::work::application::{
     PostMessage, TokenKind, WorkError,
 };
 use fogon_core::work::domain::{
-    AgentName, AgentProfile, ClaimRequest, DomainError, EventKind, KeyPrefix, Origin, Project,
-    RunEvent, RunId, RunStatus, TicketStatus, WorkspaceName,
+    AgentName, AgentProfile, ClaimRequest, CommandPattern, DomainError, EventKind, Guardrails,
+    KeyPrefix, Origin, Project, RunEvent, RunId, RunStatus, TicketStatus, WorkspaceName,
 };
 use fogon_core::work::runtime::RuntimeLink;
 use fogon_core::work::testing::{
@@ -766,4 +766,69 @@ async fn an_agent_with_provider_model_and_effort_is_one_create_request() {
         .map(|e| e.action)
         .collect();
     assert_eq!(actions, ["agent.create"]);
+}
+
+fn denying(text: &str) -> Guardrails {
+    let mut g = Guardrails::default();
+    g.commands.deny = vec![CommandPattern::new(text).unwrap()];
+    g
+}
+
+#[tokio::test]
+async fn guardrails_travel_through_the_client_and_reach_the_claimed_task() {
+    let s = serve().await;
+    let admin = UserClient::new(&s.url, &s.admin).unwrap();
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    let name = |text: &str| AgentName::new(text).unwrap();
+
+    // Created with them, read back, edited, and a bad one is refused by the server.
+    let made = admin
+        .create_agent(
+            &name("careful"),
+            None,
+            AgentOverrides {
+                guardrails: Some(denying("rm -rf")),
+                ..AgentOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.guardrails, denying("rm -rf"));
+    let mut edited = made.clone();
+    edited.guardrails = denying("npm publish");
+    assert_eq!(
+        admin.edit_agent(&edited).await.unwrap().guardrails,
+        denying("npm publish")
+    );
+    assert_eq!(
+        user.agent(&name("careful")).await.unwrap().guardrails,
+        denying("npm publish")
+    );
+    let mut bad = edited.clone();
+    bad.guardrails.limits.minutes = Some(0);
+    let error = admin.edit_agent(&bad).await.unwrap_err().to_string();
+    assert!(error.contains("guardrails.limits.minutes"), "{error}");
+
+    // The project's layer and the agent's reach the runtime in the claimed task.
+    let mut project = user.projects().await.unwrap().remove(0);
+    project.guardrails = denying("git push --force");
+    project.guardrails.limits.minutes = Some(20);
+    admin.apply_project(&project).await.unwrap();
+    admin
+        .set_default_agent("fogon", &name("careful"))
+        .await
+        .unwrap();
+    let link = runtime(&s, "mac").await;
+    user.post_message(&say("fogon", "go")).await.unwrap();
+    let task = link.claim(&claim()).await.unwrap().expect("a task");
+    let denied: Vec<&str> = task
+        .guardrails
+        .commands
+        .deny
+        .iter()
+        .map(CommandPattern::as_str)
+        .collect();
+    assert_eq!(denied, ["git push --force", "npm publish"]);
+    assert_eq!(task.guardrails.limits.minutes, Some(20));
+    assert_eq!(task.run.max_minutes, 20);
 }

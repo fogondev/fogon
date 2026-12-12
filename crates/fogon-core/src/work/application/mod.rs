@@ -39,6 +39,9 @@ mod agent_templates_tests;
 #[path = "tests/agents.rs"]
 mod agents_tests;
 #[cfg(test)]
+#[path = "tests/guardrails.rs"]
+mod guardrails_tests;
+#[cfg(test)]
 mod prompts_tests;
 #[cfg(test)]
 mod tests;

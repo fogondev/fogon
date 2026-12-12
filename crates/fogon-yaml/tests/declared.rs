@@ -10,7 +10,8 @@
 
 use fogon_core::factory::application::{Declared, DeclaredAgent, DeclaredProject};
 use fogon_core::work::domain::{
-    AgentName, AgentProfile, KeyPrefix, Repo, TalkConfig, WorkspaceName,
+    AgentName, AgentProfile, CommandPattern, GuardScript, Guardrails, HostPattern, KeyPrefix,
+    PathPattern, Repo, TalkConfig, WorkspaceName,
 };
 use fogon_yaml::{parse_declared, render_declared};
 
@@ -160,6 +161,7 @@ fn agent(instructions: &str) -> DeclaredAgent {
         skills: vec!["qa".to_owned()],
         max_parallel_runs: None,
         talk: TalkConfig::default(),
+        guardrails: Guardrails::default(),
     }
 }
 
@@ -177,6 +179,7 @@ fn file(agents: Vec<DeclaredAgent>) -> Declared {
             max_concurrent_runs: Some(1),
             default_agent: Some(AgentName::new("dev").unwrap()),
             agents: Some(vec![AgentName::new("dev").unwrap()]),
+            guardrails: None,
         }],
     }
 }
@@ -262,4 +265,120 @@ fn a_hostile_file_is_bounded_like_every_other_yaml() {
     );
     assert!(parse_declared("x", &big).is_err());
     assert!(parse_declared("x", "schema: 1\nschema: 1\nworkspace: a\n").is_err());
+}
+
+fn guardrails() -> Guardrails {
+    let mut g = Guardrails::default();
+    g.commands.allow = vec![
+        CommandPattern::new("cargo").unwrap(),
+        CommandPattern::new("git").unwrap(),
+    ];
+    g.commands.deny = vec![CommandPattern::new("git push --force").unwrap()];
+    g.network.allow = vec![
+        HostPattern::new("*.crates.io").unwrap(),
+        HostPattern::new("github.com").unwrap(),
+    ];
+    g.limits.minutes = Some(60);
+    g.limits.tokens = Some(800_000);
+    g.pr.max_lines = Some(400);
+    g.pr.protected_paths = vec![PathPattern::new(".github/**").unwrap()];
+    g.before_start = vec![GuardScript::new("make deps").unwrap()];
+    g.before_done = vec![GuardScript::new("make check").unwrap()];
+    g
+}
+
+#[test]
+fn guardrails_of_agents_and_projects_round_trip_through_export() {
+    let mut declared = file(vec![agent("Be careful.\n")]);
+    declared.agents[0].guardrails = guardrails();
+    declared.projects[0].guardrails = Some(guardrails());
+    let text = render_declared(&declared);
+    assert!(text.contains("guardrails:\n"), "{text}");
+    assert!(text.contains("deny:\n"), "{text}");
+    assert_eq!(parse_declared("x", &text).unwrap(), declared, "{text}");
+    assert_eq!(
+        render_declared(&parse_declared("x", &text).unwrap()),
+        text,
+        "an export is stable"
+    );
+}
+
+#[test]
+fn an_empty_project_guardrails_block_clears_and_a_missing_one_keeps() {
+    let mut declared = file(vec![agent("x")]);
+    declared.projects[0].guardrails = Some(Guardrails::default());
+    let text = render_declared(&declared);
+    assert!(text.contains("guardrails: {}"), "{text}");
+    assert_eq!(parse_declared("x", &text).unwrap(), declared);
+    let keep = render_declared(&file(vec![agent("x")]));
+    assert!(!keep.contains("guardrails"), "{keep}");
+    assert_eq!(
+        parse_declared("x", &keep).unwrap().projects[0].guardrails,
+        None
+    );
+}
+
+#[test]
+fn a_bad_guardrail_names_the_field_and_the_value() {
+    let wrap = |block: &str| {
+        format!(
+            "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile:\n      provider: claude-code\n    guardrails:\n{block}"
+        )
+    };
+    for (block, needle) in [
+        (
+            "      network:\n        allow: [\"ok.com\", \"https://evil.com/x\"]\n",
+            "guardrails.network.allow[1]",
+        ),
+        (
+            "      commands:\n        deny: [\"rm; ls\"]\n",
+            "guardrails.commands.deny[0]",
+        ),
+        (
+            "      limits:\n        minutes: 0\n",
+            "guardrails.limits.minutes",
+        ),
+        (
+            "      pr:\n        protected_paths: [\"../x\"]\n",
+            "guardrails.pr.protected_paths[0]",
+        ),
+        (
+            "      before_done: [\"a\\nb\"]\n",
+            "guardrails.before_done[0]",
+        ),
+        ("      command: {}\n", "command"),
+    ] {
+        let error = parse_declared("apply.yaml", &wrap(block))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(needle), "{needle}: {error}");
+    }
+    let error = parse_declared(
+        "apply.yaml",
+        &wrap("      network:\n        allow: [\"https://evil.com/x\"]\n"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("https://evil.com/x"), "the value: {error}");
+}
+
+#[test]
+fn each_part_of_the_guardrails_round_trips_alone() {
+    type Part = Box<dyn Fn(&mut Guardrails)>;
+    let parts: Vec<Part> = vec![
+        Box::new(|g| g.pr.protected_paths = vec![PathPattern::new("Cargo.lock").unwrap()]),
+        Box::new(|g| g.pr.max_lines = Some(10)),
+        Box::new(|g| g.limits.tokens = Some(5)),
+        Box::new(|g| g.limits.minutes = Some(5)),
+        Box::new(|g| g.network.allow = vec![HostPattern::new("a.example.com").unwrap()]),
+        Box::new(|g| g.commands.allow = vec![CommandPattern::new("make").unwrap()]),
+        Box::new(|g| g.before_start = vec![GuardScript::new("a: b # c").unwrap()]),
+        Box::new(|g| g.before_done = vec![GuardScript::new("\"quoted\" x").unwrap()]),
+    ];
+    for part in parts {
+        let mut declared = file(vec![agent("x")]);
+        part(&mut declared.agents[0].guardrails);
+        let text = render_declared(&declared);
+        assert_eq!(parse_declared("x", &text).unwrap(), declared, "{text}");
+    }
 }

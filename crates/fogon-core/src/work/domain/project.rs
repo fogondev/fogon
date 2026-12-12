@@ -1,4 +1,6 @@
 use super::agent::AgentName;
+use super::error::DomainError;
+use super::guardrails::Guardrails;
 use super::key::KeyPrefix;
 use super::run::Requirements;
 use super::workspace::WorkspaceName;
@@ -93,6 +95,9 @@ pub struct Project {
     /// The agent that takes its tickets unless one names another; none until the project is
     /// applied (D138).
     pub default_agent: Option<AgentName>,
+    /// What the platform enforces around every run of the project (S8); an agent's own layer
+    /// merges with it ([`Guardrails::layered`]).
+    pub guardrails: Guardrails,
 }
 
 impl Project {
@@ -107,7 +112,16 @@ impl Project {
             repos: Vec::new(),
             profile,
             default_agent: None,
+            guardrails: Guardrails::default(),
         }
+    }
+
+    /// Checks what a store must not keep.
+    ///
+    /// # Errors
+    /// [`DomainError::Invalid`] when its guardrails are not valid.
+    pub fn validate(&self) -> Result<(), DomainError> {
+        self.guardrails.validate()
     }
 
     /// The same project in another workspace.

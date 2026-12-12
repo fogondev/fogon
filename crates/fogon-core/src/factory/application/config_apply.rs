@@ -295,6 +295,7 @@ pub async fn plan_sync(ctx: &SyncContext<'_>) -> Result<SyncPlan, SyncError> {
             max_concurrent_runs: Some(project.max_concurrent_runs),
             default_agent: Some(agent),
             agents: None,
+            guardrails: None,
         });
     }
     let declared = Declared {
@@ -497,6 +498,7 @@ fn declared_agent(name: &AgentName, fields: &WorkProfile, live: Option<&Agent>) 
             skills: Vec::new(),
             max_parallel_runs: None,
             talk: crate::work::domain::TalkConfig::default(),
+            guardrails: crate::work::domain::Guardrails::default(),
         },
         |agent| DeclaredAgent {
             name: agent.name.clone(),
@@ -506,6 +508,7 @@ fn declared_agent(name: &AgentName, fields: &WorkProfile, live: Option<&Agent>) 
             skills: agent.skills.clone(),
             max_parallel_runs: agent.max_parallel_runs,
             talk: agent.talk.clone(),
+            guardrails: agent.guardrails.clone(),
         },
     );
     declared.profile.provider.clone_from(&fields.provider);
@@ -566,6 +569,7 @@ pub fn desired_projects(
         let mut desired = work_project(factory, project, profile, prefix, skills);
         if let Some(existing) = existing {
             desired.max_concurrent_runs = existing.max_concurrent_runs;
+            desired.guardrails = existing.guardrails.clone();
             desired.profile.label.clone_from(&existing.profile.label);
             desired
                 .profile

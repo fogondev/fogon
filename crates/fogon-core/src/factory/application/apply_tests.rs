@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use super::*;
 use crate::work::application::{AgentOverrides, WorkError};
 use crate::work::domain::{
-    Agent, AgentName, AgentProfile, KeyPrefix, Project, Repo, TalkConfig, WorkspaceName,
+    Agent, AgentName, AgentProfile, Guardrails, KeyPrefix, Project, Repo, TalkConfig, WorkspaceName,
 };
 
 #[derive(Default)]
@@ -61,6 +61,7 @@ fn declared_agent(text: &str, model: &str) -> DeclaredAgent {
         skills: Vec::new(),
         max_parallel_runs: None,
         talk: TalkConfig::default(),
+        guardrails: Guardrails::default(),
     }
 }
 
@@ -75,6 +76,7 @@ fn declared_project(text: &str, prefix: &str, default: &str, agents: &[&str]) ->
         max_concurrent_runs: Some(2),
         default_agent: Some(name(default)),
         agents: Some(agents.iter().map(|a| name(a)).collect()),
+        guardrails: None,
     }
 }
 
@@ -133,6 +135,7 @@ impl DeclarativeTarget for Fake {
         made.skills = overrides.skills.unwrap_or_default();
         made.max_parallel_runs = overrides.max_parallel_runs.or(Some(3));
         made.talk = overrides.talk.unwrap_or_default();
+        made.guardrails = overrides.guardrails.unwrap_or_default();
         made.template = Some(template.unwrap_or("generic").to_owned());
         state.agents.push(made.clone());
         Ok(made)
@@ -591,4 +594,81 @@ async fn skills_are_compared_one_by_one_not_as_joined_text() {
     two.skills = vec!["a".to_owned(), "b".to_owned()];
     let planned = plan(&file(vec![two], Vec::new()), &fake).await;
     assert!(!planned.changes.is_empty(), "{}", planned.render());
+}
+
+fn deny(text: &str) -> Guardrails {
+    let mut g = Guardrails::default();
+    g.commands.deny = vec![crate::work::domain::CommandPattern::new(text).unwrap()];
+    g
+}
+
+#[tokio::test]
+async fn guardrails_of_agents_and_projects_are_applied_exported_and_stable() {
+    let fake = Fake::default();
+    let mut dev = declared_agent("dev", "sonnet");
+    dev.guardrails = deny("rm -rf");
+    let mut shop = declared_project("shop", "SHOP", "dev", &["dev"]);
+    shop.guardrails = Some(deny("git push --force"));
+    let declared = file(vec![dev], vec![shop]);
+
+    apply_declared(&declared, &fake, "test").await.unwrap();
+    {
+        let state = fake.0.lock().unwrap();
+        assert_eq!(state.agents[0].guardrails, deny("rm -rf"));
+        assert_eq!(state.projects[0].guardrails, deny("git push --force"));
+    }
+    assert!(plan(&declared, &fake).await.changes.is_empty());
+    let exported = export_declared(&WorkspaceName::default(), &fake)
+        .await
+        .unwrap();
+    assert_eq!(exported, declared.clone().canonical());
+    assert!(plan(&exported, &fake).await.changes.is_empty());
+
+    // Changing one is a plan with the field named; the other is untouched.
+    let mut changed = declared.clone();
+    changed.agents[0].guardrails = deny("rm -rf /");
+    let plan = plan(&changed, &fake).await;
+    assert_eq!(plan.changes.len(), 1, "{}", plan.render());
+    assert!(
+        plan.changes[0]
+            .fields
+            .iter()
+            .any(|f| f.name == "guardrails")
+    );
+    apply_declared(&changed, &fake, "test").await.unwrap();
+    assert_eq!(
+        fake.0.lock().unwrap().projects[0].guardrails,
+        deny("git push --force")
+    );
+}
+
+#[tokio::test]
+async fn a_project_that_declares_no_guardrails_keeps_them_and_an_empty_block_clears_them() {
+    let fake = Fake::default();
+    let mut shop = declared_project("shop", "SHOP", "dev", &["dev"]);
+    shop.guardrails = Some(deny("git push --force"));
+    let with = file(vec![declared_agent("dev", "sonnet")], vec![shop.clone()]);
+    apply_declared(&with, &fake, "test").await.unwrap();
+
+    shop.guardrails = None;
+    let without = file(vec![declared_agent("dev", "sonnet")], vec![shop.clone()]);
+    assert!(plan(&without, &fake).await.changes.is_empty(), "kept");
+
+    shop.guardrails = Some(Guardrails::default());
+    let cleared = file(vec![declared_agent("dev", "sonnet")], vec![shop]);
+    apply_declared(&cleared, &fake, "test").await.unwrap();
+    assert!(fake.0.lock().unwrap().projects[0].guardrails.is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_in_the_file_without_guardrails_has_none() {
+    let fake = Fake::default();
+    let mut dev = declared_agent("dev", "sonnet");
+    dev.guardrails = deny("rm -rf");
+    apply_declared(&file(vec![dev], Vec::new()), &fake, "test")
+        .await
+        .unwrap();
+    let bare = file(vec![declared_agent("dev", "sonnet")], Vec::new());
+    apply_declared(&bare, &fake, "test").await.unwrap();
+    assert!(fake.0.lock().unwrap().agents[0].guardrails.is_empty());
 }

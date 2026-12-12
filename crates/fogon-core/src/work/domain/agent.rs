@@ -1,6 +1,7 @@
 use std::fmt;
 
 use super::error::DomainError;
+use super::guardrails::Guardrails;
 use super::project::AgentProfile;
 use super::workspace::{MAX_NAME_CHARS, WorkspaceName, is_valid_name};
 
@@ -105,6 +106,8 @@ pub struct Agent {
     pub max_parallel_runs: Option<u32>,
     /// How it talks.
     pub talk: TalkConfig,
+    /// What the platform enforces around its runs (S8); the project's layer merges with it.
+    pub guardrails: Guardrails,
     /// The template it was created from; an edit never changes it.
     pub template: Option<String>,
     /// When it was created, Unix milliseconds.
@@ -125,6 +128,7 @@ impl Agent {
             skills: Vec::new(),
             max_parallel_runs: None,
             talk: TalkConfig::default(),
+            guardrails: Guardrails::default(),
             template: None,
             created_at: now,
             updated_at: now,
@@ -135,14 +139,14 @@ impl Agent {
     ///
     /// # Errors
     /// [`DomainError::Invalid`] when `max_parallel_runs` is zero: an agent that may never run is
-    /// better off deleted, and `None` is how to say no cap.
+    /// better off deleted, and `None` is how to say no cap; or when its guardrails are not valid.
     pub fn validate(&self) -> Result<(), DomainError> {
         if self.max_parallel_runs == Some(0) {
             return Err(DomainError::Invalid(
                 "max_parallel_runs must be at least 1 (leave it out for no cap)".to_owned(),
             ));
         }
-        Ok(())
+        self.guardrails.validate()
     }
 }
 
@@ -168,4 +172,6 @@ pub struct AgentTemplate {
     pub talk: TalkConfig,
     /// The runs of it that may be active at once.
     pub max_parallel_runs: Option<u32>,
+    /// The guardrails a new agent starts with.
+    pub guardrails: Guardrails,
 }

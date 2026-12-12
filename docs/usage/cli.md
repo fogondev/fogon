@@ -182,6 +182,11 @@ agents:
     max_parallel_runs: 2    # absent means no cap of its own
     talk:
       enabled: false
+    guardrails:             # optional, see guardrails.md
+      commands:
+        deny: ["git push --force"]
+      limits:
+        minutes: 60
 projects:
   - name: "shop"
     key_prefix: "SHOP"
@@ -191,16 +196,19 @@ projects:
     max_concurrent_runs: 2
     default_agent: "dev"
     agents: ["dev"]
+    guardrails: {}          # optional; `{}` clears the project's, absent keeps them
 ```
 
 What the file owns, and what it leaves alone:
 
 - **An agent it lists is owned whole**: `instructions`, `profile` (provider, model, effort, limits, runtime, label,
-  `retry_lost`), `skills`, `max_parallel_runs` and `talk` are set to what the file says (a missing one means unset).
+  `retry_lost`), `skills`, `max_parallel_runs`, `talk` and `guardrails` are set to what the file says (a missing one
+  means unset).
   `template` is informational.
 - **A project it lists owns `key_prefix` and `repos`.** `max_concurrent_runs`, `default_agent` and `agents` (the
   assigned ones; the default is always assigned) are owned when present and kept as the orchestrator has them when
-  absent. A new project needs a `default_agent`. Leaving a project's `agents` out of a list that has it takes that
+  absent. A new project needs a `default_agent`. Its `guardrails` follow the same rule: absent keeps the
+  orchestrator's, a block replaces them and `guardrails: {}` clears them. Leaving a project's `agents` out of a list that has it takes that
   agent off the project; the project's `agents` key itself is the only way apply unassigns.
 - **The rendered system prompt is not in the file.** `fogon sync` renders it (D133); export leaves it out and apply
   keeps what the orchestrator has, so the two never fight.

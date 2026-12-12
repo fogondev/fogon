@@ -425,6 +425,7 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
         talk: request.talk.as_ref().map(|talk| TalkConfig {
             enabled: talk.enabled,
         }),
+        guardrails: None,
     };
     let result = async {
         desk.target()
