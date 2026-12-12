@@ -33,6 +33,23 @@ pub(super) struct Policy {
     /// credential, git and GitHub rules still apply. Absent: the allow-lists apply.
     #[serde(default)]
     pub(super) open_commands: bool,
+    /// S9: the closed profile of a conversation turn. Absent: the policy is as it was.
+    #[serde(default)]
+    pub(super) profile: Option<Profile>,
+}
+
+impl Policy {
+    /// Whether this is the read-only profile of a conversation turn.
+    pub(super) fn is_talk(&self) -> bool {
+        matches!(self.profile, Some(Profile::Talk))
+    }
+}
+
+/// The only value of `profile`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Profile {
+    Talk,
 }
 
 /// The only value of `git_scope`.

@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 30);
+    assert_eq!(applied.len(), 31);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -168,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (31, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (32, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -185,8 +185,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 31,
-            supported: 30,
+            found: 32,
+            supported: 31,
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -528,7 +528,7 @@ async fn migration_20_adds_the_work_tables_and_keeps_every_existing_row() {
     let mut conn = raw(&path).await;
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(30, "add_conversations".into()))
+        Some(&(31, "add_conversation_turns".into()))
     );
     for table in [
         "work_projects",
@@ -1028,7 +1028,7 @@ async fn migration_27_assigns_each_default_agent_and_gives_it_the_tickets_of_its
         .expect("migrate to v27");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(30, "add_conversations".into()))
+        Some(&(31, "add_conversation_turns".into()))
     );
     assert_eq!(columns(path.clone()).await, before, "nothing else moved");
 
@@ -1115,7 +1115,7 @@ async fn migration_28_adds_the_audit_log_and_keeps_what_was_there() {
         .expect("migrate to v28");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(30, "add_conversations".into()))
+        Some(&(31, "add_conversation_turns".into()))
     );
     let mut conn = raw(&path).await;
     for name in ["audit_log", "idx_audit_log_workspace"] {
@@ -1202,7 +1202,7 @@ async fn migration_29_adds_the_guardrails_columns_and_keeps_what_was_there() {
         .expect("migrate to v29");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(30, "add_conversations".into()))
+        Some(&(31, "add_conversation_turns".into()))
     );
     let mut conn = raw(&path).await;
     for table in ["work_agents", "work_projects"] {
@@ -1267,7 +1267,7 @@ async fn migration_30_adds_the_conversation_tables_and_keeps_what_was_there() {
         .expect("migrate to v30");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(30, "add_conversations".into()))
+        Some(&(31, "add_conversation_turns".into()))
     );
     let mut conn = raw(&path).await;
     for table in ["work_conversations", "work_conversation_messages"] {

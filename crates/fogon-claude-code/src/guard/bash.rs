@@ -558,6 +558,9 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         .any(|words| is_directory_change(words, rules));
     for found in rules.redirect.captures_iter(&scan.masked) {
         let (_, operator, target) = redirection(&found, 0, &text, rules);
+        if policy.is_talk() {
+            super::talk::check_redirect(operator, target)?;
+        }
         check_redirect((operator, target), changes_dir, rules, policy, ctx)?;
     }
     let directory_changes = directory_change_ranges(&all_words, &scan, rules);
@@ -577,6 +580,9 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         // Like `-c`: the interpreter would run the here-document or here-string as code.
         if segment.heredoc && INTERPRETERS.contains(&name) && !policy.open_commands {
             return Err(Blocked::new("inline interpreter"));
+        }
+        if policy.is_talk() {
+            super::talk::check_command(name, &words[1..])?;
         }
         check_listed(words, policy, ctx, &mut directories)?;
         check_command_arguments(name, &words[1..], policy, scope.as_mut())?;

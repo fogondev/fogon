@@ -24,7 +24,7 @@ use fogon_core::work::domain::{
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::sqlite::SqliteRow;
-use sqlx::{AssertSqlSafe, Row, SqliteConnection};
+use sqlx::{AssertSqlSafe, Column, Row, SqliteConnection};
 
 use crate::conversations;
 use crate::schema::{
@@ -32,6 +32,7 @@ use crate::schema::{
     WorkTickets, Workspaces,
 };
 use crate::store::SqliteStateStore;
+use crate::turns;
 
 /// The work store on the state database. Cloning it shares the connection.
 #[derive(Debug, Clone)]
@@ -136,7 +137,7 @@ pub(crate) fn flag(row: &SqliteRow, column: &str) -> Result<bool, WorkError> {
     Ok(int(row, column)? != 0)
 }
 
-fn db_u64(value: u64) -> i64 {
+pub(crate) fn db_u64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
@@ -337,7 +338,7 @@ fn message_from(row: &SqliteRow) -> Result<Message, WorkError> {
     })
 }
 
-fn run_from(row: &SqliteRow) -> Result<Run, WorkError> {
+pub(crate) fn run_from(row: &SqliteRow) -> Result<Run, WorkError> {
     let lease = match (
         opt_text(row, "lease_runtime")?,
         opt_int(row, "lease_expires_at")?,
@@ -387,6 +388,12 @@ fn run_from(row: &SqliteRow) -> Result<Run, WorkError> {
         started_at: opt_int(row, "started_at")?,
         finished_at: opt_int(row, "finished_at")?,
         rev: big(row, "rev")?,
+        // Only the rows of `work_conversation_turns` have the column.
+        conversation: if row.columns().iter().any(|c| c.name() == "conversation") {
+            opt_text(row, "conversation")?.map(ConversationId::new)
+        } else {
+            None
+        },
     })
 }
 
@@ -423,7 +430,7 @@ const TICKET_COLUMNS: [WorkTickets; 17] = [
     WorkTickets::Agent,
 ];
 
-const RUN_COLUMNS: [WorkRuns; 28] = [
+pub(crate) const RUN_COLUMNS: [WorkRuns; 28] = [
     WorkRuns::Id,
     WorkRuns::Ticket,
     WorkRuns::Project,
@@ -493,7 +500,7 @@ fn ticket_values(ticket: &Ticket) -> Vec<(WorkTickets, Expr)> {
     ]
 }
 
-fn run_values(run: &Run) -> Vec<(WorkRuns, Expr)> {
+pub(crate) fn run_values(run: &Run) -> Vec<(WorkRuns, Expr)> {
     let lease = run.lease.as_ref();
     let failure = run.failure.as_ref();
     vec![
@@ -1615,6 +1622,47 @@ impl WorkStore for SqliteWorkStore {
             .first()
             .map(run_from)
             .transpose()
+    }
+
+    async fn queue_turn(&self, turn: &Run) -> Result<bool, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let queued = turns::queue_in(&mut tx, turn).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(queued)
+    }
+
+    async fn turn(&self, id: &RunId) -> Result<Option<Run>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        turns::get_in(&mut conn, id).await
+    }
+
+    async fn turns_of(&self, conversation: &ConversationId) -> Result<Vec<Run>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        turns::of_conversation(&mut conn, conversation).await
+    }
+
+    async fn turns_in(&self, statuses: &[RunStatus]) -> Result<Vec<Run>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        turns::in_states(&mut conn, statuses).await
+    }
+
+    async fn commit_turn(&self, turn: &Run) -> Result<(), WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        turns::commit_in(&mut tx, turn).await?;
+        tx.commit().await.map_err(|e| driver(&e))
+    }
+
+    async fn claim_next_turn(
+        &self,
+        workspace: &WorkspaceName,
+        request: &ClaimRequest,
+        now: i64,
+        lease_ttl_ms: i64,
+    ) -> Result<Option<Run>, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let claimed = turns::claim_in(&mut tx, workspace, request, now, lease_ttl_ms).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(claimed)
     }
 
     async fn runs_of_ticket(&self, ticket: &TicketId) -> Result<Vec<Run>, WorkError> {

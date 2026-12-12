@@ -39,4 +39,4 @@ pub use invocation::{Invocation, RunFile};
 pub use launcher::{Canceller, LaunchError, Launcher, Process, ProcessExit, RunOwner};
 pub use link::{RuntimeLink, ToolCall, ToolReply};
 pub use local_link::{CLAIM_WAIT_MS, LocalLink};
-pub use workspace::{Workspace, WorkspaceError, workdir, workdir_for};
+pub use workspace::{Workspace, WorkspaceError, talk_workdir, workdir, workdir_for};

@@ -302,7 +302,12 @@ async fn another_workspace_gets_404_and_lists_only_its_own() {
 async fn every_write_is_audited_with_a_stable_action() {
     let w = world().await;
     let token = member(&w).await;
-    let id = open(&w, &token, json!({"agent": "fogon-agent"})).await["id"]
+    let id = open(
+        &w,
+        &token,
+        json!({"agent": "fogon-agent", "project": "fogon"}),
+    )
+    .await["id"]
         .as_str()
         .expect("id")
         .to_owned();

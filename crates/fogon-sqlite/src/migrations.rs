@@ -25,8 +25,8 @@ use crate::schema::{
     MetricUsage, OrchRuntimes, Problems, ProjectMembers, Projects, RegistryRepos, Routing,
     RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations,
     SkillLoads, SyncChanges, SyncRuns, WorkAgentProjects, WorkAgents, WorkConversationMessages,
-    WorkConversations, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns, WorkTickets, Workflows,
-    Workspaces,
+    WorkConversationTurns, WorkConversations, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns,
+    WorkTickets, Workflows, Workspaces,
 };
 
 /// One schema statement of a migration.
@@ -203,6 +203,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_audit_log(),
         add_guardrails(),
         add_conversations(),
+        add_conversation_turns(),
     ]
 }
 
@@ -226,6 +227,81 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 31: the turns of conversations (S9, T5.2). `work_conversation_turns` has the columns of
+/// `work_runs` except `ticket`, plus the `conversation` each turn answers: a turn is a run of a
+/// conversation, kept apart from the runs of tickets so their counts and queue are untouched. No
+/// foreign keys, as in migrations 27 and 30: the store checks the conversation when it queues a
+/// turn. The queue index serves the claim; the conversation index serves "is a turn active".
+/// Additive: no pre-migration backup, but a build that does not know this migration refuses the
+/// file (`NewerSchema`).
+fn add_conversation_turns() -> Migration {
+    let table = || sea_query::Alias::new("work_conversation_turns");
+    let alias = sea_query::Alias::new;
+    let mut create = Table::create();
+    create.table(table());
+    // `t` text, `b` big integer; an `n` after it is nullable.
+    for (name, kind) in [
+        ("id", "t"),
+        ("conversation", "t"),
+        ("project", "t"),
+        ("attempt", "b"),
+        ("status", "t"),
+        ("required_provider", "t"),
+        ("required_runtime", "tn"),
+        ("required_label", "tn"),
+        ("retry_lost", "b"),
+        ("max_minutes", "b"),
+        ("runtime", "tn"),
+        ("lease_runtime", "tn"),
+        ("lease_expires_at", "bn"),
+        ("lease_heartbeat_at", "bn"),
+        ("cancel_requested", "b"),
+        ("session_in", "tn"),
+        ("session_out", "tn"),
+        ("messages_to", "b"),
+        ("input_tokens", "b"),
+        ("output_tokens", "b"),
+        ("cache_read_tokens", "b"),
+        ("cache_creation_tokens", "b"),
+        ("failure_code", "tn"),
+        ("failure_text", "tn"),
+        ("queued_at", "b"),
+        ("started_at", "bn"),
+        ("finished_at", "bn"),
+        ("rev", "b"),
+    ] {
+        create.col(match kind {
+            "t" => text_col(alias(name)),
+            "tn" => null_text_col(alias(name)),
+            "b" => big_col(alias(name)),
+            _ => null_big_col(alias(name)),
+        });
+    }
+    create.primary_key(Index::create().col(alias("id")));
+    Migration {
+        version: 31,
+        name: "add_conversation_turns",
+        statements: vec![
+            create_table(create.take()),
+            create_index(
+                Index::create()
+                    .name("idx_work_conversation_turns_queue")
+                    .table(table())
+                    .col(alias("status"))
+                    .col(alias("queued_at"))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_conversation_turns_conversation")
+                    .table(WorkConversationTurns::Table)
+                    .col(WorkConversationTurns::Conversation)
+                    .take(),
+            ),
+        ],
     }
 }
 

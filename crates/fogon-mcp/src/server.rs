@@ -18,13 +18,16 @@ pub(crate) const SERVER_NAME: &str = "fogon";
 pub(crate) struct FogonServer {
     gateway: Gateway,
     tools: Vec<Tool>,
+    talk: bool,
 }
 
 impl FogonServer {
-    pub(crate) fn new(gateway: Gateway) -> Self {
+    /// The server of a run; `talk` is a conversation turn, which lists the read tools only.
+    pub(crate) fn new(gateway: Gateway, talk: bool) -> Self {
         Self {
             gateway,
-            tools: tools::all(),
+            tools: if talk { tools::talk() } else { tools::all() },
+            talk,
         }
     }
 }
@@ -36,7 +39,11 @@ impl ServerHandler for FogonServer {
                 SERVER_NAME,
                 env!("CARGO_PKG_VERSION"),
             ))
-            .with_instructions(tools::instructions())
+            .with_instructions(if self.talk {
+                tools::talk_instructions()
+            } else {
+                tools::instructions()
+            })
     }
 
     fn list_tools(

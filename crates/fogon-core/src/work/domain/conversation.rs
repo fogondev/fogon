@@ -4,8 +4,10 @@
 
 use super::agent::AgentName;
 use super::error::DomainError;
-use super::ids::ConversationId;
-use super::message::{Author, MAX_MESSAGE_BYTES};
+use super::ids::{ConversationId, MessageId, TicketId};
+use super::key::{KeyPrefix, TicketKey};
+use super::message::{Author, MAX_MESSAGE_BYTES, Message};
+use super::ticket::{Origin, Ticket, TicketDraft, TicketStatus};
 use super::workspace::WorkspaceName;
 
 /// The longest title of a conversation, in characters.
@@ -113,6 +115,55 @@ impl Conversation {
             created_at: now,
             updated_at: now,
         })
+    }
+}
+
+/// The prefix of the key a conversation shows where the runtime expects a ticket's.
+const TALK_KEY_PREFIX: &str = "TALK";
+
+impl Conversation {
+    /// The ticket the runtime's machinery sees for a turn: a value built here, never stored, so
+    /// the prompt, the workspace and the memory read what they always read. Its id is the
+    /// conversation's, its key `TALK-1` and it is in progress.
+    ///
+    /// # Panics
+    /// Never: the prefix and the number are constants the key accepts.
+    #[must_use]
+    pub fn as_ticket(&self) -> Ticket {
+        let key = KeyPrefix::new(TALK_KEY_PREFIX)
+            .and_then(|prefix| TicketKey::new(prefix, 1))
+            .unwrap_or_else(|_| unreachable!("TALK-1 is a valid key"));
+        let mut ticket = Ticket::open(
+            TicketId::new(self.id.as_str()),
+            self.project.clone().unwrap_or_default(),
+            key,
+            TicketDraft {
+                title: self.title.clone(),
+                description: String::new(),
+                origin: Origin::Chat,
+                status: TicketStatus::InProgress,
+            },
+            self.created_at,
+        );
+        ticket.agent = Some(self.agent.clone());
+        ticket
+    }
+}
+
+impl ConversationMessage {
+    /// The message as the runtime's task carries it (a task carries ticket messages): the
+    /// conversation's id stands where the ticket's goes.
+    #[must_use]
+    pub fn as_message(&self) -> Message {
+        Message {
+            id: MessageId::new(format!("{}-{}", self.conversation, self.seq)),
+            ticket: TicketId::new(self.conversation.as_str()),
+            seq: self.seq,
+            author: self.author,
+            text: self.text.clone(),
+            submission_id: None,
+            created_at: self.at,
+        }
     }
 }
 

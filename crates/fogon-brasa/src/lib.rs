@@ -15,4 +15,4 @@ pub use memory::{
     BrasaTools, MemoryReview, PROJECT_PROFILE, PendingProposal, ProjectWorkspaces, ReviewError,
     agent_space, open_review, project_identity, project_space,
 };
-pub use work_tools::{MemoryTools, WorkTools};
+pub use work_tools::{MemoryTools, TALK_TOOLS, WorkTools};

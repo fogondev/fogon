@@ -17,6 +17,13 @@ use fogon_core::work::runtime::{ToolCall, ToolReply};
 /// The most messages of the thread `get_ticket` returns.
 const THREAD_MESSAGES: u32 = 20;
 
+/// The only tools a conversation turn may call (S9, T5.2): the memory reads. Everything else
+/// either writes (`remember`, `reflect`, `consolidate`), delivers (`deliver_result`, `link_pr`),
+/// reports (`report_problem`) or needs a ticket (`get_ticket`), and a conversation has none of
+/// those. `fogon-mcp` lists these two for a turn; this is the wall that holds if a server lists
+/// more.
+pub const TALK_TOOLS: [&str; 2] = ["recall", "context_pack"];
+
 /// The memory tools (Brasa, on the orchestrator's side). The space is the run's project, fixed by
 /// the host: a call never chooses it (D107).
 #[async_trait]
@@ -203,9 +210,36 @@ impl WorkTools {
     }
 }
 
+impl WorkTools {
+    /// A call of a conversation turn: the memory reads, through the ticket-shaped view of the
+    /// conversation; anything else is refused whatever the agent's server lists.
+    async fn talk(&self, run: &Run, call: &ToolCall) -> ToolReply {
+        if !TALK_TOOLS.contains(&call.tool.as_str()) {
+            return error(&format!(
+                "{} is not available in a conversation: it is read-only",
+                call.tool.escape_default()
+            ));
+        }
+        let Some(memory) = &self.memory else {
+            return error("the memory is not available");
+        };
+        let ticket = match self.plane.turn_ticket(run).await {
+            Ok(ticket) => ticket,
+            Err(e) => return error(&e.to_string()),
+        };
+        match memory.call(&ticket, call).await {
+            Some(reply) => reply,
+            None => error(&format!("unknown tool {}", call.tool.escape_default())),
+        }
+    }
+}
+
 #[async_trait]
 impl ToolHost for WorkTools {
     async fn call(&self, run: &Run, call: &ToolCall) -> ToolReply {
+        if run.is_turn() {
+            return self.talk(run, call).await;
+        }
         match call.tool.as_str() {
             "get_ticket" => self.get_ticket(run).await,
             "deliver_result" => self.deliver(run, &call.arguments).await,

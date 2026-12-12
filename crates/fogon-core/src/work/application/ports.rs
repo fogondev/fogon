@@ -332,6 +332,54 @@ pub trait WorkStore: Send + Sync {
     /// [`WorkError::Unavailable`] and the like.
     async fn run(&self, id: &RunId) -> Result<Option<Run>, WorkError>;
 
+    /// Queues a turn of a conversation (S9, T5.2), unless the conversation already has one queued,
+    /// claimed or running: one turn at a time per conversation. `false` when one is active and
+    /// nothing was stored. The check and the insert are one atomic step.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown conversation; [`WorkError::Unavailable`].
+    async fn queue_turn(&self, turn: &Run) -> Result<bool, WorkError>;
+
+    /// A turn by id (turns are not in [`run`](Self::run): the runs of tickets keep their own
+    /// store and counts).
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn turn(&self, id: &RunId) -> Result<Option<Run>, WorkError>;
+
+    /// The turns of a conversation, oldest first.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn turns_of(&self, conversation: &ConversationId) -> Result<Vec<Run>, WorkError>;
+
+    /// The turns in any of these states, oldest first.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn turns_in(&self, statuses: &[RunStatus]) -> Result<Vec<Run>, WorkError>;
+
+    /// Writes a turn after a change, if its `rev` is still the stored one.
+    ///
+    /// # Errors
+    /// [`WorkError::Conflict`] when it changed meanwhile; [`WorkError::NotFound`].
+    async fn commit_turn(&self, turn: &Run) -> Result<(), WorkError>;
+
+    /// Claims the oldest queued turn of `workspace`'s projects that the runtime can take: its
+    /// provider is supported, it names no other runtime and its label is among the runtime's. The
+    /// turn is claimed with a lease of `lease_ttl_ms` and sees the conversation's thread up to its
+    /// last message. The project caps of tickets do not apply to a turn.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn claim_next_turn(
+        &self,
+        workspace: &WorkspaceName,
+        request: &ClaimRequest,
+        now: i64,
+        lease_ttl_ms: i64,
+    ) -> Result<Option<Run>, WorkError>;
+
     /// The runs of a ticket, oldest first.
     ///
     /// # Errors

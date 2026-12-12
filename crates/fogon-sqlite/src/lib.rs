@@ -12,6 +12,7 @@ mod migrations;
 mod problems;
 mod schema;
 mod store;
+mod turns;
 mod work;
 mod work_auth;
 

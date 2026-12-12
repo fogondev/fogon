@@ -309,6 +309,7 @@ impl RunExecutor {
     /// # Errors
     /// [`WorkError::LeaseLost`] when the run is not ours or was lost meanwhile; [`WorkError`]
     /// when the control plane cannot be reached.
+    #[allow(clippy::too_many_lines)] // the begin of a run, step by step
     pub async fn begin_watched(
         &self,
         task: RunTask,
@@ -323,12 +324,21 @@ impl RunExecutor {
             );
             return self.fail(&run, "provider_mismatch", &text).await;
         }
-        let workdir = match self
-            .ports
-            .workspace
-            .prepare_for(&task.project.name, task.agent.as_ref(), &task.ticket.key)
-            .await
-        {
+        let prepared = match &task.run.conversation {
+            Some(conversation) => {
+                self.ports
+                    .workspace
+                    .prepare_talk(&task.project.name, task.agent.as_ref(), conversation)
+                    .await
+            }
+            None => {
+                self.ports
+                    .workspace
+                    .prepare_for(&task.project.name, task.agent.as_ref(), &task.ticket.key)
+                    .await
+            }
+        };
+        let workdir = match prepared {
             Ok(dir) => dir,
             Err(error) => {
                 return self

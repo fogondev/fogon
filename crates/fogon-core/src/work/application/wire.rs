@@ -736,6 +736,10 @@ pub struct RunDto {
     pub finished_at: Option<i64>,
     /// Its revision.
     pub rev: u64,
+    /// The conversation it is a turn of (T5.2); absent for the run of a ticket and from an older
+    /// orchestrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
 }
 
 impl From<&Run> for RunDto {
@@ -768,6 +772,7 @@ impl From<&Run> for RunDto {
             started_at: r.started_at,
             finished_at: r.finished_at,
             rev: r.rev,
+            conversation: r.conversation.as_ref().map(ToString::to_string),
         }
     }
 }
@@ -804,6 +809,9 @@ impl TryFrom<RunDto> for Run {
             started_at: dto.started_at,
             finished_at: dto.finished_at,
             rev: dto.rev,
+            conversation: dto
+                .conversation
+                .map(crate::work::domain::ConversationId::new),
         })
     }
 }

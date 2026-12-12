@@ -11,6 +11,7 @@ pub mod conversation_conformance;
 mod doubles;
 pub mod driver_conformance;
 mod memory;
+pub mod turn_conformance;
 
 pub use audit::InMemoryAuditLog;
 pub use auth::{AuthHarness, InMemoryAuthStore, PlainCrypto};
