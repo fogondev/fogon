@@ -106,6 +106,11 @@ The CLI is `fogon agent` ([cli.md](cli.md)); the client has `agents()`, `agent`,
 `delete_agent`, `agent_templates`, `project_agents`, `assign_agent`, `unassign_agent`, `set_default_agent` and
 `reassign_ticket`, all following `with_workspace`.
 
+`fogon apply -f <file>` and `fogon export` ([cli.md](cli.md)) are the declarative mode over these same routes: apply
+compares the file with the workspace and calls the agent, project and assignment routes above in order (agents, projects,
+assignments, defaults, unassignments), and export reads them back; `UserClient` implements the core's
+`DeclarativeTarget` port for it.
+
 ### Audit (S3)
 
 Every state-changing request records who did it: when, the workspace, the actor (kind, token id and label: a token
@@ -124,8 +129,7 @@ entry. The log has no retention limit yet.
 | `GET /audit?limit=&before=` (also `/workspaces/{ws}/audit`) | An admin of that workspace, or the operator | The entries, newest first; `before` is the `id` of the last entry of the previous page |
 
 The operator-level entries (creating a workspace) belong to no workspace: only the operator sees them, in the
-`default` view (`GET /v1/audit`, or `/v1/workspaces/default/audit`). A member gets `403`. There is no retention cap
-yet: the log only grows. The CLI is `fogon audit [--workspace <ws>] [--limit N]` and the client `UserClient::audit(limit)`.
+`default` view (`GET /v1/audit`, or `/v1/workspaces/default/audit`). A member gets `403`.  The CLI is `fogon audit [--workspace <ws>] [--limit N]` and the client `UserClient::audit(limit)`.
 
 The Rust client (`fogon-orchestrator-client`) uses the alias paths unless `UserClient::with_workspace(...)` is set;
 `workspaces()` and `create_workspace(name)` call the workspace routes. The contract is

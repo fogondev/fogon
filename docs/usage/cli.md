@@ -113,6 +113,74 @@ A plan that changed since you read it is refused, and a fingerprint is only vali
 Nothing is ever deleted: a project that the orchestrator has and the file does not is reported and left as it is.
 Local mode writes to the local store; remote mode sends `PUT /v1/projects/<name>` with your token.
 
+## `fogon apply` and `fogon export`
+
+The declarative mode (D139): the agents and projects of a workspace as a file you version, and the commands that
+put it in an orchestrator or write it back.
+
+```sh
+fogon export --orchestrator <url> [--workspace <ws>] [-o fogon.yaml]     # standard output without -o
+fogon apply -f fogon.yaml --orchestrator <url> [--dry-run] [--workspace <ws>] [--token-stdin]
+```
+
+`apply` prints the plan (what it creates, updates, assigns and takes off, with a fingerprint) and runs it in this
+order: agents, projects, assignments, default agents, and last the agents taken off a project (a project's old
+default cannot go before the new one is set). `--dry-run` prints the plan and changes nothing. It is idempotent:
+applying a file twice, or the export of the live state, plans nothing and writes nothing. Editing an agent in the app
+and running `fogon export` returns the edit. Both need an orchestrator URL (remote mode, or a local one started with
+`fogon orchestrator serve`): the local store has no agents API of its own. Exporting needs a member's token, applying
+an admin's. Exit code 0 when applied or nothing to do, 1 when blocked (a key prefix that cannot change because the
+project has tickets, an agent the file does not have), refused or failed, 2 on a usage error or a file that is not
+valid.
+
+```yaml
+schema: 1                   # the version of the format; required, only 1 is known
+workspace: "acme"           # required; --workspace, when given, must be the same
+agents:
+  - name: "dev"
+    template: "generic"     # where a NEW agent starts; never changes an agent that exists
+    instructions: |
+      You are a software agent. Turn each ticket into a pull request.
+    profile:
+      provider: "claude-code"
+      model: "sonnet"
+      effort: "high"
+      limits:
+        minutes: 60
+        tokens: 2000000
+      runtime: "mac-mini"   # optional
+      label: "fast"         # optional
+      retry_lost: true      # optional, false when absent
+    skills: ["security"]
+    max_parallel_runs: 2    # absent means no cap of its own
+    talk:
+      enabled: false
+projects:
+  - name: "shop"
+    key_prefix: "SHOP"
+    repos:
+      - url: "https://github.com/acme/shop"
+        home: true
+    max_concurrent_runs: 2
+    default_agent: "dev"
+    agents: ["dev"]
+```
+
+What the file owns, and what it leaves alone:
+
+- **An agent it lists is owned whole**: `instructions`, `profile` (provider, model, effort, limits, runtime, label,
+  `retry_lost`), `skills`, `max_parallel_runs` and `talk` are set to what the file says (a missing one means unset).
+  `template` is informational.
+- **A project it lists owns `key_prefix` and `repos`.** `max_concurrent_runs`, `default_agent` and `agents` (the
+  assigned ones; the default is always assigned) are owned when present and kept as the orchestrator has them when
+  absent. A new project needs a `default_agent`. Leaving a project's `agents` out of a list that has it takes that
+  agent off the project; the project's `agents` key itself is the only way apply unassigns.
+- **The rendered system prompt is not in the file.** `fogon sync` renders it (D133); export leaves it out and apply
+  keeps what the orchestrator has, so the two never fight.
+- **Nothing is deleted.** An agent or project the file does not list is left alone (there is no `--prune` yet).
+- An unknown key is an error at every level, so a typo is caught. The export is in canonical order (agents and
+  projects by name, repositories by URL, assigned agents by name), so it is stable and diffs cleanly.
+
 ## `fogon doctor`
 
 Prints the host it contacts first, then one line per check: `ok`, `FAIL` or `skip`.

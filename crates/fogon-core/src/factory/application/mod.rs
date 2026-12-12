@@ -1,6 +1,7 @@
 //! Use cases of the factory context and the ports they need.
 
 mod agent_policy;
+mod apply;
 mod config_apply;
 mod doctor;
 mod harness;
@@ -19,6 +20,8 @@ mod substitution;
 mod token;
 
 #[cfg(test)]
+mod apply_tests;
+#[cfg(test)]
 mod config_apply_tests;
 #[cfg(test)]
 mod doctor_tests;
@@ -32,6 +35,10 @@ mod state_store_tests;
 pub(crate) mod test_support;
 
 pub use agent_policy::{AgentPolicy, agent_policy};
+pub use apply::{
+    DECLARED_SCHEMA, DeclAction, DeclChange, DeclError, DeclPlan, DeclReport, DeclarativeTarget,
+    Declared, DeclaredAgent, DeclaredProject, apply_declared, export_declared, plan_declared,
+};
 pub use config_apply::{
     ApplyReport, ConfigTarget, FieldChange, PlanAction, PlannedChange, SyncContext, SyncError,
     SyncPlan, apply_sync, desired_projects, plan_sync,
