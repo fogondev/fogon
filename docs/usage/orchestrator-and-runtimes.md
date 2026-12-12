@@ -168,8 +168,9 @@ never prints the token.
 2. **A systemd credential** named `fogon-runtime-token`: the file `$CREDENTIALS_DIRECTORY/fogon-runtime-token`, read only
    when `CREDENTIALS_DIRECTORY` is set (systemd sets it for a unit with `LoadCredential=`).
 3. **A file you pass explicitly**: `--token-file <path>`. There is no default path and nothing is read without the flag.
-   The file must be a regular file (a symbolic link, a pipe or a device is refused), owned by the user running the runtime, with mode 0600 or
-   stricter (`chmod 600`); anything else is refused and the message says what is wrong. One trailing newline is ignored.
+   The file must be a regular file (a symbolic link as its last path component, a pipe or a device is refused),
+   owned by the user running the runtime, with mode 0600 or stricter (`chmod 600`); anything else is refused and the
+   message says what is wrong. One trailing newline is ignored.
    The file is opened once, without following a link and without blocking (D156), and the checks and the read go on
    that same opened file, so replacing the path afterwards changes nothing. The systemd credential is read the same way.
 

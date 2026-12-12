@@ -469,6 +469,16 @@ fn without_a_keychain_register_stops_before_spending_the_token_and_shows_both_wa
 }
 
 fn register_unkeyed(machine: &Machine, url: &str, token: &str, save: &str) -> std::process::Output {
+    register_unkeyed_with(machine, url, token, save, &[])
+}
+
+fn register_unkeyed_with(
+    machine: &Machine,
+    url: &str,
+    token: &str,
+    save: &str,
+    extra: &[&str],
+) -> std::process::Output {
     let mut command = machine.command();
     command
         .args([
@@ -484,6 +494,7 @@ fn register_unkeyed(machine: &Machine, url: &str, token: &str, save: &str) -> st
             "--save-token",
             save,
         ])
+        .args(extra)
         .env("FOGON_TEST_CREDENTIAL_STORE_FAIL", "unavailable")
         .stdin(Stdio::piped());
     let mut child = command.spawn().unwrap();
@@ -560,6 +571,47 @@ fn save_token_to_an_existing_path_is_refused_before_the_registration_is_spent() 
         "{}",
         text(&out.stderr)
     );
+}
+
+#[test]
+fn a_token_file_that_cannot_be_created_is_found_out_before_the_registration_is_spent() {
+    let machine = Machine::new();
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(&machine, dir.path(), &[]);
+    let token = registration_token(&machine, &server);
+    // The same path for the key and the token: the key takes it, the token could not.
+    let same = dir.path().join("runtime-secret");
+    let same = same.to_str().unwrap();
+    let out = register_unkeyed_with(&machine, &server.url, &token, same, &["--key-file", same]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("nothing was registered"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!machine.home.path().join(".fogon/runtime.json").exists());
+    // A directory nobody may write to: found out before registering, and nothing is left behind.
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o500)).unwrap();
+    let inside = locked.join("runtime-token");
+    let out = register_unkeyed(&machine, &server.url, &token, inside.to_str().unwrap());
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("nothing was registered"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!inside.exists());
+    // The one-time registration token was never spent.
+    let again = register_unkeyed(
+        &machine,
+        &server.url,
+        &token,
+        dir.path().join("fine").to_str().unwrap(),
+    );
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
 }
 
 #[test]

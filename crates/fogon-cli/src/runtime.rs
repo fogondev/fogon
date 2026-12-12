@@ -345,6 +345,17 @@ fn register(
     if let Err(message) = check_destination(args, store, &key, std::io::stdout().is_terminal()) {
         return failed(err, &message);
     }
+    // A token file is created (empty, 0600) now, so a directory it cannot be written to, a full
+    // disk or a clash with `--key-file` shows before the token is spent. Dropped unkept, it goes.
+    let mut reserved = match Destination::of(args) {
+        Destination::File(path) => match ReservedFile::create(path) {
+            Ok(file) => Some(file),
+            Err(problem) => {
+                return failed(err, &format!("{problem}: nothing was registered"));
+            }
+        },
+        Destination::Keychain | Destination::Stdout => None,
+    };
     // The runtime's keypair is made and kept before the one-time token is spent.
     let identity = RuntimeIdentity::generate();
     let kept_key = match keep_identity(store, args, &url, &identity) {
@@ -371,7 +382,7 @@ fn register(
         Ok(registration) => registration,
         Err(error) => return failed(err, &format!("registration failed: {error}")),
     };
-    if let Err(message) = deliver_token(store, args, &key, &registration) {
+    if let Err(message) = deliver_token(store, args, &key, &registration, reserved.as_mut()) {
         return failed(err, &message);
     }
     let record = Registered {
@@ -473,6 +484,7 @@ fn deliver_token(
     args: &RegisterArgs,
     key: &fogon_core::factory::application::CredentialKey,
     registration: &fogon_orchestrator_client::Registration,
+    reserved: Option<&mut ReservedFile>,
 ) -> Result<(), String> {
     let token = registration.token.expose();
     let lost = |problem: String| {
@@ -488,27 +500,63 @@ fn deliver_token(
         Destination::Stdout => {
             show_once(token).map_err(|error| lost(format!("standard output: {}", error.kind())))
         }
-        Destination::File(path) => write_token_file(path, token).map_err(lost),
+        Destination::File(_) => match reserved {
+            Some(file) => file.fill(token).map_err(lost),
+            None => Err(lost("its file was not created".to_owned())),
+        },
         Destination::Keychain => keep(store, key, token).map_err(lost),
     }
 }
 
-/// Writes the token to a new file, mode 0600, never following a link nor overwriting.
-fn write_token_file(path: &Path, token: &str) -> Result<(), String> {
-    use std::fs::OpenOptions;
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+/// The token file of `--save-token <path>`: created new, empty and 0600 before the registration,
+/// never following a link nor overwriting, and removed again unless the token was written to it.
+struct ReservedFile {
+    path: std::path::PathBuf,
+    file: std::fs::File,
+    kept: bool,
+}
+
+impl ReservedFile {
+    fn create(path: &Path) -> Result<Self, String> {
+        use std::fs::OpenOptions;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options
+            .open(path)
+            .map_err(|error| format!("cannot create {}: {}", path.display(), error.kind()))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            file,
+            kept: false,
+        })
     }
-    let mut file = options
-        .open(path)
-        .map_err(|error| format!("cannot create {}: {}", path.display(), error.kind()))?;
-    writeln!(file, "{token}")
-        .and_then(|()| file.sync_all())
-        .map_err(|error| format!("cannot write {}: {}", path.display(), error.kind()))
+
+    fn fill(&mut self, token: &str) -> Result<(), String> {
+        writeln!(self.file, "{token}")
+            .and_then(|()| self.file.sync_all())
+            .map_err(|error| {
+                format!(
+                    "cannot write {}: {} (the file was removed)",
+                    self.path.display(),
+                    error.kind()
+                )
+            })?;
+        self.kept = true;
+        Ok(())
+    }
+}
+
+impl Drop for ReservedFile {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// Keeps the new private key where this registration says: the keychain, or `--key-file` with
@@ -545,6 +593,7 @@ fn write_key_file(path: &Path, identity: &RuntimeIdentity) -> Result<(), String>
         .open(path)
         .map_err(|error| format!("cannot create {}: {}", path.display(), error.kind()))?;
     writeln!(file, "{}", identity.export())
+        .and_then(|()| file.sync_all())
         .map_err(|error| format!("cannot write {}: {}", path.display(), error.kind()))
 }
 
