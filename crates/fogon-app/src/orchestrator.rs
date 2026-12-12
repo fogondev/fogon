@@ -132,7 +132,7 @@ pub(crate) async fn agent_ports(
     plane: &ControlPlane,
 ) -> Result<(Arc<dyn PromptSource>, Arc<dyn ToolHost>), WorkError> {
     let mut prompts = HarnessPromptSource::new(wiring.catalog.clone());
-    let mut tools = WorkTools::new(plane.clone());
+    let mut tools = WorkTools::new(plane.clone()).reading_outside(wiring.reading_outside.clone());
     if let Some(path) = &wiring.memory_db {
         let store = SqliteStore::open(path)
             .await

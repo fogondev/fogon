@@ -93,6 +93,7 @@ impl ControlPlane {
                 status: TicketStatus::Backlog,
             },
             conversation: None,
+            creation: None,
             created_at: now,
         });
         let made = self

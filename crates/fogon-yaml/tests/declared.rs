@@ -10,8 +10,8 @@
 
 use fogon_core::factory::application::{Declared, DeclaredAgent, DeclaredProject};
 use fogon_core::work::domain::{
-    AgentName, AgentProfile, CommandPattern, GuardScript, Guardrails, HostPattern, KeyPrefix,
-    PathPattern, Repo, TalkConfig, Trigger, TriggerName, TriggerSource, WorkspaceName,
+    AgentName, AgentProfile, CanCreate, CommandPattern, GuardScript, Guardrails, HostPattern,
+    KeyPrefix, PathPattern, Repo, TalkConfig, Trigger, TriggerName, TriggerSource, WorkspaceName,
 };
 use fogon_yaml::{parse_declared, render_declared};
 
@@ -165,6 +165,7 @@ fn agent(instructions: &str) -> DeclaredAgent {
         sandbox_image: None,
         mcp_servers: Vec::new(),
         harness: None,
+        can_create: None,
     }
 }
 
@@ -202,6 +203,7 @@ fn what_is_rendered_reads_back_the_same() {
     full.talk.enabled = true;
     full.sandbox_image = Some("fogon-sandbox:gpu".to_owned());
     full.harness = Some("guided".to_owned());
+    full.can_create = Some(CanCreate::Projects);
     let declared = file(vec![full]);
     let text = render_declared(&declared);
     assert_eq!(parse_declared("x", &text).unwrap(), declared, "{text}");
@@ -572,4 +574,22 @@ fn a_bad_trigger_is_refused_by_name_and_a_secret_key_is_an_unknown_key() {
     assert!(refuse("    events: [issues]\n    secret: fgw_x\n").contains("secret"));
     let wrong_source = head.replace("github", "carrier-pigeon");
     assert!(parse_declared("x", &format!("{wrong_source}    events: [issues]\n")).is_err());
+}
+
+#[test]
+fn can_create_of_an_agent_is_read_written_and_checked() {
+    let text = "schema: 1\nworkspace: acme\nagents:\n  - name: architect\n    instructions: x\n    profile:\n      provider: claude-code\n    can_create: workspace\n  - name: plain\n    instructions: x\n    profile:\n      provider: claude-code\n";
+    let declared = parse_declared("x", text).unwrap();
+    assert_eq!(declared.agents[0].can_create, Some(CanCreate::Workspace));
+    assert_eq!(declared.agents[1].can_create, None);
+    let rendered = render_declared(&declared);
+    assert!(
+        rendered.contains("    can_create: \"workspace\"\n"),
+        "{rendered}"
+    );
+    assert_eq!(rendered.matches("can_create:").count(), 1, "{rendered}");
+    assert_eq!(parse_declared("x", &rendered).unwrap(), declared);
+    let bad = text.replace("can_create: workspace", "can_create: everything");
+    let message = parse_declared("x", &bad).unwrap_err().to_string();
+    assert!(message.contains("can_create"), "{message}");
 }

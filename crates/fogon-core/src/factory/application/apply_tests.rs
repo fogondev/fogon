@@ -12,8 +12,8 @@ use async_trait::async_trait;
 use super::*;
 use crate::work::application::{AgentOverrides, WorkError};
 use crate::work::domain::{
-    Agent, AgentName, AgentProfile, Guardrails, KeyPrefix, Project, Repo, TalkConfig, Trigger,
-    TriggerName, TriggerSource, WorkspaceName,
+    Agent, AgentName, AgentProfile, CanCreate, Guardrails, KeyPrefix, Project, Repo, TalkConfig,
+    Trigger, TriggerName, TriggerSource, WorkspaceName,
 };
 
 #[derive(Default)]
@@ -69,6 +69,7 @@ fn declared_agent(text: &str, model: &str) -> DeclaredAgent {
         sandbox_image: None,
         mcp_servers: Vec::new(),
         harness: None,
+        can_create: None,
     }
 }
 
@@ -167,6 +168,7 @@ impl DeclarativeTarget for Fake {
         made.sandbox_image = overrides.sandbox_image;
         made.mcp_servers = overrides.mcp_servers.unwrap_or_default();
         made.harness = overrides.harness;
+        made.can_create = overrides.can_create;
         made.template = Some(template.unwrap_or("generic").to_owned());
         state.agents.push(made.clone());
         Ok(made)
@@ -977,4 +979,46 @@ async fn two_triggers_of_one_name_in_a_file_are_refused() {
         error.to_string().contains("trigger issues is listed twice"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn can_create_is_applied_planned_exported_and_cleared_by_leaving_it_out() {
+    let fake = Fake::default();
+    let mut dev = declared_agent("dev", "sonnet");
+    dev.can_create = Some(CanCreate::Projects);
+    let declared = file(vec![dev], Vec::new());
+
+    apply_declared(&declared, &fake, "test").await.unwrap();
+    assert_eq!(
+        fake.0.lock().unwrap().agents[0].can_create,
+        Some(CanCreate::Projects)
+    );
+    assert!(plan(&declared, &fake).await.changes.is_empty());
+    let exported = export_declared(&WorkspaceName::default(), &fake)
+        .await
+        .unwrap();
+    assert_eq!(exported, declared.clone().canonical());
+
+    let mut changed = declared.clone();
+    changed.agents[0].can_create = Some(CanCreate::Workspace);
+    let planned = plan(&changed, &fake).await;
+    assert_eq!(planned.changes.len(), 1, "{}", planned.render());
+    assert!(
+        planned.changes[0]
+            .fields
+            .iter()
+            .any(|f| f.name == "can_create"),
+        "{}",
+        planned.render()
+    );
+    apply_declared(&changed, &fake, "test").await.unwrap();
+    assert_eq!(
+        fake.0.lock().unwrap().agents[0].can_create,
+        Some(CanCreate::Workspace)
+    );
+
+    // The file is the whole agent: without it the default of the agent's level applies again.
+    let bare = file(vec![declared_agent("dev", "sonnet")], Vec::new());
+    apply_declared(&bare, &fake, "test").await.unwrap();
+    assert_eq!(fake.0.lock().unwrap().agents[0].can_create, None);
 }

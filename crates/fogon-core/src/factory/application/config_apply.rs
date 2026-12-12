@@ -542,6 +542,7 @@ fn declared_agent(name: &AgentName, fields: &WorkProfile, live: Option<&Agent>) 
             sandbox_image: None,
             mcp_servers: Vec::new(),
             harness: None,
+            can_create: None,
         },
         |agent| DeclaredAgent {
             name: agent.name.clone(),
@@ -555,6 +556,7 @@ fn declared_agent(name: &AgentName, fields: &WorkProfile, live: Option<&Agent>) 
             sandbox_image: agent.sandbox_image.clone(),
             mcp_servers: agent.mcp_servers.clone(),
             harness: agent.harness.clone(),
+            can_create: agent.can_create,
         },
     );
     declared.profile.provider.clone_from(&fields.provider);

@@ -28,8 +28,8 @@ use async_trait::async_trait;
 use super::config_apply::{FieldChange, safe};
 use crate::work::application::{AgentOverrides, WorkError};
 use crate::work::domain::{
-    Agent, AgentName, AgentProfile, DEFAULT_MAX_CONCURRENT_RUNS, Guardrails, KeyPrefix, McpServer,
-    McpTransport, Project, Repo, SecretName, TalkConfig, Trigger, WorkspaceName,
+    Agent, AgentName, AgentProfile, CanCreate, DEFAULT_MAX_CONCURRENT_RUNS, Guardrails, KeyPrefix,
+    McpServer, McpTransport, Project, Repo, SecretName, TalkConfig, Trigger, WorkspaceName,
 };
 
 /// The version of the file format: `schema: 1`.
@@ -64,6 +64,9 @@ pub struct DeclaredAgent {
     /// `lean` or `guided` (T2.4d): how much structure the prompt `fogon sync` renders carries;
     /// none: the legacy profile's, else `lean` (the file is the whole agent, so none clears it).
     pub harness: Option<String>,
+    /// Where it may create tickets from a run (T7.2); none: the default of its level (the file
+    /// is the whole agent, so none clears it).
+    pub can_create: Option<CanCreate>,
 }
 
 /// A project as the file declares it.
@@ -428,6 +431,7 @@ fn describe_servers(servers: &[McpServer]) -> String {
 }
 
 /// The owned fields of an agent that differ, as `old → new`.
+#[allow(clippy::too_many_lines)] // one `push` per field of the agent
 fn agent_differences(live: &Agent, desired: &Agent) -> Vec<FieldChange> {
     let mut fields = Vec::new();
     let mut push = |name: &str, old: String, new: String| {
@@ -496,6 +500,11 @@ fn agent_differences(live: &Agent, desired: &Agent) -> Vec<FieldChange> {
         "harness",
         show(live.harness.as_deref()),
         show(desired.harness.as_deref()),
+    );
+    push(
+        "can_create",
+        show(live.can_create.map(CanCreate::as_str)),
+        show(desired.can_create.map(CanCreate::as_str)),
     );
     if live.instructions != desired.instructions {
         fields.push(FieldChange {
@@ -640,6 +649,7 @@ fn desired_agent(declared: &DeclaredAgent, live: &Agent) -> Agent {
     agent.sandbox_image.clone_from(&declared.sandbox_image);
     agent.mcp_servers.clone_from(&declared.mcp_servers);
     agent.harness.clone_from(&declared.harness);
+    agent.can_create = declared.can_create;
     agent
 }
 
@@ -658,6 +668,7 @@ fn new_agent(declared: &DeclaredAgent, workspace: &WorkspaceName) -> Agent {
     agent.sandbox_image.clone_from(&declared.sandbox_image);
     agent.mcp_servers.clone_from(&declared.mcp_servers);
     agent.harness.clone_from(&declared.harness);
+    agent.can_create = declared.can_create;
     agent.template.clone_from(&declared.template);
     agent
 }
@@ -1197,6 +1208,7 @@ async fn run(op: &Op, target: &dyn DeclarativeTarget) -> Result<(), WorkError> {
                 sandbox_image: agent.sandbox_image.clone(),
                 mcp_servers: Some(agent.mcp_servers.clone()),
                 harness: agent.harness.clone(),
+                can_create: agent.can_create,
                 ..AgentOverrides::default()
             };
             let made = target
@@ -1252,6 +1264,7 @@ pub async fn export_declared(
                 sandbox_image: agent.sandbox_image,
                 mcp_servers: agent.mcp_servers,
                 harness: agent.harness,
+                can_create: agent.can_create,
             }
         })
         .collect();

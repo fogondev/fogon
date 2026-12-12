@@ -1078,3 +1078,77 @@ async fn the_harness_is_created_edited_read_back_cleared_and_validated() {
     assert_eq!(cleared.status, StatusCode::OK, "{:?}", cleared.body);
     assert!(cleared.body.get("harness").is_none(), "{:?}", cleared.body);
 }
+
+#[tokio::test]
+async fn can_create_is_created_edited_read_back_cleared_and_validated() {
+    let w = world().await;
+    let made = w
+        .call(
+            Method::POST,
+            "/v1/agents",
+            &w.admin,
+            Some(json!({"name": "architect", "can_create": "workspace"})),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
+    assert_eq!(made.body["can_create"], "workspace");
+
+    // An agent made without one has none, and the key is not on the wire at all.
+    create(&w, "plain").await;
+    let plain = w.call(Method::GET, "/v1/agents/plain", &w.user, None).await;
+    assert!(plain.body.get("can_create").is_none(), "{:?}", plain.body);
+
+    let put = |can_create: Value| {
+        Some(json!({
+            "name": "architect", "profile": {"provider": "claude-code"}, "can_create": can_create
+        }))
+    };
+    let edited = w
+        .call(
+            Method::PUT,
+            "/v1/agents/architect",
+            &w.admin,
+            put(json!("projects")),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{:?}", edited.body);
+    assert_eq!(edited.body["can_create"], "projects");
+
+    let refused = w
+        .call(
+            Method::PUT,
+            "/v1/agents/architect",
+            &w.admin,
+            put(json!("everywhere")),
+        )
+        .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        refused.body
+    );
+    assert!(
+        refused.body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("can_create")),
+        "{:?}",
+        refused.body
+    );
+
+    // A whole-agent edit without it clears it: the body is the whole agent.
+    let cleared = w
+        .call(
+            Method::PUT,
+            "/v1/agents/architect",
+            &w.admin,
+            Some(json!({"name": "architect", "profile": {"provider": "claude-code"}})),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{:?}", cleared.body);
+    assert!(
+        cleared.body.get("can_create").is_none(),
+        "{:?}",
+        cleared.body
+    );
+}

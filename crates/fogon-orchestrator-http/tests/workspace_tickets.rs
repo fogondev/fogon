@@ -359,3 +359,64 @@ async fn the_writes_are_audited_with_their_own_actions() {
     assert!(actions.contains(&"workspace.prefix"), "{actions:?}");
     assert!(actions.contains(&"workspace_ticket.create"), "{actions:?}");
 }
+
+/// T7.2 (D160): only an agent's `create_ticket` makes a ticket of origin `agent`; no caller of the
+/// API claims it, whatever the body names, and the origins it always took still work.
+#[tokio::test]
+async fn the_api_never_makes_a_ticket_of_origin_agent_and_keeps_the_origins_it_took() {
+    let w = with_prefix().await;
+    for (path, body) in [
+        (
+            "/v1/projects/fogon/tickets",
+            json!({"title": "forged", "origin": "agent"}),
+        ),
+        (
+            "/v1/workspace-tickets",
+            json!({"title": "forged", "origin": "agent"}),
+        ),
+    ] {
+        let refused = w.call(Method::POST, path, &w.user, Some(body)).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{path}: {:?}",
+            refused.body
+        );
+        assert!(
+            refused.body["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("origin agent")),
+            "{:?}",
+            refused.body
+        );
+    }
+    let listed = w
+        .call(Method::GET, "/v1/projects/fogon/tickets", &w.user, None)
+        .await;
+    assert_eq!(listed.body["tickets"].as_array().unwrap().len(), 0);
+    // The origins that worked before still do, and a ticket without one is `cli` as before.
+    let plain = w
+        .call(
+            Method::POST,
+            "/v1/projects/fogon/tickets",
+            &w.user,
+            Some(json!({"title": "plain"})),
+        )
+        .await;
+    assert_eq!(plain.status, StatusCode::CREATED, "{:?}", plain.body);
+    assert_eq!(plain.body["ticket"]["origin"], "cli");
+    assert!(
+        plain.body["ticket"].get("creation").is_none(),
+        "{:?}",
+        plain.body
+    );
+    let api = w
+        .call(
+            Method::POST,
+            "/v1/projects/fogon/tickets",
+            &w.user,
+            Some(json!({"title": "via api", "origin": "api"})),
+        )
+        .await;
+    assert_eq!(api.body["ticket"]["origin"], "api");
+}

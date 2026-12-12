@@ -44,6 +44,7 @@ export function fakeAgent(name: string, workspace: string, over: Partial<Agent> 
     mcp_servers: [],
     egress: { allow: [] },
     harness: null,
+    can_create: null,
     projects: [],
     default_for: [],
     created_at: "2026-12-10T10:00:00Z",

@@ -9,8 +9,8 @@ use clap::{ArgGroup, Args, Subcommand};
 use fogon_core::factory::application::CredentialStore;
 use fogon_core::work::application::{AgentOverrides, WorkError};
 use fogon_core::work::domain::{
-    Agent, AgentName, HostPattern, McpServer, McpTransport, SecretName, TalkSettings, TicketKey,
-    validate_sandbox_image,
+    Agent, AgentName, CanCreate, HostPattern, McpServer, McpTransport, SecretName, TalkSettings,
+    TicketKey, validate_sandbox_image,
 };
 use fogon_orchestrator_client::UserClient;
 
@@ -221,6 +221,11 @@ pub(crate) struct CreateArgs {
     /// `guided`. Without it, the legacy profile's, else `lean`.
     #[arg(long, value_name = "HARNESS", value_parser = ["lean", "guided"])]
     harness: Option<String>,
+    /// Where it may create tickets from a run: `none`, `projects` (the projects it is assigned
+    /// to) or `workspace`. Without it, the default of its level: an agent of no project creates
+    /// in its workspace, an agent of projects creates nothing.
+    #[arg(long, value_name = "WHERE", value_parser = ["none", "projects", "workspace"])]
+    can_create: Option<String>,
     /// A file with the agent's instructions, instead of the template's.
     #[arg(long, value_name = "PATH")]
     instructions_file: Option<PathBuf>,
@@ -229,7 +234,7 @@ pub(crate) struct CreateArgs {
 }
 
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("change").required(true).multiple(true).args(["sandbox_image", "clear_sandbox_image", "harness", "clear_harness"])))]
+#[command(group(ArgGroup::new("change").required(true).multiple(true).args(["sandbox_image", "clear_sandbox_image", "harness", "clear_harness", "can_create", "clear_can_create"])))]
 pub(crate) struct UpdateArgs {
     /// The agent's name.
     name: String,
@@ -245,6 +250,12 @@ pub(crate) struct UpdateArgs {
     /// Use the legacy profile's harness again (else `lean`).
     #[arg(long)]
     clear_harness: bool,
+    /// Where it may create tickets from a run: `none`, `projects` or `workspace`.
+    #[arg(long, value_name = "WHERE", value_parser = ["none", "projects", "workspace"], conflicts_with = "clear_can_create")]
+    can_create: Option<String>,
+    /// Use the default of its level again.
+    #[arg(long)]
+    clear_can_create: bool,
     #[command(flatten)]
     conn: Conn,
 }
@@ -291,7 +302,15 @@ struct Create {
     talk: TalkSettings,
     sandbox_image: Option<String>,
     harness: Option<String>,
+    ticket_scope: Option<String>,
     instructions: Option<String>,
+}
+
+/// What an update does to the optional fields of an agent.
+struct Edits {
+    sandbox_image: Change,
+    harness: Change,
+    can_create: Change,
 }
 
 /// What an update does to one optional field of an agent.
@@ -327,8 +346,7 @@ enum Action {
     /// What to change of an agent: absent keeps it, `Some(None)` clears it.
     Update {
         name: AgentName,
-        sandbox_image: Change,
-        harness: Change,
+        edits: Edits,
     },
     EgressLs(AgentName),
     /// Hosts to add (`true`) or take off (`false`).
@@ -474,12 +492,16 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
             let agent = name(&args.name)?;
             let sandbox_image = Change::of(args.clear_sandbox_image, image(args.sandbox_image)?);
             let harness = Change::of(args.clear_harness, args.harness);
+            let can_create = Change::of(args.clear_can_create, args.can_create);
             (
                 args.conn,
                 Action::Update {
                     name: agent,
-                    sandbox_image,
-                    harness,
+                    edits: Edits {
+                        sandbox_image,
+                        harness,
+                        can_create,
+                    },
                 },
             )
         }
@@ -506,6 +528,7 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
                     },
                     sandbox_image,
                     harness: args.harness,
+                    ticket_scope: args.can_create,
                     instructions,
                 }),
             )
@@ -604,11 +627,7 @@ async fn execute(
             Err(error) => refused(err, &error),
         },
         Action::Create(create) => create_agent(err, client, create).await,
-        Action::Update {
-            name,
-            sandbox_image,
-            harness,
-        } => update_agent(err, client, &name, sandbox_image, harness).await,
+        Action::Update { name, edits } => update_agent(err, client, &name, edits).await,
         Action::EgressLs(name) => match client.agent(&name).await {
             Ok(agent) => {
                 let hosts = egress_additions(&agent);
@@ -883,15 +902,26 @@ async fn update_agent(
     err: &mut dyn Write,
     client: &UserClient,
     name: &AgentName,
-    image: Change,
-    harness: Change,
+    edits: Edits,
 ) -> ExitCode {
+    let Edits {
+        sandbox_image: image,
+        harness,
+        can_create,
+    } = edits;
     let mut agent = match client.agent(name).await {
         Ok(agent) => agent,
         Err(error) => return refused(err, &error),
     };
     image.apply(&mut agent.sandbox_image);
     harness.apply(&mut agent.harness);
+    let mut named = agent.can_create.map(|c| c.as_str().to_owned());
+    can_create.apply(&mut named);
+    // The flag is checked by the parser; a value that is not a name is refused as a usage error.
+    agent.can_create = match named.as_deref().map(CanCreate::parse).transpose() {
+        Ok(value) => value,
+        Err(error) => return failed(err, &error.to_string()),
+    };
     match client.edit_agent(&agent).await {
         Ok(_) => {
             say(err, &format!("updated agent {name}"));
@@ -910,6 +940,7 @@ async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) 
         talk,
         sandbox_image,
         harness,
+        ticket_scope,
         instructions,
     } = create;
     // One request: the profile fields go on top of the template's inside the orchestrator.
@@ -920,6 +951,9 @@ async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) 
         talk_settings: (talk != TalkSettings::default()).then_some(talk),
         sandbox_image,
         harness,
+        can_create: ticket_scope
+            .as_deref()
+            .and_then(|name| CanCreate::parse(name).ok()),
         ..AgentOverrides::default()
     };
     let agent = match client.create_agent(&name, Some(&template), overrides).await {
@@ -1066,6 +1100,15 @@ fn show(out: &mut dyn Write, agent: &Agent) {
                 .harness
                 .as_deref()
                 .unwrap_or("(the profile's, else lean)")
+        ),
+    );
+    say(
+        out,
+        &format!(
+            "can create: {}",
+            agent
+                .can_create
+                .map_or("(the default of its level)", CanCreate::as_str)
         ),
     );
     say(out, "instructions:");

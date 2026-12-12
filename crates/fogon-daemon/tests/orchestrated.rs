@@ -513,12 +513,16 @@ async fn a_project_made_in_the_orchestrator_is_in_the_kitchen_the_chat_and_the_s
         kitchen["projects"][1]["repos"],
         json!([{"url": "https://github.com/example/shop", "home": true}])
     );
-    let chat = until_ok(&daemon, None, "/v1/chat/shop");
-    // The orchestrator made the project's own agent when it got the project (D138).
-    assert_eq!(
-        (chat["project"].as_str(), chat["agent"].as_str()),
-        (Some("shop"), Some("shop-agent"))
-    );
+    // The orchestrator made the project's own agent when it got the project (D138); it reaches
+    // the polling readers within seconds as well.
+    eventually("shop-agent as the chat agent of shop", || {
+        let chat = daemon.get("/v1/chat/shop", &[]);
+        chat.status == 200
+            && (
+                chat.json()["project"].as_str(),
+                chat.json()["agent"].as_str(),
+            ) == (Some("shop"), Some("shop-agent"))
+    });
     let opened = until_ok(&daemon, Some(&json!({})), "/v1/chat/shop/chats");
     assert_eq!(opened["id"], "SHOP-1");
     // Its station is on the board.
@@ -539,13 +543,11 @@ async fn an_agent_made_in_the_orchestrator_is_the_chat_agent_of_its_project_once
     let home = Home::new();
     let daemon = daemon(&home, &orchestrator);
     orchestrator.user().apply_project(&shop()).await.unwrap();
-    eventually("the chat of shop", || {
-        daemon.get("/v1/chat/shop", &[]).status == 200
+    // The project and then its own agent reach the polling readers within seconds.
+    eventually("shop-agent as the chat agent of shop", || {
+        let chat = daemon.get("/v1/chat/shop", &[]);
+        chat.status == 200 && chat.json()["agent"] == "shop-agent"
     });
-    assert_eq!(
-        until_ok(&daemon, None, "/v1/chat/shop")["agent"],
-        "shop-agent"
-    );
 
     let name = fogon_core::work::domain::AgentName::new("reviewer").unwrap();
     orchestrator

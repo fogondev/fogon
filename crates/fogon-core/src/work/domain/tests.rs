@@ -935,3 +935,52 @@ fn a_harness_is_optional_and_lean_or_guided() {
         assert!(error.contains("harness"), "{error}");
     }
 }
+
+#[test]
+fn can_create_defaults_by_level_and_reads_back_by_name() {
+    // D160: an agent of a whole workspace (assigned to no project) creates in its workspace and
+    // its projects; an agent of projects creates nothing, until its can_create says otherwise.
+    assert_eq!(CanCreate::default_for(0), CanCreate::Workspace);
+    assert_eq!(CanCreate::default_for(1), CanCreate::None);
+    assert_eq!(CanCreate::default_for(3), CanCreate::None);
+    for (text, value) in [
+        ("none", CanCreate::None),
+        ("projects", CanCreate::Projects),
+        ("workspace", CanCreate::Workspace),
+    ] {
+        assert_eq!(CanCreate::parse(text).expect(text), value);
+        assert_eq!(value.as_str(), text);
+    }
+    for bad in ["", "all", "Workspace", " none"] {
+        let error = CanCreate::parse(bad).expect_err(bad).to_string();
+        assert!(error.contains("can_create"), "{error}");
+    }
+    let mut agent = Agent::new(
+        WorkspaceName::default(),
+        AgentName::new("dev").expect("name"),
+        AgentProfile::new("claude-code"),
+        NOW,
+    );
+    assert_eq!(agent.can_create, None, "absent: the default of its level");
+    assert_eq!(agent.creates(0), CanCreate::Workspace);
+    assert_eq!(agent.creates(2), CanCreate::None);
+    agent.can_create = Some(CanCreate::Projects);
+    assert_eq!(agent.creates(0), CanCreate::Projects);
+    assert_eq!(agent.creates(2), CanCreate::Projects);
+}
+
+#[test]
+fn a_ticket_made_by_an_agent_has_the_agent_origin_and_a_chain_depth() {
+    assert_eq!(Origin::Agent.as_str(), "agent");
+    assert_eq!(Origin::parse("agent").expect("origin"), Origin::Agent);
+    let human = ticket(TicketStatus::Todo);
+    assert_eq!(human.creation, None);
+    assert_eq!(human.chain_depth(), 0);
+    let mut made = ticket(TicketStatus::Todo);
+    made.creation = Some(Creation {
+        agent: AgentName::new("architect").expect("name"),
+        run: RunId::new("r1"),
+        depth: 2,
+    });
+    assert_eq!(made.chain_depth(), 2);
+}

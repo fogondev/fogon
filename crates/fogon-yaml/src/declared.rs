@@ -61,9 +61,9 @@ use fogon_core::factory::application::{
     DECLARED_SCHEMA, Declared, DeclaredAgent, DeclaredProject, FactorySourceError,
 };
 use fogon_core::work::domain::{
-    AgentName, AgentProfile, KeyPrefix, McpServer, McpTransport, Repo, SecretName, TalkConfig,
-    Trigger, TriggerName, TriggerSource, WorkspaceName, validate_harness, validate_mcp_servers,
-    validate_sandbox_image,
+    AgentName, AgentProfile, CanCreate, KeyPrefix, McpServer, McpTransport, Repo, SecretName,
+    TalkConfig, Trigger, TriggerName, TriggerSource, WorkspaceName, validate_harness,
+    validate_mcp_servers, validate_sandbox_image,
 };
 use serde::Deserialize;
 
@@ -118,6 +118,7 @@ struct AgentDto {
     #[serde(default)]
     sandbox: SandboxDto,
     harness: Option<String>,
+    can_create: Option<String>,
     #[serde(default)]
     mcp_servers: Vec<McpServerYaml>,
 }
@@ -324,6 +325,13 @@ pub fn parse_declared(location: &str, text: &str) -> Result<Declared, FactorySou
                     .map(|harness| {
                         validate_harness(&harness)
                             .map(|()| harness)
+                            .map_err(|error| malformed(location, error.to_string()))
+                    })
+                    .transpose()?,
+                can_create: agent
+                    .can_create
+                    .map(|name| {
+                        CanCreate::parse(&name)
                             .map_err(|error| malformed(location, error.to_string()))
                     })
                     .transpose()?,
@@ -556,6 +564,9 @@ pub fn render_declared(declared: &Declared) -> String {
         render_mcp_servers(&mut out, &agent.mcp_servers);
         if let Some(harness) = &agent.harness {
             let _ = writeln!(out, "    harness: {}", quoted(harness));
+        }
+        if let Some(can_create) = agent.can_create {
+            let _ = writeln!(out, "    can_create: {}", quoted(can_create.as_str()));
         }
         render_guardrails(&mut out, 4, &agent.guardrails, false);
     }

@@ -28,8 +28,8 @@ use fogon_core::work::application::{
     RegisterRuntime, SecretService, TicketFilter, TokenKind, ToolHost, TriggerService,
 };
 use fogon_core::work::domain::{
-    AgentName, ClaimRequest, DEFAULT_WORKSPACE, KeyPrefix, Origin, Project, RunId, SecretName,
-    SecretScope, TicketKey, TicketStatus, WorkspaceName,
+    AgentName, ClaimRequest, DEFAULT_WORKSPACE, DomainError, KeyPrefix, Origin, Project, RunId,
+    SecretName, SecretScope, TicketKey, TicketStatus, WorkspaceName,
 };
 use fogon_core::work::runtime::ToolCall;
 use serde::Deserialize;
@@ -411,7 +411,16 @@ fn page(limit: Option<u32>) -> u32 {
 }
 
 fn origin_of(text: Option<&str>, default: Origin) -> Result<Origin, ApiError> {
-    text.map_or(Ok(default), |name| Ok(Origin::parse(name)?))
+    let origin = text.map_or(Ok(default), Origin::parse)?;
+    // Only an agent's `create_ticket` makes a ticket of origin `agent` (D160): a caller of the API
+    // never claims it, whatever it names.
+    if origin == Origin::Agent {
+        return Err(DomainError::Invalid(
+            "origin agent is set only by the create_ticket tool of an agent's run".to_owned(),
+        )
+        .into());
+    }
+    Ok(origin)
 }
 
 #[derive(Debug, Deserialize)]

@@ -64,6 +64,7 @@ where
     claims_without_agent_caps_behave_as_before(&make().await).await;
     an_agent_cap_of_zero_is_refused(&make().await).await;
     workspace_tickets_have_their_own_keys_prefixes_and_children(&make().await).await;
+    a_run_cannot_create_more_tickets_than_its_guard_allows(&make().await).await;
     super::conversation_conformance::run_all(&make).await;
     super::turn_conformance::run_all(&make).await;
 }
@@ -115,6 +116,7 @@ async fn agents_round_trip_and_list_sorted_per_workspace(store: &impl WorkStore)
         tools: vec!["read".to_owned(), "search".to_owned()],
     }];
     full.harness = Some("guided".to_owned());
+    full.can_create = Some(crate::work::domain::CanCreate::Projects);
     full.updated_at = NOW + 5;
     store.put_agent(&full).await.expect("zed");
     store
@@ -470,6 +472,7 @@ async fn workspace_tickets_have_their_own_keys_prefixes_and_children(store: &imp
         workspace: workspace.clone(),
         draft: draft(id),
         conversation: None,
+        creation: None,
         created_at: at,
     };
     // No prefix, no ticket.
@@ -600,6 +603,7 @@ async fn workspace_tickets_have_their_own_keys_prefixes_and_children(store: &imp
                 draft: draft("child"),
                 agent: None,
                 conversation: None,
+                creation: None,
                 created_at: 6,
             }],
             parents: vec![ParentLink {
@@ -690,6 +694,7 @@ async fn open_ticket(store: &impl WorkStore, id: &str, project: &str, at: i64) -
             },
             agent: None,
             conversation: None,
+            creation: None,
             created_at: at,
         }],
         ..Changes::default()
@@ -884,6 +889,7 @@ async fn keys_are_allocated_per_project(store: &impl WorkStore) {
                 },
                 agent: None,
                 conversation: None,
+                creation: None,
                 created_at: NOW,
             }],
             ..Changes::default()
@@ -1737,6 +1743,7 @@ async fn a_ticket_keeps_the_agent_it_is_written_with(store: &impl WorkStore) {
                 },
                 agent: Some(name("dev")),
                 conversation: None,
+                creation: None,
                 created_at: NOW,
             }],
             ..Changes::default()
@@ -1812,6 +1819,7 @@ async fn ticket_of(
                 },
                 agent: Some(name_of(agent)),
                 conversation: None,
+                creation: None,
                 created_at: at,
             }],
             ..Changes::default()
@@ -2001,4 +2009,60 @@ async fn an_agent_cap_of_zero_is_refused(store: &impl WorkStore) {
             .expect("list")
             .is_empty()
     );
+}
+
+/// D160: the cap of tickets one run creates is checked inside the write, so calls that all passed
+/// a read beforehand still leave exactly the cap.
+async fn a_run_cannot_create_more_tickets_than_its_guard_allows(store: &impl WorkStore) {
+    use crate::work::domain::Creation;
+    store
+        .put_project(&project("site", "SITE"))
+        .await
+        .expect("project");
+    let made_by = |run: &str, id: String| NewTicket {
+        id: TicketId::new(id),
+        project: "site".to_owned(),
+        draft: TicketDraft {
+            title: "made".to_owned(),
+            description: String::new(),
+            origin: Origin::Agent,
+            status: TicketStatus::Backlog,
+        },
+        agent: None,
+        conversation: None,
+        creation: Some(Creation {
+            agent: name_of("dev"),
+            run: RunId::new(run),
+            depth: 1,
+        }),
+        created_at: 1,
+    };
+    let guarded = |run: &str, ids: std::ops::Range<u32>| Changes {
+        new_tickets: ids.map(|n| made_by(run, format!("g-{run}-{n}"))).collect(),
+        created_by_run_at_most: Some((RunId::new(run), 10)),
+        ..Changes::default()
+    };
+    store.commit(guarded("r1", 0..6)).await.expect("six");
+    // Four more fit; two more than that do not, and nothing of that step is written.
+    let over = store.commit(guarded("r1", 6..13)).await;
+    assert!(matches!(over, Err(WorkError::Conflict(_))), "{over:?}");
+    assert_eq!(
+        store
+            .tickets_created_by_run(&RunId::new("r1"))
+            .await
+            .expect("count"),
+        6
+    );
+    store.commit(guarded("r1", 6..10)).await.expect("ten");
+    let again = store.commit(guarded("r1", 10..11)).await;
+    assert!(matches!(again, Err(WorkError::Conflict(_))), "{again:?}");
+    assert_eq!(
+        store
+            .tickets_created_by_run(&RunId::new("r1"))
+            .await
+            .expect("count"),
+        10
+    );
+    // Another run has its own ten, and a step without a guard is not limited by it.
+    store.commit(guarded("r2", 0..10)).await.expect("r2");
 }

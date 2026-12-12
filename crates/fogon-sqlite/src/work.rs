@@ -15,12 +15,12 @@ use fogon_core::work::application::{
     Changes, Claimed, Committed, ConversationFilter, NewTicket, TicketFilter, WorkError, WorkStore,
 };
 use fogon_core::work::domain::{
-    Agent, AgentName, AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Conversation,
-    ConversationId, ConversationMessage, Failure, Guardrails, KeyPrefix, Lease, McpServer, Message,
-    MessageId, NewConversationMessage, NewMessage, Origin, Project, ProposalId, Repo, Requirements,
-    Run, RunEvent, RunId, RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketId,
-    TicketKey, TicketProposal, TicketResult, TicketSession, Workspace, WorkspaceName,
-    WorkspaceTicket, apply_claim, plan,
+    Agent, AgentName, AgentProfile, Author, CanCreate, ClaimContext, ClaimRequest, ClaimStamp,
+    Conversation, ConversationId, ConversationMessage, Creation, Failure, Guardrails, KeyPrefix,
+    Lease, McpServer, Message, MessageId, NewConversationMessage, NewMessage, Origin, Project,
+    ProposalId, Repo, Requirements, Run, RunEvent, RunId, RunStatus, RunUsage, TalkConfig,
+    TalkSettings, Ticket, TicketId, TicketKey, TicketProposal, TicketResult, TicketSession,
+    Workspace, WorkspaceName, WorkspaceTicket, apply_claim, plan,
 };
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
@@ -31,7 +31,7 @@ use crate::conversations;
 use crate::proposals;
 use crate::schema::{
     WorkAgentProjects, WorkAgents, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns,
-    WorkTickets, Workspaces,
+    WorkTickets, WorkWorkspaceTickets, Workspaces,
 };
 use crate::store::SqliteStateStore;
 use crate::triggers;
@@ -268,13 +268,17 @@ fn agent_from(row: &SqliteRow) -> Result<Agent, WorkError> {
         sandbox_image: opt_text(row, "sandbox_image")?,
         mcp_servers: mcp_servers_from(row)?,
         harness: opt_text(row, "harness")?,
+        can_create: opt_text(row, "can_create")?
+            .map(|name| CanCreate::parse(&name))
+            .transpose()
+            .map_err(|e| corrupt(&e))?,
         template: opt_text(row, "template")?,
         created_at: int(row, "created_at")?,
         updated_at: int(row, "updated_at")?,
     })
 }
 
-const AGENT_COLUMNS: [WorkAgents; 25] = [
+const AGENT_COLUMNS: [WorkAgents; 26] = [
     WorkAgents::Workspace,
     WorkAgents::Name,
     WorkAgents::Instructions,
@@ -300,6 +304,7 @@ const AGENT_COLUMNS: [WorkAgents; 25] = [
     WorkAgents::SandboxImage,
     WorkAgents::McpServers,
     WorkAgents::Harness,
+    WorkAgents::CanCreate,
 ];
 
 /// The repositories as the column keeps them: one per line, `*` before the home one.
@@ -331,6 +336,22 @@ fn repos_to(repos: &[Repo]) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n"),
     )
+}
+
+/// The agent, run and depth a ticket was made with, when an agent made it.
+pub(crate) fn creation_from(row: &SqliteRow) -> Result<Option<Creation>, WorkError> {
+    let (Some(agent), Some(run), Some(depth)) = (
+        opt_text(row, "created_by")?,
+        opt_text(row, "created_by_run")?,
+        opt_int(row, "chain_depth")?,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(Creation {
+        agent: AgentName::new(&agent).map_err(|e| corrupt(&e))?,
+        run: RunId::new(run),
+        depth: u32::try_from(depth).map_err(|e| corrupt(&e))?,
+    }))
 }
 
 fn ticket_from(row: &SqliteRow) -> Result<Ticket, WorkError> {
@@ -370,6 +391,7 @@ fn ticket_from(row: &SqliteRow) -> Result<Ticket, WorkError> {
         parent: opt_text(row, "parent")?
             .map(|key| key.parse().map_err(|e| corrupt(&e)))
             .transpose()?,
+        creation: creation_from(row)?,
         created_at: int(row, "created_at")?,
         updated_at: int(row, "updated_at")?,
         rev: big(row, "rev")?,
@@ -464,7 +486,7 @@ fn event_from(row: &SqliteRow) -> Result<RunEvent, WorkError> {
 
 // ---- statements
 
-const TICKET_COLUMNS: [WorkTickets; 19] = [
+const TICKET_COLUMNS: [WorkTickets; 22] = [
     WorkTickets::Id,
     WorkTickets::Project,
     WorkTickets::Number,
@@ -484,6 +506,9 @@ const TICKET_COLUMNS: [WorkTickets; 19] = [
     WorkTickets::Agent,
     WorkTickets::Conversation,
     WorkTickets::Parent,
+    WorkTickets::CreatedBy,
+    WorkTickets::CreatedByRun,
+    WorkTickets::ChainDepth,
 ];
 
 pub(crate) const RUN_COLUMNS: [WorkRuns; 29] = [
@@ -774,6 +799,7 @@ async fn open_ticket(conn: &mut SqliteConnection, new: NewTicket) -> Result<Tick
     let mut ticket = Ticket::open(new.id, new.project, key, new.draft, new.created_at);
     ticket.agent = new.agent;
     ticket.conversation = new.conversation;
+    ticket.creation = new.creation;
     let mut columns = vec![
         WorkTickets::Id,
         WorkTickets::Project,
@@ -783,6 +809,9 @@ async fn open_ticket(conn: &mut SqliteConnection, new: NewTicket) -> Result<Tick
         WorkTickets::CreatedAt,
         WorkTickets::Rev,
         WorkTickets::Conversation,
+        WorkTickets::CreatedBy,
+        WorkTickets::CreatedByRun,
+        WorkTickets::ChainDepth,
     ];
     let mut values: Vec<Expr> = vec![
         ticket.id.as_str().into(),
@@ -797,6 +826,9 @@ async fn open_ticket(conn: &mut SqliteConnection, new: NewTicket) -> Result<Tick
             .as_ref()
             .map(ConversationId::to_string)
             .into(),
+        ticket.creation.as_ref().map(|c| c.agent.to_string()).into(),
+        ticket.creation.as_ref().map(|c| c.run.to_string()).into(),
+        ticket.creation.as_ref().map(|c| i64::from(c.depth)).into(),
     ];
     for (column, value) in ticket_values(&ticket) {
         columns.push(column);
@@ -852,6 +884,26 @@ async fn add_event(conn: &mut SqliteConnection, event: &RunEvent) -> Result<(), 
     exec(conn, &insert).await.map(|_| ())
 }
 
+/// How many tickets, of projects and of workspaces, a run created as an agent.
+async fn created_by_run(conn: &mut SqliteConnection, run: &RunId) -> Result<u32, WorkError> {
+    let mut total = 0_u32;
+    let mut projects = Query::select();
+    projects
+        .expr_as(Expr::cust("COUNT(*)"), sea_query::Alias::new("made"))
+        .from(WorkTickets::Table)
+        .and_where(Expr::col(WorkTickets::CreatedByRun).eq(run.as_str()));
+    let mut workspaces = Query::select();
+    workspaces
+        .expr_as(Expr::cust("COUNT(*)"), sea_query::Alias::new("made"))
+        .from(WorkWorkspaceTickets::Table)
+        .and_where(Expr::col(WorkWorkspaceTickets::CreatedByRun).eq(run.as_str()));
+    for select in [projects, workspaces] {
+        let rows = fetch(conn, &select).await?;
+        total += rows.first().map_or(Ok(0), |row| small(row, "made"))?;
+    }
+    Ok(total)
+}
+
 async fn apply(conn: &mut SqliteConnection, changes: Changes) -> Result<Committed, WorkError> {
     let mut committed = Committed::default();
     for new in changes.new_workspace_tickets {
@@ -861,6 +913,15 @@ async fn apply(conn: &mut SqliteConnection, changes: Changes) -> Result<Committe
     }
     for new in changes.new_tickets {
         committed.tickets.push(open_ticket(conn, new).await?);
+    }
+    if let Some((run, most)) = &changes.created_by_run_at_most
+        && created_by_run(conn, run).await? > *most
+    {
+        // Counted after this step's own tickets, in the same write: the caller's rollback leaves
+        // exactly what was there.
+        return Err(WorkError::Conflict(
+            "the run already created the most tickets it may".to_owned(),
+        ));
     }
     for new in changes.new_messages {
         committed.messages.push(add_message(conn, new).await?);
@@ -982,6 +1043,10 @@ fn agent_values(agent: &Agent) -> Vec<(WorkAgents, Expr)> {
             mcp_servers_to(&agent.mcp_servers).into(),
         ),
         (WorkAgents::Harness, agent.harness.clone().into()),
+        (
+            WorkAgents::CanCreate,
+            agent.can_create.map(CanCreate::as_str).into(),
+        ),
     ]
 }
 
@@ -1439,6 +1504,11 @@ impl WorkStore for SqliteWorkStore {
     ) -> Result<Vec<WorkspaceTicket>, WorkError> {
         let mut conn = self.state.read().await.map_err(from_state)?;
         workspace_tickets::list(&mut conn, workspace, limit).await
+    }
+
+    async fn tickets_created_by_run(&self, run: &RunId) -> Result<u32, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        created_by_run(&mut conn, run).await
     }
 
     async fn children_of(&self, parent: &TicketKey) -> Result<Vec<Ticket>, WorkError> {

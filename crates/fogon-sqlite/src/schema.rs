@@ -389,6 +389,7 @@ pub(crate) enum WorkAgents {
     SandboxImage,
     McpServers,
     Harness,
+    CanCreate,
 }
 
 #[derive(Iden, Clone, Copy)]
@@ -416,6 +417,9 @@ pub(crate) enum WorkWorkspaceTickets {
     CreatedAt,
     UpdatedAt,
     Rev,
+    CreatedBy,
+    CreatedByRun,
+    ChainDepth,
 }
 
 #[derive(Iden, Clone, Copy)]
@@ -440,6 +444,9 @@ pub(crate) enum WorkTickets {
     Agent,
     Conversation,
     Parent,
+    CreatedBy,
+    CreatedByRun,
+    ChainDepth,
 }
 
 /// The agents assigned to each project (migration 27); the key is `(project, agent)`, and the
