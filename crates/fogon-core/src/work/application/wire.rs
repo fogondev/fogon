@@ -1180,3 +1180,21 @@ impl From<&ClaimRequest> for ClaimBody {
         }
     }
 }
+
+/// An agent template on the wire (S12): what a person picks from when creating an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTemplateDto {
+    /// Its name.
+    pub name: String,
+    /// What it is for.
+    pub description: String,
+}
+
+impl From<&crate::work::domain::AgentTemplate> for AgentTemplateDto {
+    fn from(template: &crate::work::domain::AgentTemplate) -> Self {
+        Self {
+            name: template.name.clone(),
+            description: template.description.clone(),
+        }
+    }
+}

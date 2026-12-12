@@ -185,7 +185,7 @@ async fn build_server(
             tools.unwrap_or_else(|| Arc::new(NoTools)),
         ),
         Agents::Wired(wiring) => {
-            let bare = ControlPlane::new(Ports {
+            let bare = crate::control_plane(Ports {
                 store: store.clone(),
                 clock: clock.clone(),
                 ids: ids.clone(),
@@ -196,7 +196,7 @@ async fn build_server(
             agent_ports(&wiring, &bare).await?
         }
     };
-    let control_plane = ControlPlane::new(Ports {
+    let control_plane = crate::control_plane(Ports {
         store: store.clone(),
         clock: clock.clone(),
         ids: ids.clone(),

@@ -16,20 +16,23 @@ pub use auth::{
     TokenRecord, authorize, authorize_in,
 };
 pub use control_plane::{
-    Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply, Ports, PostMessage, Posted,
-    ProjectStats, RunTask, SweepReport, TicketOutcome,
+    AgentOverrides, Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply, Ports,
+    PostMessage, Posted, ProjectStats, RunTask, SweepReport, TicketOutcome,
 };
 pub use error::WorkError;
 pub use ports::{
-    Changes, Claimed, Clock, Committed, DomainEvent, EmptyPromptSource, EventBus, IdSource,
-    NewTicket, NoTools, NoopEventBus, NoopQueueWaker, PromptPack, PromptSource, QueueWaker,
-    TicketFilter, ToolHost, WorkStore,
+    AgentTemplates, Changes, Claimed, Clock, Committed, DomainEvent, EmptyPromptSource, EventBus,
+    IdSource, NewTicket, NoAgentTemplates, NoTools, NoopEventBus, NoopQueueWaker, PromptPack,
+    PromptSource, QueueWaker, TicketFilter, ToolHost, WorkStore,
 };
 pub use prompts::{
     HarnessCatalog, HarnessPromptSource, MemoryPacks, RenderedHarness, StaticHarnessCatalog,
     task_name,
 };
 
+#[cfg(test)]
+#[path = "tests/agent_templates.rs"]
+mod agent_templates_tests;
 #[cfg(test)]
 #[path = "tests/agents.rs"]
 mod agents_tests;

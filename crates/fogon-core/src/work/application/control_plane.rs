@@ -2,15 +2,15 @@ use std::sync::Arc;
 
 use super::error::WorkError;
 use super::ports::{
-    Changes, Clock, DomainEvent, EventBus, IdSource, NewTicket, PromptPack, PromptSource,
-    QueueWaker, TicketFilter, WorkStore,
+    AgentTemplates, Changes, Clock, DomainEvent, EventBus, IdSource, NewTicket, NoAgentTemplates,
+    PromptPack, PromptSource, QueueWaker, TicketFilter, WorkStore,
 };
 use crate::work::domain::{
-    Agent, AgentName, AgentProfile, Author, CancelEffect, ClaimRequest, DomainError, EventKind,
-    Expiry, Failure, LEASE_TTL_MS, Lease, MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin,
-    Outcome, Project, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId,
-    TicketKey, TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events,
-    expiry,
+    Agent, AgentName, AgentProfile, AgentTemplate, Author, CancelEffect, ClaimRequest,
+    DEFAULT_TEMPLATE, DomainError, EventKind, Expiry, Failure, LEASE_TTL_MS, Lease, MAX_ATTEMPTS,
+    Message, MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent, RunId, RunStatus,
+    RunUsage, TalkConfig, Ticket, TicketDraft, TicketId, TicketKey, TicketResult, TicketSession,
+    TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
 };
 
 /// How many times a use case reads and writes again after a conflicting writer got in between.
@@ -248,6 +248,21 @@ pub struct Ports {
     pub prompts: Arc<dyn PromptSource>,
 }
 
+/// What a new agent takes in place of what its template gives (S12).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentOverrides {
+    /// Instructions instead of the template's.
+    pub instructions: Option<String>,
+    /// Skills instead of the template's.
+    pub skills: Option<Vec<String>>,
+    /// A profile instead of the template's.
+    pub profile: Option<AgentProfile>,
+    /// How many runs may be active at once, instead of the template's.
+    pub max_parallel_runs: Option<u32>,
+    /// How it talks, instead of the template's.
+    pub talk: Option<TalkConfig>,
+}
+
 /// The control plane (D117): the use cases of the orchestrator over its ports.
 #[derive(Clone)]
 pub struct ControlPlane {
@@ -257,6 +272,7 @@ pub struct ControlPlane {
     bus: Arc<dyn EventBus>,
     waker: Arc<dyn QueueWaker>,
     prompts: Arc<dyn PromptSource>,
+    templates: Arc<dyn AgentTemplates>,
 }
 
 impl ControlPlane {
@@ -278,7 +294,27 @@ impl ControlPlane {
             bus,
             waker,
             prompts,
+            templates: Arc::new(NoAgentTemplates),
         }
+    }
+
+    /// The catalog agents are created from; without one, every creation is refused.
+    #[must_use]
+    pub fn with_templates(mut self, templates: Arc<dyn AgentTemplates>) -> Self {
+        self.templates = templates;
+        self
+    }
+
+    /// The agent template of that name.
+    #[must_use]
+    pub fn agent_template(&self, name: &str) -> Option<AgentTemplate> {
+        self.templates.template(name)
+    }
+
+    /// The agent templates, by name.
+    #[must_use]
+    pub fn agent_templates(&self) -> Vec<AgentTemplate> {
+        self.templates.templates()
     }
 
     // ---- workspaces
@@ -385,6 +421,52 @@ impl ControlPlane {
         Ok(self
             .store
             .agent(&agent.workspace, &agent.name)
+            .await?
+            .unwrap_or(agent))
+    }
+
+    /// Creates an agent from a template (S12): the generic one when none is named, so an agent is
+    /// never born empty. The agent records the template it came from; later edits never change it.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] (`template`) for an unknown template or (`workspace`) for an unknown
+    /// workspace; [`WorkError::Conflict`] when the workspace already has an agent of that name.
+    pub async fn create_agent(
+        &self,
+        workspace: &WorkspaceName,
+        name: AgentName,
+        template: Option<&str>,
+        overrides: AgentOverrides,
+    ) -> Result<Agent, WorkError> {
+        let wanted = template.unwrap_or(DEFAULT_TEMPLATE);
+        let source = self
+            .templates
+            .template(wanted)
+            .ok_or_else(|| WorkError::NotFound {
+                kind: "template",
+                id: crate::shared::domain::quote(wanted),
+            })?;
+        if self.store.agent(workspace, &name).await?.is_some() {
+            return Err(WorkError::Conflict(format!(
+                "the workspace {workspace} already has an agent named {name}"
+            )));
+        }
+        let now = self.clock.now_ms();
+        let mut agent = Agent::new(
+            workspace.clone(),
+            name,
+            overrides.profile.unwrap_or(source.profile),
+            now,
+        );
+        agent.instructions = overrides.instructions.unwrap_or(source.instructions);
+        agent.skills = overrides.skills.unwrap_or(source.skills);
+        agent.max_parallel_runs = overrides.max_parallel_runs.or(source.max_parallel_runs);
+        agent.talk = overrides.talk.unwrap_or(source.talk);
+        agent.template = Some(source.name);
+        self.store.put_agent(&agent).await?;
+        Ok(self
+            .store
+            .agent(workspace, &agent.name)
             .await?
             .unwrap_or(agent))
     }

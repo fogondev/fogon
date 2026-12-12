@@ -6,9 +6,10 @@ use async_trait::async_trait;
 
 use super::memory::InMemoryWorkStore;
 use crate::work::application::{
-    Clock, ControlPlane, DomainEvent, EmptyPromptSource, EventBus, IdSource, Ports, QueueWaker,
+    AgentTemplates, Clock, ControlPlane, DomainEvent, EmptyPromptSource, EventBus, IdSource, Ports,
+    QueueWaker,
 };
-use crate::work::domain::{AgentProfile, KeyPrefix, Project};
+use crate::work::domain::{AgentProfile, AgentTemplate, KeyPrefix, Project, TalkConfig};
 
 /// A clock that only moves when told.
 #[derive(Debug)]
@@ -93,6 +94,43 @@ impl QueueWaker for CountingWaker {
     async fn wait(&self, _max_ms: u64) {}
 }
 
+/// An agent-template catalog held in memory.
+#[derive(Debug, Clone, Default)]
+pub struct StaticAgentTemplates(Vec<AgentTemplate>);
+
+impl StaticAgentTemplates {
+    /// A catalog of these templates.
+    #[must_use]
+    pub fn new(mut templates: Vec<AgentTemplate>) -> Self {
+        templates.sort_by(|a, b| a.name.cmp(&b.name));
+        Self(templates)
+    }
+
+    /// A catalog with the `generic` template only, as the bundled one has.
+    #[must_use]
+    pub fn generic() -> Self {
+        Self::new(vec![AgentTemplate {
+            name: "generic".to_owned(),
+            description: "A general guide for an agent working tickets.".to_owned(),
+            instructions: "Work the ticket. Open a pull request; never merge it.".to_owned(),
+            skills: vec!["qa".to_owned()],
+            profile: AgentProfile::new("claude-code"),
+            talk: TalkConfig { enabled: true },
+            max_parallel_runs: None,
+        }])
+    }
+}
+
+impl AgentTemplates for StaticAgentTemplates {
+    fn template(&self, name: &str) -> Option<AgentTemplate> {
+        self.0.iter().find(|t| t.name == name).cloned()
+    }
+
+    fn templates(&self) -> Vec<AgentTemplate> {
+        self.0.clone()
+    }
+}
+
 /// A control plane over the doubles, with the project `fogon` (prefix `FOGO`) applied.
 pub struct Harness {
     /// The use cases.
@@ -132,7 +170,8 @@ impl Harness {
             bus: bus.clone(),
             waker: waker.clone(),
             prompts: Arc::new(EmptyPromptSource),
-        });
+        })
+        .with_templates(Arc::new(StaticAgentTemplates::generic()));
         let mut profile = AgentProfile::new("claude-code");
         adjust(&mut profile);
         let project = Project::new("fogon", KeyPrefix::new("FOGO").expect("prefix"), profile);

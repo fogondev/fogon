@@ -856,6 +856,7 @@ dependencies = [
  "fogon-orchestrator-client",
  "fogon-orchestrator-http",
  "fogon-sqlite",
+ "fogon-yaml",
  "serde_json",
  "tempfile",
  "thiserror",

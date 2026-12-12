@@ -81,7 +81,7 @@ pub struct Orchestrator {
 /// [`WorkError::Unavailable`] when the database cannot be opened.
 pub async fn build_orchestrator(state_path: &Path) -> Result<Orchestrator, WorkError> {
     let store = SqliteWorkStore::open(state_path).await?;
-    let control_plane = ControlPlane::new(Ports {
+    let control_plane = control_plane(Ports {
         store: Arc::new(store),
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidIds),
@@ -92,6 +92,12 @@ pub async fn build_orchestrator(state_path: &Path) -> Result<Orchestrator, WorkE
     Ok(Orchestrator { control_plane })
 }
 
+/// A control plane with the agent templates Fogón ships (T2.3, S12): every plane the app builds
+/// goes through here, so creating an agent without a template always finds the generic one.
+pub(crate) fn control_plane(ports: fogon_core::work::application::Ports) -> ControlPlane {
+    ControlPlane::new(ports).with_templates(Arc::new(fogon_yaml::EmbeddedAgentTemplates))
+}
+
 #[cfg(test)]
 mod tests {
     use fogon_core::work::application::{PostMessage, WorkStore as _};
@@ -100,6 +106,40 @@ mod tests {
     };
 
     use super::*;
+
+    /// The app's control plane ships the bundled templates: an agent made without one is made
+    /// from the generic template (S12).
+    #[tokio::test]
+    async fn the_wired_orchestrator_makes_an_agent_from_the_generic_template() {
+        use fogon_core::work::application::AgentOverrides;
+        use fogon_core::work::domain::{AgentName, WorkspaceName};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orchestrator = build_orchestrator(&dir.path().join("state.db"))
+            .await
+            .expect("build");
+        let plane = &orchestrator.control_plane;
+        let agent = plane
+            .create_agent(
+                &WorkspaceName::default(),
+                AgentName::new("helper").expect("name"),
+                None,
+                AgentOverrides::default(),
+            )
+            .await
+            .expect("an agent from the generic template");
+        assert_eq!(agent.template.as_deref(), Some("generic"));
+        assert!(
+            agent.instructions.contains("Never merge"),
+            "{}",
+            agent.instructions
+        );
+        let names: Vec<String> = plane
+            .agent_templates()
+            .into_iter()
+            .map(|template| template.name)
+            .collect();
+        assert!(names.contains(&"generic".to_owned()), "{names:?}");
+    }
 
     #[tokio::test]
     async fn the_wired_orchestrator_takes_a_message_to_a_claimed_run() {

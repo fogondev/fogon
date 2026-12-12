@@ -216,9 +216,9 @@ pub async fn build_local_wired(
     };
     // The work tools need the control plane and the plane needs the prompt source: the tools get
     // a plane with no prompts (they never claim a run).
-    let bare = ControlPlane::new(plane_ports(Arc::new(EmptyPromptSource)));
+    let bare = crate::control_plane(plane_ports(Arc::new(EmptyPromptSource)));
     let (prompts, tools) = crate::orchestrator::agent_ports(wiring, &bare).await?;
-    let plane = ControlPlane::new(plane_ports(prompts));
+    let plane = crate::control_plane(plane_ports(prompts));
     let core = Core {
         plane,
         bus,
@@ -237,7 +237,7 @@ pub async fn build_local_wired(
 pub async fn open_local_config(state_path: &Path) -> Result<LocalControl, WorkError> {
     let store: Arc<dyn WorkStore> = Arc::new(SqliteWorkStore::open(state_path).await?);
     let bus = LocalBus::default();
-    let plane = ControlPlane::new(Ports {
+    let plane = crate::control_plane(Ports {
         store,
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidIds),
@@ -259,7 +259,7 @@ pub fn build_local_over(
 ) -> LocalNode {
     let waker = Arc::new(NotifyWaker::default());
     let bus = LocalBus::default();
-    let control_plane = ControlPlane::new(Ports {
+    let control_plane = crate::control_plane(Ports {
         store,
         clock: clock.clone(),
         ids: Arc::new(UuidIds),

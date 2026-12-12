@@ -18,7 +18,7 @@ mod run;
 mod ticket;
 mod workspace;
 
-pub use agent::{Agent, AgentName, TalkConfig};
+pub use agent::{Agent, AgentName, AgentTemplate, DEFAULT_TEMPLATE, TalkConfig};
 pub use claim::{ClaimContext, ClaimRequest, ClaimStamp, apply_claim, plan};
 pub use error::DomainError;
 pub use event::{Accepted, EventKind, MAX_BATCH_EVENTS, MAX_EVENT_BYTES, RunEvent, accept_events};
