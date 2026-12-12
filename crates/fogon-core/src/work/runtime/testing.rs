@@ -14,7 +14,7 @@ use async_trait::async_trait;
 
 use super::{
     Canceller, Decoded, DriverError, Invocation, LaunchError, Launcher, Process, ProcessExit,
-    ProviderDriver, StreamDecoder, StreamEnd, Turn, Workspace, WorkspaceError,
+    ProviderDriver, RunOwner, StreamDecoder, StreamEnd, Turn, Workspace, WorkspaceError,
 };
 use crate::work::domain::{EventKind, RunUsage, TicketKey};
 
@@ -48,6 +48,7 @@ pub struct ScriptedLauncher {
     scripts: Mutex<VecDeque<Script>>,
     launched: Mutex<Vec<Invocation>>,
     terminations: Arc<Mutex<Vec<Duration>>>,
+    owners: Mutex<Vec<RunOwner>>,
 }
 
 impl ScriptedLauncher {
@@ -69,6 +70,15 @@ impl ScriptedLauncher {
         self.launched.lock().unwrap().clone()
     }
 
+    /// The owner of every run launched, in order.
+    ///
+    /// # Panics
+    /// Never, short of a poisoned lock.
+    #[must_use]
+    pub fn owners(&self) -> Vec<RunOwner> {
+        self.owners.lock().unwrap().clone()
+    }
+
     /// The grace of every stop asked, in order.
     ///
     /// # Panics
@@ -81,6 +91,15 @@ impl ScriptedLauncher {
 
 #[async_trait]
 impl Launcher for ScriptedLauncher {
+    async fn launch_for(
+        &self,
+        invocation: &Invocation,
+        owner: &RunOwner,
+    ) -> Result<Box<dyn Process>, LaunchError> {
+        self.owners.lock().unwrap().push(owner.clone());
+        self.launch(invocation).await
+    }
+
     async fn launch(&self, invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
         self.launched.lock().unwrap().push(invocation.clone());
         let script = self

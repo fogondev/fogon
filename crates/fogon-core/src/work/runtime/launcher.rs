@@ -27,6 +27,22 @@ impl ProcessExit {
     }
 }
 
+/// Who a run belongs to (D141): the workspace, the agent and the project it runs for. A launcher
+/// that keeps an environment per owner (the `sbx` microVM of a workspace, agent and project) reads
+/// it; the others ignore it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOwner {
+    /// The workspace of the project.
+    pub workspace: String,
+    /// The agent that runs the ticket.
+    pub agent: String,
+    /// The project.
+    pub project: String,
+    /// A script that prepares a new environment the first time (the project's `before_start`);
+    /// none until the project declares one (T4.2).
+    pub before_start: Option<String>,
+}
+
 /// Runs an already built [`Invocation`] in an isolated environment (D120): `sbx`, `docker` or
 /// `host`. It knows nothing of Claude or tickets.
 #[async_trait]
@@ -36,6 +52,20 @@ pub trait Launcher: Send + Sync {
     /// # Errors
     /// [`LaunchError`] when the environment cannot start it.
     async fn launch(&self, invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError>;
+
+    /// Starts the process for the run of `owner`. The default ignores the owner: `host` and
+    /// `docker` keep one process or container per run.
+    ///
+    /// # Errors
+    /// [`LaunchError`] when the environment cannot start it.
+    async fn launch_for(
+        &self,
+        invocation: &Invocation,
+        owner: &RunOwner,
+    ) -> Result<Box<dyn Process>, LaunchError> {
+        let _ = owner;
+        self.launch(invocation).await
+    }
 }
 
 /// A running process: its output lines, its end and the way to stop it.

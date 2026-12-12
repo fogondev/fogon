@@ -17,6 +17,10 @@ network: []                                 # example: [deb.debian.org:80]
 # Extra host paths mounted at the same path in every sandbox; add `:ro` for read-only.
 mounts: []                                  # example: [~/datasets:ro]
 
+# Sandboxes of the runtime: one per workspace, agent and project (D149).
+max_vms: 4                                  # at most this many per runtime; the least recently used idle one stops first
+idle_stop_minutes: 15                       # stop a sandbox after this long without a run (0: never)
+
 # Per-project settings; unset keys fall back to the ones above.
 stations: {}
 #  shop:                               # example

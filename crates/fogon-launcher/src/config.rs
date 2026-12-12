@@ -16,6 +16,15 @@ pub const DEFAULT_TEMPLATE: &str = "fogon-sandbox:dev";
 /// The host port of the runtime's tool gateway (D132): the sandboxes' network rule names it, so it
 /// is fixed.
 pub const DEFAULT_GATEWAY_PORT: u16 = 47_830;
+/// The most microVMs running at once when `max_vms` is not set (D141): each one reserves its
+/// memory (4g by default), so the default is what a laptop holds.
+pub const DEFAULT_MAX_VMS: u32 = 4;
+/// The most `max_vms` accepts (a typo guard).
+pub const MAX_MAX_VMS: u32 = 64;
+/// Minutes without a run before a microVM is stopped when `idle_stop_minutes` is not set (D141).
+pub const DEFAULT_IDLE_STOP_MINUTES: u32 = 15;
+/// The most `idle_stop_minutes` accepts: a week.
+pub const MAX_IDLE_STOP_MINUTES: u32 = 7 * 24 * 60;
 
 /// The settings of one station's sandbox; unset values fall back to the top-level ones.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -52,6 +61,8 @@ struct Raw {
     stack_commands: Option<String>,
     git_name: Option<String>,
     git_email: Option<String>,
+    max_vms: Option<u32>,
+    idle_stop_minutes: Option<u32>,
     #[serde(default)]
     pass_env: Vec<String>,
     #[serde(default)]
@@ -86,6 +97,11 @@ pub struct SandboxConfig {
     pub git_name: Option<String>,
     /// `git config user.email` inside every sandbox, when set.
     pub git_email: Option<String>,
+    /// The most microVMs running at once (D141): a new (workspace, agent, project) pair that needs
+    /// one when this many run stops the least recently used idle one.
+    pub max_vms: u32,
+    /// Minutes without a run before a microVM is stopped (not removed); 0 never stops it.
+    pub idle_stop_minutes: u32,
     /// Extra variable names passed into a run from the launcher's environment.
     pub pass_env: Vec<String>,
     /// Network allow rules for every sandbox.
@@ -155,6 +171,7 @@ impl SandboxConfig {
                 "prefix {prefix:?}: letters, digits, - and _ only"
             )));
         }
+        let (max_vms, idle_stop_minutes) = vm_limits(raw.max_vms, raw.idle_stop_minutes)?;
         for station in raw.stations.keys() {
             if !is_station_name(station) {
                 return Err(ConfigError(format!(
@@ -195,6 +212,8 @@ impl SandboxConfig {
                 .unwrap_or_else(|| "node,npm,npx,pnpm,cargo".to_owned()),
             git_name: raw.git_name,
             git_email: raw.git_email,
+            max_vms,
+            idle_stop_minutes,
             pass_env: raw.pass_env,
             network: raw.network,
             mounts: raw
@@ -235,6 +254,23 @@ impl SandboxConfig {
             network: self.network.iter().chain(&own.network).cloned().collect(),
         }
     }
+}
+
+/// The `max_vms` and `idle_stop_minutes` of the file, with their defaults, checked.
+fn vm_limits(max_vms: Option<u32>, idle: Option<u32>) -> Result<(u32, u32), ConfigError> {
+    let max_vms = max_vms.unwrap_or(DEFAULT_MAX_VMS);
+    if !(1..=MAX_MAX_VMS).contains(&max_vms) {
+        return Err(ConfigError(format!(
+            "max_vms: {max_vms} is not between 1 and {MAX_MAX_VMS}"
+        )));
+    }
+    let idle = idle.unwrap_or(DEFAULT_IDLE_STOP_MINUTES);
+    if idle > MAX_IDLE_STOP_MINUTES {
+        return Err(ConfigError(format!(
+            "idle_stop_minutes: {idle} is more than {MAX_IDLE_STOP_MINUTES} (a week); 0 never stops a sandbox"
+        )));
+    }
+    Ok((max_vms, idle))
 }
 
 /// A station name: what a sandbox name and a directory may hold.

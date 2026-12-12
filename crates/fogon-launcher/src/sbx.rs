@@ -3,15 +3,22 @@
 //! The run's environment travels in a private env file, never on a command line.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
-use fogon_core::work::runtime::{Invocation, LaunchError, Launcher, Process};
+use fogon_core::work::runtime::{Invocation, LaunchError, Launcher, Process, RunOwner};
 use tokio::process::Command;
 
+use crate::config::SandboxConfig;
 use crate::env_file::{self, EnvFile};
 use crate::env_file::{RunEnv, merge_env_lines};
 use crate::process::{self, Stop};
 use crate::run_files;
+use crate::sandbox_name::pair_sandbox_name;
+use crate::sandbox_pool::{
+    PoolClock, PoolSettings, SandboxPool, SandboxRequest, SandboxSpec, SbxCli,
+};
 
 /// The variable that names the run, inside the sandbox too: the pid file is keyed by it.
 const RUN_ID_VAR: &str = "FOGON_RUN_ID";
@@ -71,7 +78,7 @@ impl SbxLauncher {
         host_env: &dyn Fn(&str) -> Option<String>,
         fallback_id: &str,
     ) -> Result<SbxPlan, String> {
-        if !invocation.cwd.starts_with(&self.workspaces) {
+        if !invocation.cwd.starts_with(&self.workspaces) || has_parent_dir(&invocation.cwd) {
             return Err(format!(
                 "the run directory {} is outside {}, the only host path the sandboxes see",
                 invocation.cwd.display(),
@@ -217,9 +224,19 @@ fn read(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-#[async_trait]
-impl Launcher for SbxLauncher {
-    async fn launch(&self, invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
+/// What lives as long as a run: its env file and files, then whatever holds its sandbox.
+struct RunGuard {
+    _cleanup: FilesCleanup,
+    _hold: Option<Box<dyn Send + Sync>>,
+}
+
+impl SbxLauncher {
+    /// Launches in `self.sandbox`; `hold` lives until the process ends (the pool's lease).
+    fn launch_holding(
+        &self,
+        invocation: &Invocation,
+        hold: Option<Box<dyn Send + Sync>>,
+    ) -> Result<Box<dyn Process>, LaunchError> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -265,55 +282,157 @@ impl Launcher for SbxLauncher {
                     local_pid,
                 })
             },
-            Some(Box::new(cleanup)),
+            Some(Box::new(RunGuard {
+                _cleanup: cleanup,
+                _hold: hold,
+            })),
         )
     }
 }
 
-/// One sandbox per project (D82): launches in the sandbox named after the project the run
-/// directory belongs to (`<workspaces>/<project>/<KEY>/...`), `<prefix><project>`.
-#[derive(Debug, Clone)]
-pub struct ProjectSbxLauncher {
-    /// How to reach a sandbox; its `sandbox` field is replaced per run.
-    pub base: SbxLauncher,
-    /// The sandbox name prefix (`fogon-`).
-    pub prefix: String,
+#[async_trait]
+impl Launcher for SbxLauncher {
+    async fn launch(&self, invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
+        self.launch_holding(invocation, None)
+    }
 }
 
-impl ProjectSbxLauncher {
-    /// The sandbox that serves the run directory `cwd`, or why none does.
+/// One microVM per (workspace, agent, project) pair (D141): the run goes to the sandbox of its
+/// owner, which the pool makes on the first run, stops when idle and keeps within `max_vms`.
+///
+/// The sandbox mounts only `<workspaces>/<project>`, so a run of the agent in project A cannot read
+/// the files of project B even when the same agent serves both at once: they are two sandboxes.
+/// The run's secrets travel in a private env file read by that run's `sbx exec` alone.
+///
+/// The image is the configured template (`template` in `sandbox.yaml`) for every pair: the agent
+/// template of D141 is a set of instructions today, not an image (see the follow-up in T3.1).
+#[derive(Debug, Clone)]
+pub struct PairSbxLauncher {
+    /// How to reach a sandbox; its `sandbox` field is replaced per run.
+    base: SbxLauncher,
+    config: SandboxConfig,
+    gateway_port: u16,
+    pool: Arc<SandboxPool>,
+}
+
+impl PairSbxLauncher {
+    /// A launcher over the pool of `config.max_vms` sandboxes that stop after
+    /// `config.idle_stop_minutes`; `cli` runs `sbx` and `clock` times the idle stop.
+    #[must_use]
+    pub fn new(
+        base: SbxLauncher,
+        config: SandboxConfig,
+        gateway_port: u16,
+        cli: Arc<dyn SbxCli>,
+        clock: Arc<dyn PoolClock>,
+    ) -> Self {
+        let pool = SandboxPool::new(
+            cli,
+            clock,
+            PoolSettings {
+                max_vms: config.max_vms as usize,
+                idle_stop: Duration::from_secs(u64::from(config.idle_stop_minutes) * 60),
+            },
+        );
+        Self {
+            base,
+            config,
+            gateway_port,
+            pool,
+        }
+    }
+
+    /// The sandbox request of `owner`.
     ///
     /// # Errors
-    /// A message when `cwd` is not under the workspaces root or names no project.
-    pub fn sandbox_of(&self, cwd: &Path) -> Result<String, String> {
-        let project = cwd
-            .strip_prefix(&self.base.workspaces)
-            .ok()
-            // The configured workspaces folder is exactly `<workspaces>/<project>/<KEY>`: the
-            // project is the first level below it, whatever the folders above are called.
-            .and_then(|rest| rest.components().next())
-            .and_then(|part| part.as_os_str().to_str())
-            .filter(|name| !name.is_empty() && !name.starts_with('.'))
-            .ok_or_else(|| {
-                format!(
-                    "the run directory {} is not inside a project of {}",
-                    cwd.display(),
-                    self.base.workspaces.display()
-                )
-            })?;
-        Ok(format!("{}{project}", self.prefix))
+    /// A message when the project is not a single folder name.
+    pub fn request(&self, owner: &RunOwner) -> Result<SandboxRequest, String> {
+        let project = owner.project.as_str();
+        let single_folder = !project.is_empty()
+            && !project.starts_with('.')
+            && !project.contains(['/', '\\', '\0']);
+        if !single_folder {
+            return Err(format!(
+                "the project {project:?} has no folder of its own under {}",
+                self.config.workspaces.display()
+            ));
+        }
+        let settings = self.config.station(project);
+        let mut network = gateway_rules(self.gateway_port);
+        network.extend(settings.network);
+        let git_identity = [
+            ("user.name", &self.config.git_name),
+            ("user.email", &self.config.git_email),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.clone().map(|value| (key.to_owned(), value)))
+        .collect();
+        Ok(SandboxRequest {
+            name: pair_sandbox_name(&self.config.prefix, &owner.workspace, &owner.agent, project),
+            owner: format!(
+                "{}:{}|{}:{}|{}:{}",
+                owner.workspace.len(),
+                owner.workspace,
+                owner.agent.len(),
+                owner.agent,
+                project.len(),
+                project
+            ),
+            mount: self.config.workspaces.join(project),
+            spec: SandboxSpec {
+                template: self.config.template.clone(),
+                memory: settings.memory,
+                cpus: settings.cpus,
+                mounts: settings.mounts,
+                network,
+                ports: settings.ports,
+                github_token_file: Some(self.config.github_token_file.clone()),
+                git_identity,
+            },
+            before_start: owner.before_start.clone(),
+        })
     }
 }
 
 #[async_trait]
-impl Launcher for ProjectSbxLauncher {
-    async fn launch(&self, invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
-        let sandbox = self.sandbox_of(&invocation.cwd).map_err(LaunchError)?;
+impl Launcher for PairSbxLauncher {
+    /// A run with no owner has no sandbox of its own, so it is refused rather than put in a
+    /// shared one.
+    async fn launch(&self, _invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
+        Err(LaunchError(
+            "the run has no owner (workspace, agent and project): it has no sandbox to run in"
+                .to_owned(),
+        ))
+    }
+
+    async fn launch_for(
+        &self,
+        invocation: &Invocation,
+        owner: &RunOwner,
+    ) -> Result<Box<dyn Process>, LaunchError> {
+        let request = self.request(owner).map_err(LaunchError)?;
+        // The run directory must be inside the folder the sandbox mounts: another project's
+        // directory would not exist there, and must never be reached by this one.
+        if !invocation.cwd.starts_with(&request.mount) || has_parent_dir(&invocation.cwd) {
+            return Err(LaunchError(format!(
+                "the run directory {} is not inside the folder {} of the project {}",
+                invocation.cwd.display(),
+                request.mount.display(),
+                owner.project
+            )));
+        }
+        std::fs::create_dir_all(&request.mount)
+            .map_err(|error| LaunchError(format!("{}: {error}", request.mount.display())))?;
+        let lease = self
+            .pool
+            .acquire(&request)
+            .await
+            .map_err(|error| LaunchError(error.to_string()))?;
         let launcher = SbxLauncher {
-            sandbox,
+            sandbox: request.name,
             ..self.base.clone()
         };
-        launcher.launch(invocation).await
+        launcher.launch_holding(invocation, Some(Box::new(lease)))
     }
 }
 
@@ -325,4 +444,11 @@ pub fn gateway_rules(port: u16) -> Vec<String> {
         .iter()
         .map(|host| format!("{host}:{port}"))
         .collect()
+}
+
+/// A path with a `..` component: compared component by component it could look inside a folder
+/// it is not in.
+fn has_parent_dir(path: &Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
 }

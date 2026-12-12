@@ -156,6 +156,28 @@ launcher, the labels). If the keychain cannot keep the token, `register` stops b
 of this process the agents inherit, such as a provider credential). `status` prints the registration, whether the
 token is in the keychain and whether the orchestrator answers; it never prints the token.
 
+### Sandboxes per workspace, agent and project (local mode, `launcher: sbx`)
+
+In local mode with the `sbx` launcher (D141) every (workspace, agent, project) pair has its own microVM:
+
+- It is made on the pair's first run, from the template of `sandbox.yaml` (`template`), mounting only
+  `<workspaces>/<project>`. Two runs of the same agent in projects A and B, even at once, run in two sandboxes: A
+  cannot read B's checkouts, and B's run secrets travel in the env file of B's run alone.
+- The name is `<prefix><workspace>-<agent>-<project>-<hash>`: the readable part is cut to fit 63 characters and the
+  hash of the three names keeps `a-b` + `c` apart from `a` + `b-c`.
+- The project's `before_start` script runs once, when the sandbox is made; a failure removes the sandbox so the next
+  run starts over. (Projects cannot declare one yet: T4.2.)
+- A sandbox with no run for `idle_stop_minutes` (default 15; 0 never) is stopped, not removed; the next run starts it
+  again with its disk intact.
+- At most `max_vms` (default 4, 1 to 64) run at once. A new pair that finds the cap reached stops the least recently
+  used idle sandbox. The runtime claims at most `max_vms` runs at a time (the claim's free slots are capped by it), so a
+  claimed run always finds a sandbox it can use; if one still cannot start, the run fails with a message naming
+  `max_vms`.
+
+Both keys go in `~/.fogon/sandbox.yaml`. The pool's state is in memory: after a restart a sandbox that already exists is
+adopted on its first use (without `before_start`), and the ones left running are not tracked until used. The
+`docker` launcher is unchanged: one container per run.
+
 If a runtime is killed, its runs are marked `lost` once their lease (60 s without a heartbeat) lapses.
 
 Exit codes of every command: 0 when done, 1 when it failed, 2 on a usage error.
