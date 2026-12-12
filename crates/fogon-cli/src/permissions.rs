@@ -9,10 +9,12 @@ use std::process::ExitCode;
 
 use fogon_claude_code::{FsPermissionsInstaller, FsSkillInstaller};
 use fogon_core::factory::application::{
-    InstallOptions, MachinePaths, McpSettings, ProjectAgent, SkillError, check_permissions,
-    install_inputs, install_permissions, install_skills,
+    CredentialStore, DeclarativeTarget, Environment, InstallOptions, MachinePaths, McpSettings,
+    ProjectAgent, ProjectsView, SkillError, check_permissions, install_inputs, install_inputs_over,
+    install_permissions, install_skills,
 };
-use fogon_core::factory::domain::{Factory, StackCommands};
+use fogon_core::factory::domain::{Factory, OrchestratorMode, StackCommands};
+use fogon_core::work::domain::Project;
 use fogon_yaml::EmbeddedSkillPack;
 
 use crate::say;
@@ -146,6 +148,7 @@ fn mcp_server_path(chosen: Option<PathBuf>) -> Result<PathBuf, String> {
 fn install_options(
     args: InstallArgs,
     factory: Option<&Factory>,
+    held: Option<&[Project]>,
     home: Option<&str>,
 ) -> Result<InstallOptions, String> {
     let dir = target_dir(args.dir, home)?;
@@ -172,8 +175,16 @@ fn install_options(
     let (os_sandbox, open_commands) = (!args.no_os_sandbox, args.open_commands);
     match factory {
         Some(factory) => {
-            let mut options =
-                install_inputs(factory, machine, stack).map_err(|error| error.to_string())?;
+            // The projects the orchestrator holds when it could be read, joined with the repo
+            // file's facts as the daemon's readers do; else the factory's own list.
+            let mut options = match held {
+                Some(held) => {
+                    let stations = ProjectsView::of_orchestrator(held, factory).stations();
+                    install_inputs_over(factory, stations, machine, stack)
+                }
+                None => install_inputs(factory, machine, stack),
+            }
+            .map_err(|error| error.to_string())?;
             options.os_sandbox = os_sandbox;
             options.open_commands = open_commands;
             Ok(options)
@@ -221,20 +232,76 @@ fn install_station_skills(
     Ok(())
 }
 
+/// The projects the orchestrator of `factory` holds, when this command can read them: a local
+/// one whose state database exists, or a remote one the token of this machine reaches. When it
+/// cannot, it says so and the install goes on with the factory's own projects.
+fn held_projects(
+    err: &mut dyn Write,
+    factory: &Factory,
+    state: Option<&Path>,
+    (env, store): (&dyn Environment, &dyn CredentialStore),
+) -> Option<Vec<Project>> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    let read = |target: &dyn DeclarativeTarget| runtime.block_on(target.projects());
+    let held = match factory.orchestrator().mode() {
+        OrchestratorMode::Local => {
+            let path = state.filter(|path| path.exists())?;
+            let local = runtime.block_on(fogon_app::open_local_config(path)).ok()?;
+            read(&local.sync_target())
+        }
+        OrchestratorMode::Remote => {
+            let url = factory.orchestrator().url().unwrap_or_default();
+            let mut refused = Vec::new();
+            let Some(remote) = crate::config::connect(&mut refused, url, env, store) else {
+                say(
+                    err,
+                    "warning: no credentials for the orchestrator on this machine: installing the factory's own projects",
+                );
+                return None;
+            };
+            read(&remote.client)
+        }
+    };
+    match held {
+        Ok(held) => Some(held),
+        Err(error) => {
+            say(
+                err,
+                &format!(
+                    "warning: the orchestrator's projects could not be read ({error}): installing the factory's own"
+                ),
+            );
+            None
+        }
+    }
+}
+
 /// Installs; returns the exit code. `config` is the factory file, read for `attribution`, the
 /// agents and the stack commands.
 pub(crate) fn install(
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
     args: InstallArgs,
     config: &Path,
     home: Option<&str>,
+    ports: (&dyn Environment, &dyn CredentialStore),
 ) -> ExitCode {
     let Ok(factory) = factory_file(err, config) else {
         return ExitCode::FAILURE;
     };
     let from_flag = args.stack_commands.is_some();
-    let options = install_options(args, factory.as_ref(), home);
+    let state = state_path(
+        args.state.clone(),
+        std::env::var_os("FOGON_STATE_PATH"),
+        home,
+    )
+    .ok();
+    let held = factory
+        .as_ref()
+        .and_then(|factory| held_projects(err, factory, state.as_deref(), ports));
+    let options = install_options(args, factory.as_ref(), held.as_deref(), home);
     let options = match options {
         Ok(options) => options,
         Err(message) => {

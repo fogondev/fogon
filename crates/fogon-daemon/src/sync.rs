@@ -170,6 +170,7 @@ pub(crate) async fn apply(State(app): State<Arc<App>>, body: Bytes) -> Response 
     };
     match engine.sync_apply(&factory, &fingerprint).await {
         Ok(report) => {
+            engine.refresh_projects().await;
             if !report.is_empty() {
                 // What the sync created is in the chat roster and the board from now on. A reload
                 // that fails leaves the factory as it was, which the sync did not change.

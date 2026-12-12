@@ -21,15 +21,14 @@ use fogon_core::factory::application::{
     load_factory_with_folders, remove_project_folder,
 };
 use fogon_core::factory::domain::Factory;
-use fogon_core::pass::domain::github_repo;
 use fogon_core::work::domain::DEFAULT_WORKSPACE;
 use serde_json::{Value, json};
 
 use crate::app::{App, Params, failure, now_millis, setup_required};
 use crate::engine::Engine;
-use crate::pass::{Judged, PassSetup};
+use crate::pass::PassSetup;
 use crate::query;
-use crate::swap::Swap;
+use crate::view::{ProjectsView, pass_setup_of};
 use fogon_yaml::{DiskFiles, DiskFolders, DiskProbe, PROJECT_TEMPLATES, YamlFactoryFile};
 
 /// What the daemon loaded: the factory with the projects of the opened folders merged in, and
@@ -102,64 +101,32 @@ impl App {
     }
 }
 
-/// Each project with the name of the agent its chat talks to (D105): the project's own agent,
-/// which carries the project's name.
+/// Each project of the factory with the name of the agent its chat talks to (D105): the roster
+/// the engine starts with, before it has read the orchestrator.
 pub(crate) fn roster(factory: &Factory) -> Vec<(String, Option<String>)> {
-    factory
-        .projects()
-        .iter()
-        .map(|project| {
-            let name = project.name.as_str().to_owned();
-            (name.clone(), Some(name))
-        })
-        .collect()
+    ProjectsView::of_factory(factory).chat_roster()
 }
 
-/// What the pass needs of the factory: each project's repositories on GitHub as `owner/name`.
+/// What the pass needs of the factory at start: each project's repositories on GitHub as
+/// `owner/name`.
 pub(crate) fn pass_setup(factory: &Factory) -> PassSetup {
-    let repos = factory
-        .projects()
-        .iter()
-        .map(|project| {
-            let repos = project
-                .repos
-                .iter()
-                .filter_map(|repo| github_repo(&repo.url))
-                .collect();
-            (project.name.as_str().to_owned(), repos)
-        })
-        .collect();
-    let judged = factory
-        .projects()
-        .iter()
-        .map(|project| {
-            let judged = Judged {
-                base: project.base_branch.clone(),
-                done_criteria: project.done_criteria.clone(),
-            };
-            (project.name.as_str().to_owned(), judged)
-        })
-        .collect();
-    PassSetup {
-        repos: Swap::new(Arc::new(repos)),
-        judged: Swap::new(Arc::new(judged)),
-    }
+    pass_setup_of(&ProjectsView::of_factory(factory))
 }
 
-/// The body of `GET /v1/kitchen`, in file order.
-pub(crate) fn kitchen(factory: &Factory) -> Value {
+/// The body of `GET /v1/kitchen`: the machine config of `factory` and the projects of `view`.
+pub(crate) fn kitchen(factory: &Factory, view: &ProjectsView) -> Value {
     let orchestrator = factory.orchestrator();
     json!({
         "orchestrator": {
             "kind": orchestrator.mode().id(),
             "url": orchestrator.url(),
         },
-        "projects": factory.projects().iter().map(|project| json!({
+        "projects": view.projects.iter().map(|project| json!({
             "name": project.name.as_str(),
             "repos": project.repos.iter()
-                .map(|repo| json!({"url": repo.url, "home": repo.home}))
+                .map(|(url, home)| json!({"url": url, "home": home}))
                 .collect::<Vec<_>>(),
-            "agent_profile": project.agent_profile.as_str(),
+            "agent_profile": project.profile.clone().unwrap_or_else(|| project.agent.clone()),
         })).collect::<Vec<_>>(),
         "agent_profiles": factory.agent_profiles().iter().map(|profile| json!({
             "name": profile.name.as_str(),
@@ -412,10 +379,10 @@ impl Entry {
     }
 }
 
-/// The projects of the loaded factory, `factory.yaml`'s first and then the folders', as they came.
-fn entries_of(loaded: &Loaded, factory: &Factory) -> Vec<Entry> {
-    factory
-        .projects()
+/// The projects the orchestrator holds as the readers see them (the files' first, in their
+/// order), each with the folder it was opened from when it came from one.
+fn entries_of(loaded: &Loaded, view: &ProjectsView) -> Vec<Entry> {
+    view.projects
         .iter()
         .map(|project| Entry {
             name: project.name.as_str().to_owned(),
@@ -424,11 +391,7 @@ fn entries_of(loaded: &Loaded, factory: &Factory) -> Vec<Entry> {
                 .iter()
                 .find(|opened| opened.name == project.name.as_str())
                 .map(|opened| opened.path.clone()),
-            repos: project
-                .repos
-                .iter()
-                .map(|repo| (repo.url.clone(), repo.home))
-                .collect(),
+            repos: project.repos.clone(),
             base_branch: project.base_branch.clone(),
         })
         .collect()
@@ -470,12 +433,13 @@ type Listing = (Vec<Entry>, Vec<String>, HashMap<String, String>);
 
 async fn listing(app: &Arc<App>, loaded: &Loaded) -> Result<Listing, Response> {
     let internal = |why| failure(StatusCode::INTERNAL_SERVER_ERROR, "internal", why);
-    if let (Some(factory), Some(engine)) = (&loaded.factory, &app.engine) {
+    if let (Some(_), Some(engine)) = (&loaded.factory, &app.engine) {
+        let view = engine.recent_projects().await;
         let synced = engine
             .synced()
             .await
             .map_err(|_| internal("the state could not be read"))?;
-        return Ok((entries_of(loaded, factory), loaded.warnings.clone(), synced));
+        return Ok((entries_of(loaded, &view), loaded.warnings.clone(), synced));
     }
     // Setup mode: only the opened folders, and nothing is synced.
     let folders = DiskFolders::new(&app.folders, now_millis());

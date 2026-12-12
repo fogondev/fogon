@@ -28,7 +28,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The factory as loaded (`factory.yaml` plus the opened folders' projects, loaded again when one is opened or closed). Never the orchestrator token or its source. */
+        /** The machine config of `factory.yaml` (orchestrator, agent profiles) and the projects the orchestrator holds, read again on every call (a project made through the API, the app or `fogon apply` is in it; the repo file `.fogon/project.yaml` still gives each project's base branch and done criteria). Never the orchestrator token or its source. */
         get: operations["getKitchen"];
         put?: never;
         post?: never;
@@ -1788,7 +1788,7 @@ export interface components {
         };
         ChatList: {
             project: string;
-            /** @description The project's agent name; null if none. */
+            /** @description The name of the project's default agent in the orchestrator (the project's own name when it has none yet); null if none. */
             agent: string | null;
             /** @description The live chats */
             chats: components["schemas"]["Chat"][];

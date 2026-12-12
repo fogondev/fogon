@@ -10,7 +10,7 @@
 //! project agent's `allow` in `factory.yaml` through [`crate::factory_file`], and answers the command
 //! the human runs to reinstall the policy. `fogond` never runs it (D32).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -20,7 +20,9 @@ use fogon_core::approval::application::{
     ApprovalStore, NewRefusal, RefusalSource, Status, StoredCard,
 };
 use fogon_core::approval::domain::{Kind, Refusal, guard_reason, names_subject};
-use fogon_core::factory::application::{MachinePaths, install_inputs, station_config};
+use fogon_core::factory::application::{
+    MachinePaths, ProjectAgent, install_inputs_over, station_config,
+};
 use fogon_core::factory::domain::{
     AllowDraft, AllowRule, Factory, FactoryDraft, ProjectAllowDraft, RemoteId, StateScope,
 };
@@ -31,6 +33,8 @@ use serde_json::{Value, json};
 
 use crate::events::EventLog;
 use crate::factory_file::{EditError, edit};
+use crate::swap::Swap;
+use crate::view::ProjectsView;
 
 /// A run of a project's agent as the last read of the orchestrator shows it.
 #[derive(Debug, Clone)]
@@ -114,9 +118,12 @@ pub(crate) struct Approvals {
     source: Arc<dyn RefusalSource>,
     scope: StateScope,
     events: Arc<EventLog>,
-    factory: Factory,
     factory_path: PathBuf,
-    stations: HashMap<String, Station>,
+    agents: AgentsSetup,
+    /// The policy and hook of each project's agent, replaced when the projects change.
+    stations: Swap<HashMap<String, Station>>,
+    /// The names of the projects the readers see: the stations a rule may be allowed for.
+    known: Swap<HashSet<String>>,
     user: String,
     /// Where each run was read up to, so a message is read once.
     marks: Mutex<HashMap<String, u64>>,
@@ -133,20 +140,21 @@ impl Approvals {
             StateScope,
             Arc<EventLog>,
         ),
-        factory: Factory,
+        (factory, view): (&Factory, &ProjectsView),
         factory_path: PathBuf,
         agents: &AgentsSetup,
     ) -> Self {
         let (store, source, scope, events) = parts;
-        let stations = stations_of(&factory, agents);
+        let stations = stations_over(factory, view.stations(), agents);
         Self {
             store,
             source,
             scope,
             events,
-            factory,
             factory_path,
-            stations,
+            agents: agents.clone(),
+            stations: Swap::new(Arc::new(stations)),
+            known: Swap::new(Arc::new(names_of(view))),
             user: agents.user.clone(),
             marks: Mutex::new(HashMap::new()),
             decide: tokio::sync::Mutex::new(()),
@@ -154,10 +162,29 @@ impl Approvals {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn station_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.stations.get().keys().cloned().collect();
+        names.sort();
+        names
+    }
+
+    /// Puts the projects the readers see in front of the stations: a project created or removed
+    /// elsewhere has (or loses) its agent's policy without a restart.
+    pub(crate) fn retarget(&self, factory: &Factory, view: &ProjectsView) {
+        self.stations.set(Arc::new(stations_over(
+            factory,
+            view.stations(),
+            &self.agents,
+        )));
+        self.known.set(Arc::new(names_of(view)));
+    }
+
     /// Reads the refusals of the runs in flight (and of the runs that just ended) and makes the
     /// cards. A failed read changes nothing: the next cycle reads from the same place.
     pub(crate) async fn scan(&self, live: &[Live], (baseline, now, day_start): (bool, i64, i64)) {
-        if self.stations.is_empty() {
+        let stations = self.stations.get();
+        if stations.is_empty() {
             return;
         }
         let wanted: Vec<&Live> = {
@@ -165,7 +192,7 @@ impl Approvals {
             let present: Vec<&str> = live.iter().map(|l| l.run.as_str()).collect();
             marks.retain(|run, _| present.contains(&run.as_str()));
             live.iter()
-                .filter(|l| self.stations.contains_key(&l.agent))
+                .filter(|l| stations.contains_key(&l.agent))
                 .filter(|l| l.in_flight || marks.contains_key(&l.run))
                 .take(READS_PER_CYCLE)
                 .collect()
@@ -202,7 +229,7 @@ impl Approvals {
             // The orchestrator does not know where a runtime keeps the workspace.
             let work_dir: Option<String> = None;
             for found in read.refusals {
-                let Some(station) = self.stations.get(&run.agent) else {
+                let Some(station) = stations.get(&run.agent) else {
                     continue;
                 };
                 let Some(refusal) =
@@ -335,18 +362,16 @@ impl Approvals {
         if card.station != station {
             return Err(Failure::NotAllowed("the card is about another station"));
         }
-        if !self
-            .factory
-            .projects()
-            .iter()
-            .any(|project| project.name.as_str() == station)
-        {
+        if !self.known.get().contains(station) {
             return Err(Failure::NotAllowed("the station is not in the factory"));
         }
         let path = self.factory_path.clone();
         let (name, added) = (station.to_owned(), rule.clone());
         let edited = tokio::task::spawn_blocking(move || {
-            edit(&path, now, |draft| add_rule(draft, &name, &added))
+            edit(&path, now, |draft| {
+                add_rule(draft, &name, &added);
+                Ok(())
+            })
         })
         .await
         .map_err(|_| Failure::Factory)?;
@@ -405,16 +430,14 @@ impl Approvals {
     }
 }
 
-/// Adds `rule` to the `allow` of the project called `station`: nothing changes when it is there.
+/// Adds `rule` to the `allow` of the project called `station`, which `factory.yaml` need not list
+/// (the readers' projects decide who may be allowed): nothing changes when it is there.
 /// The agent of a project is installed with its project's rules (D59).
-fn add_rule(draft: &mut FactoryDraft, station: &str, rule: &AllowRule) -> Result<(), &'static str> {
+fn add_rule(draft: &mut FactoryDraft, station: &str, rule: &AllowRule) {
     let AllowRule::Command(program) = rule;
     let entry = AllowDraft {
         command: Some(program.clone()),
     };
-    if !draft.projects.iter().any(|project| project.name == station) {
-        return Err("the station is not in factory.yaml");
-    }
     let at = if let Some(at) = draft
         .allow
         .iter()
@@ -432,31 +455,53 @@ fn add_rule(draft: &mut FactoryDraft, station: &str, rule: &AllowRule) -> Result
     if !rules.contains(&entry) {
         rules.push(entry);
     }
-    Ok(())
 }
 
 /// The computed policy and hook of every project's agent. Empty when the install would refuse
 /// the factory (an entry that can never be allowed).
+#[cfg(test)]
 fn stations_of(factory: &Factory, agents: &AgentsSetup) -> HashMap<String, Station> {
+    stations_over(
+        factory,
+        ProjectsView::of_factory(factory).stations(),
+        agents,
+    )
+}
+
+/// The names of the stations of `view`.
+fn names_of(view: &ProjectsView) -> HashSet<String> {
+    view.projects
+        .iter()
+        .map(|project| project.name.as_str().to_owned())
+        .collect()
+}
+
+/// The computed policy and hook of the agent of each of `projects`. Empty when the install
+/// would refuse the factory (an entry that can never be allowed).
+fn stations_over(
+    factory: &Factory,
+    projects: Vec<ProjectAgent>,
+    agents: &AgentsSetup,
+) -> HashMap<String, Station> {
     let machine = MachinePaths {
         dir: PathBuf::from(&agents.dir),
         guard: PathBuf::from(&agents.guard),
         ..MachinePaths::placeholders()
     };
-    let Ok(options) = install_inputs(factory, machine, None) else {
+    let names: Vec<String> = projects.iter().map(|agent| agent.station.clone()).collect();
+    let Ok(options) = install_inputs_over(factory, projects, machine, None) else {
         return HashMap::new();
     };
     let mut stations = HashMap::new();
-    for project in factory.projects() {
-        let name = project.name.as_str();
-        let Ok(config) = station_config(&FsPermissionsInstaller, &options, name) else {
+    for name in names {
+        let Ok(config) = station_config(&FsPermissionsInstaller, &options, &name) else {
             return HashMap::new();
         };
         stations.insert(
-            name.to_owned(),
+            name.clone(),
             Station {
-                name: name.to_owned(),
-                hook: guard_hook_command(&agents.guard, &agents.dir, name),
+                hook: guard_hook_command(&agents.guard, &agents.dir, &name),
+                name,
                 policy: config.policy,
             },
         );
@@ -686,10 +731,10 @@ projects:
     #[test]
     fn allowing_a_command_adds_it_to_the_project_agents_allow_and_to_its_policy() {
         let mut changed = draft();
-        add_rule(&mut changed, "demo", &AllowRule::Command("pnpm".to_owned())).unwrap();
+        add_rule(&mut changed, "demo", &AllowRule::Command("pnpm".to_owned()));
         // Twice changes nothing more.
         let once = changed.clone();
-        add_rule(&mut changed, "demo", &AllowRule::Command("pnpm".to_owned())).unwrap();
+        add_rule(&mut changed, "demo", &AllowRule::Command("pnpm".to_owned()));
         assert_eq!(changed, once);
         assert_eq!(changed.allow.len(), 1);
         assert_eq!(changed.allow[0].project, "demo");
@@ -714,16 +759,136 @@ projects:
     }
 
     #[test]
-    fn allowing_for_a_station_that_is_not_a_project_is_refused() {
+    fn a_rule_for_a_project_the_orchestrator_holds_is_written_under_its_name() {
+        // The station is checked against the projects the readers see, not against the file.
         let mut changed = draft();
-        assert_eq!(
-            add_rule(
-                &mut changed,
-                "ghost",
-                &AllowRule::Command("pnpm".to_owned())
-            ),
-            Err("the station is not in factory.yaml")
+        add_rule(
+            &mut changed,
+            "ghost",
+            &AllowRule::Command("pnpm".to_owned()),
         );
-        assert_eq!(changed.allow.len(), 0);
+        assert_eq!(changed.allow.len(), 1);
+        assert_eq!(changed.allow[0].project, "ghost");
+    }
+
+    /// Seeds a card for `station` that asks to allow `pnpm`, and returns what `allow` needs.
+    async fn approvals_over(
+        dir: &std::path::Path,
+        held: &[&str],
+    ) -> (Approvals, StateScope, SqliteStateStore) {
+        struct NoRuns;
+        #[async_trait::async_trait]
+        impl RefusalSource for NoRuns {
+            async fn guard_refusals(
+                &self,
+                _: &RemoteId,
+                _: u64,
+            ) -> Result<fogon_core::approval::application::RefusalRead, LineError> {
+                Err(LineError::NotFound)
+            }
+        }
+        let file = dir.join("factory.yaml");
+        std::fs::write(&file, FACTORY).unwrap();
+        let store = SqliteStateStore::open(&dir.join("state.db")).await.unwrap();
+        let factory = factory_of(draft());
+        let mut view = ProjectsView::of_factory(&factory);
+        let seen = view.clone();
+        view.projects = seen
+            .projects
+            .into_iter()
+            .filter(|project| held.contains(&project.name.as_str()))
+            .collect();
+        for name in held.iter().filter(|name| !["demo", "other"].contains(name)) {
+            let mut extra = view.projects[0].clone();
+            extra.name = name.parse().unwrap();
+            extra.profile = None;
+            view.projects.push(extra);
+        }
+        let scope = StateScope::new("fogon").unwrap();
+        let approvals = Approvals::new(
+            (
+                store.clone(),
+                Arc::new(NoRuns),
+                scope.clone(),
+                Arc::new(EventLog::with_epoch("0000abcd".to_owned())),
+            ),
+            (&factory, &view),
+            file,
+            &agents(),
+        );
+        (approvals, scope, store)
+    }
+
+    async fn card_for(store: &SqliteStateStore, scope: &StateScope, station: &str) -> String {
+        let refusal = NewRefusal {
+            station: station.to_owned(),
+            issue: None,
+            run: "run-1".to_owned(),
+            kind: Kind::Command,
+            subject: Some("pnpm".to_owned()),
+            allowable: true,
+            at: 1_000,
+        };
+        store
+            .record_refusal(scope, &refusal, 0, true)
+            .await
+            .unwrap()
+            .card
+            .id
+    }
+
+    #[tokio::test]
+    async fn a_project_the_orchestrator_holds_gets_a_station_and_its_allow_in_factory_yaml() {
+        let dir = tempfile::tempdir().unwrap();
+        // `shop` is in no file: the orchestrator holds it.
+        let (approvals, scope, store) = approvals_over(dir.path(), &["demo", "shop"]).await;
+        assert_eq!(approvals.station_names(), ["demo", "shop"]);
+        let card = card_for(&store, &scope, "shop").await;
+        let body = approvals.allow(&card, "shop", None, 2_000).await.unwrap();
+        assert_eq!(body["rule"], json!({"command": "pnpm"}));
+        // The rule is the machine's `allow:` under the project's name (a guardrail would
+        // restrict the project to its list; this one adds to the local guard's policy).
+        let written = std::fs::read_to_string(dir.path().join("factory.yaml")).unwrap();
+        let draft = parse_factory("factory.yaml", &written).unwrap();
+        assert_eq!(draft.allow.len(), 1);
+        assert_eq!(draft.allow[0].project, "shop");
+        assert_eq!(draft.allow[0].rules[0].command.as_deref(), Some("pnpm"));
+    }
+
+    #[tokio::test]
+    async fn a_legacy_factory_project_is_still_allowed_the_same_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let (approvals, scope, store) = approvals_over(dir.path(), &["demo", "other"]).await;
+        let card = card_for(&store, &scope, "demo").await;
+        approvals.allow(&card, "demo", None, 2_000).await.unwrap();
+        let written = std::fs::read_to_string(dir.path().join("factory.yaml")).unwrap();
+        let draft = parse_factory("factory.yaml", &written).unwrap();
+        assert_eq!(draft.allow[0].project, "demo");
+    }
+
+    #[tokio::test]
+    async fn a_station_no_reader_sees_is_refused_and_nothing_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (approvals, scope, store) = approvals_over(dir.path(), &["demo"]).await;
+        let card = card_for(&store, &scope, "ghost").await;
+        assert_eq!(
+            approvals.allow(&card, "ghost", None, 2_000).await,
+            Err(Failure::NotAllowed("the station is not in the factory"))
+        );
+        let written = std::fs::read_to_string(dir.path().join("factory.yaml")).unwrap();
+        let draft = parse_factory("factory.yaml", &written).unwrap();
+        assert_eq!(draft.allow.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn retargeting_gives_a_new_project_its_station_and_takes_a_removed_one_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let (approvals, _, _) = approvals_over(dir.path(), &["demo", "other"]).await;
+        let factory = factory_of(draft());
+        let mut view = ProjectsView::of_factory(&factory);
+        view.projects
+            .retain(|project| project.name.as_str() != "other");
+        approvals.retarget(&factory, &view);
+        assert_eq!(approvals.station_names(), ["demo"]);
     }
 }
