@@ -133,6 +133,11 @@ impl From<WorkError> for ApiError {
                 "conflict",
                 "the request conflicts with the current state",
             ),
+            WorkError::Forbidden(_) => Self::new(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "this token cannot do that",
+            ),
             WorkError::Unavailable(_) => Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "unavailable",
@@ -209,6 +214,7 @@ mod tests {
             (DomainError::BatchTooLarge.into(), 413, "batch_too_large"),
             (DomainError::EmptyMessage.into(), 400, "empty_message"),
             (AuthError::Forbidden.into(), 403, "forbidden"),
+            (WorkError::Forbidden("x".into()).into(), 403, "forbidden"),
             (AuthError::Unauthorized.into(), 401, "unauthorized"),
         ];
         for (error, status, code) in cases {

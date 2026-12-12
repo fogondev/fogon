@@ -237,9 +237,8 @@ fn failure(status: StatusCode, body: &[u8], subject: Subject<'_>) -> WorkError {
         (413, "batch_too_large") => DomainError::BatchTooLarge.into(),
         (413, "event_too_large") => DomainError::EventTooLarge.into(),
         (409 | 400 | 413, _) => WorkError::Conflict(format!("{code}: {message}")),
-        (401 | 403, _) => {
-            WorkError::Unavailable(format!("the orchestrator refused the token ({code})"))
-        }
+        (403, _) => WorkError::Forbidden(format!("the orchestrator refused the action ({code})")),
+        (401, _) => WorkError::Unavailable(format!("the orchestrator refused the token ({code})")),
         (426, _) => {
             WorkError::Unavailable("the orchestrator does not speak this protocol".to_owned())
         }

@@ -274,7 +274,7 @@ async fn tokens_are_admin_only_and_a_registration_token_is_single_use() {
     let user = UserClient::new(&s.url, &s.user).unwrap();
     assert!(matches!(
         user.create_token("x", false).await,
-        Err(WorkError::Unavailable(_))
+        Err(WorkError::Forbidden(_))
     ));
     let admin = UserClient::new(&s.url, &s.admin).unwrap();
     let made = admin.create_token("cli", false).await.unwrap();
@@ -712,4 +712,58 @@ async fn the_audit_trail_reads_through_the_client_for_an_admin_only() {
     );
     assert_eq!(admin.audit(Some(1)).await.unwrap().len(), 1);
     assert!(member.audit(None).await.is_err());
+}
+
+#[tokio::test]
+async fn a_forbidden_action_is_forbidden_and_a_refused_token_is_not() {
+    let s = serve().await;
+    let member = UserClient::new(&s.url, &s.user).unwrap();
+    // 403: the token is good, the role is not enough.
+    assert!(matches!(
+        member
+            .create_agent(
+                &AgentName::new("sneaky").unwrap(),
+                None,
+                AgentOverrides::default()
+            )
+            .await,
+        Err(WorkError::Forbidden(_))
+    ));
+    // 401: the token itself is refused; that stays a credential/availability problem.
+    let stranger = UserClient::new(&s.url, "not-a-token").unwrap();
+    let refused = stranger.check().await;
+    assert!(
+        matches!(refused, Err(WorkError::Unavailable(_))),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_with_provider_model_and_effort_is_one_create_request() {
+    let s = serve().await;
+    let admin = UserClient::new(&s.url, &s.admin).unwrap();
+    let made = admin
+        .create_agent(
+            &AgentName::new("tuned").unwrap(),
+            None,
+            AgentOverrides {
+                provider: Some("claude-code".to_owned()),
+                model: Some("opus".to_owned()),
+                effort: Some("high".to_owned()),
+                ..AgentOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.profile.model.as_deref(), Some("opus"));
+    assert_eq!(made.profile.effort.as_deref(), Some("high"));
+    assert_eq!(made.profile.provider, "claude-code");
+    let actions: Vec<String> = admin
+        .audit(None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.action)
+        .collect();
+    assert_eq!(actions, ["agent.create"]);
 }

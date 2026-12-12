@@ -313,3 +313,28 @@ fn the_help_lists_the_agent_commands_and_the_rest_still_answers() {
     assert_eq!(listed.status.code(), Some(0), "{}", text(&listed.stderr));
     assert!(text(&listed.stdout).contains("default"));
 }
+
+#[test]
+fn a_member_token_creating_an_agent_is_told_it_is_not_allowed() {
+    let rig = Rig::start();
+    let member = block_on(rig.client().create_token("member", false)).unwrap();
+    let output = rig.machine.run(
+        &[
+            "agent",
+            "create",
+            "sneaky",
+            "--orchestrator",
+            &rig.server.url,
+            "--token-stdin",
+        ],
+        &format!("{}\n", member.token),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let said = text(&output.stderr);
+    assert!(
+        said.contains("not allowed") && said.contains("ask an admin"),
+        "{said}"
+    );
+    assert!(!said.contains("refused the token"), "{said}");
+    assert!(!said.contains(&member.token));
+}
