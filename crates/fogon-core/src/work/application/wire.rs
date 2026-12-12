@@ -9,17 +9,17 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AuditEntry, AuditOutcome, Completion, EventsAck, HeartbeatReply, PromptPack, RunTask,
-    TicketOutcome,
+    AuditEntry, AuditOutcome, Completion, EventsAck, HeartbeatReply, PromptPack, ProposalView,
+    RunTask, TicketOutcome,
 };
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimRequest, CommandPattern, CommandRules,
     Conversation, ConversationId, ConversationMessage, ConversationStatus,
     DEFAULT_TALK_BUDGET_TOKENS, DomainError, EventKind, Failure, GuardLimits, GuardScript,
     Guardrails, HostPattern, KeyPrefix, Lease, Message, MessageId, NetworkRules, Origin, Outcome,
-    PathPattern, PrRules, Project, Repo, Requirements, Run, RunEvent, RunId, RunStatus, RunUsage,
-    TalkConfig, TalkSettings, Ticket, TicketId, TicketResult, TicketSession, TicketStatus,
-    WorkspaceName,
+    PathPattern, PrRules, Project, ProposedTicket, Repo, Requirements, Run, RunEvent, RunId,
+    RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketId, TicketResult, TicketSession,
+    TicketStatus, WorkspaceName,
 };
 
 fn unknown(kind: &'static str, name: &str) -> DomainError {
@@ -514,10 +514,13 @@ pub struct TicketDto {
     /// The agent that works on it; absent from an older peer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// Where it came from (`chat`, `cli`, `api`).
+    /// Where it came from (`chat`, `cli`, `api`, `conversation`).
     pub origin: String,
     /// How many thread messages the agent has seen.
     pub consumed_messages: u32,
+    /// The conversation whose confirmed proposal made it; absent for any other ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
     /// When it was created.
     pub created_at: i64,
     /// When it last changed.
@@ -546,6 +549,7 @@ impl From<&Ticket> for TicketDto {
             agent: t.agent.as_ref().map(ToString::to_string),
             origin: t.origin.as_str().to_owned(),
             consumed_messages: t.consumed_messages,
+            conversation: t.conversation.as_ref().map(ToString::to_string),
             created_at: t.created_at,
             updated_at: t.updated_at,
             rev: t.rev,
@@ -575,6 +579,7 @@ impl TryFrom<TicketDto> for Ticket {
             agent: dto.agent.as_deref().map(AgentName::new).transpose()?,
             origin: Origin::parse(&dto.origin)?,
             consumed_messages: dto.consumed_messages,
+            conversation: dto.conversation.map(ConversationId::new),
             created_at: dto.created_at,
             updated_at: dto.updated_at,
             rev: dto.rev,
@@ -1737,6 +1742,9 @@ pub struct ConversationDto {
     pub provider_session: Option<String>,
     /// `open` or `closed`.
     pub status: String,
+    /// Whether it closed because its agent was deleted (D152); absent (false) otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_deleted: bool,
     /// When it was opened.
     pub created_at: i64,
     /// The last change.
@@ -1763,6 +1771,7 @@ impl From<&Conversation> for ConversationDto {
             title: c.title.clone(),
             provider_session: c.provider_session.clone(),
             status: c.status.as_str().to_owned(),
+            agent_deleted: c.agent_deleted,
             created_at: c.created_at,
             updated_at: c.updated_at,
             spent_tokens: c.spent_tokens,
@@ -1783,6 +1792,7 @@ impl TryFrom<ConversationDto> for Conversation {
             title: dto.title,
             provider_session: dto.provider_session,
             status: ConversationStatus::parse(&dto.status)?,
+            agent_deleted: dto.agent_deleted,
             created_at: dto.created_at,
             updated_at: dto.updated_at,
             spent_tokens: dto.spent_tokens,
@@ -1850,4 +1860,105 @@ pub struct OpenConversationBody {
 pub struct PostConversationMessageBody {
     /// The text.
     pub text: String,
+}
+
+// ---- ticket proposals (S9, T5.4)
+
+/// What a proposed ticket says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedTicketDto {
+    /// One line.
+    pub title: String,
+    /// What to do and why.
+    #[serde(default)]
+    pub description: String,
+    /// How a person will know it is done.
+    pub acceptance_criteria: Vec<String>,
+}
+
+impl From<&ProposedTicket> for ProposedTicketDto {
+    fn from(t: &ProposedTicket) -> Self {
+        Self {
+            title: t.title.clone(),
+            description: t.description.clone(),
+            acceptance_criteria: t.acceptance_criteria.clone(),
+        }
+    }
+}
+
+/// A child of a proposal: a ticket for one project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedChildDto {
+    /// The project.
+    pub project: String,
+    /// One line.
+    pub title: String,
+    /// What to do and why.
+    #[serde(default)]
+    pub description: String,
+    /// How a person will know it is done.
+    pub acceptance_criteria: Vec<String>,
+}
+
+/// The ticket a confirmed proposal made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalTicketDto {
+    /// Its project.
+    pub project: String,
+    /// Its key.
+    pub key: String,
+}
+
+/// A proposal of a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalDto {
+    /// Its id.
+    pub id: String,
+    /// Its conversation.
+    pub conversation: String,
+    /// `pending`, `confirmed` or `rejected`.
+    pub status: String,
+    /// The ticket (the parent, for a conversation of the whole workspace).
+    pub ticket: ProposedTicketDto,
+    /// The tickets for other projects.
+    pub children: Vec<ProposedChildDto>,
+    /// The tickets a confirmation made, in order; empty until then.
+    pub tickets: Vec<ProposalTicketDto>,
+    /// When it was proposed.
+    pub created_at: i64,
+    /// When a person decided it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<i64>,
+}
+
+impl From<&ProposalView> for ProposalDto {
+    fn from(view: &ProposalView) -> Self {
+        let p = &view.proposal;
+        Self {
+            id: p.id.to_string(),
+            conversation: p.conversation.to_string(),
+            status: p.status.as_str().to_owned(),
+            ticket: ProposedTicketDto::from(&p.ticket),
+            children: p
+                .children
+                .iter()
+                .map(|c| ProposedChildDto {
+                    project: c.project.clone(),
+                    title: c.ticket.title.clone(),
+                    description: c.ticket.description.clone(),
+                    acceptance_criteria: c.ticket.acceptance_criteria.clone(),
+                })
+                .collect(),
+            tickets: view
+                .tickets
+                .iter()
+                .map(|t| ProposalTicketDto {
+                    project: t.project.clone(),
+                    key: t.key.to_string(),
+                })
+                .collect(),
+            created_at: p.created_at,
+            decided_at: p.decided_at,
+        }
+    }
 }

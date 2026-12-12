@@ -16,6 +16,7 @@ mod key;
 mod lease;
 mod message;
 mod project;
+mod proposal;
 mod run;
 mod secret;
 mod ticket;
@@ -36,12 +37,17 @@ pub use guardrails::{
     CommandPattern, CommandRules, GuardLimits, GuardScript, Guardrails, HostPattern, MAX_ENTRIES,
     NetworkRules, PathPattern, PrRules, PullChange,
 };
-pub use ids::{ConversationId, MessageId, RunId, TicketId};
+pub use ids::{ConversationId, MessageId, ProposalId, RunId, TicketId};
 pub use key::{KeyPrefix, TicketKey};
 pub use lease::{Expiry, HEARTBEAT_MS, LEASE_TTL_MS, MAX_ATTEMPTS, expiry};
 pub use message::{Author, MAX_MESSAGE_BYTES, Message, NewMessage};
 pub use project::{
     AgentProfile, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_MAX_RUN_MINUTES, Project, Repo,
+};
+pub use proposal::{
+    MAX_CHILDREN, MAX_CRITERIA, MAX_CRITERION_CHARS, MAX_PENDING_PROPOSALS,
+    MAX_PROPOSED_DESCRIPTION_BYTES, MAX_PROPOSED_TITLE_CHARS, ProposalStatus, ProposedChild,
+    ProposedTicket, TicketProposal,
 };
 pub use run::{
     CancelEffect, ClaimGrant, Failure, Lease, Outcome, Requirements, Run, RunStatus, RunUsage,
@@ -61,5 +67,7 @@ pub use workspace::{DEFAULT_WORKSPACE, Workspace, WorkspaceName};
 mod conversation_tests;
 #[cfg(test)]
 mod guardrails_tests;
+#[cfg(test)]
+mod proposal_tests;
 #[cfg(test)]
 mod tests;

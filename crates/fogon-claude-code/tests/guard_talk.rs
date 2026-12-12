@@ -196,7 +196,11 @@ fn rg_cannot_run_a_program_through_hostname_bin() {
 #[test]
 fn only_the_read_tools_of_the_fogon_server_pass() {
     let h = harness();
-    for tool in ["mcp__fogon__recall", "mcp__fogon__context_pack"] {
+    for tool in [
+        "mcp__fogon__recall",
+        "mcp__fogon__context_pack",
+        "mcp__fogon__propose_ticket",
+    ] {
         h.allowed(STATION, tool, &json!({}));
     }
     for tool in [

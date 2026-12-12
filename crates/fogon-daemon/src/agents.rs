@@ -229,6 +229,9 @@ pub(crate) fn refusal(error: &WorkError, remote: bool) -> Response {
         WorkError::Domain(why @ DomainError::BudgetExhausted { .. }) => {
             failure(StatusCode::CONFLICT, "budget_exhausted", &why.to_string())
         }
+        WorkError::Domain(why @ DomainError::AgentDeleted) => {
+            failure(StatusCode::CONFLICT, "agent_deleted", &why.to_string())
+        }
         WorkError::Domain(why) => {
             failure(StatusCode::BAD_REQUEST, "invalid_body", &why.to_string())
         }
@@ -690,5 +693,20 @@ mod tests {
             .expect("body");
         let json: Value = serde_json::from_slice(&body).expect("json");
         assert_eq!(json["error"]["code"], "budget_exhausted");
+    }
+
+    #[tokio::test]
+    async fn a_deleted_agents_conversation_is_a_409_with_its_own_code() {
+        let response = refusal(&WorkError::Domain(DomainError::AgentDeleted), false);
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .expect("body");
+        let json: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(json["error"]["code"], "agent_deleted");
+        assert_eq!(
+            json["error"]["message"],
+            "this conversation's agent was deleted"
+        );
     }
 }

@@ -10,10 +10,12 @@ does changes the project: it can read the checkout, read memory and answer, noth
 
 | Done | Not yet |
 | --- | --- |
-| Open, list, read, post to and close a conversation, in the orchestrator and through `fogond` | `propose_ticket` and the desktop chat on conversations (T5.4) |
+| Open, list, read, post to and close a conversation, in the orchestrator and through `fogond` | A proposal with children creates only the conversation's project ticket (T7.1) |
 | A thread numbered from 1, paged by `seq`, with a stored provider session id | A conversation of a whole workspace, which has no project to read (T7.3) |
 | The agent's turn: `--resume`, warm sandbox, the `talk` guard profile, read-only memory tools, the default branch fetched | The talk model, effort and budget in `fogon apply` / `fogon export` files |
 | A talk model and effort for the agent's turns, and a token budget per conversation enforced by the control plane and the runtime (T5.3) | |
+| `propose_ticket`, the human's confirmation, the ticket linked to the conversation, and the desktop chat on conversations (T5.4) | |
+| A deleted agent closes its conversations (D152) | |
 | Isolation between workspaces, and an audit entry for every write | |
 
 ## What a conversation is
@@ -33,7 +35,7 @@ A message has a `seq` (from 1 inside its conversation), an `author` (`human` or 
 and its time.
 
 **Posting never creates a ticket.** It queues a turn (below). The ticket chat (`POST /v1/projects/{project}/messages`) is
-unchanged and still creates or continues a ticket; the desktop chat keeps using it until T5.4.
+unchanged and still creates or continues a ticket; the desktop chat no longer uses it: it talks through conversations.
 
 ## Orchestrator API
 
@@ -120,9 +122,9 @@ Read-only is enforced, not asked for (D145). Four walls, each failing closed:
    `gh issue view|list`, `gh repo view`. Everything else is blocked: redirects (except to `/dev/null`), `tee`, `touch`,
    `rm`, `mv`, `cp`, `sed -i`, `git commit|push|add|checkout|fetch|merge|reset|stash`, `gh pr create|merge`, `gh api`,
    `curl`, `uniq` and `file` (they can write a file), interpreters and build tools. MCP tools: only
-   `mcp__fogon__recall` and `mcp__fogon__context_pack` pass; any other tool of any server is blocked. A policy file
+   `mcp__fogon__recall`, `mcp__fogon__context_pack` and `mcp__fogon__propose_ticket` pass; any other tool of any server is blocked. A policy file
    without the profile behaves as before.
-3. The MCP server of a turn lists two tools only, `recall` and `context_pack`.
+3. The MCP server of a turn lists three tools only, `recall`, `context_pack` and `propose_ticket` (which creates no ticket, see below).
 4. The runtime's tool host refuses any other tool of a turn, even if a server listed it: `remember`, `reflect`,
    `consolidate`, `outcomes`, `deliver_result`, `link_pr`, `report_problem` and `get_ticket`.
 
@@ -144,4 +146,50 @@ provider session is not exposed. A conversation there carries `spent_tokens` and
 `record_provider_session`, `close_conversation`). `fogon-sqlite`: migration 30 (`work_conversations` and
 `work_conversation_messages`), migration 31 (`work_conversation_turns`) and migration 32 (the three talk columns of
 `work_agents`). The guard profile is in `fogon-claude-code`
-(`guard/talk.rs`), the checkout in `fogon-launcher` (`GitWorkspace::prepare_talk`). Deleting an agent does not delete its conversations.
+(`guard/talk.rs`), the checkout in `fogon-launcher` (`GitWorkspace::prepare_talk`).
+
+## Switching to work: propose, confirm, ticket (T5.4)
+
+Talking never creates work. When a conversation is ready to become work, the agent calls the `propose_ticket` tool, and
+**a person confirms it in the app**. No ticket exists without that confirmation.
+
+1. **Propose.** `propose_ticket` takes `{title, description, acceptance_criteria[], children?[]}`. It only stores a
+   *proposal* attached to the conversation and answers that nothing was created. Limits: a one-line title of at most 120
+   characters, a description of at most 8000 bytes, 1 to 20 acceptance criteria of at most 500 characters, at most 5
+   pending proposals per conversation. The tool exists only in a conversation turn: a work run never lists it, and the
+   runtime refuses it there.
+2. **Confirm or reject** (member). The desktop shows the proposal in the thread with *Confirm* and *Reject*.
+   Confirming creates a ticket in the conversation's project, assigned to the conversation's agent, with origin
+   `conversation`; the ticket stores the conversation it came from (`Ticket.conversation`), and the acceptance criteria are
+   appended to its description (`Acceptance criteria:` and one `- ` line each). It queues a normal work run whose
+   prompt comes **from the ticket only**: it carries no transcript and no `--resume`, so the work starts with a clean
+   context. Rejecting creates nothing.
+3. **Once.** The decision and the ticket are written in one transaction, so confirming twice (two windows, a retry) is
+   `409 conflict` and never a second ticket. A decided proposal stays in the thread with the keys of what it made.
+
+| Route (orchestrator and `fogond`, plain and `/v1/workspaces/{ws}/...`) | What |
+| --- | --- |
+| `GET /conversations/{conversation}/proposals` | The conversation's proposals, oldest first |
+| `POST /conversations/{conversation}/proposals/{proposal}/confirm` | Create the ticket and queue its run. `409 conflict` if already decided or the agent is not assigned to a project involved |
+| `POST /conversations/{conversation}/proposals/{proposal}/reject` | Decide without creating anything |
+
+Both writes are in the audit trail as `conversation.proposal_confirm` and `conversation.proposal_reject`.
+
+**Children.** Only the agent of a whole workspace may send `children` (`{project, title, description,
+acceptance_criteria[]}`, at most 10, each project one of the workspace's); from a conversation about one project they are
+refused. Until the workflow that links tickets across projects (T7.1) exists, confirming a proposal with children creates
+**only project tickets**, one per child, each queued on its own and unlinked to the others.
+
+## Deleted agents (D152)
+
+Deleting an agent **closes its open conversations**: they stay readable as history (`agent_deleted: true`, status
+`closed`), a turn that is running is cancelled, and posting a message answers `409 agent_deleted` ("this
+conversation's agent was deleted"). A new agent with the same name does **not** revive them: it starts with no
+conversations. The desktop shows the history and turns the message box off.
+
+## The desktop chat
+
+`/chat/{project}` lists the project's conversations, opens the newest and starts a new one with an agent assigned to
+the project. It shows the thread (the agent's failure lines in the failure ink), the tokens spent of the budget, and
+turns the message box off when the budget is spent, the conversation is closed or its agent was deleted. Proposals
+appear in the thread; after a confirmation the card links the ticket it made.

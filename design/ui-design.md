@@ -433,6 +433,8 @@ The agent's chat, from Andrew's ChiefChat board.
 | `Bubble` | What the human said: the bubble fill, Andrew's 16 16 4 16 shape, the thread's message size. Everyone else's messages are plain text beside their avatar. | `children` (`BubbleProps`: any `div` attribute) | `bubble` |
 | `AnswerOption` | One answer an agent card offers, tinted with the fire: one click answers the question. Not for actions that are not an answer (those are `Button`s). | `onClick`, `disabled` (`AnswerOptionProps`) | `answer-option` |
 | `QuickReply` | A reply ready to send over the composer: a quiet outline pill. | `onClick`, `disabled` (`QuickReplyProps`) | `quick-reply` |
+| `ProposalCard` | A ticket the agent proposes inside a conversation: title, words, acceptance criteria and, while pending, the person's Confirm and Reject; after the decision, the link to the ticket it made. Not for a card that asks a question (`AnswerOption`). | `title`, `description`, `criteria`, `state` (`ProposalState`), `more`, `actions`, `outcome` (`ProposalCardProps`) | `proposal-card` |
+| `TokenBudget` | What a conversation has spent of its token budget: a thin bar and "12.4k of 200k tokens", in the failure ink once spent. Not for a cost (`formatCost`). | `spent`, `budget` (`TokenBudgetProps`) | `token-budget` |
 
 ### Overlays and disclosure
 

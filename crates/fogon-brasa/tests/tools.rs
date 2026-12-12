@@ -1085,3 +1085,113 @@ async fn a_conversation_turn_reads_memory_and_every_other_tool_is_refused() {
         "nothing became a ticket"
     );
 }
+
+/// T5.4: `propose_ticket` is a talk tool that stores a proposal and creates no ticket; the work
+/// run of a ticket never has it.
+#[tokio::test]
+async fn propose_ticket_stores_a_proposal_for_the_conversation_and_creates_no_ticket() {
+    let (harness, turn) = claimed_turn().await;
+    let tools = WorkTools::new(harness.plane.clone());
+    let reply = tools
+        .call(
+            &turn,
+            &call(
+                "propose_ticket",
+                &json!({
+                    "title": "Add a retry",
+                    "description": "The sync gives up on the first error.",
+                    "acceptance_criteria": ["the sync retries three times"]
+                }),
+            ),
+        )
+        .await;
+    assert!(!reply.is_error, "{}", reply.content);
+    let body: serde_json::Value = serde_json::from_str(&reply.content).unwrap();
+    assert_eq!(body["status"], "pending");
+    assert!(
+        body["note"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was created")
+    );
+    let conversation = harness.plane.conversation_of_turn(&turn).await.unwrap();
+    let stored = harness
+        .plane
+        .proposals_in(
+            &fogon_core::work::domain::WorkspaceName::default(),
+            &conversation.id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].proposal.ticket.title, "Add a retry");
+    assert_eq!(body["proposal"], stored[0].proposal.id.as_str());
+    assert!(
+        harness
+            .plane
+            .tickets(&fogon_core::work::application::TicketFilter::default(), 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a proposal is not a ticket"
+    );
+}
+
+#[tokio::test]
+async fn propose_ticket_refuses_what_the_rules_refuse_and_children_from_a_project_agent() {
+    let (harness, turn) = claimed_turn().await;
+    let tools = WorkTools::new(harness.plane.clone());
+    for arguments in [
+        json!({"title": "", "acceptance_criteria": ["x"]}),
+        json!({"title": "t", "acceptance_criteria": []}),
+        json!({"title": "t"}),
+        json!({"title": "t", "acceptance_criteria": ["x"], "unknown": 1}),
+        json!({
+            "title": "t",
+            "acceptance_criteria": ["x"],
+            "children": [{"project": "fogon", "title": "c", "acceptance_criteria": ["y"]}]
+        }),
+    ] {
+        let reply = tools.call(&turn, &call("propose_ticket", &arguments)).await;
+        assert!(reply.is_error, "{arguments}: {}", reply.content);
+    }
+    let conversation = harness.plane.conversation_of_turn(&turn).await.unwrap();
+    let stored = harness
+        .plane
+        .proposals_in(
+            &fogon_core::work::domain::WorkspaceName::default(),
+            &conversation.id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 0, "nothing was stored");
+}
+
+#[tokio::test]
+async fn propose_ticket_is_not_a_tool_of_a_work_run() {
+    let harness = fogon_core::work::testing::Harness::new();
+    let posted = harness
+        .plane
+        .post_message(fogon_core::work::application::PostMessage {
+            project: "fogon".to_owned(),
+            ticket: None,
+            text: "fix the bug".to_owned(),
+            submission_id: None,
+            origin: fogon_core::work::domain::Origin::Chat,
+        })
+        .await
+        .unwrap();
+    let run = posted.run.expect("a run");
+    let tools = WorkTools::new(harness.plane.clone());
+    let reply = tools
+        .call(
+            &run,
+            &call(
+                "propose_ticket",
+                &json!({"title": "t", "acceptance_criteria": ["x"]}),
+            ),
+        )
+        .await;
+    assert!(reply.is_error);
+    assert!(reply.content.contains("unknown tool"), "{}", reply.content);
+}

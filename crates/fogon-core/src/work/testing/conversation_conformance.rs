@@ -6,10 +6,14 @@
 
 use std::future::Future;
 
-use crate::work::application::{ConversationFilter, WorkError, WorkStore};
+use crate::work::application::{
+    Changes, ConversationFilter, NewTicket, ProposalDecision, WorkError, WorkStore,
+};
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, Author, Conversation, ConversationId, ConversationStatus,
-    KeyPrefix, NewConversationMessage, Project, Workspace, WorkspaceName,
+    KeyPrefix, MAX_PENDING_PROPOSALS, NewConversationMessage, Origin, Project, ProposalId,
+    ProposalStatus, ProposedTicket, TicketDraft, TicketId, TicketProposal, TicketStatus, Workspace,
+    WorkspaceName,
 };
 
 /// Runs every case, each on a fresh store from `make`.
@@ -25,6 +29,9 @@ where
     the_provider_session_is_stored_and_replaced(&make().await).await;
     a_conversation_keeps_agent_project_and_workspace_consistent(&make().await).await;
     workspaces_see_only_their_own_conversations(&make().await).await;
+    a_proposal_is_stored_listed_and_decided_once_with_its_tickets(&make().await).await;
+    proposals_need_an_open_conversation_and_are_capped(&make().await).await;
+    closing_the_conversations_of_a_deleted_agent_marks_them_for_good(&make().await).await;
 }
 
 fn ws(name: &str) -> WorkspaceName {
@@ -426,4 +433,280 @@ async fn workspaces_see_only_their_own_conversations(store: &impl WorkStore) {
         .await
         .expect("crossed");
     assert!(crossed.is_empty());
+}
+
+fn proposal(id: &str, conversation: &str, at: i64) -> TicketProposal {
+    TicketProposal::pending(
+        ProposalId::new(id),
+        ConversationId::new(conversation),
+        ProposedTicket::new("Add a retry", "why", &["it works".to_owned()]).expect("ticket"),
+        Vec::new(),
+        at,
+    )
+    .expect("proposal")
+}
+
+async fn a_proposal_is_stored_listed_and_decided_once_with_its_tickets(store: &impl WorkStore) {
+    seed(store).await;
+    store
+        .open_conversation(&conversation("c-1", "default", "dev", Some("alpha"), 100))
+        .await
+        .expect("open");
+    let first = proposal("p-1", "c-1", 110);
+    let second = proposal("p-2", "c-1", 120);
+    store.add_proposal(&first).await.expect("add 1");
+    store.add_proposal(&second).await.expect("add 2");
+    assert!(matches!(
+        store.add_proposal(&first).await,
+        Err(WorkError::Conflict(_))
+    ));
+    assert_eq!(
+        store.proposal(&ProposalId::new("p-1")).await.expect("get"),
+        Some(first.clone())
+    );
+    assert_eq!(
+        store.proposal(&ProposalId::new("nope")).await.expect("get"),
+        None
+    );
+    assert_eq!(
+        store.proposals_of(&id("c-1")).await.expect("list"),
+        [first.clone(), second.clone()]
+    );
+    assert!(
+        store
+            .proposals_of(&id("other"))
+            .await
+            .expect("list")
+            .is_empty()
+    );
+
+    // A confirmation creates its ticket, with the conversation link, in the same step.
+    let ticket = TicketId::new("t-1");
+    let confirm = Changes {
+        new_tickets: vec![NewTicket {
+            id: ticket.clone(),
+            project: "alpha".to_owned(),
+            draft: TicketDraft {
+                title: "Add a retry".to_owned(),
+                description: "why".to_owned(),
+                origin: Origin::Conversation,
+                status: TicketStatus::Todo,
+            },
+            agent: Some(agent_name("dev")),
+            conversation: Some(id("c-1")),
+            created_at: 200,
+        }],
+        proposal_decisions: vec![ProposalDecision {
+            id: ProposalId::new("p-1"),
+            status: ProposalStatus::Confirmed,
+            tickets: vec![ticket.clone()],
+            at: 200,
+        }],
+        ..Changes::default()
+    };
+    let committed = store.commit(confirm.clone()).await.expect("confirm");
+    assert_eq!(committed.tickets.len(), 1);
+    let stored = store.ticket(&ticket).await.expect("ticket").expect("there");
+    assert_eq!(stored.conversation, Some(id("c-1")));
+    assert_eq!(stored.origin, Origin::Conversation);
+    let decided = store
+        .proposal(&ProposalId::new("p-1"))
+        .await
+        .expect("get")
+        .expect("there");
+    assert_eq!(decided.status, ProposalStatus::Confirmed);
+    assert_eq!(decided.tickets, std::slice::from_ref(&ticket));
+    assert_eq!(decided.decided_at, Some(200));
+
+    // A second decision is a conflict that writes nothing: no second ticket.
+    let mut again = confirm;
+    again.new_tickets[0].id = TicketId::new("t-2");
+    again.proposal_decisions[0].tickets = vec![TicketId::new("t-2")];
+    assert!(matches!(
+        store.commit(again).await,
+        Err(WorkError::Conflict(_))
+    ));
+    assert_eq!(
+        store.ticket(&TicketId::new("t-2")).await.expect("get"),
+        None
+    );
+    let reject = Changes {
+        proposal_decisions: vec![ProposalDecision {
+            id: ProposalId::new("p-1"),
+            status: ProposalStatus::Rejected,
+            tickets: Vec::new(),
+            at: 300,
+        }],
+        ..Changes::default()
+    };
+    assert!(matches!(
+        store.commit(reject).await,
+        Err(WorkError::Conflict(_))
+    ));
+
+    // A pending one is rejected without tickets.
+    let reject = Changes {
+        proposal_decisions: vec![ProposalDecision {
+            id: ProposalId::new("p-2"),
+            status: ProposalStatus::Rejected,
+            tickets: Vec::new(),
+            at: 300,
+        }],
+        ..Changes::default()
+    };
+    store.commit(reject).await.expect("reject");
+    let rejected = store
+        .proposal(&ProposalId::new("p-2"))
+        .await
+        .expect("get")
+        .expect("there");
+    assert_eq!(
+        (rejected.status, rejected.decided_at),
+        (ProposalStatus::Rejected, Some(300))
+    );
+    assert!(rejected.tickets.is_empty());
+    // An unknown proposal is not found.
+    let unknown = Changes {
+        proposal_decisions: vec![ProposalDecision {
+            id: ProposalId::new("nope"),
+            status: ProposalStatus::Rejected,
+            tickets: Vec::new(),
+            at: 1,
+        }],
+        ..Changes::default()
+    };
+    assert!(matches!(
+        store.commit(unknown).await,
+        Err(WorkError::NotFound { .. })
+    ));
+}
+
+async fn proposals_need_an_open_conversation_and_are_capped(store: &impl WorkStore) {
+    seed(store).await;
+    store
+        .open_conversation(&conversation("c-1", "default", "dev", Some("alpha"), 100))
+        .await
+        .expect("open");
+    assert!(matches!(
+        store.add_proposal(&proposal("p-x", "missing", 1)).await,
+        Err(WorkError::NotFound { .. })
+    ));
+    for n in 0..MAX_PENDING_PROPOSALS {
+        store
+            .add_proposal(&proposal(
+                &format!("p-{n}"),
+                "c-1",
+                10 + i64::try_from(n).expect("n"),
+            ))
+            .await
+            .expect("add");
+    }
+    assert!(matches!(
+        store.add_proposal(&proposal("p-over", "c-1", 99)).await,
+        Err(WorkError::Conflict(_))
+    ));
+    // A decided one frees a place.
+    store
+        .commit(Changes {
+            proposal_decisions: vec![ProposalDecision {
+                id: ProposalId::new("p-0"),
+                status: ProposalStatus::Rejected,
+                tickets: Vec::new(),
+                at: 50,
+            }],
+            ..Changes::default()
+        })
+        .await
+        .expect("reject");
+    store
+        .add_proposal(&proposal("p-over", "c-1", 99))
+        .await
+        .expect("room again");
+    store
+        .close_conversation(&id("c-1"), 200)
+        .await
+        .expect("close");
+    assert!(matches!(
+        store.add_proposal(&proposal("p-late", "c-1", 300)).await,
+        Err(WorkError::Conflict(_))
+    ));
+}
+
+async fn closing_the_conversations_of_a_deleted_agent_marks_them_for_good(store: &impl WorkStore) {
+    seed(store).await;
+    store
+        .open_conversation(&conversation("c-1", "default", "dev", Some("alpha"), 100))
+        .await
+        .expect("open 1");
+    store
+        .open_conversation(&conversation("c-2", "default", "dev", None, 110))
+        .await
+        .expect("open 2");
+    store
+        .open_conversation(&conversation("c-3", "default", "qa", Some("alpha"), 120))
+        .await
+        .expect("open 3");
+    store
+        .close_conversation(&id("c-2"), 130)
+        .await
+        .expect("close by hand");
+    let closed = store
+        .close_conversations_of_agent(&ws("default"), &agent_name("dev"), 500)
+        .await
+        .expect("close");
+    assert_eq!(closed, [id("c-1")], "only the open one reports");
+    let one = store
+        .conversation(&id("c-1"))
+        .await
+        .expect("get")
+        .expect("there");
+    assert_eq!(
+        (one.status, one.agent_deleted, one.updated_at),
+        (ConversationStatus::Closed, true, 500)
+    );
+    let two = store
+        .conversation(&id("c-2"))
+        .await
+        .expect("get")
+        .expect("there");
+    assert!(
+        two.agent_deleted,
+        "a conversation closed by hand is marked too"
+    );
+    assert_eq!(two.updated_at, 130);
+    let other = store
+        .conversation(&id("c-3"))
+        .await
+        .expect("get")
+        .expect("there");
+    assert_eq!(
+        (other.status, other.agent_deleted),
+        (ConversationStatus::Open, false)
+    );
+    // Doing it again changes nothing.
+    assert!(
+        store
+            .close_conversations_of_agent(&ws("default"), &agent_name("dev"), 600)
+            .await
+            .expect("again")
+            .is_empty()
+    );
+    // Another workspace's agent of the same name is not touched.
+    store
+        .open_conversation(&conversation("c-4", "team", "crewbot", Some("crew"), 140))
+        .await
+        .expect("open 4");
+    store
+        .close_conversations_of_agent(&ws("default"), &agent_name("crewbot"), 700)
+        .await
+        .expect("other workspace");
+    assert_eq!(
+        store
+            .conversation(&id("c-4"))
+            .await
+            .expect("get")
+            .expect("there")
+            .status,
+        ConversationStatus::Open
+    );
 }

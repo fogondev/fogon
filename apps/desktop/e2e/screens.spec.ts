@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureWidths } from "./captures.ts";
+import { message, mockConversation, proposal } from "./conversations.ts";
 import { Daemon, type GithubWorld, Kitchen, LocalKitchen, type World } from "./harness.ts";
 
 // The screens harness of the design loop (odd/tasks/desktop-design-system.md, T1): every route of the app with
@@ -288,29 +289,51 @@ test("captures the sidebar with two workspaces and switches to the empty one", a
 
 test("captures every screen of a kitchen in service", async ({ page }) => {
   test.setTimeout(300_000);
-  const replies = [
-    "Hola Andrew. FOGO-2 is on the agent's burner: the hero is done and the pricing section is next.",
-    "Done: FOGO-4 is at the pass with its pull request. The checks are green; it is yours to merge or send back.",
-  ];
-  const kitchen = new Kitchen(replies, serviceSeed);
+  const kitchen = new Kitchen([], serviceSeed);
   try {
     await kitchen.start();
     await kitchen.daemon.provideTo(page);
     await page.setViewportSize({ width: 1440, height: HEIGHT });
 
-    // Chat: two exchanges with the agent after its note with a card.
+    // Chat: a conversation with the agent that ends in a ticket proposal waiting for the person, then the same
+    // conversation once it spent its budget and the proposal was confirmed.
+    const minutes = (ago: number) => new Date(Date.now() - ago * 60_000);
+    const state = {
+      messages: [
+        message(1, "human", "How is the landing going?", minutes(30)),
+        message(
+          2,
+          "agent",
+          "FOGO-2 is on the burner: the hero is done and the pricing section is next.",
+          minutes(29),
+        ),
+        message(
+          3,
+          "human",
+          "The sync gives up on the first error. Can you do something?",
+          minutes(5),
+        ),
+        message(4, "agent", "Yes. I wrote it up as a ticket: confirm it and I start.", minutes(4)),
+      ],
+      proposals: [proposal()],
+      spent: 74_000,
+      budget: 200_000,
+    };
+    await mockConversation(page, state);
     await page.goto("/chat/fogon");
     const thread = page.getByRole("list", { name: "Conversation" });
-    await kitchen.waitForFirstPoll();
-    for (const [at, text] of ["How is the landing going?", "And the badge?"].entries()) {
-      await page.getByLabel("Message").fill(text);
-      await page.getByRole("button", { name: "Send" }).click();
-      await expect(thread.getByText(text)).toBeVisible();
-      await kitchen.finishTurn();
-      await expect(thread.getByText(replies[at] ?? "")).toBeVisible({ timeout: 30_000 });
-    }
     await capture(page, "chat", async () => {
-      await expect(thread.getByText(replies[1] ?? "")).toBeVisible();
+      await expect(thread.getByText("Yes. I wrote it up as a ticket")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Confirm" })).toBeVisible();
+    });
+    state.proposals = [
+      proposal({ status: "confirmed", tickets: [{ project: "fogon", key: "FOGO-9" }] }),
+    ];
+    state.spent = 200_000;
+    await page.goto("/chat/fogon");
+    await capture(page, "chat-budget", async () => {
+      await expect(page.getByRole("link", { name: "FOGO-9" })).toBeVisible();
+      await expect(page.getByLabel("Message")).toBeDisabled();
     });
 
     await queueTodos(kitchen.orchestratorWorld);

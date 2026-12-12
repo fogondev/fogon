@@ -449,6 +449,7 @@ async fn open_ticket(store: &impl WorkStore, id: &str, project: &str, at: i64) -
                 status: TicketStatus::Todo,
             },
             agent: None,
+            conversation: None,
             created_at: at,
         }],
         ..Changes::default()
@@ -641,6 +642,7 @@ async fn keys_are_allocated_per_project(store: &impl WorkStore) {
                     status: TicketStatus::Todo,
                 },
                 agent: None,
+                conversation: None,
                 created_at: NOW,
             }],
             ..Changes::default()
@@ -1493,6 +1495,7 @@ async fn a_ticket_keeps_the_agent_it_is_written_with(store: &impl WorkStore) {
                     status: TicketStatus::Backlog,
                 },
                 agent: Some(name("dev")),
+                conversation: None,
                 created_at: NOW,
             }],
             ..Changes::default()
@@ -1567,6 +1570,7 @@ async fn ticket_of(
                     status: TicketStatus::Todo,
                 },
                 agent: Some(name_of(agent)),
+                conversation: None,
                 created_at: at,
             }],
             ..Changes::default()

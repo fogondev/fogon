@@ -71,6 +71,9 @@ pub struct Conversation {
     pub provider_session: Option<String>,
     /// Whether it takes messages.
     pub status: ConversationStatus,
+    /// Whether it closed because its agent was deleted (D152): it stays as read-only history,
+    /// answers `agent_deleted` to a message, and a new agent of the same name does not take it.
+    pub agent_deleted: bool,
     /// When it was opened, Unix milliseconds.
     pub created_at: i64,
     /// The last change (a message, a session, the close), Unix milliseconds.
@@ -118,6 +121,7 @@ impl Conversation {
             title: title.to_owned(),
             provider_session: None,
             status: ConversationStatus::Open,
+            agent_deleted: false,
             created_at: now,
             updated_at: now,
             spent_tokens: 0,

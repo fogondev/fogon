@@ -25,6 +25,17 @@ export const keys = {
     chat === undefined
       ? (["fogond", "chat-messages", project] as const)
       : (["fogond", "chat-messages", project, chat] as const),
+  /** The conversations of one project (or of the workspace); `conversations()` alone is the prefix of every list. */
+  conversations: (workspace?: string, project?: string) =>
+    workspace === undefined
+      ? (["fogond", "conversations"] as const)
+      : (["fogond", "conversations", workspace, project ?? null] as const),
+  /** One conversation (`getConversation`): its budget and whether it is open. */
+  conversation: (id: string) => ["fogond", "conversation", id] as const,
+  /** The thread of one conversation. */
+  conversationMessages: (id: string) => ["fogond", "conversation-messages", id] as const,
+  /** The ticket proposals of one conversation. */
+  conversationProposals: (id: string) => ["fogond", "conversation-proposals", id] as const,
   approvals: (status?: string) => ["fogond", "approvals", status] as const,
   problems: (project?: string) => ["fogond", "problems", project] as const,
   setup: (...parts: string[]) => ["fogond", "setup", ...parts] as const,

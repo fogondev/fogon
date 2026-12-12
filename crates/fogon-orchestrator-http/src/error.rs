@@ -112,6 +112,7 @@ impl From<DomainError> for ApiError {
                 ];
                 refused
             }
+            DomainError::AgentDeleted => Self::new(StatusCode::CONFLICT, "agent_deleted", &message),
             DomainError::BatchTooLarge => {
                 Self::new(StatusCode::PAYLOAD_TOO_LARGE, "batch_too_large", &message)
             }
@@ -230,6 +231,7 @@ mod tests {
                 409,
                 "budget_exhausted",
             ),
+            (DomainError::AgentDeleted.into(), 409, "agent_deleted"),
             (AuthError::Forbidden.into(), 403, "forbidden"),
             (WorkError::Forbidden("x".into()).into(), 403, "forbidden"),
             (AuthError::Unauthorized.into(), 401, "unauthorized"),

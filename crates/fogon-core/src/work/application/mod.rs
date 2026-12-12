@@ -20,15 +20,15 @@ pub use auth::{
 };
 pub use control_plane::{
     AgentOverrides, Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply,
-    OpenConversation, Ports, PostMessage, Posted, ProjectStats, RunTask, SweepReport,
-    TicketOutcome,
+    OpenConversation, Ports, PostMessage, Posted, ProjectStats, ProposalView, ProposeChild,
+    ProposeTicket, RunTask, SweepReport, TicketOutcome,
 };
 pub use error::WorkError;
 pub use ports::{
     AgentTemplates, Changes, Claimed, Clock, Committed, ConversationFilter, DomainEvent,
     EmptyPromptSource, EventBus, IdSource, NewTicket, NoAgentTemplates, NoPullStats, NoTools,
-    NoopEventBus, NoopQueueWaker, PromptPack, PromptSource, PullStats, PullStatsError, QueueWaker,
-    StaticPullStats, TicketFilter, ToolHost, WorkStore,
+    NoopEventBus, NoopQueueWaker, PromptPack, PromptSource, ProposalDecision, PullStats,
+    PullStatsError, QueueWaker, StaticPullStats, TicketFilter, ToolHost, WorkStore,
 };
 pub use prompts::{
     HarnessCatalog, HarnessPromptSource, MemoryPacks, RenderedHarness, StaticHarnessCatalog,
@@ -50,6 +50,9 @@ mod conversations_tests;
 mod guardrails_tests;
 #[cfg(test)]
 mod prompts_tests;
+#[cfg(test)]
+#[path = "tests/proposals.rs"]
+mod proposals_tests;
 #[cfg(test)]
 #[path = "tests/pull_request_rules.rs"]
 mod pull_request_rules_tests;

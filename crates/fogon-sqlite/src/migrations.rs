@@ -26,7 +26,7 @@ use crate::schema::{
     Routing, RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes,
     SchemaMigrations, SkillLoads, SyncChanges, SyncRuns, WorkAgentProjects, WorkAgents,
     WorkConversationMessages, WorkConversationTurns, WorkConversations, WorkMessages, WorkProjects,
-    WorkRunEvents, WorkRuns, WorkTickets, Workflows, Workspaces,
+    WorkRunEvents, WorkRuns, WorkTicketProposals, WorkTickets, Workflows, Workspaces,
 };
 
 /// One schema statement of a migration.
@@ -206,6 +206,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_conversation_turns(),
         add_talk_settings(),
         add_secrets(),
+        add_ticket_proposals(),
     ]
 }
 
@@ -229,6 +230,51 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 34: ticket proposals (S9, T5.4, D145, D152). `work_ticket_proposals` holds what an
+/// agent proposed in a conversation until a person confirms or rejects it (the criteria, the
+/// children and the tickets a confirmation made are JSON text). A ticket may name the
+/// `conversation` whose proposal made it (nullable), and a conversation may be marked
+/// `agent_deleted` when its agent was deleted (nullable: null reads as false). No foreign keys, as
+/// in migration 30. Additive: no pre-migration backup, but a build that does not know this
+/// migration refuses the file (`NewerSchema`).
+fn add_ticket_proposals() -> Migration {
+    Migration {
+        version: 34,
+        name: "add_ticket_proposals",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(WorkTicketProposals::Table)
+                    .col(text_col(WorkTicketProposals::Id))
+                    .col(text_col(WorkTicketProposals::Conversation))
+                    .col(text_col(WorkTicketProposals::Status))
+                    .col(text_col(WorkTicketProposals::Title))
+                    .col(text_col(WorkTicketProposals::Description))
+                    .col(text_col(WorkTicketProposals::Criteria))
+                    .col(text_col(WorkTicketProposals::Children))
+                    .col(null_text_col(WorkTicketProposals::Tickets))
+                    .col(big_col(WorkTicketProposals::CreatedAt))
+                    .col(null_big_col(WorkTicketProposals::DecidedAt))
+                    .primary_key(Index::create().col(WorkTicketProposals::Id))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_ticket_proposals_conversation")
+                    .table(WorkTicketProposals::Table)
+                    .col(WorkTicketProposals::Conversation)
+                    .col(WorkTicketProposals::CreatedAt)
+                    .take(),
+            ),
+            add_to(WorkTickets::Table, null_text_col(WorkTickets::Conversation)),
+            add_to(
+                WorkConversations::Table,
+                null_big_col(WorkConversations::AgentDeleted),
+            ),
+        ],
     }
 }
 

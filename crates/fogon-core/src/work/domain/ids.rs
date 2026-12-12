@@ -33,5 +33,7 @@ id_type!(
     /// The id of a message.
     MessageId,
     /// The id of a conversation.
-    ConversationId
+    ConversationId,
+    /// The id of a ticket proposal (S9, T5.4).
+    ProposalId
 );

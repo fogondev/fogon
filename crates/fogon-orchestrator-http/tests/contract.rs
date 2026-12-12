@@ -94,6 +94,7 @@ fn concrete(path: &str) -> String {
         .replace("{id}", "id-9")
         .replace("{runtime}", "id-9")
         .replace("{conversation}", "id-9")
+        .replace("{proposal}", "id-8")
 }
 
 /// A well-formed `age` recipient (the server only checks the shape of a public key).

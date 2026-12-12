@@ -6,9 +6,9 @@ use async_trait::async_trait;
 use super::error::WorkError;
 use crate::work::domain::{
     Agent, AgentName, AgentTemplate, ClaimRequest, Conversation, ConversationId,
-    ConversationMessage, Message, NewConversationMessage, NewMessage, Project, PullChange, Run,
-    RunEvent, RunId, RunStatus, Ticket, TicketDraft, TicketId, TicketKey, TicketStatus, Workspace,
-    WorkspaceName,
+    ConversationMessage, Message, NewConversationMessage, NewMessage, Project, ProposalId,
+    ProposalStatus, PullChange, Run, RunEvent, RunId, RunStatus, Ticket, TicketDraft, TicketId,
+    TicketKey, TicketProposal, TicketStatus, Workspace, WorkspaceName,
 };
 use crate::work::runtime::{ToolCall, ToolReply};
 
@@ -23,6 +23,8 @@ pub struct NewTicket {
     pub draft: TicketDraft,
     /// The agent that takes it: the project's default (D138).
     pub agent: Option<AgentName>,
+    /// The conversation whose confirmed proposal makes it (S9, T5.4); none for any other ticket.
+    pub conversation: Option<ConversationId>,
     /// When, Unix milliseconds.
     pub created_at: i64,
 }
@@ -43,6 +45,23 @@ pub struct Changes {
     pub runs: Vec<Run>,
     /// Events to append; `(run, seq)` is unique, a repeat is a conflict.
     pub events: Vec<RunEvent>,
+    /// Proposals a person decides in this same step (S9, T5.4): a decision of a proposal that is
+    /// no longer pending is a [`WorkError::Conflict`] and nothing is written, so two confirmations
+    /// never make two sets of tickets.
+    pub proposal_decisions: Vec<ProposalDecision>,
+}
+
+/// A person's decision on a pending proposal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposalDecision {
+    /// The proposal.
+    pub id: ProposalId,
+    /// `Confirmed` or `Rejected`.
+    pub status: ProposalStatus,
+    /// The tickets a confirmation creates in the same step, in order.
+    pub tickets: Vec<TicketId>,
+    /// When, Unix milliseconds.
+    pub at: i64,
 }
 
 /// What a [`Changes`] created.
@@ -325,6 +344,41 @@ pub trait WorkStore: Send + Sync {
         id: &ConversationId,
         now: i64,
     ) -> Result<Conversation, WorkError>;
+
+    /// Closes every open conversation of an agent that was deleted (D152) and marks all its
+    /// conversations `agent_deleted`, so a new agent of the same name never takes them. Returns
+    /// the ids of the ones that were open.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn close_conversations_of_agent(
+        &self,
+        workspace: &WorkspaceName,
+        agent: &AgentName,
+        now: i64,
+    ) -> Result<Vec<ConversationId>, WorkError>;
+
+    /// Stores a pending proposal of an open conversation (S9, T5.4).
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown conversation; [`WorkError::Conflict`] when the
+    /// conversation is closed, the id is taken, or it already has the most pending proposals.
+    async fn add_proposal(&self, proposal: &TicketProposal) -> Result<(), WorkError>;
+
+    /// The proposals of a conversation, oldest first.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn proposals_of(
+        &self,
+        conversation: &ConversationId,
+    ) -> Result<Vec<TicketProposal>, WorkError>;
+
+    /// A proposal by id.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn proposal(&self, id: &ProposalId) -> Result<Option<TicketProposal>, WorkError>;
 
     /// A run by id.
     ///

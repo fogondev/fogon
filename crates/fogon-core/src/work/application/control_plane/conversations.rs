@@ -155,6 +155,7 @@ impl ControlPlane {
     ///
     /// # Errors
     /// [`WorkError::NotFound`]; [`WorkError::Domain`] for an empty or long text;
+    /// [`DomainError::AgentDeleted`] when its agent was deleted (D152);
     /// [`WorkError::Conflict`] when the conversation is closed, or is about a whole workspace:
     /// a turn works in a project's checkout, so such a conversation takes no message yet (T7.3);
     /// [`DomainError::BudgetExhausted`] when its turns have spent the token budget: the message
@@ -166,6 +167,10 @@ impl ControlPlane {
         text: &str,
     ) -> Result<ConversationMessage, WorkError> {
         let conversation = self.conversation_in(workspace, id).await?;
+        // D152: the history of a deleted agent's conversation stays readable and takes nothing.
+        if conversation.agent_deleted {
+            return Err(DomainError::AgentDeleted.into());
+        }
         let message =
             NewConversationMessage::new(id.clone(), Author::Human, text, self.clock.now_ms())?;
         if conversation.status == ConversationStatus::Open && conversation.project.is_none() {
