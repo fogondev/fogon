@@ -1489,7 +1489,8 @@ async fn claim_id(store: &impl WorkStore, at: i64) -> Option<String> {
 }
 
 /// An agent with `max_parallel_runs` 1 gets a second run only when the first no longer holds a
-/// live lease: it ended or its lease lapsed (the same notion as the project's cap).
+/// live lease: it ended, or the lease sweep moved it on after its lease lapsed (the same notion as
+/// the project's cap).
 async fn an_agent_never_runs_more_than_its_maximum_at_once(store: &impl WorkStore) {
     capped_project(store, "alpha", "ALF", 5, &[("dev", Some(1))]).await;
     let t1 = ticket_of(store, "t1", "alpha", "dev", NOW).await;

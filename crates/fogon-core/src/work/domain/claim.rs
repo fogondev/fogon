@@ -56,9 +56,10 @@ impl ClaimContext {
     }
 
     /// Adds the agents' caps (`max_parallel_runs`; an agent with no entry has none) and which agent
-    /// each ticket belongs to: a run belongs to the agent its ticket names when it is claimed (or
-    /// the project's default agent), the same agent whose profile the run was queued with. A run
-    /// whose ticket is not in the map is counted for no agent and capped by none.
+    /// each ticket belongs to. A run, queued or active, counts for the agent its ticket names *now*
+    /// (or the project's default agent): a ticket reassigned while its run is active moves that run
+    /// to the new agent's count from the next claim on. A run whose ticket is not in the map is
+    /// counted for no agent and capped by none.
     #[must_use]
     pub fn with_agent_caps(
         mut self,
