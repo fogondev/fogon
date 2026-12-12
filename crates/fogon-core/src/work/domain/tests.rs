@@ -809,3 +809,69 @@ fn a_new_project_lands_in_the_default_workspace_and_can_move() {
         ("fogon", "FOGO")
     );
 }
+
+#[test]
+fn an_agent_name_follows_the_workspace_name_rule() {
+    for good in ["developer", "a", "dev-2", &"a".repeat(32)] {
+        assert_eq!(AgentName::new(good).expect(good).as_str(), good);
+    }
+    for bad in ["", "2dev", "-dev", "Dev", "dev_a", "dev a", &"a".repeat(33)] {
+        assert!(
+            matches!(AgentName::new(bad), Err(DomainError::Invalid(_))),
+            "{bad}"
+        );
+    }
+    let message = AgentName::new("Bad").unwrap_err().to_string();
+    assert!(
+        message.contains("agent name") && message.contains("\"Bad\""),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_agent_of_a_project_is_named_after_it_and_always_valid() {
+    let none = |_: &str| false;
+    for (project, expected) in [
+        ("fogon", "fogon-agent"),
+        ("My_Project.v2", "my-project-v2-agent"),
+        ("1st", "p-1st-agent"),
+        ("", "p--agent"),
+        ("ñandú", "p--and--agent"),
+        (&"a".repeat(40), &format!("{}-agent", "a".repeat(26))),
+    ] {
+        let name = AgentName::derived_from(project, none);
+        assert_eq!(name.as_str(), expected, "{project}");
+        assert!(AgentName::new(name.as_str()).is_ok(), "{project}");
+    }
+    // A taken name moves to the next free counter, still within 32 characters.
+    let taken = |name: &str| name == "fogon-agent" || name == "fogon-agent-2";
+    assert_eq!(
+        AgentName::derived_from("fogon", taken).as_str(),
+        "fogon-agent-3"
+    );
+    let long = "a".repeat(40);
+    let first = format!("{}-agent", "a".repeat(26));
+    let next = AgentName::derived_from(&long, |name| name == first);
+    assert_eq!(next.as_str(), format!("{}-agent-2", "a".repeat(24)));
+}
+
+#[test]
+fn a_new_agent_has_no_template_and_a_new_project_no_default_agent() {
+    let agent = Agent::new(
+        WorkspaceName::default(),
+        AgentName::new("dev").expect("name"),
+        AgentProfile::new("claude-code"),
+        NOW,
+    );
+    assert_eq!(agent.template, None);
+    assert!(agent.instructions.is_empty() && agent.skills.is_empty());
+    assert_eq!((agent.created_at, agent.updated_at), (NOW, NOW));
+    assert_eq!(agent.max_parallel_runs, None);
+    assert!(!agent.talk.enabled);
+    let project = Project::new(
+        "fogon",
+        KeyPrefix::new("FOGO").expect("prefix"),
+        AgentProfile::new("claude-code"),
+    );
+    assert_eq!(project.default_agent, None);
+}

@@ -14,17 +14,19 @@ use fogon_core::work::application::{
     Changes, Claimed, Committed, NewTicket, TicketFilter, WorkError, WorkStore,
 };
 use fogon_core::work::domain::{
-    AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Failure, KeyPrefix, Lease,
-    Message, MessageId, NewMessage, Origin, Project, Repo, Requirements, Run, RunEvent, RunId,
-    RunStatus, RunUsage, Ticket, TicketId, TicketKey, TicketResult, TicketSession, Workspace,
-    WorkspaceName, apply_claim, plan,
+    Agent, AgentName, AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Failure,
+    KeyPrefix, Lease, Message, MessageId, NewMessage, Origin, Project, Repo, Requirements, Run,
+    RunEvent, RunId, RunStatus, RunUsage, TalkConfig, Ticket, TicketId, TicketKey, TicketResult,
+    TicketSession, Workspace, WorkspaceName, apply_claim, plan,
 };
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
-use crate::schema::{WorkMessages, WorkProjects, WorkRunEvents, WorkRuns, WorkTickets, Workspaces};
+use crate::schema::{
+    WorkAgents, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns, WorkTickets, Workspaces,
+};
 use crate::store::SqliteStateStore;
 
 /// The work store on the state database. Cloning it shares the connection.
@@ -156,24 +158,76 @@ fn project_from(row: &SqliteRow) -> Result<Project, WorkError> {
         workspace: WorkspaceName::new(&text(row, "workspace")?).map_err(|e| corrupt(&e))?,
         key_prefix: KeyPrefix::new(&text(row, "key_prefix")?).map_err(|e| corrupt(&e))?,
         max_concurrent_runs: small(row, "max_concurrent_runs")?,
-        profile: AgentProfile {
-            provider: text(row, "provider")?,
-            runtime: opt_text(row, "runtime")?,
-            label: opt_text(row, "label")?,
-            retry_lost: flag(row, "retry_lost")?,
-            limits_minutes: opt_int(row, "limits_minutes")?
-                .map(|v| u32::try_from(v).map_err(|e| corrupt(&e)))
-                .transpose()?,
-            limits_tokens: opt_int(row, "limits_tokens")?
-                .map(|v| u64::try_from(v).map_err(|e| corrupt(&e)))
-                .transpose()?,
-            model: opt_text(row, "model")?,
-            effort: opt_text(row, "effort")?,
-            system_prompt: opt_text(row, "system_prompt")?,
-        },
+        profile: profile_from(row)?,
         repos: repos_from(opt_text(row, "repos")?.as_deref()),
+        default_agent: opt_text(row, "default_agent")?
+            .map(|name| AgentName::new(&name).map_err(|e| corrupt(&e)))
+            .transpose()?,
     })
 }
+
+/// The profile columns a project and an agent share.
+fn profile_from(row: &SqliteRow) -> Result<AgentProfile, WorkError> {
+    Ok(AgentProfile {
+        provider: text(row, "provider")?,
+        runtime: opt_text(row, "runtime")?,
+        label: opt_text(row, "label")?,
+        retry_lost: flag(row, "retry_lost")?,
+        limits_minutes: opt_int(row, "limits_minutes")?
+            .map(|v| u32::try_from(v).map_err(|e| corrupt(&e)))
+            .transpose()?,
+        limits_tokens: opt_int(row, "limits_tokens")?
+            .map(|v| u64::try_from(v).map_err(|e| corrupt(&e)))
+            .transpose()?,
+        model: opt_text(row, "model")?,
+        effort: opt_text(row, "effort")?,
+        system_prompt: opt_text(row, "system_prompt")?,
+    })
+}
+
+fn agent_from(row: &SqliteRow) -> Result<Agent, WorkError> {
+    Ok(Agent {
+        workspace: WorkspaceName::new(&text(row, "workspace")?).map_err(|e| corrupt(&e))?,
+        name: AgentName::new(&text(row, "name")?).map_err(|e| corrupt(&e))?,
+        instructions: text(row, "instructions")?,
+        profile: profile_from(row)?,
+        skills: text(row, "skills")?
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        max_parallel_runs: opt_int(row, "max_parallel_runs")?
+            .map(|v| u32::try_from(v).map_err(|e| corrupt(&e)))
+            .transpose()?,
+        talk: TalkConfig {
+            enabled: flag(row, "talk_enabled")?,
+        },
+        template: opt_text(row, "template")?,
+        created_at: int(row, "created_at")?,
+        updated_at: int(row, "updated_at")?,
+    })
+}
+
+const AGENT_COLUMNS: [WorkAgents; 18] = [
+    WorkAgents::Workspace,
+    WorkAgents::Name,
+    WorkAgents::Instructions,
+    WorkAgents::Provider,
+    WorkAgents::Runtime,
+    WorkAgents::Label,
+    WorkAgents::RetryLost,
+    WorkAgents::LimitsMinutes,
+    WorkAgents::LimitsTokens,
+    WorkAgents::Model,
+    WorkAgents::Effort,
+    WorkAgents::SystemPrompt,
+    WorkAgents::Skills,
+    WorkAgents::MaxParallelRuns,
+    WorkAgents::TalkEnabled,
+    WorkAgents::Template,
+    WorkAgents::CreatedAt,
+    WorkAgents::UpdatedAt,
+];
 
 /// The repositories as the column keeps them: one per line, `*` before the home one.
 fn repos_from(text: Option<&str>) -> Vec<Repo> {
@@ -720,6 +774,131 @@ async fn apply(conn: &mut SqliteConnection, changes: Changes) -> Result<Committe
     Ok(committed)
 }
 
+async fn agent_exists(
+    conn: &mut SqliteConnection,
+    workspace: &WorkspaceName,
+    name: &AgentName,
+) -> Result<bool, WorkError> {
+    let mut select = Query::select();
+    select
+        .expr(Expr::val(1))
+        .from(WorkAgents::Table)
+        .and_where(Expr::col(WorkAgents::Workspace).eq(workspace.as_str()))
+        .and_where(Expr::col(WorkAgents::Name).eq(name.as_str()))
+        .limit(1);
+    Ok(!fetch(conn, &select).await?.is_empty())
+}
+
+/// An agent's own columns (the `UpdatedAt` one included) as the upsert writes them; the template
+/// and the creation time are written only when the agent is created.
+fn agent_values(agent: &Agent) -> Vec<(WorkAgents, Expr)> {
+    vec![
+        (WorkAgents::Instructions, agent.instructions.as_str().into()),
+        (WorkAgents::Provider, agent.profile.provider.as_str().into()),
+        (WorkAgents::Runtime, agent.profile.runtime.clone().into()),
+        (WorkAgents::Label, agent.profile.label.clone().into()),
+        (
+            WorkAgents::RetryLost,
+            i64::from(agent.profile.retry_lost).into(),
+        ),
+        (
+            WorkAgents::LimitsMinutes,
+            agent.profile.limits_minutes.map(i64::from).into(),
+        ),
+        (
+            WorkAgents::LimitsTokens,
+            agent.profile.limits_tokens.map(db_u64).into(),
+        ),
+        (WorkAgents::Model, agent.profile.model.clone().into()),
+        (WorkAgents::Effort, agent.profile.effort.clone().into()),
+        (
+            WorkAgents::SystemPrompt,
+            agent.profile.system_prompt.clone().into(),
+        ),
+        (WorkAgents::Skills, agent.skills.join("\n").into()),
+        (
+            WorkAgents::MaxParallelRuns,
+            agent.max_parallel_runs.map(i64::from).into(),
+        ),
+        (
+            WorkAgents::TalkEnabled,
+            i64::from(agent.talk.enabled).into(),
+        ),
+        (WorkAgents::UpdatedAt, agent.updated_at.into()),
+    ]
+}
+
+async fn put_agent_in(conn: &mut SqliteConnection, agent: &Agent) -> Result<(), WorkError> {
+    let mut known = Query::select();
+    known
+        .column(Workspaces::Name)
+        .from(Workspaces::Table)
+        .and_where(Expr::col(Workspaces::Name).eq(agent.workspace.as_str()));
+    if fetch(conn, &known).await?.is_empty() {
+        return Err(not_found("workspace", agent.workspace.as_str()));
+    }
+    let values = agent_values(agent);
+    if agent_exists(conn, &agent.workspace, &agent.name).await? {
+        let mut update = Query::update();
+        update
+            .table(WorkAgents::Table)
+            .values(values)
+            .and_where(Expr::col(WorkAgents::Workspace).eq(agent.workspace.as_str()))
+            .and_where(Expr::col(WorkAgents::Name).eq(agent.name.as_str()));
+        return exec(conn, &update).await.map(|_| ());
+    }
+    let mut columns = vec![
+        WorkAgents::Workspace,
+        WorkAgents::Name,
+        WorkAgents::Template,
+        WorkAgents::CreatedAt,
+    ];
+    let mut row: Vec<Expr> = vec![
+        agent.workspace.as_str().into(),
+        agent.name.as_str().into(),
+        agent.template.clone().into(),
+        agent.created_at.into(),
+    ];
+    for (column, value) in values {
+        columns.push(column);
+        row.push(value);
+    }
+    let mut insert = Query::insert();
+    insert
+        .into_table(WorkAgents::Table)
+        .columns(columns)
+        .values_panic(row);
+    exec(conn, &insert).await.map(|_| ())
+}
+
+async fn delete_agent_in(
+    conn: &mut SqliteConnection,
+    workspace: &WorkspaceName,
+    name: &AgentName,
+) -> Result<(), WorkError> {
+    if !agent_exists(conn, workspace, name).await? {
+        return Err(not_found("agent", name.as_str()));
+    }
+    let mut users = Query::select();
+    users
+        .column(WorkProjects::Name)
+        .from(WorkProjects::Table)
+        .and_where(Expr::col(WorkProjects::Workspace).eq(workspace.as_str()))
+        .and_where(Expr::col(WorkProjects::DefaultAgent).eq(name.as_str()))
+        .limit(1);
+    if !fetch(conn, &users).await?.is_empty() {
+        return Err(WorkError::Conflict(
+            "a project has this agent as its default".to_owned(),
+        ));
+    }
+    let mut delete = Query::delete();
+    delete
+        .from_table(WorkAgents::Table)
+        .and_where(Expr::col(WorkAgents::Workspace).eq(workspace.as_str()))
+        .and_where(Expr::col(WorkAgents::Name).eq(name.as_str()));
+    exec(conn, &delete).await.map(|_| ())
+}
+
 #[allow(clippy::too_many_lines)] // one flat upsert of the project's columns
 async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Result<(), WorkError> {
     let mut known = Query::select();
@@ -729,6 +908,11 @@ async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Resul
         .and_where(Expr::col(Workspaces::Name).eq(project.workspace.as_str()));
     if fetch(conn, &known).await?.is_empty() {
         return Err(not_found("workspace", project.workspace.as_str()));
+    }
+    if let Some(agent) = &project.default_agent
+        && !agent_exists(conn, &project.workspace, agent).await?
+    {
+        return Err(not_found("agent", agent.as_str()));
     }
     let mut taken = Query::select();
     taken
@@ -789,6 +973,14 @@ async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Resul
             project.profile.system_prompt.clone().into(),
         ),
         (WorkProjects::Repos, repos_to(&project.repos).into()),
+        (
+            WorkProjects::DefaultAgent,
+            project
+                .default_agent
+                .as_ref()
+                .map(AgentName::to_string)
+                .into(),
+        ),
     ];
     let Some(row) = existing.first() else {
         let mut columns = vec![WorkProjects::Name, WorkProjects::NextNumber];
@@ -922,6 +1114,56 @@ impl WorkStore for SqliteWorkStore {
             .iter()
             .map(workspace_from)
             .collect()
+    }
+
+    async fn put_agent(&self, agent: &Agent) -> Result<(), WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        put_agent_in(&mut tx, agent).await?;
+        tx.commit().await.map_err(|e| driver(&e))
+    }
+
+    async fn agent(
+        &self,
+        workspace: &WorkspaceName,
+        name: &AgentName,
+    ) -> Result<Option<Agent>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .columns(AGENT_COLUMNS)
+            .from(WorkAgents::Table)
+            .and_where(Expr::col(WorkAgents::Workspace).eq(workspace.as_str()))
+            .and_where(Expr::col(WorkAgents::Name).eq(name.as_str()));
+        fetch(&mut conn, &select)
+            .await?
+            .first()
+            .map(agent_from)
+            .transpose()
+    }
+
+    async fn agents(&self, workspace: &WorkspaceName) -> Result<Vec<Agent>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .columns(AGENT_COLUMNS)
+            .from(WorkAgents::Table)
+            .and_where(Expr::col(WorkAgents::Workspace).eq(workspace.as_str()))
+            .order_by(WorkAgents::Name, Order::Asc);
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(agent_from)
+            .collect()
+    }
+
+    async fn delete_agent(
+        &self,
+        workspace: &WorkspaceName,
+        name: &AgentName,
+    ) -> Result<(), WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        delete_agent_in(&mut tx, workspace, name).await?;
+        tx.commit().await.map_err(|e| driver(&e))
     }
 
     async fn put_project(&self, project: &Project) -> Result<(), WorkError> {
@@ -1153,7 +1395,7 @@ impl WorkStore for SqliteWorkStore {
     }
 }
 
-const PROJECT_COLUMNS: [WorkProjects; 14] = [
+const PROJECT_COLUMNS: [WorkProjects; 15] = [
     WorkProjects::Name,
     WorkProjects::Workspace,
     WorkProjects::KeyPrefix,
@@ -1168,6 +1410,7 @@ const PROJECT_COLUMNS: [WorkProjects; 14] = [
     WorkProjects::Effort,
     WorkProjects::SystemPrompt,
     WorkProjects::Repos,
+    WorkProjects::DefaultAgent,
 ];
 
 const MESSAGE_COLUMNS: [WorkMessages; 8] = [

@@ -1190,6 +1190,7 @@ components:
       properties:
         name: { type: string, minLength: 1, maxLength: 64 }
         workspace: { type: string, description: "The workspace it belongs to; `default` when absent. The route's workspace wins: a different one is `400`." }
+        default_agent: { type: string, description: "The agent that takes the project's tickets unless one is assigned; applying a project without one creates `<project>-agent` from the applied profile." }
         key_prefix: { type: string, pattern: "^[A-Z0-9]{2,6}$" }
         max_concurrent_runs: { type: integer, minimum: 1 }
         repos: { type: array, items: { $ref: "#/components/schemas/Repo" }, description: "The repositories every ticket's workspace clones." }

@@ -8,6 +8,19 @@ pub const DEFAULT_WORKSPACE: &str = "default";
 /// The longest workspace name.
 const MAX_WORKSPACE_CHARS: usize = 32;
 
+/// Whether `text` is 1 to 32 characters of `a-z0-9-` that start with a letter: the rule of the
+/// names of a workspace and of an agent.
+pub(super) fn is_valid_name(text: &str) -> bool {
+    (1..=MAX_WORKSPACE_CHARS).contains(&text.len())
+        && text.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The longest a name of this kind may be.
+pub(super) const MAX_NAME_CHARS: usize = MAX_WORKSPACE_CHARS;
+
 /// The name of a workspace: 1 to 32 characters of `a-z0-9-`, starting with a letter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WorkspaceName(String);
@@ -19,12 +32,7 @@ impl WorkspaceName {
     /// [`DomainError::Invalid`] unless it is 1 to 32 characters of `a-z0-9-` that start
     /// with a letter.
     pub fn new(text: &str) -> Result<Self, DomainError> {
-        let valid = (1..=MAX_WORKSPACE_CHARS).contains(&text.len())
-            && text.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
-            && text
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-        if valid {
+        if is_valid_name(text) {
             Ok(Self(text.to_owned()))
         } else {
             Err(DomainError::Invalid(format!(

@@ -247,7 +247,7 @@ async fn ac8_a_newer_fogon_file_with_an_unknown_table_is_newer_schema() -> TestR
     plant(
         &path,
         &[
-            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (26, 'future', 0)",
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (27, 'future', 0)",
             "CREATE TABLE future_things (id TEXT)",
         ],
     )
@@ -260,8 +260,8 @@ async fn ac8_a_newer_fogon_file_with_an_unknown_table_is_newer_schema() -> TestR
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 26,
-            supported: 25
+            found: 27,
+            supported: 26
         }
     );
     assert_eq!(std::fs::read(&path)?, before);

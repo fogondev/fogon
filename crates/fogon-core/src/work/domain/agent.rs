@@ -1,0 +1,133 @@
+use std::fmt;
+
+use super::error::DomainError;
+use super::project::AgentProfile;
+use super::workspace::{MAX_NAME_CHARS, WorkspaceName, is_valid_name};
+
+/// The ending of the name an agent takes from its project (`<project>-agent`).
+const DERIVED_SUFFIX: &str = "-agent";
+
+/// The name of an agent, unique within its workspace: the same rule as a workspace's (1 to 32
+/// characters of `a-z0-9-`, starting with a letter).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AgentName(String);
+
+impl AgentName {
+    /// Checks a name.
+    ///
+    /// # Errors
+    /// [`DomainError::Invalid`] unless it is 1 to 32 characters of `a-z0-9-` that start with a
+    /// letter.
+    pub fn new(text: &str) -> Result<Self, DomainError> {
+        if is_valid_name(text) {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(DomainError::Invalid(format!(
+                "invalid agent name: it is 1 to 32 characters of a-z0-9- that start with a letter, got {}",
+                crate::shared::domain::quote(text)
+            )))
+        }
+    }
+
+    /// The name of the agent a project gets when it has none (D138): `<project>-agent`, with the
+    /// project name made valid by lowercasing it, turning every other character into `-` and
+    /// starting it with `p-` when it does not begin with a letter, and cut so the whole name fits
+    /// 32 characters. When the workspace already has an agent of that name (`taken`), a counter
+    /// follows (`<project>-agent-2`, `-3`, ...); the first free one wins, so the result depends
+    /// only on the project name and on what is taken.
+    #[must_use]
+    pub fn derived_from(project: &str, taken: impl Fn(&str) -> bool) -> Self {
+        let mut base: String = project
+            .to_lowercase()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        if !base.starts_with(|c: char| c.is_ascii_lowercase()) {
+            base.insert_str(0, "p-");
+        }
+        let mut counter = 1_u32;
+        loop {
+            let tail = if counter == 1 {
+                DERIVED_SUFFIX.to_owned()
+            } else {
+                format!("{DERIVED_SUFFIX}-{counter}")
+            };
+            let room = MAX_NAME_CHARS - tail.len();
+            let head = base.get(..room.min(base.len())).unwrap_or(&base);
+            let candidate = format!("{head}{tail}");
+            if !taken(&candidate) {
+                return Self(candidate);
+            }
+            counter += 1;
+        }
+    }
+
+    /// The name as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for AgentName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// How an agent talks (D145): the conversation settings, kept small until the chat needs more.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TalkConfig {
+    /// Whether the agent can be talked to.
+    pub enabled: bool,
+}
+
+/// An agent of a workspace: who works on the tickets of the projects it is assigned to (D138).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agent {
+    /// The workspace it belongs to.
+    pub workspace: WorkspaceName,
+    /// Its name, unique within the workspace.
+    pub name: AgentName,
+    /// What it is told to be and to do, on top of the provider's own prompt.
+    pub instructions: String,
+    /// How its runs are made: provider, model, effort, limits, runtime, label.
+    pub profile: AgentProfile,
+    /// The skills it loads.
+    pub skills: Vec<String>,
+    /// How many runs of this agent may be active at once; no cap of its own when none.
+    pub max_parallel_runs: Option<u32>,
+    /// How it talks.
+    pub talk: TalkConfig,
+    /// The template it was created from; an edit never changes it.
+    pub template: Option<String>,
+    /// When it was created, Unix milliseconds.
+    pub created_at: i64,
+    /// When it was last written, Unix milliseconds.
+    pub updated_at: i64,
+}
+
+impl Agent {
+    /// An agent with no instructions, skills or template, created at `now`.
+    #[must_use]
+    pub fn new(workspace: WorkspaceName, name: AgentName, profile: AgentProfile, now: i64) -> Self {
+        Self {
+            workspace,
+            name,
+            instructions: String::new(),
+            profile,
+            skills: Vec::new(),
+            max_parallel_runs: None,
+            talk: TalkConfig::default(),
+            template: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+}

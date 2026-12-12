@@ -7,13 +7,14 @@ use crate::work::application::{
     Changes, Claimed, Committed, NewTicket, TicketFilter, WorkError, WorkStore,
 };
 use crate::work::domain::{
-    ClaimContext, ClaimRequest, ClaimStamp, Message, Project, Run, RunEvent, RunId, RunStatus,
-    Ticket, TicketId, TicketKey, Workspace, WorkspaceName, apply_claim, plan,
+    Agent, AgentName, ClaimContext, ClaimRequest, ClaimStamp, Message, Project, Run, RunEvent,
+    RunId, RunStatus, Ticket, TicketId, TicketKey, Workspace, WorkspaceName, apply_claim, plan,
 };
 
 #[derive(Debug, Clone)]
 struct State {
     workspaces: BTreeMap<WorkspaceName, Workspace>,
+    agents: BTreeMap<(WorkspaceName, AgentName), Agent>,
     projects: BTreeMap<String, Project>,
     tickets: BTreeMap<TicketId, Ticket>,
     next_number: HashMap<String, u32>,
@@ -28,6 +29,7 @@ impl Default for State {
         let default = Workspace::new(WorkspaceName::default(), 0);
         Self {
             workspaces: BTreeMap::from([(default.name.clone(), default)]),
+            agents: BTreeMap::new(),
             projects: BTreeMap::new(),
             tickets: BTreeMap::new(),
             next_number: HashMap::new(),
@@ -169,10 +171,79 @@ impl WorkStore for InMemoryWorkStore {
         Ok(self.lock()?.workspaces.values().cloned().collect())
     }
 
+    async fn put_agent(&self, agent: &Agent) -> Result<(), WorkError> {
+        let mut state = self.lock()?;
+        if !state.workspaces.contains_key(&agent.workspace) {
+            return Err(not_found("workspace", agent.workspace.as_str()));
+        }
+        let mut stored = agent.clone();
+        if let Some(old) = state
+            .agents
+            .get(&(agent.workspace.clone(), agent.name.clone()))
+        {
+            stored.template.clone_from(&old.template);
+            stored.created_at = old.created_at;
+        }
+        state
+            .agents
+            .insert((agent.workspace.clone(), agent.name.clone()), stored);
+        Ok(())
+    }
+
+    async fn agent(
+        &self,
+        workspace: &WorkspaceName,
+        name: &AgentName,
+    ) -> Result<Option<Agent>, WorkError> {
+        Ok(self
+            .lock()?
+            .agents
+            .get(&(workspace.clone(), name.clone()))
+            .cloned())
+    }
+
+    async fn agents(&self, workspace: &WorkspaceName) -> Result<Vec<Agent>, WorkError> {
+        Ok(self
+            .lock()?
+            .agents
+            .values()
+            .filter(|agent| agent.workspace == *workspace)
+            .cloned()
+            .collect())
+    }
+
+    async fn delete_agent(
+        &self,
+        workspace: &WorkspaceName,
+        name: &AgentName,
+    ) -> Result<(), WorkError> {
+        let mut state = self.lock()?;
+        let key = (workspace.clone(), name.clone());
+        if !state.agents.contains_key(&key) {
+            return Err(not_found("agent", name.as_str()));
+        }
+        if state
+            .projects
+            .values()
+            .any(|p| p.workspace == *workspace && p.default_agent.as_ref() == Some(name))
+        {
+            return conflict("a project has this agent as its default");
+        }
+        state.agents.remove(&key);
+        Ok(())
+    }
+
     async fn put_project(&self, project: &Project) -> Result<(), WorkError> {
         let mut state = self.lock()?;
         if !state.workspaces.contains_key(&project.workspace) {
             return Err(not_found("workspace", project.workspace.as_str()));
+        }
+        if let Some(agent) = &project.default_agent
+            && !state
+                .agents
+                .contains_key(&(project.workspace.clone(), agent.clone()))
+        {
+            return Err(not_found("agent", agent.as_str()));
         }
         if state
             .projects

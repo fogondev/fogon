@@ -5,8 +5,8 @@ use async_trait::async_trait;
 
 use super::error::WorkError;
 use crate::work::domain::{
-    ClaimRequest, Message, NewMessage, Project, Run, RunEvent, RunId, RunStatus, Ticket,
-    TicketDraft, TicketId, TicketKey, TicketStatus, Workspace, WorkspaceName,
+    Agent, AgentName, ClaimRequest, Message, NewMessage, Project, Run, RunEvent, RunId, RunStatus,
+    Ticket, TicketDraft, TicketId, TicketKey, TicketStatus, Workspace, WorkspaceName,
 };
 use crate::work::runtime::{ToolCall, ToolReply};
 
@@ -90,11 +90,46 @@ pub trait WorkStore: Send + Sync {
     /// [`WorkError::Unavailable`] and the like.
     async fn workspaces(&self) -> Result<Vec<Workspace>, WorkError>;
 
+    /// Creates or updates an agent, keyed by (workspace, name). An agent that exists keeps its
+    /// `template` and `created_at`; everything else is replaced (D138).
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when its workspace does not exist; [`WorkError::Unavailable`].
+    async fn put_agent(&self, agent: &Agent) -> Result<(), WorkError>;
+
+    /// An agent of a workspace by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn agent(
+        &self,
+        workspace: &WorkspaceName,
+        name: &AgentName,
+    ) -> Result<Option<Agent>, WorkError>;
+
+    /// The agents of a workspace, by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn agents(&self, workspace: &WorkspaceName) -> Result<Vec<Agent>, WorkError>;
+
+    /// Deletes an agent.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when there is no such agent; [`WorkError::Conflict`] while a project
+    /// of the workspace names it as its default; [`WorkError::Unavailable`].
+    async fn delete_agent(
+        &self,
+        workspace: &WorkspaceName,
+        name: &AgentName,
+    ) -> Result<(), WorkError>;
+
     /// Creates or updates a project. Names and key prefixes are unique across the whole
     /// orchestrator, not per workspace (D148).
     ///
     /// # Errors
-    /// [`WorkError::NotFound`] when its workspace does not exist; [`WorkError::Conflict`] when
+    /// [`WorkError::NotFound`] when its workspace does not exist, or the agent it names as its
+    /// default is not in that workspace; [`WorkError::Conflict`] when
     /// another project has the key prefix, the name is taken by a project of another workspace, or
     /// the prefix changes while the project has tickets; [`WorkError::Unavailable`].
     async fn put_project(&self, project: &Project) -> Result<(), WorkError>;

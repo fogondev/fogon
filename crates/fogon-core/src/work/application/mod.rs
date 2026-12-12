@@ -31,6 +31,9 @@ pub use prompts::{
 };
 
 #[cfg(test)]
+#[path = "tests/agents.rs"]
+mod agents_tests;
+#[cfg(test)]
 mod prompts_tests;
 #[cfg(test)]
 mod tests;

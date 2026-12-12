@@ -15,8 +15,8 @@ use fogon_core::work::application::{
     TokenKind, WorkError,
 };
 use fogon_core::work::domain::{
-    AgentProfile, ClaimRequest, DomainError, EventKind, KeyPrefix, Origin, Project, RunEvent,
-    RunId, RunStatus, TicketStatus, WorkspaceName,
+    AgentName, AgentProfile, ClaimRequest, DomainError, EventKind, KeyPrefix, Origin, Project,
+    RunEvent, RunId, RunStatus, TicketStatus, WorkspaceName,
 };
 use fogon_core::work::runtime::RuntimeLink;
 use fogon_core::work::testing::{FixedClock, InMemoryAuthStore, InMemoryWorkStore, SequentialIds};
@@ -444,6 +444,8 @@ async fn a_project_with_its_repos_and_full_profile_round_trips() {
         home: true,
     }];
     let applied = user.apply_project(&project).await.unwrap();
+    // Applying a project without a default agent gives it its own (T2.1).
+    project.default_agent = Some(AgentName::new("shop-agent").unwrap());
     assert_eq!(applied, project);
     let listed = user.projects().await.unwrap();
     assert!(listed.contains(&project), "{listed:?}");

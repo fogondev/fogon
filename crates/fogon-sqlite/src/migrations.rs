@@ -3,25 +3,29 @@
 //! Nothing here is tied to SQLite: a migration is a list of schema statements that render for any
 //! dialect, so a future Postgres adapter reuses the same list. No `.sql` files, no SQL strings.
 
+use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fogon_core::factory::application::StateError;
 use fogon_core::shared::domain::quote;
+use fogon_core::work::domain::AgentName;
 use sea_query::{
-    ColumnDef, ForeignKey, ForeignKeyAction, Index, IndexCreateStatement, InsertStatement, Order,
-    Query, QueryBuilder, SchemaBuilder, SelectStatement, SqliteQueryBuilder, Table,
-    TableAlterStatement, TableCreateStatement, TableDropStatement,
+    ColumnDef, Expr, ExprTrait, ForeignKey, ForeignKeyAction, Index, IndexCreateStatement,
+    InsertStatement, Order, Query, QueryBuilder, SchemaBuilder, SelectStatement,
+    SqliteQueryBuilder, Table, TableAlterStatement, TableCreateStatement, TableDropStatement,
 };
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
-use crate::db::{driver_error, exec, fetch, int, text};
+use crate::db::{driver_error, exec, fetch, int, opt_int, opt_text, text};
 use crate::schema::{
     Agents, ApprovalCards, AuthTokens, ChatSessions, ChatTasks, Chats, MetricComments,
     MetricGuardRefusals, MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges,
     MetricUsage, OrchRuntimes, Problems, ProjectMembers, Projects, RegistryRepos, Routing,
     RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations,
-    SkillLoads, SyncChanges, SyncRuns, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns,
-    WorkTickets, Workflows, Workspaces,
+    SkillLoads, SyncChanges, SyncRuns, WorkAgents, WorkMessages, WorkProjects, WorkRunEvents,
+    WorkRuns, WorkTickets, Workflows, Workspaces,
 };
 
 /// One schema statement of a migration.
@@ -36,7 +40,16 @@ pub(crate) enum SchemaStatement {
     DropTable(Box<TableDropStatement>),
     /// `INSERT … SELECT`: rows a migration carries from one table to another.
     Copy(Box<InsertStatement>),
+    /// A step in code, for a change of rows that no single statement can express (it reads rows
+    /// and decides what to write). It renders as a comment: a Postgres adapter carries its own.
+    Code(&'static str, CodeStep),
 }
+
+/// The code of a [`SchemaStatement::Code`] step: it runs inside the migration's transaction.
+pub(crate) type CodeStep =
+    for<'c> fn(
+        &'c mut SqliteConnection,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StateError>> + Send + 'c>>;
 
 /// Wraps a `CREATE INDEX` (boxed, like tables, to keep the enum small).
 pub(crate) fn create_index(statement: IndexCreateStatement) -> SchemaStatement {
@@ -57,6 +70,7 @@ impl SchemaStatement {
             Self::Alter(statement) => statement.to_string(builder),
             Self::DropTable(statement) => statement.to_string(builder),
             Self::Copy(statement) => statement.to_string(builder),
+            Self::Code(name, _) => format!("-- code step: {name}"),
         }
     }
 }
@@ -72,7 +86,7 @@ impl SchemaStatement {
                 .get_index_spec()
                 .get_name()
                 .map(ToString::to_string),
-            Self::Alter(_) | Self::DropTable(_) | Self::Copy(_) => None,
+            Self::Alter(_) | Self::DropTable(_) | Self::Copy(_) | Self::Code(..) => None,
         }
     }
 }
@@ -183,6 +197,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         drop_collected_work(),
         add_workspaces(),
         add_workspace_to_auth(),
+        add_agents(),
     ]
 }
 
@@ -207,6 +222,147 @@ fn add_work_tables() -> Migration {
         name: "add_work_tables",
         statements,
     }
+}
+
+/// Migration 26: agents (D138). `work_agents` holds the agents of a workspace, keyed by
+/// `(workspace, name)`; the skills are one per line, like a project's repositories, and `talk` is
+/// one flag for now. `work_projects.default_agent` is nullable (`ADD COLUMN` cannot reference
+/// another table, as in migration 24), and the store checks that the agent exists in the project's
+/// workspace when it writes the project, and that no project names an agent when it deletes it.
+///
+/// Every project that exists gets an agent made from its profile columns (provider, runtime,
+/// label, retry, limits, model, effort, system prompt), with empty instructions, no template and
+/// the time of the migration, and points to it as its default: runs keep reading the project's
+/// columns, so nothing changes for them. The agent is named by [`AgentName::derived_from`]:
+/// `<project>-agent` with the project name lowercased, every character outside `a-z0-9` turned
+/// into `-`, a `p-` in front when it does not start with a letter, and cut to fit 32 characters;
+/// when the workspace already has that name, `-2`, `-3`... follow, in the order of the project
+/// names, so the result is deterministic. Additive: no pre-migration backup, but a build that does
+/// not know this migration refuses the file (`NewerSchema`).
+fn add_agents() -> Migration {
+    Migration {
+        version: 26,
+        name: "add_agents",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(WorkAgents::Table)
+                    .col(text_col(WorkAgents::Workspace))
+                    .col(text_col(WorkAgents::Name))
+                    .col(text_col(WorkAgents::Instructions))
+                    .col(text_col(WorkAgents::Provider))
+                    .col(null_text_col(WorkAgents::Runtime))
+                    .col(null_text_col(WorkAgents::Label))
+                    .col(big_col(WorkAgents::RetryLost))
+                    .col(null_big_col(WorkAgents::LimitsMinutes))
+                    .col(null_big_col(WorkAgents::LimitsTokens))
+                    .col(null_text_col(WorkAgents::Model))
+                    .col(null_text_col(WorkAgents::Effort))
+                    .col(null_text_col(WorkAgents::SystemPrompt))
+                    .col(text_col(WorkAgents::Skills))
+                    .col(null_big_col(WorkAgents::MaxParallelRuns))
+                    .col(big_col(WorkAgents::TalkEnabled))
+                    .col(null_text_col(WorkAgents::Template))
+                    .col(big_col(WorkAgents::CreatedAt))
+                    .col(big_col(WorkAgents::UpdatedAt))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkAgents::Workspace)
+                            .col(WorkAgents::Name),
+                    )
+                    .take(),
+            ),
+            add_to(
+                WorkProjects::Table,
+                null_text_col(WorkProjects::DefaultAgent),
+            ),
+            SchemaStatement::Code("project_profiles_into_agents", |conn| {
+                Box::pin(project_profiles_into_agents(conn))
+            }),
+        ],
+    }
+}
+
+/// The code of migration 26: one agent per project, copied from its profile columns.
+async fn project_profiles_into_agents(conn: &mut SqliteConnection) -> Result<(), StateError> {
+    let projects = Query::select()
+        .columns([
+            WorkProjects::Name,
+            WorkProjects::Workspace,
+            WorkProjects::Provider,
+            WorkProjects::Runtime,
+            WorkProjects::Label,
+            WorkProjects::RetryLost,
+            WorkProjects::LimitsMinutes,
+            WorkProjects::LimitsTokens,
+            WorkProjects::Model,
+            WorkProjects::Effort,
+            WorkProjects::SystemPrompt,
+        ])
+        .from(WorkProjects::Table)
+        .order_by(WorkProjects::Name, Order::Asc)
+        .take();
+    let now = now_millis();
+    let mut taken: HashSet<(String, String)> = HashSet::new();
+    for row in fetch(conn, &projects).await? {
+        let project = text(&row, "name")?;
+        let workspace = text(&row, "workspace")?;
+        let agent = AgentName::derived_from(&project, |candidate| {
+            taken.contains(&(workspace.clone(), candidate.to_owned()))
+        });
+        taken.insert((workspace.clone(), agent.to_string()));
+        let mut insert = Query::insert();
+        insert
+            .into_table(WorkAgents::Table)
+            .columns([
+                WorkAgents::Workspace,
+                WorkAgents::Name,
+                WorkAgents::Instructions,
+                WorkAgents::Provider,
+                WorkAgents::Runtime,
+                WorkAgents::Label,
+                WorkAgents::RetryLost,
+                WorkAgents::LimitsMinutes,
+                WorkAgents::LimitsTokens,
+                WorkAgents::Model,
+                WorkAgents::Effort,
+                WorkAgents::SystemPrompt,
+                WorkAgents::Skills,
+                WorkAgents::MaxParallelRuns,
+                WorkAgents::TalkEnabled,
+                WorkAgents::Template,
+                WorkAgents::CreatedAt,
+                WorkAgents::UpdatedAt,
+            ])
+            .values_panic([
+                workspace.clone().into(),
+                agent.as_str().into(),
+                "".into(),
+                text(&row, "provider")?.into(),
+                opt_text(&row, "runtime")?.into(),
+                opt_text(&row, "label")?.into(),
+                int(&row, "retry_lost")?.into(),
+                opt_int(&row, "limits_minutes")?.into(),
+                opt_int(&row, "limits_tokens")?.into(),
+                opt_text(&row, "model")?.into(),
+                opt_text(&row, "effort")?.into(),
+                opt_text(&row, "system_prompt")?.into(),
+                "".into(),
+                Option::<i64>::None.into(),
+                0_i64.into(),
+                Option::<String>::None.into(),
+                now.into(),
+                now.into(),
+            ]);
+        exec(conn, &insert).await?;
+        let mut point = Query::update();
+        point
+            .table(WorkProjects::Table)
+            .value(WorkProjects::DefaultAgent, agent.as_str())
+            .and_where(Expr::col(WorkProjects::Name).eq(project.as_str()));
+        exec(conn, &point).await?;
+    }
+    Ok(())
 }
 
 /// Migration 25: tokens and runtimes belong to a workspace (D140). `orch_runtimes.workspace` is
@@ -1674,6 +1830,10 @@ async fn apply(conn: &mut SqliteConnection, migration: &Migration) -> Result<(),
     };
     let mut tx = conn.begin().await.map_err(|e| failed(&e))?;
     for statement in &migration.statements {
+        if let SchemaStatement::Code(_, step) = statement {
+            step(&mut tx).await?;
+            continue;
+        }
         let sql = statement.render(SqliteQueryBuilder);
         sqlx::query(AssertSqlSafe(sql))
             .execute(&mut *tx)
