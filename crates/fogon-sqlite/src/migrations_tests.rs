@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 27);
+    assert_eq!(applied.len(), 28);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -168,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (28, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (29, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -185,8 +185,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 28,
-            supported: 27,
+            found: 29,
+            supported: 28,
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -528,7 +528,7 @@ async fn migration_20_adds_the_work_tables_and_keeps_every_existing_row() {
     let mut conn = raw(&path).await;
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(27, "add_ticket_agents".into()))
+        Some(&(28, "add_audit_log".into()))
     );
     for table in [
         "work_projects",
@@ -1026,7 +1026,7 @@ async fn migration_27_assigns_each_default_agent_and_gives_it_the_tickets_of_its
         .expect("migrate to v27");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(27, "add_ticket_agents".into()))
+        Some(&(28, "add_audit_log".into()))
     );
     assert_eq!(columns(path.clone()).await, before, "nothing else moved");
 
@@ -1069,4 +1069,91 @@ async fn migration_27_assigns_each_default_agent_and_gives_it_the_tickets_of_its
         Vec::<String>::new(),
         "the assignment carries the project's workspace"
     );
+}
+
+/// Migration 28 on a database written by the previous build (v27): the audit table and its index
+/// appear, nothing that was there moves, and the log takes entries.
+#[tokio::test]
+async fn migration_28_adds_the_audit_log_and_keeps_what_was_there() {
+    use fogon_core::work::application::{
+        Actor, ActorKind, AuditEntry, AuditLog, AuditOutcome, AuditQuery,
+    };
+    use fogon_core::work::domain::WorkspaceName;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    drop(
+        SqliteStateStore::open_with(&path, &migrations()[..27])
+            .await
+            .expect("open v27"),
+    );
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(27, "add_ticket_agents".into()))
+    );
+    {
+        let mut conn = raw(&path).await;
+        sqlx::query(
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number, workspace) \
+             VALUES ('fogon', 'FOGO', 1, 'claude-code', 0, 2, 'default')",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("project");
+        let none: Option<(String,)> =
+            sqlx::query_as("SELECT name FROM sqlite_master WHERE name = 'audit_log'")
+                .fetch_optional(&mut conn)
+                .await
+                .expect("look");
+        assert!(none.is_none(), "v27 has no audit log");
+    }
+
+    let store = crate::SqliteWorkStore::open(&path)
+        .await
+        .expect("migrate to v28");
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(28, "add_audit_log".into()))
+    );
+    let mut conn = raw(&path).await;
+    for name in ["audit_log", "idx_audit_log_workspace"] {
+        let found: Option<(String,)> =
+            sqlx::query_as("SELECT name FROM sqlite_master WHERE name = ?")
+                .bind(name)
+                .fetch_optional(&mut conn)
+                .await
+                .expect("look");
+        assert!(found.is_some(), "{name} exists");
+    }
+    let projects: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM work_projects")
+        .fetch_one(&mut conn)
+        .await
+        .expect("count");
+    assert_eq!(projects.0, 1, "what was there stays");
+
+    let entry = AuditEntry {
+        id: 0,
+        at: 7,
+        workspace: None,
+        actor: Actor {
+            kind: ActorKind::Operator,
+            id: "tok".into(),
+            label: "op".into(),
+        },
+        action: "workspace.create".into(),
+        subject: "acme".into(),
+        outcome: AuditOutcome::Refused(403),
+    };
+    store.append(&entry).await.expect("append");
+    let page = store
+        .list(&AuditQuery {
+            workspace: WorkspaceName::default(),
+            with_operator_level: true,
+            before: None,
+            limit: 10,
+        })
+        .await
+        .expect("list");
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].action, "workspace.create");
 }

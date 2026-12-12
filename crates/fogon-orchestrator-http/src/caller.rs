@@ -11,6 +11,7 @@ use fogon_core::work::application::{Access, Principal, authorize_in};
 use fogon_core::work::domain::WorkspaceName;
 use serde::de::DeserializeOwned;
 
+use crate::audit::AuditSlot;
 use crate::error::ApiError;
 use crate::server::Shared;
 
@@ -45,10 +46,17 @@ pub(crate) struct Caller<R: Role> {
     /// The scope of the route (D140): the workspace its path names (`/v1/workspaces/{ws}/…`), or
     /// the principal's own for the alias paths (`default` for the operator, who has none).
     pub(crate) workspace: WorkspaceName,
+    audit: AuditSlot,
     role: PhantomData<R>,
 }
 
 impl<R: Role> Caller<R> {
+    /// Names what this request acts on in the audit trail, for a write whose path does not say
+    /// (an agent just created). Only a value the handler validated.
+    pub(crate) fn audit_subject(&self, subject: &str) {
+        self.audit.subject(subject);
+    }
+
     /// The runtime's id and name (a runtime route's caller always is one).
     pub(crate) fn runtime(&self) -> Result<(&str, &str), ApiError> {
         match &self.principal {
@@ -81,11 +89,18 @@ impl<R: Role> FromRequestParts<Arc<Shared>> for Caller<R> {
         check_protocol(&parts.headers, R::NEEDS_PROTOCOL)?;
         let secret = bearer(&parts.headers).ok_or_else(ApiError::unauthorized)?;
         let principal = state.auth.authenticate(secret).await?;
+        // Known before anything can refuse the request, so a refusal is attributed.
+        let audit = AuditSlot::from_request_parts(parts, state)
+            .await
+            .unwrap_or_default();
+        audit.identify(&principal);
         let workspace = scope(parts, state, &principal).await?;
+        audit.scoped(&workspace);
         authorize_in(&principal, R::ACCESS, &workspace)?;
         Ok(Self {
             principal,
             workspace,
+            audit,
             role: PhantomData,
         })
     }

@@ -20,7 +20,8 @@ use fogon_core::work::domain::{
 };
 use fogon_core::work::runtime::RuntimeLink;
 use fogon_core::work::testing::{
-    FixedClock, InMemoryAuthStore, InMemoryWorkStore, SequentialIds, StaticAgentTemplates,
+    FixedClock, InMemoryAuditLog, InMemoryAuthStore, InMemoryWorkStore, SequentialIds,
+    StaticAgentTemplates,
 };
 use fogon_orchestrator_client::{
     ConfigError, RegisterError, RuntimeClient, RuntimeSpec, Timeouts, UrlProblem, UserClient,
@@ -82,6 +83,7 @@ async fn serve() -> Server {
         .await
         .unwrap();
     let router = OrchestratorApi::new(plane, auth.clone(), waker, hub)
+        .with_audit_log(Arc::new(InMemoryAuditLog::default()))
         .with_long_poll_ms(200)
         .router();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -665,4 +667,49 @@ async fn agents_round_trip_through_the_client_and_follow_its_workspace() {
         in_acme.agent(&name("reviewer")).await,
         Err(WorkError::NotFound { .. })
     ));
+}
+
+#[tokio::test]
+async fn the_audit_trail_reads_through_the_client_for_an_admin_only() {
+    let s = serve().await;
+    let admin = UserClient::new(&s.url, &s.admin).unwrap();
+    let member = UserClient::new(&s.url, &s.user).unwrap();
+    admin
+        .create_agent(
+            &AgentName::new("reviewer").unwrap(),
+            None,
+            AgentOverrides::default(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        member
+            .create_agent(
+                &AgentName::new("sneaky").unwrap(),
+                None,
+                AgentOverrides::default()
+            )
+            .await
+            .is_err()
+    );
+    let entries = admin.audit(None).await.unwrap();
+    let seen: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            (
+                e.actor_label.as_str(),
+                e.action.as_str(),
+                e.outcome.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("app", "agent.create", "refused"),
+            ("root", "agent.create", "ok")
+        ]
+    );
+    assert_eq!(admin.audit(Some(1)).await.unwrap().len(), 1);
+    assert!(member.audit(None).await.is_err());
 }

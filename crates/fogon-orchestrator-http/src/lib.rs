@@ -8,6 +8,7 @@
 //! - `POST /v1/runtime/claim` is the long-poll (up to 30 s) over a [`TokioWaker`]; `GET /v1/events`
 //!   is a resumable SSE over an [`EventHub`], which is also the control plane's event bus.
 
+mod audit;
 mod caller;
 mod crypto;
 mod error;

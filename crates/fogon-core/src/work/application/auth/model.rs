@@ -1,3 +1,4 @@
+use super::super::audit::{Actor, ActorKind};
 use super::error::AuthError;
 use crate::work::domain::WorkspaceName;
 
@@ -183,11 +184,15 @@ pub enum Principal {
     Operator {
         /// The token's id.
         token: String,
+        /// The token's label: who the audit trail names.
+        label: String,
     },
     /// An administrator of a workspace.
     Admin {
         /// The token's id.
         token: String,
+        /// The token's label: who the audit trail names.
+        label: String,
         /// Its workspace.
         workspace: WorkspaceName,
     },
@@ -195,6 +200,8 @@ pub enum Principal {
     User {
         /// The token's id.
         token: String,
+        /// The token's label: who the audit trail names.
+        label: String,
         /// Its workspace.
         workspace: WorkspaceName,
     },
@@ -202,6 +209,8 @@ pub enum Principal {
     Runtime {
         /// The id of the token it called with.
         token: String,
+        /// The token's label.
+        label: String,
         /// The runtime's id.
         runtime_id: String,
         /// Its name: the owner of the leases.
@@ -213,6 +222,8 @@ pub enum Principal {
     Registration {
         /// The token's id.
         token: String,
+        /// The token's label.
+        label: String,
         /// The workspace the runtime will belong to.
         workspace: WorkspaceName,
     },
@@ -228,6 +239,48 @@ impl Principal {
             | Self::User { workspace, .. }
             | Self::Runtime { workspace, .. }
             | Self::Registration { workspace, .. } => Some(workspace),
+        }
+    }
+
+    /// The id of the token it called with.
+    #[must_use]
+    pub fn token_id(&self) -> &str {
+        match self {
+            Self::Operator { token, .. }
+            | Self::Admin { token, .. }
+            | Self::User { token, .. }
+            | Self::Runtime { token, .. }
+            | Self::Registration { token, .. } => token,
+        }
+    }
+
+    /// The label of the token it called with.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Operator { label, .. }
+            | Self::Admin { label, .. }
+            | Self::User { label, .. }
+            | Self::Runtime { label, .. }
+            | Self::Registration { label, .. } => label,
+        }
+    }
+
+    /// Who this is for the audit trail: today a token, later a user of an SSO who maps to a
+    /// membership with a role (D140).
+    #[must_use]
+    pub fn actor(&self) -> Actor {
+        let kind = match self {
+            Self::Operator { .. } => ActorKind::Operator,
+            Self::Admin { .. } => ActorKind::Admin,
+            Self::User { .. } => ActorKind::Member,
+            Self::Runtime { .. } => ActorKind::Runtime,
+            Self::Registration { .. } => ActorKind::Registration,
+        };
+        Actor {
+            kind,
+            id: self.token_id().to_owned(),
+            label: self.label().to_owned(),
         }
     }
 

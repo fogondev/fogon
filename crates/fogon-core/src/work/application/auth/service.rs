@@ -92,6 +92,12 @@ impl AuthService {
         }
     }
 
+    /// The time of the service's clock, Unix milliseconds: what the audit trail stamps.
+    #[must_use]
+    pub fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
+    }
+
     /// Announces `runtime.online` and `runtime.offline` on `bus`.
     #[must_use]
     pub fn with_events(mut self, bus: Arc<dyn EventBus>) -> Self {
@@ -213,17 +219,23 @@ impl AuthService {
             .ok_or(AuthError::Unauthorized)?;
         // Every kind but the operator's names its workspace; a record that does not is refused.
         match (record.kind, record.workspace.clone()) {
-            (TokenKind::Operator, None) => Ok(Principal::Operator { token: record.id }),
+            (TokenKind::Operator, None) => Ok(Principal::Operator {
+                token: record.id,
+                label: record.label,
+            }),
             (TokenKind::Admin, Some(workspace)) => Ok(Principal::Admin {
                 token: record.id,
+                label: record.label,
                 workspace,
             }),
             (TokenKind::User, Some(workspace)) => Ok(Principal::User {
                 token: record.id,
+                label: record.label,
                 workspace,
             }),
             (TokenKind::Registration, Some(workspace)) => Ok(Principal::Registration {
                 token: record.id,
+                label: record.label,
                 workspace,
             }),
             (TokenKind::Runtime, Some(_)) => {
@@ -236,6 +248,7 @@ impl AuthService {
                     .ok_or(AuthError::Unauthorized)?;
                 Ok(Principal::Runtime {
                     token: record.id,
+                    label: record.label,
                     runtime_id: runtime.id,
                     name: runtime.name,
                     workspace: runtime.workspace,
@@ -251,7 +264,7 @@ impl AuthService {
     /// # Errors
     /// [`AuthError::Unauthorized`] once the token was revoked or expired, or the runtime left.
     pub async fn still_valid(&self, principal: &Principal) -> Result<(), AuthError> {
-        let (Principal::Operator { token }
+        let (Principal::Operator { token, .. }
         | Principal::Admin { token, .. }
         | Principal::User { token, .. }
         | Principal::Registration { token, .. }
@@ -334,7 +347,10 @@ impl AuthService {
         secret: &str,
         request: &RegisterRuntime,
     ) -> Result<Registered, AuthError> {
-        let Principal::Registration { token, workspace } = self.authenticate(secret).await? else {
+        let Principal::Registration {
+            token, workspace, ..
+        } = self.authenticate(secret).await?
+        else {
             return Err(AuthError::Unauthorized);
         };
         request.validate()?;

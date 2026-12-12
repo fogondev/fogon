@@ -8,7 +8,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Completion, EventsAck, HeartbeatReply, PromptPack, RunTask, TicketOutcome};
+use super::{
+    AuditEntry, AuditOutcome, Completion, EventsAck, HeartbeatReply, PromptPack, RunTask,
+    TicketOutcome,
+};
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimRequest, DomainError, EventKind, Failure,
     KeyPrefix, Lease, Message, MessageId, Origin, Outcome, Project, Repo, Requirements, Run,
@@ -1130,6 +1133,54 @@ pub struct CreateRegistrationBody {
     /// How long it stays usable, in seconds (an hour when absent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_seconds: Option<u32>,
+}
+
+/// An entry of the audit trail (S3): who did what, where and how it ended. It never carries a
+/// request body or a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntryDto {
+    /// Its position in the log: pass the last one of a page as `before` for the next.
+    pub id: u64,
+    /// When, Unix milliseconds.
+    pub at: i64,
+    /// The workspace; null for an operator-level action.
+    pub workspace: Option<String>,
+    /// `operator`, `admin`, `member`, `runtime` or `registration`.
+    pub actor_kind: String,
+    /// The actor's id (a token's).
+    pub actor_id: String,
+    /// The actor's label.
+    pub actor_label: String,
+    /// What was done (`agent.create`).
+    pub action: String,
+    /// On what (an agent's name, a ticket key).
+    pub subject: String,
+    /// `ok` or `refused`.
+    pub outcome: String,
+    /// The HTTP status of a refused request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+}
+
+impl From<&AuditEntry> for AuditEntryDto {
+    fn from(entry: &AuditEntry) -> Self {
+        let (outcome, status) = match entry.outcome {
+            AuditOutcome::Ok => ("ok", None),
+            AuditOutcome::Refused(status) => ("refused", Some(status)),
+        };
+        Self {
+            id: entry.id,
+            at: entry.at,
+            workspace: entry.workspace.as_ref().map(ToString::to_string),
+            actor_kind: entry.actor.kind.as_str().to_owned(),
+            actor_id: entry.actor.id.clone(),
+            actor_label: entry.actor.label.clone(),
+            action: entry.action.clone(),
+            subject: entry.subject.clone(),
+            outcome: outcome.to_owned(),
+            status,
+        }
+    }
 }
 
 /// A token just issued.

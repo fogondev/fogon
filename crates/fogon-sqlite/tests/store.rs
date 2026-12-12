@@ -99,7 +99,8 @@ async fn ac1_open_creates_file_and_directory_and_applies_migration_1() {
         .fetch_all(&mut conn)
         .await
         .expect("select");
-    assert_eq!(rows.len(), 27);
+    assert_eq!(rows.len(), 28);
+    assert_eq!(rows[27].get::<String, _>(1), "add_audit_log");
     assert_eq!(rows[26].get::<String, _>(1), "add_ticket_agents");
     assert_eq!(rows[25].get::<String, _>(1), "add_agents");
     assert_eq!(rows[24].get::<String, _>(1), "add_workspace_to_auth");
