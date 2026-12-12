@@ -115,6 +115,10 @@ pub(crate) struct CreateArgs {
     /// image when left out.
     #[arg(long, value_name = "IMAGE")]
     sandbox_image: Option<String>,
+    /// How much structure the prompt `fogon sync` renders for its projects carries: `lean` or
+    /// `guided`. Without it, the legacy profile's, else `lean`.
+    #[arg(long, value_name = "HARNESS", value_parser = ["lean", "guided"])]
+    harness: Option<String>,
     /// A file with the agent's instructions, instead of the template's.
     #[arg(long, value_name = "PATH")]
     instructions_file: Option<PathBuf>,
@@ -123,7 +127,7 @@ pub(crate) struct CreateArgs {
 }
 
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("change").required(true).args(["sandbox_image", "clear_sandbox_image"])))]
+#[command(group(ArgGroup::new("change").required(true).multiple(true).args(["sandbox_image", "clear_sandbox_image", "harness", "clear_harness"])))]
 pub(crate) struct UpdateArgs {
     /// The agent's name.
     name: String,
@@ -133,6 +137,12 @@ pub(crate) struct UpdateArgs {
     /// Use the machine's own image again.
     #[arg(long)]
     clear_sandbox_image: bool,
+    /// How much structure the prompt `fogon sync` renders carries: `lean` or `guided`.
+    #[arg(long, value_name = "HARNESS", value_parser = ["lean", "guided"], conflicts_with = "clear_harness")]
+    harness: Option<String>,
+    /// Use the legacy profile's harness again (else `lean`).
+    #[arg(long)]
+    clear_harness: bool,
     #[command(flatten)]
     conn: Conn,
 }
@@ -178,7 +188,33 @@ struct Create {
     effort: Option<String>,
     talk: TalkSettings,
     sandbox_image: Option<String>,
+    harness: Option<String>,
     instructions: Option<String>,
+}
+
+/// What an update does to one optional field of an agent.
+enum Change {
+    Keep,
+    Clear,
+    Set(String),
+}
+
+impl Change {
+    fn of(clear: bool, value: Option<String>) -> Self {
+        match (clear, value) {
+            (true, _) => Self::Clear,
+            (false, Some(value)) => Self::Set(value),
+            (false, None) => Self::Keep,
+        }
+    }
+
+    fn apply(self, field: &mut Option<String>) {
+        match self {
+            Self::Keep => {}
+            Self::Clear => *field = None,
+            Self::Set(value) => *field = Some(value),
+        }
+    }
 }
 
 /// A command with what it names already parsed.
@@ -186,8 +222,12 @@ enum Action {
     Ls(Option<String>),
     Show(AgentName),
     Create(Create),
-    /// The image to set (none: clear it).
-    SetSandboxImage(AgentName, Option<String>),
+    /// What to change of an agent: absent keeps it, `Some(None)` clears it.
+    Update {
+        name: AgentName,
+        sandbox_image: Change,
+        harness: Change,
+    },
     Rm(AgentName),
     Templates,
     Assign {
@@ -248,8 +288,16 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
         AgentCommand::Rm(args) => (args.conn, Action::Rm(name(&args.name)?)),
         AgentCommand::Update(args) => {
             let agent = name(&args.name)?;
-            let image = image(args.sandbox_image)?;
-            (args.conn, Action::SetSandboxImage(agent, image))
+            let sandbox_image = Change::of(args.clear_sandbox_image, image(args.sandbox_image)?);
+            let harness = Change::of(args.clear_harness, args.harness);
+            (
+                args.conn,
+                Action::Update {
+                    name: agent,
+                    sandbox_image,
+                    harness,
+                },
+            )
         }
         AgentCommand::Create(args) => {
             let name = name(&args.name)?;
@@ -273,6 +321,7 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
                         budget_tokens: args.talk_budget,
                     },
                     sandbox_image,
+                    harness: args.harness,
                     instructions,
                 }),
             )
@@ -354,6 +403,7 @@ fn line(agent: &Agent, default: bool) -> String {
     )
 }
 
+#[allow(clippy::too_many_lines)] // one arm per command
 async fn execute(
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -370,7 +420,11 @@ async fn execute(
             Err(error) => refused(err, &error),
         },
         Action::Create(create) => create_agent(err, client, create).await,
-        Action::SetSandboxImage(name, image) => set_sandbox_image(err, client, &name, image).await,
+        Action::Update {
+            name,
+            sandbox_image,
+            harness,
+        } => update_agent(err, client, &name, sandbox_image, harness).await,
         Action::Rm(name) => match client.delete_agent(&name).await {
             Ok(()) => {
                 say(err, &format!("removed agent {name}"));
@@ -440,18 +494,21 @@ async fn execute(
     }
 }
 
-/// Sets or clears the sandbox image of an agent; everything else of it is written back as it was.
-async fn set_sandbox_image(
+/// Sets or clears the sandbox image and the harness of an agent; what is not named and everything
+/// else of it is written back as it was.
+async fn update_agent(
     err: &mut dyn Write,
     client: &UserClient,
     name: &AgentName,
-    image: Option<String>,
+    image: Change,
+    harness: Change,
 ) -> ExitCode {
     let mut agent = match client.agent(name).await {
         Ok(agent) => agent,
         Err(error) => return refused(err, &error),
     };
-    agent.sandbox_image = image;
+    image.apply(&mut agent.sandbox_image);
+    harness.apply(&mut agent.harness);
     match client.edit_agent(&agent).await {
         Ok(_) => {
             say(err, &format!("updated agent {name}"));
@@ -469,6 +526,7 @@ async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) 
         effort,
         talk,
         sandbox_image,
+        harness,
         instructions,
     } = create;
     // One request: the profile fields go on top of the template's inside the orchestrator.
@@ -478,6 +536,7 @@ async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) 
         effort,
         talk_settings: (talk != TalkSettings::default()).then_some(talk),
         sandbox_image,
+        harness,
         ..AgentOverrides::default()
     };
     let agent = match client.create_agent(&name, Some(&template), overrides).await {
@@ -588,6 +647,16 @@ fn show(out: &mut dyn Write, agent: &Agent) {
         &format!(
             "sandbox image: {}",
             agent.sandbox_image.as_deref().unwrap_or("(the machine's)")
+        ),
+    );
+    say(
+        out,
+        &format!(
+            "harness: {}",
+            agent
+                .harness
+                .as_deref()
+                .unwrap_or("(the profile's, else lean)")
         ),
     );
     say(out, "instructions:");

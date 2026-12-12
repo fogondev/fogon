@@ -22,7 +22,7 @@ use super::apply::{
 };
 use super::harness::base_prompt;
 use super::skills::{Skill, SkillError, SkillPack};
-use crate::factory::domain::{AgentProfile, Factory, Project};
+use crate::factory::domain::{AgentProfile, Factory, HarnessProfile, Project};
 use crate::shared::domain::quote;
 use crate::work::application::WorkError;
 use crate::work::domain::{
@@ -237,7 +237,7 @@ pub async fn plan_sync(ctx: &SyncContext<'_>) -> Result<SyncPlan, SyncError> {
     let live = ctx.target.projects().await.map_err(SyncError::Target)?;
     let live_agents = ctx.target.agents().await.map_err(SyncError::Target)?;
     let mut blockers = Vec::new();
-    let mut warnings = Vec::new();
+    let mut warnings = repo_drift(ctx.factory, &live);
     let desired = desired_projects(ctx.factory, &skills, &live, &mut blockers);
 
     // The legacy definitions as the declarative model: the agents (one per legacy profile in use)
@@ -284,10 +284,31 @@ pub async fn plan_sync(ctx: &SyncContext<'_>) -> Result<SyncPlan, SyncError> {
                 legacy.insert(agent.clone(), (fields, project.name.clone()));
             }
         }
-        overlay.prompts.insert(
-            project.name.clone(),
-            project.profile.system_prompt.clone().unwrap_or_default(),
-        );
+        // The harness of the agent that will run the project wins over the legacy profile's.
+        let agent_harness = live_agents
+            .iter()
+            .find(|candidate| candidate.name == agent)
+            .and_then(|candidate| candidate.harness.as_deref())
+            .and_then(HarnessProfile::parse);
+        let prompt = agent_harness
+            .and_then(|harness| {
+                let listed = ctx
+                    .factory
+                    .projects()
+                    .iter()
+                    .find(|listed| listed.name.as_str() == project.name)?;
+                let mut profile = ctx.factory.profile_of(listed)?.clone();
+                profile.harness = harness;
+                Some(base_prompt(
+                    listed,
+                    &profile,
+                    &ctx.factory.human().language,
+                    &skills,
+                ))
+            })
+            .or_else(|| project.profile.system_prompt.clone())
+            .unwrap_or_default();
+        overlay.prompts.insert(project.name.clone(), prompt);
         declared_projects.push(DeclaredProject {
             name: project.name.clone(),
             key_prefix: project.key_prefix.clone(),
@@ -500,6 +521,7 @@ fn declared_agent(name: &AgentName, fields: &WorkProfile, live: Option<&Agent>) 
             talk: crate::work::domain::TalkConfig::default(),
             guardrails: crate::work::domain::Guardrails::default(),
             sandbox_image: None,
+            harness: None,
         },
         |agent| DeclaredAgent {
             name: agent.name.clone(),
@@ -511,6 +533,7 @@ fn declared_agent(name: &AgentName, fields: &WorkProfile, live: Option<&Agent>) 
             talk: agent.talk.clone(),
             guardrails: agent.guardrails.clone(),
             sandbox_image: agent.sandbox_image.clone(),
+            harness: agent.harness.clone(),
         },
     );
     declared.profile.provider.clone_from(&fields.provider);
@@ -568,6 +591,26 @@ pub fn desired_projects(
             ));
             continue;
         }
+        // The repositories of a project opened from a folder are the orchestrator's once it has
+        // the project: `.fogon/project.yaml` only seeded them (D151), and a later edit never
+        // overwrites them (`repo_drift` warns about it).
+        let seeded;
+        let project = match existing {
+            Some(existing) if factory.is_folder_project(project.name.as_str()) => {
+                let mut kept = project.clone();
+                kept.repos = existing
+                    .repos
+                    .iter()
+                    .map(|repo| crate::factory::domain::Repo {
+                        url: repo.url.clone(),
+                        home: repo.home,
+                    })
+                    .collect();
+                seeded = kept;
+                &seeded
+            }
+            _ => project,
+        };
         let mut desired = work_project(factory, project, profile, prefix, skills);
         if let Some(existing) = existing {
             desired.max_concurrent_runs = existing.max_concurrent_runs;
@@ -582,6 +625,33 @@ pub fn desired_projects(
         out.push(desired);
     }
     out
+}
+
+/// The projects opened from a folder whose `.fogon/project.yaml` lists other repositories than the
+/// orchestrator has, one line each (D151): the orchestrator's stay, and sync never overwrites them.
+fn repo_drift(factory: &Factory, live: &[WorkProject]) -> Vec<String> {
+    let key = |url: &str, home: bool| (url.to_owned(), home);
+    factory
+        .projects()
+        .iter()
+        .filter(|project| factory.is_folder_project(project.name.as_str()))
+        .filter_map(|project| {
+            let existing = live
+                .iter()
+                .find(|other| other.name == project.name.as_str())?;
+            let mut file: Vec<_> = project.repos.iter().map(|r| key(&r.url, r.home)).collect();
+            let mut orchestrator: Vec<_> =
+                existing.repos.iter().map(|r| key(&r.url, r.home)).collect();
+            file.sort();
+            orchestrator.sort();
+            (file != orchestrator).then(|| {
+                format!(
+                    "project {} lists other repositories in its .fogon/project.yaml than the orchestrator has; the orchestrator's stay (the file only seeds them when the project is added)",
+                    safe(&existing.name)
+                )
+            })
+        })
+        .collect()
 }
 
 /// The prefix a project keeps: the one the file sets, the one the orchestrator already gave it

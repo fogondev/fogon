@@ -363,3 +363,52 @@ fn a_machine_config_factory_syncs_a_folder_project_with_the_fallback_agent_and_n
     assert!(plan.stdout.contains("+ create shop"), "{}", plan.stdout);
     assert!(!plan.stderr.contains("warning"), "{}", plan.stderr);
 }
+
+#[test]
+fn a_later_edit_of_the_repos_or_the_name_in_project_yaml_warns_and_never_overwrites() {
+    let machine = Machine::new();
+    machine.write_machine_factory();
+    let repo = machine.clone("shop", Some("https://github.com/acme/shop"));
+    let added = machine.fogon(&["project", "add", path_arg(&repo), "--name", "shop"]);
+    assert_eq!(added.code, Some(0), "{}", added.stderr);
+    let state = machine.home.join("state.db");
+    let sync = |extra: &[&str]| {
+        let mut args = vec!["--state", path_arg(&state), "sync"];
+        args.extend_from_slice(extra);
+        machine.fogon(&args)
+    };
+    let plan = sync(&[]);
+    let fingerprint = plan
+        .stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("Plan fingerprint: "))
+        .expect("a fingerprint")
+        .to_owned();
+    assert_eq!(sync(&["--apply", &fingerprint]).code, Some(0));
+
+    // The repo's file now says another repository and another name.
+    let file = repo.join(".fogon/project.yaml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let edited = text
+        .replace(
+            "https://github.com/acme/shop",
+            "https://github.com/acme/moved",
+        )
+        .replace("name: \"shop\"", "name: \"store\"");
+    assert_ne!(edited, text);
+    std::fs::write(&file, edited).unwrap();
+
+    let after = sync(&[]);
+    assert_eq!(after.code, Some(0), "{}{}", after.stdout, after.stderr);
+    assert!(
+        after.stdout.contains("lists other repositories"),
+        "{}",
+        after.stdout
+    );
+    assert!(after.stderr.contains("\"store\""), "{}", after.stderr);
+    assert!(
+        !after.stdout.contains("+ create") && !after.stdout.contains("~ update"),
+        "nothing is overwritten and no project is created: {}",
+        after.stdout
+    );
+}

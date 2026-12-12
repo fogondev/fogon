@@ -310,6 +310,8 @@ pub struct AgentOverrides {
     pub guardrails: Option<Guardrails>,
     /// The image of its sandboxes (the template has none).
     pub sandbox_image: Option<String>,
+    /// Its harness, `lean` or `guided` (the template has none).
+    pub harness: Option<String>,
 }
 
 /// The control plane (D117): the use cases of the orchestrator over its ports.
@@ -529,6 +531,7 @@ impl ControlPlane {
         agent.talk_settings = overrides.talk_settings.unwrap_or_default();
         agent.guardrails = overrides.guardrails.unwrap_or(source.guardrails);
         agent.sandbox_image = overrides.sandbox_image;
+        agent.harness = overrides.harness;
         agent.template = Some(source.name);
         self.store.put_agent(&agent).await?;
         Ok(self

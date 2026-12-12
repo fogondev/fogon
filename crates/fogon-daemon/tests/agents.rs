@@ -499,3 +499,66 @@ fn a_sandbox_image_that_is_not_one_word_is_refused_and_nothing_changes() {
     let unknown = daemon.post("/v1/agents/ok", &json!({"sandbox": {"color": "red"}}), &[]);
     assert_eq!(unknown.status, 400);
 }
+
+#[test]
+fn an_agent_has_an_optional_harness_that_is_set_changed_kept_and_cleared() {
+    let (_home, daemon) = started();
+    let plain = daemon
+        .post("/v1/agents", &json!({"name": "plain"}), &[])
+        .json();
+    assert_eq!(
+        plain["harness"],
+        Value::Null,
+        "absent: the profile's, else lean"
+    );
+
+    let made = daemon.post(
+        "/v1/agents",
+        &json!({"name": "small", "harness": "guided"}),
+        &[],
+    );
+    assert_eq!(made.status, 201, "{}", made.body);
+    assert_eq!(made.json()["harness"], "guided");
+
+    // A body that does not name the harness leaves it as it is, sandbox included.
+    let other = daemon
+        .post("/v1/agents/small", &json!({"instructions": "x"}), &[])
+        .json();
+    assert_eq!(other["harness"], "guided");
+    let changed = daemon
+        .post("/v1/agents/small", &json!({"harness": "lean"}), &[])
+        .json();
+    assert_eq!(changed["harness"], "lean");
+    assert_eq!(
+        daemon.get("/v1/agents/small", &[]).json()["harness"],
+        "lean"
+    );
+    let cleared = daemon
+        .post("/v1/agents/small", &json!({"harness": null}), &[])
+        .json();
+    assert_eq!(cleared["harness"], Value::Null);
+}
+
+#[test]
+fn a_harness_that_is_not_lean_or_guided_is_refused_and_nothing_changes() {
+    let (_home, daemon) = started();
+    for bad in ["", "heavy", "Lean"] {
+        let reply = daemon.post("/v1/agents", &json!({"name": "bad", "harness": bad}), &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{bad:?}: {}",
+            reply.body
+        );
+        assert!(reply.body.contains("harness"), "{}", reply.body);
+    }
+    assert_eq!(daemon.get("/v1/agents/bad", &[]).status, 404);
+    daemon.post(
+        "/v1/agents",
+        &json!({"name": "ok", "harness": "guided"}),
+        &[],
+    );
+    let reply = daemon.post("/v1/agents/ok", &json!({"harness": "heavy"}), &[]);
+    assert_eq!((reply.status, reply.code().as_str()), (400, "invalid_body"));
+    assert_eq!(daemon.get("/v1/agents/ok", &[]).json()["harness"], "guided");
+}

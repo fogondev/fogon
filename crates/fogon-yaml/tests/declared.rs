@@ -163,6 +163,7 @@ fn agent(instructions: &str) -> DeclaredAgent {
         talk: TalkConfig::default(),
         guardrails: Guardrails::default(),
         sandbox_image: None,
+        harness: None,
     }
 }
 
@@ -198,6 +199,7 @@ fn what_is_rendered_reads_back_the_same() {
     full.max_parallel_runs = Some(4);
     full.talk.enabled = true;
     full.sandbox_image = Some("fogon-sandbox:gpu".to_owned());
+    full.harness = Some("guided".to_owned());
     let declared = file(vec![full]);
     let text = render_declared(&declared);
     assert_eq!(parse_declared("x", &text).unwrap(), declared, "{text}");
@@ -418,4 +420,18 @@ fn a_bad_sandbox_image_in_the_file_is_refused_naming_the_field() {
     }
     let unknown = "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile:\n      provider: claude-code\n    sandbox:\n      color: red\n";
     assert!(parse_declared("apply.yaml", unknown).is_err());
+}
+
+#[test]
+fn the_harness_of_an_agent_is_read_written_and_checked() {
+    let text = "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile:\n      provider: claude-code\n    harness: guided\n  - name: plain\n    instructions: x\n    profile:\n      provider: claude-code\n";
+    let declared = parse_declared("x", text).unwrap();
+    assert_eq!(declared.agents[0].harness.as_deref(), Some("guided"));
+    assert_eq!(declared.agents[1].harness, None);
+    let rendered = render_declared(&declared);
+    assert!(rendered.contains("    harness: \"guided\"\n"), "{rendered}");
+    assert_eq!(rendered.matches("harness:").count(), 1, "{rendered}");
+    let bad = text.replace("harness: guided", "harness: heavy");
+    let message = parse_declared("x", &bad).unwrap_err().to_string();
+    assert!(message.contains("harness"), "{message}");
 }

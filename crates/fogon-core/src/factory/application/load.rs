@@ -119,6 +119,7 @@ pub(super) fn validate(
             attribution: draft.attribution.unwrap_or(true),
             stack_commands,
             telemetry: draft.telemetry,
+            folder_projects: Vec::new(),
         }),
         _ => Err(v.issues),
     }

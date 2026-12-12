@@ -209,6 +209,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_ticket_proposals(),
         add_run_agents(),
         add_agent_sandbox_image(),
+        add_agent_harness(),
     ]
 }
 
@@ -328,6 +329,22 @@ fn add_agent_sandbox_image() -> Migration {
         statements: vec![add_to(
             WorkAgents::Table,
             null_text_col(WorkAgents::SandboxImage),
+        )],
+    }
+}
+
+/// Migration 38: the harness of agents (S2, T2.4d, D151): one nullable text column on
+/// `work_agents` (`lean` or `guided`; null: the legacy profile's, else `lean`). Version 37 belongs
+/// to another task of the same release train, so the list has a gap until it merges. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`).
+fn add_agent_harness() -> Migration {
+    Migration {
+        version: 38,
+        name: "add_agent_harness",
+        statements: vec![add_to(
+            WorkAgents::Table,
+            null_text_col(WorkAgents::Harness),
         )],
     }
 }

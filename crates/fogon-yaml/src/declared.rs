@@ -39,7 +39,8 @@ use fogon_core::factory::application::{
     DECLARED_SCHEMA, Declared, DeclaredAgent, DeclaredProject, FactorySourceError,
 };
 use fogon_core::work::domain::{
-    AgentName, AgentProfile, KeyPrefix, Repo, TalkConfig, WorkspaceName, validate_sandbox_image,
+    AgentName, AgentProfile, KeyPrefix, Repo, TalkConfig, WorkspaceName, validate_harness,
+    validate_sandbox_image,
 };
 use serde::Deserialize;
 
@@ -74,6 +75,7 @@ struct AgentDto {
     guardrails: GuardrailsYaml,
     #[serde(default)]
     sandbox: SandboxDto,
+    harness: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -194,6 +196,14 @@ pub fn parse_declared(location: &str, text: &str) -> Result<Declared, FactorySou
                     .map(|image| {
                         validate_sandbox_image(&image)
                             .map(|()| image)
+                            .map_err(|error| malformed(location, error.to_string()))
+                    })
+                    .transpose()?,
+                harness: agent
+                    .harness
+                    .map(|harness| {
+                        validate_harness(&harness)
+                            .map(|()| harness)
                             .map_err(|error| malformed(location, error.to_string()))
                     })
                     .transpose()?,
@@ -366,6 +376,9 @@ pub fn render_declared(declared: &Declared) -> String {
         if let Some(image) = &agent.sandbox_image {
             out.push_str("    sandbox:\n");
             let _ = writeln!(out, "      image: {}", quoted(image));
+        }
+        if let Some(harness) = &agent.harness {
+            let _ = writeln!(out, "    harness: {}", quoted(harness));
         }
         render_guardrails(&mut out, 4, &agent.guardrails, false);
     }

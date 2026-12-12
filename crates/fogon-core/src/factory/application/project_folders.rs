@@ -129,7 +129,8 @@ pub fn load_factory_with_folders(
                 path: file,
                 message: why,
             }),
-            FolderProject::Found(project) => {
+            FolderProject::Found(mut project) => {
+                keep_opened_name(folders, &folder, &file, &mut project, &mut warnings);
                 if let Some((_, first)) = origins.iter().find(|(name, _)| *name == project.name) {
                     issues.push(ConfigIssue {
                         path: "projects".to_owned(),
@@ -154,11 +155,19 @@ pub fn load_factory_with_folders(
     }
     let issues_so_far = issues;
     match validate(draft, env) {
-        Ok(factory) if issues_so_far.is_empty() => Ok(LoadedFactory {
-            factory,
-            opened,
-            warnings,
-        }),
+        Ok(mut factory) if issues_so_far.is_empty() => {
+            factory.mark_folder_projects(
+                opened
+                    .iter()
+                    .filter_map(|project| project.name.parse::<Name>().ok())
+                    .collect(),
+            );
+            Ok(LoadedFactory {
+                factory,
+                opened,
+                warnings,
+            })
+        }
         Ok(_) => Err(LoadFactoryError::Invalid(issues_so_far)),
         Err(found) => {
             let mut all = remap(found, listed, &added);
@@ -166,6 +175,27 @@ pub fn load_factory_with_folders(
             merged.append(&mut all);
             Err(LoadFactoryError::Invalid(merged))
         }
+    }
+}
+
+/// The orchestrator owns the name once `fogon project add` seeded it (D151): a later edit of the
+/// file warns and never renames the project.
+fn keep_opened_name(
+    folders: &dyn ProjectFolders,
+    folder: &Path,
+    file: &str,
+    project: &mut ProjectDraft,
+    warnings: &mut Vec<String>,
+) {
+    if let Some(recorded) = folders.recorded_name(folder)
+        && recorded != project.name
+    {
+        warnings.push(format!(
+            "{file} names the project {}, but it was opened as {}: the orchestrator's name wins, rename it there with the API if you mean to",
+            quote(&project.name),
+            quote(&recorded)
+        ));
+        project.name = recorded;
     }
 }
 

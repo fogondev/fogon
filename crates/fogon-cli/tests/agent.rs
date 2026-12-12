@@ -459,3 +459,63 @@ fn a_bad_sandbox_image_or_an_update_that_names_nothing_is_refused() {
     assert_eq!(missing.status.code(), Some(1));
     assert!(text(&missing.stderr).contains("not found"));
 }
+
+#[test]
+fn the_harness_is_set_at_creation_changed_cleared_and_shown_without_touching_the_rest() {
+    let rig = Rig::start();
+    assert_eq!(rig.agent(&["create", "plain"]).status.code(), Some(0));
+    let plain = text(&rig.agent(&["show", "plain"]).stdout);
+    assert!(
+        plain.contains("harness: (the profile's, else lean)"),
+        "{plain}"
+    );
+
+    let created = rig.agent(&[
+        "create",
+        "small",
+        "--harness",
+        "guided",
+        "--sandbox-image",
+        "fogon-sandbox:gpu",
+    ]);
+    assert_eq!(created.status.code(), Some(0), "{}", text(&created.stderr));
+    let shown = text(&rig.agent(&["show", "small"]).stdout);
+    assert!(shown.contains("harness: guided"), "{shown}");
+
+    let changed = rig.agent(&["update", "small", "--harness", "lean"]);
+    assert_eq!(changed.status.code(), Some(0), "{}", text(&changed.stderr));
+    let shown = text(&rig.agent(&["show", "small"]).stdout);
+    assert!(shown.contains("harness: lean"), "{shown}");
+    // Naming only the harness leaves the sandbox image (and the rest) as it was.
+    assert!(
+        shown.contains("sandbox image: fogon-sandbox:gpu"),
+        "{shown}"
+    );
+    assert!(shown.contains("template: generic"), "{shown}");
+
+    // And naming only the image leaves the harness.
+    rig.agent(&["update", "small", "--sandbox-image", "team/img:2"]);
+    let shown = text(&rig.agent(&["show", "small"]).stdout);
+    assert!(shown.contains("harness: lean"), "{shown}");
+    assert!(shown.contains("sandbox image: team/img:2"), "{shown}");
+
+    let cleared = rig.agent(&["update", "small", "--clear-harness"]);
+    assert_eq!(cleared.status.code(), Some(0), "{}", text(&cleared.stderr));
+    let shown = text(&rig.agent(&["show", "small"]).stdout);
+    assert!(
+        shown.contains("harness: (the profile's, else lean)"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_bad_harness_or_both_harness_flags_are_a_usage_error() {
+    let rig = Rig::start();
+    let bad = rig.agent(&["create", "bad", "--harness", "heavy"]);
+    assert_eq!(bad.status.code(), Some(2), "{}", text(&bad.stderr));
+    assert_eq!(rig.agent(&["show", "bad"]).status.code(), Some(1));
+    rig.agent(&["create", "ok", "--harness", "guided"]);
+    let both = rig.agent(&["update", "ok", "--harness", "lean", "--clear-harness"]);
+    assert_eq!(both.status.code(), Some(2));
+    assert!(text(&rig.agent(&["show", "ok"]).stdout).contains("harness: guided"));
+}

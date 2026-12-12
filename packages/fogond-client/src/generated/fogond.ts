@@ -1317,6 +1317,7 @@ export interface components {
             max_parallel_runs: number | null;
             talk: components["schemas"]["AgentTalk"];
             sandbox: components["schemas"]["AgentSandbox"];
+            harness: components["schemas"]["AgentHarness"];
             /** @description The projects it is assigned to, by name. */
             projects: string[];
             /** @description The projects that have it as their default agent. */
@@ -1324,6 +1325,11 @@ export interface components {
             created_at: components["schemas"]["NullableTimestamp"];
             updated_at: components["schemas"]["NullableTimestamp"];
         };
+        /**
+         * @description How much structure the base prompt of the agent's projects carries; null means the legacy profile's, else `lean`.
+         * @enum {string|null}
+         */
+        AgentHarness: "lean" | "guided" | null;
         AgentTemplate: {
             name: string;
             description: string;
@@ -1340,6 +1346,8 @@ export interface components {
             max_parallel_runs?: number;
             talk?: components["schemas"]["AgentTalk"];
             sandbox?: components["schemas"]["AgentSandboxUpdate"];
+            /** @enum {string} */
+            harness?: "lean" | "guided";
         };
         AgentSandboxUpdate: {
             /** @description The image; null clears it */
@@ -1354,6 +1362,7 @@ export interface components {
             max_parallel_runs?: number | null;
             talk?: components["schemas"]["AgentTalk"];
             sandbox?: components["schemas"]["AgentSandboxUpdate"];
+            harness?: components["schemas"]["AgentHarness"];
         };
         Conversation: {
             id: string;

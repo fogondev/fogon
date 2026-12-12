@@ -544,3 +544,122 @@ async fn two_projects_that_share_an_agent_with_different_profiles_block_the_plan
         plan.blockers[0]
     );
 }
+
+#[tokio::test]
+async fn the_prompt_is_rendered_with_the_harness_of_the_default_agent_else_the_profiles() {
+    let (factory, fake) = (factory(draft()), Fake::default());
+    applied(&factory, &fake).await;
+    let prompt_of = |fake: &Fake, name: &str| {
+        let state = fake.projects();
+        let project = state.projects.iter().find(|p| p.name == name).unwrap();
+        project.profile.system_prompt.clone().unwrap()
+    };
+    // The profile says nothing: lean, no working loop.
+    assert!(!prompt_of(&fake, "fogon").contains("## How to work"));
+
+    // The app sets the agent's harness: the next sync renders the prompt with it.
+    fake.projects().agents[0].harness = Some("guided".to_owned());
+    let plan = plan_sync(&ctx(&factory, &fake)).await.unwrap();
+    assert_eq!(plan.changes.len(), 2, "{}", plan.render());
+    applied(&factory, &fake).await;
+    assert!(prompt_of(&fake, "fogon").contains("## How to work"));
+    assert!(prompt_of(&fake, "web").contains("## How to work"));
+    assert!(plan_sync(&ctx(&factory, &fake)).await.unwrap().is_empty());
+
+    // A lean agent beats a profile that says guided.
+    let mut guided = draft();
+    guided.agent_profiles[0].harness = Some("guided".into());
+    let guided = self::factory(guided);
+    fake.projects().agents[0].harness = Some("lean".to_owned());
+    applied(&guided, &fake).await;
+    assert!(!prompt_of(&fake, "fogon").contains("## How to work"));
+
+    // Without an agent harness, the profile's applies again.
+    fake.projects().agents[0].harness = None;
+    applied(&guided, &fake).await;
+    assert!(prompt_of(&fake, "fogon").contains("## How to work"));
+}
+
+fn repos_of(fake: &Fake, name: &str) -> Vec<String> {
+    let state = fake.projects();
+    let project = state.projects.iter().find(|p| p.name == name).unwrap();
+    project.repos.iter().map(|r| r.url.clone()).collect()
+}
+
+#[tokio::test]
+async fn a_folder_project_keeps_the_repos_of_the_orchestrator_and_sync_warns_about_the_drift() {
+    let seeded = factory(draft()).with_folder_projects(&["web"]);
+    let fake = Fake::default();
+    applied(&seeded, &fake).await;
+    // The file is edited later: a new repository for `web` and another one for `fogon`.
+    let mut edited = draft();
+    edited.projects[0].repos[0].url = "https://github.com/fogondev/moved".into();
+    edited.projects[1].repos[0].url = "https://github.com/acme/web-moved".into();
+    let drifted = factory(edited).with_folder_projects(&["web"]);
+    let plan = plan_sync(&ctx(&drifted, &fake)).await.unwrap();
+    // `web` came from a folder: the orchestrator wins and the plan only warns.
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("project web lists other repositories")),
+        "{:?}",
+        plan.warnings
+    );
+    assert!(
+        !plan
+            .warnings
+            .iter()
+            .any(|w| w.contains("project fogon lists"))
+    );
+    // `fogon` is listed in factory.yaml (legacy): the file still owns its repositories.
+    assert_eq!(
+        plan.changes
+            .iter()
+            .map(|c| c.subject.as_str())
+            .collect::<Vec<_>>(),
+        ["fogon"]
+    );
+    applied(&drifted, &fake).await;
+    assert_eq!(repos_of(&fake, "web"), ["https://github.com/acme/web"]);
+    assert_eq!(
+        repos_of(&fake, "fogon"),
+        ["https://github.com/fogondev/moved"]
+    );
+}
+
+#[tokio::test]
+async fn a_folder_project_that_is_not_in_the_orchestrator_yet_is_seeded_from_its_file() {
+    let factory = factory(draft()).with_folder_projects(&["web"]);
+    let fake = Fake::default();
+    let plan = plan_sync(&ctx(&factory, &fake)).await.unwrap();
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    applied(&factory, &fake).await;
+    assert_eq!(repos_of(&fake, "web"), ["https://github.com/acme/web"]);
+}
+
+#[tokio::test]
+async fn done_criteria_and_base_branch_come_from_the_repo_file_at_every_sync() {
+    let fake = Fake::default();
+    let first = factory(draft()).with_folder_projects(&["web"]);
+    applied(&first, &fake).await;
+    let prompt_of = |fake: &Fake| {
+        let state = fake.projects();
+        let project = state.projects.iter().find(|p| p.name == "web").unwrap();
+        project.profile.system_prompt.clone().unwrap()
+    };
+    assert!(prompt_of(&fake).contains("CI is green"));
+    // The repo's file changed its criteria and branch: the next sync renders them, and it also
+    // drifted the repositories, which stay.
+    let mut edited = draft();
+    edited.projects[1].done_criteria = vec!["Docs are updated".into()];
+    edited.projects[1].base_branch = Some("main".into());
+    edited.projects[1].repos[0].url = "https://github.com/acme/elsewhere".into();
+    let second = factory(edited).with_folder_projects(&["web"]);
+    applied(&second, &fake).await;
+    let prompt = prompt_of(&fake);
+    assert!(prompt.contains("Docs are updated"), "{prompt}");
+    assert!(!prompt.contains("CI is green"), "{prompt}");
+    assert!(prompt.contains("Pull requests target `main`"), "{prompt}");
+    assert!(prompt.contains("https://github.com/acme/web"), "{prompt}");
+    assert!(!prompt.contains("elsewhere"), "{prompt}");
+}

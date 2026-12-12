@@ -668,3 +668,44 @@ fn a_repository_whose_name_is_not_a_project_name_is_still_a_github_origin() {
     let created = fresh.add("/home/a/site", Some("site-dev")).unwrap();
     assert_eq!(created.name, "site-dev");
 }
+
+#[test]
+fn a_renamed_project_file_warns_and_the_name_the_folder_was_opened_with_wins() {
+    let mut draft = factory_draft();
+    draft.projects.clear();
+    draft.agent_profiles.clear();
+    let mut store = project("store", "https://github.com/acme/shop");
+    store.agent_profile = None;
+    let folders = FakeFolders::with(&[("/home/a/shop", FolderProject::Found(store))]);
+    folders
+        .record_name(Path::new("/home/a/shop"), "shop")
+        .unwrap();
+    let loaded = load(draft, &folders).unwrap();
+    assert_eq!(loaded.factory.projects()[0].name.as_str(), "shop");
+    assert_eq!(loaded.opened[0].name, "shop");
+    assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+    let said = &loaded.warnings[0];
+    assert!(
+        said.contains("\"store\"") && said.contains("\"shop\""),
+        "{said}"
+    );
+    assert!(loaded.factory.is_folder_project("shop"));
+}
+
+#[test]
+fn a_folder_project_whose_name_was_not_edited_loads_without_a_warning() {
+    let mut draft = factory_draft();
+    draft.projects.clear();
+    draft.agent_profiles.clear();
+    let mut shop = project("shop", "https://github.com/acme/shop");
+    shop.agent_profile = None;
+    let folders = FakeFolders::with(&[("/home/a/shop", FolderProject::Found(shop))]);
+    folders
+        .record_name(Path::new("/home/a/shop"), "shop")
+        .unwrap();
+    let loaded = load(draft, &folders).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    // A project listed in factory.yaml is not a folder project.
+    let listed = load(factory_draft(), &FakeFolders::default()).unwrap();
+    assert!(!listed.factory.is_folder_project("listed"));
+}

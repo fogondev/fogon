@@ -355,6 +355,10 @@ pub struct AgentDto {
     /// Its sandbox: the image its sandboxes start from.
     #[serde(default, skip_serializing_if = "SandboxDto::is_empty")]
     pub sandbox: SandboxDto,
+    /// How much structure its rendered base prompt carries: `lean` or `guided`; absent: the
+    /// legacy profile's, else `lean` (T2.4d).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     /// The template it was created from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
@@ -378,6 +382,7 @@ impl From<&Agent> for AgentDto {
             sandbox: SandboxDto {
                 image: a.sandbox_image.clone(),
             },
+            harness: a.harness.clone(),
             template: a.template.clone(),
             created_at: a.created_at,
             updated_at: a.updated_at,
@@ -400,6 +405,7 @@ impl TryFrom<AgentDto> for Agent {
             talk_settings: dto.talk.settings(),
             guardrails: dto.guardrails.try_into()?,
             sandbox_image: dto.sandbox.image,
+            harness: dto.harness,
             template: dto.template,
             created_at: dto.created_at,
             updated_at: dto.updated_at,
@@ -1677,6 +1683,9 @@ pub struct CreateAgentBody {
     /// The sandbox image of the agent (the template has none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxDto>,
+    /// The harness of the agent: `lean` or `guided` (the template has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 impl CreateAgentBody {
@@ -1696,6 +1705,7 @@ impl CreateAgentBody {
             talk: self.talk.as_ref().map(TalkDto::config),
             talk_settings: self.talk.as_ref().map(TalkDto::settings),
             sandbox_image: self.sandbox.as_ref().and_then(|s| s.image.clone()),
+            harness: self.harness.clone(),
             guardrails: self
                 .guardrails
                 .clone()
@@ -1731,6 +1741,9 @@ pub struct PutAgentBody {
     /// Its sandbox: the image its sandboxes start from.
     #[serde(default, skip_serializing_if = "SandboxDto::is_empty")]
     pub sandbox: SandboxDto,
+    /// How much structure its rendered base prompt carries: `lean` or `guided`; absent clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     /// Ignored.
     #[serde(default, skip_serializing)]
     pub template: Option<String>,
@@ -1756,6 +1769,7 @@ impl PutAgentBody {
         agent.talk_settings = self.talk.settings();
         agent.guardrails = self.guardrails.try_into()?;
         agent.sandbox_image = self.sandbox.image;
+        agent.harness = self.harness;
         Ok(agent)
     }
 }

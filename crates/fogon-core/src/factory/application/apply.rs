@@ -58,6 +58,9 @@ pub struct DeclaredAgent {
     /// The image its sandboxes start from; none: the machine's own (the file is the whole agent,
     /// so none here clears it).
     pub sandbox_image: Option<String>,
+    /// `lean` or `guided` (T2.4d): how much structure the prompt `fogon sync` renders carries;
+    /// none: the legacy profile's, else `lean` (the file is the whole agent, so none clears it).
+    pub harness: Option<String>,
 }
 
 /// A project as the file declares it.
@@ -407,6 +410,11 @@ fn agent_differences(live: &Agent, desired: &Agent) -> Vec<FieldChange> {
         show(live.sandbox_image.as_deref()),
         show(desired.sandbox_image.as_deref()),
     );
+    push(
+        "harness",
+        show(live.harness.as_deref()),
+        show(desired.harness.as_deref()),
+    );
     if live.instructions != desired.instructions {
         fields.push(FieldChange {
             name: "instructions".to_owned(),
@@ -548,6 +556,7 @@ fn desired_agent(declared: &DeclaredAgent, live: &Agent) -> Agent {
     agent.talk = declared.talk.clone();
     agent.guardrails = declared.guardrails.clone();
     agent.sandbox_image.clone_from(&declared.sandbox_image);
+    agent.harness.clone_from(&declared.harness);
     agent
 }
 
@@ -564,6 +573,7 @@ fn new_agent(declared: &DeclaredAgent, workspace: &WorkspaceName) -> Agent {
     agent.talk = declared.talk.clone();
     agent.guardrails = declared.guardrails.clone();
     agent.sandbox_image.clone_from(&declared.sandbox_image);
+    agent.harness.clone_from(&declared.harness);
     agent.template.clone_from(&declared.template);
     agent
 }
@@ -1028,6 +1038,7 @@ async fn run(op: &Op, target: &dyn DeclarativeTarget) -> Result<(), WorkError> {
                 talk: Some(agent.talk.clone()),
                 guardrails: Some(agent.guardrails.clone()),
                 sandbox_image: agent.sandbox_image.clone(),
+                harness: agent.harness.clone(),
                 ..AgentOverrides::default()
             };
             let made = target
@@ -1080,6 +1091,7 @@ pub async fn export_declared(
                 talk: agent.talk,
                 guardrails: agent.guardrails,
                 sandbox_image: agent.sandbox_image,
+                harness: agent.harness,
             }
         })
         .collect();

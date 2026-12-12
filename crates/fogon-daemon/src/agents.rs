@@ -20,7 +20,8 @@ use fogon_core::factory::application::{DeclarativeTarget, PlaneTarget};
 use fogon_core::work::application::wire::{AgentDto, AgentTemplateDto, ProfileDto};
 use fogon_core::work::application::{AgentOverrides, ControlPlane, WorkError};
 use fogon_core::work::domain::{
-    Agent, AgentName, DomainError, TalkConfig, TalkSettings, WorkspaceName, validate_sandbox_image,
+    Agent, AgentName, DomainError, TalkConfig, TalkSettings, WorkspaceName, validate_harness,
+    validate_sandbox_image,
 };
 use fogon_orchestrator_client::UserClient;
 use serde::{Deserialize, Deserializer};
@@ -159,6 +160,7 @@ impl Entry {
                 "budget_tokens": dto.talk.budget_tokens,
             },
             "sandbox": {"image": dto.sandbox.image},
+            "harness": dto.harness,
             "projects": self.projects,
             "default_for": self.default_for,
             "created_at": rfc3339(dto.created_at),
@@ -350,6 +352,7 @@ struct CreateBody {
     max_parallel_runs: Option<u32>,
     talk: Option<Talk>,
     sandbox: Option<Sandbox>,
+    harness: Option<String>,
 }
 
 /// The body of `POST /v1/agents/{agent}`: what it names changes, the rest stays.
@@ -368,6 +371,9 @@ struct UpdateBody {
     max_parallel_runs: Option<Option<u32>>,
     talk: Option<Talk>,
     sandbox: Option<Sandbox>,
+    /// Absent keeps the harness, null clears it.
+    #[serde(default, deserialize_with = "nullable")]
+    harness: Option<Option<String>>,
 }
 
 /// The body that names an agent.
@@ -405,6 +411,12 @@ fn checked_image(sandbox: Option<&Sandbox>) -> Result<(), Response> {
         Some(image) => validate_sandbox_image(image).map_err(|e| invalid_body(&e.to_string())),
         None => Ok(()),
     }
+}
+
+fn checked_harness(harness: Option<&str>) -> Result<(), Response> {
+    harness.map_or(Ok(()), |harness| {
+        validate_harness(harness).map_err(|e| invalid_body(&e.to_string()))
+    })
 }
 
 /// The engine, or the answer when there is none (setup mode).
@@ -478,6 +490,7 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
     if let Err(response) = checked_cap(request.max_parallel_runs)
         .and_then(|()| checked_provider(request.provider.as_ref()))
         .and_then(|()| checked_image(request.sandbox.as_ref()))
+        .and_then(|()| checked_harness(request.harness.as_deref()))
     {
         return response;
     }
@@ -501,6 +514,7 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
             .sandbox
             .as_ref()
             .and_then(|sandbox| sandbox.image.clone().flatten()),
+        harness: request.harness.clone(),
     };
     let result = async {
         desk.target()
@@ -536,6 +550,7 @@ pub(crate) async fn update(
     if let Err(response) = checked_cap(request.max_parallel_runs.flatten())
         .and_then(|()| checked_provider(request.provider.as_ref()))
         .and_then(|()| checked_image(request.sandbox.as_ref()))
+        .and_then(|()| checked_harness(request.harness.as_ref().and_then(|h| h.as_deref())))
     {
         return response;
     }
@@ -576,6 +591,9 @@ pub(crate) async fn update(
         }
         if let Some(image) = request.sandbox.and_then(|sandbox| sandbox.image) {
             agent.sandbox_image = image;
+        }
+        if let Some(harness) = request.harness {
+            agent.harness = harness;
         }
         desk.target().edit_agent(&agent).await?;
         entry(&*desk, &name).await

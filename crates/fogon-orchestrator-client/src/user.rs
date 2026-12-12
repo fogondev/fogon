@@ -733,6 +733,7 @@ impl UserClient {
             sandbox: overrides
                 .sandbox_image
                 .map(|image| SandboxDto { image: Some(image) }),
+            harness: overrides.harness,
         };
         let dto: AgentDto = self
             .send(Method::POST, &self.scoped("/agents"), &body)
@@ -756,6 +757,7 @@ impl UserClient {
             sandbox: SandboxDto {
                 image: agent.sandbox_image.clone(),
             },
+            harness: agent.harness.clone(),
             template: None,
         };
         let dto: AgentDto = self
