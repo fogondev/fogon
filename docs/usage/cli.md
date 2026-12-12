@@ -65,7 +65,8 @@ token's own otherwise. `fogon orchestrator token create|revoke` take `--workspac
 
 ```
 fogon runtime register --orchestrator <url> --name <name> [--launcher sbx|docker|host] [--label L] --token-stdin [--print-token]
-fogon runtime serve [--token-file <path>] [...]
+fogon runtime serve [--token-file <path>] [--key-file <path>] [...]
+fogon runtime key [--key-file <path>] [--token-file <path>]
 fogon runtime status [--token-file <path>]
 ```
 
@@ -74,7 +75,24 @@ fogon runtime status [--token-file <path>]
 the file is read only when you pass it, and only if it is a regular file (not a link) owned by you with mode 0600 or
 stricter; one trailing newline is ignored. `register --print-token` is for a machine without a keychain: it prints the
 runtime's token once on standard output and stores it nowhere. See
-[orchestrator-and-runtimes.md](orchestrator-and-runtimes.md). Exit code 0 when done, 1 when it failed, 2 on a usage error.
+[orchestrator-and-runtimes.md](orchestrator-and-runtimes.md). `register` also makes the runtime's keypair for end-to-end
+encrypted secrets (see [secrets.md](secrets.md)): the private key goes to the keychain, the public key to the
+orchestrator; with `--print-token` pass `--key-file <path>` to write it to a new 0600 file instead. `runtime key` gives an
+already registered runtime a key (or publishes the one it has) and prints the public key. Exit code 0 when done, 1 when it
+failed, 2 on a usage error.
+
+## `fogon secret`
+
+```sh
+echo -n "$VALUE" | fogon secret set <NAME> (--agent <a> | --project <p>) [--runtime <r>]... --orchestrator <url>
+fogon secret ls --orchestrator <url>
+fogon secret rm <NAME> (--agent <a> | --project <p>) --orchestrator <url>
+```
+
+The value is read from standard input (never an argument) and encrypted on your machine to the runtimes' public keys; see
+[secrets.md](secrets.md). Same `--workspace` and `--token-stdin` as `fogon agent` (with `--token-stdin` the first line of
+standard input is the token and the rest is the value). All three need an admin token. Exit code 0 when done, 1 when it
+failed, 2 on a usage error (a value that is empty or has a line break included).
 
 ## `fogon agent`
 

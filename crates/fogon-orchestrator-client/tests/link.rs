@@ -109,6 +109,7 @@ fn spec(name: &str) -> RuntimeSpec {
         providers: vec!["claude-code".to_owned()],
         launchers: vec!["host".to_owned()],
         capacity: 2,
+        public_key: None,
     }
 }
 

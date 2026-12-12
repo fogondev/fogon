@@ -61,8 +61,14 @@ fn registering_keeps_the_runtime_token_in_the_keychain_and_prints_it_nowhere() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
     let kept = machine.keychain_entries();
-    assert_eq!(kept.len(), 1, "one entry in the keychain");
-    let runtime_token = &kept[0];
+    // The runtime's token and its private key for secrets (S6).
+    assert_eq!(kept.len(), 2, "two entries in the keychain");
+    let key_entry = kept
+        .iter()
+        .find(|entry| entry.starts_with("AGE-SECRET-KEY-1"))
+        .expect("the private key");
+    assert!(!said.contains(key_entry.as_str()), "{said}");
+    let runtime_token = kept.iter().find(|entry| *entry != key_entry).unwrap();
     assert!(runtime_token.len() >= 32);
     assert_ne!(runtime_token, &token, "the registration token was traded");
     assert!(!said.contains(runtime_token.as_str()), "{said}");
@@ -71,7 +77,9 @@ fn registering_keeps_the_runtime_token_in_the_keychain_and_prints_it_nowhere() {
     // Nothing on disk carries a secret.
     let file = std::fs::read_to_string(machine.home.path().join(".fogon/runtime.json")).unwrap();
     assert!(
-        !file.contains(runtime_token.as_str()) && !file.contains(&token),
+        !file.contains(runtime_token.as_str())
+            && !file.contains(key_entry.as_str())
+            && !file.contains(&token),
         "{file}"
     );
     assert!(

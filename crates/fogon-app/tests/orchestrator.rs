@@ -62,6 +62,7 @@ async fn the_server_runs_a_run_over_http_and_keeps_its_state_across_a_restart() 
             providers: vec!["claude-code".to_owned()],
             launchers: vec!["host".to_owned()],
             capacity: 1,
+            public_key: None,
         },
         Timeouts::default(),
     )

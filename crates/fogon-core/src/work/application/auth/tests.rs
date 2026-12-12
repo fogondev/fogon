@@ -12,6 +12,7 @@ use crate::work::testing::{AuthHarness, block_on};
 
 fn spec(name: &str) -> RegisterRuntime {
     RegisterRuntime {
+        public_key: None,
         name: name.to_owned(),
         labels: vec!["mac".to_owned()],
         providers: vec!["claude-code".to_owned()],
@@ -626,4 +627,44 @@ fn revoking_and_listing_within_a_workspace_stays_in_it() {
             .revoke_runtime_in(&WorkspaceName::default(), plane, "plain"),
     )
     .expect("own workspace");
+}
+
+#[test]
+fn a_runtime_registers_with_a_public_key_and_can_replace_it_but_only_with_a_key() {
+    let h = AuthHarness::new();
+    let key = format!("age1{}", "q".repeat(58));
+    let other = format!("age1{}", "p".repeat(58));
+    let reg = block_on(h.auth.issue(TokenKind::Registration, "boot", Some(60_000))).expect("issue");
+    let mut request = spec("mac");
+    request.public_key = Some(key.clone());
+    let done = block_on(h.auth.register(&reg.secret, &request)).expect("register");
+    assert_eq!(done.runtime.public_key.as_deref(), Some(key.as_str()));
+
+    block_on(h.auth.set_runtime_key(&done.runtime.id, &other)).expect("replace");
+    let seen = block_on(h.auth.seen(&done.runtime.id)).expect("seen");
+    assert_eq!(seen.public_key.as_deref(), Some(other.as_str()));
+
+    for bad in ["", "age1short", "AGE-SECRET-KEY-1QQQ", &key.to_uppercase()] {
+        assert!(
+            matches!(
+                block_on(h.auth.set_runtime_key(&done.runtime.id, bad)),
+                Err(AuthError::Invalid(_))
+            ),
+            "{bad:?} is not a public key"
+        );
+    }
+    assert_eq!(
+        block_on(h.auth.set_runtime_key("nobody", &key)),
+        Err(AuthError::Unauthorized)
+    );
+    // A registration with a bad key is refused before the one-time token is spent.
+    let again =
+        block_on(h.auth.issue(TokenKind::Registration, "boot", Some(60_000))).expect("issue");
+    let mut bad = spec("vps");
+    bad.public_key = Some("not-a-key".to_owned());
+    assert!(matches!(
+        block_on(h.auth.register(&again.secret, &bad)),
+        Err(AuthError::Invalid(_))
+    ));
+    assert!(block_on(h.auth.register(&again.secret, &spec("vps"))).is_ok());
 }

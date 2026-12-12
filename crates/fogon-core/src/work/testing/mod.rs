@@ -10,6 +10,8 @@ pub mod conformance;
 mod doubles;
 pub mod driver_conformance;
 mod memory;
+mod secrets;
+pub mod secrets_conformance;
 
 pub use audit::InMemoryAuditLog;
 pub use auth::{AuthHarness, InMemoryAuthStore, PlainCrypto};
@@ -17,3 +19,4 @@ pub use doubles::{
     CountingWaker, FixedClock, Harness, RecordingBus, SequentialIds, StaticAgentTemplates, block_on,
 };
 pub use memory::InMemoryWorkStore;
+pub use secrets::InMemorySecretStore;

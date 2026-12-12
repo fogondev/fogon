@@ -17,17 +17,19 @@ use fogon_app::{
 use fogon_core::factory::application::CredentialStore;
 use fogon_core::shared::domain::Secret;
 use fogon_core::work::domain::HEARTBEAT_MS;
+use fogon_core::work::runtime::SecretOpener;
 use fogon_launcher::config::SandboxConfig;
 use fogon_launcher::{DockerLauncher, HostLauncher, SbxLauncher};
-use fogon_orchestrator_client::{RuntimeSpec, server_version};
+use fogon_orchestrator_client::{RuntimeClient, RuntimeIdentity, RuntimeSpec, server_version};
 use serde_json::{Value, json};
 
 use crate::credentials::{
-    CREDENTIAL_NAME, Chain, Source, credentials_dir_from_env, current_uid, resolve,
+    CREDENTIAL_NAME, Chain, KEY_CREDENTIAL_NAME, Source, credentials_dir_from_env, current_uid,
+    resolve, resolve_key,
 };
 use crate::orchestrator::{
-    keep, keychain_problem, orchestrator_url, runtime_key, shutdown_signal, test_time_scale,
-    token_from_stdin,
+    keep, keychain_problem, orchestrator_url, runtime_identity_key, runtime_key, shutdown_signal,
+    test_time_scale, token_from_stdin,
 };
 use crate::say;
 
@@ -61,6 +63,15 @@ enum RuntimeCommand {
     /// plain process), `sbx` (the project's Docker Sandbox, named by `--sandbox`) or `docker` (one
     /// hardened container per run from `--image`, for servers without KVM).
     Serve(Box<ServeArgs>),
+    /// Give the orchestrator this runtime's public key, making one if it has none (S6, D143).
+    ///
+    /// For a runtime registered before secrets existed, or to rotate: it finds the private key
+    /// like `serve` does (keychain, systemd credential `fogon-runtime-key`, `--key-file`), makes a
+    /// new one when there is none (into the keychain, or into `--key-file` when that names a
+    /// file that does not exist yet, mode 0600), and tells the orchestrator the public key. It
+    /// prints the public key. Secrets encrypted to a previous key stop opening: set them again.
+    /// Exit code 0 when done, 1 when it failed.
+    Key(KeyArgs),
     /// Show what this machine is registered as and whether the orchestrator answers.
     ///
     /// Never prints a token. Exit code 0 when registered and its token is found (keychain, systemd
@@ -124,6 +135,23 @@ struct RegisterArgs {
     /// 0600 file for `--token-file`; it is never stored in a file by `fogon`.
     #[arg(long)]
     print_token: bool,
+    /// With `--print-token`: write the runtime's private key (for end-to-end encrypted secrets)
+    /// to this new file, mode 0600, instead of the keychain. Without it, such a runtime registers
+    /// with no key: run `fogon runtime key --key-file <PATH>` later.
+    #[arg(long, value_name = "PATH")]
+    key_file: Option<PathBuf>,
+}
+
+/// `fogon runtime key`.
+#[derive(Debug, Args)]
+struct KeyArgs {
+    /// The file with the runtime's private key, or where to create it when it has none (mode
+    /// 0600, never overwritten).
+    #[arg(long, value_name = "PATH")]
+    key_file: Option<PathBuf>,
+    /// A file with the runtime's token, when it is not in the keychain or a systemd credential.
+    #[arg(long, value_name = "PATH")]
+    token_file: Option<PathBuf>,
 }
 
 /// `fogon runtime status`.
@@ -142,6 +170,11 @@ struct ServeArgs {
     /// mode 0600 or stricter; there is no default path. One trailing newline is ignored.
     #[arg(long, value_name = "PATH")]
     token_file: Option<PathBuf>,
+    /// A file with the runtime's private key (the one `fogon runtime key` made), used only when
+    /// the keychain and the systemd credential `fogon-runtime-key` have none. Same rules as
+    /// `--token-file`. Without a key, a run that needs a secret fails naming it.
+    #[arg(long, value_name = "PATH")]
+    key_file: Option<PathBuf>,
     /// The orchestrator (default: the one this machine registered with).
     #[arg(long, value_name = "URL")]
     orchestrator: Option<String>,
@@ -263,6 +296,7 @@ pub(crate) fn run(
     match args.command {
         RuntimeCommand::Register(args) => register(err, &args, &home, env.store),
         RuntimeCommand::Serve(args) => serve(err, &args, &home, env.store),
+        RuntimeCommand::Key(args) => key(out, err, &args, &home, env.store),
         RuntimeCommand::Status(args) => status(out, err, &args, &home, env.store),
     }
 }
@@ -319,7 +353,19 @@ fn register(
             ),
         );
     }
+    // The runtime's keypair is made and kept before the one-time token is spent.
+    let identity = RuntimeIdentity::generate();
+    let kept_key = match keep_identity(store, args, &url, &identity) {
+        Ok(kept) => kept,
+        Err(problem) => {
+            return failed(
+                err,
+                &format!("the runtime key could not be kept ({problem}): nothing was registered"),
+            );
+        }
+    };
     let spec = RuntimeSpec {
+        public_key: kept_key.then(|| identity.recipient()),
         name: args.name.clone(),
         labels: args.labels.clone(),
         providers: vec![fogon_claude_code::PROVIDER.to_owned()],
@@ -333,28 +379,8 @@ fn register(
         Ok(registration) => registration,
         Err(error) => return failed(err, &format!("registration failed: {error}")),
     };
-    if args.print_token {
-        // The one time the token is shown: on stdout alone, so `> file` captures only it. A write
-        // that fails loses it, and says so.
-        if show_once(registration.token.expose()).is_err() {
-            return failed(
-                err,
-                &format!(
-                    "registered as {} but the token could not be written to standard output: ask \
-                     an admin to revoke the runtime and register again",
-                    registration.name
-                ),
-            );
-        }
-    } else if let Err(problem) = keep(store, &key, registration.token.expose()) {
-        return failed(
-            err,
-            &format!(
-                "registered as {} but the token could not be kept ({problem}): ask an admin to \
-                 revoke the runtime and register again",
-                registration.name
-            ),
-        );
+    if let Err(message) = deliver_token(store, args, &key, &registration) {
+        return failed(err, &message);
     }
     let record = Registered {
         orchestrator: url.clone(),
@@ -369,6 +395,171 @@ fn register(
     say(
         err,
         &registered_message(args.print_token, &registration, &url, store),
+    );
+    if !kept_key {
+        say(
+            err,
+            "no runtime key was made (no keychain): for end-to-end encrypted secrets run \
+             `fogon runtime key --key-file <PATH>`",
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+/// Hands the runtime its own token: printed once, or into the keychain.
+fn deliver_token(
+    store: &dyn CredentialStore,
+    args: &RegisterArgs,
+    key: &fogon_core::factory::application::CredentialKey,
+    registration: &fogon_orchestrator_client::Registration,
+) -> Result<(), String> {
+    if args.print_token {
+        // The one time the token is shown: on stdout alone, so `> file` captures only it. A write
+        // that fails loses it, and says so.
+        show_once(registration.token.expose()).map_err(|_| {
+            format!(
+                "registered as {} but the token could not be written to standard output: ask \
+                 an admin to revoke the runtime and register again",
+                registration.name
+            )
+        })
+    } else {
+        keep(store, key, registration.token.expose()).map_err(|problem| {
+            format!(
+                "registered as {} but the token could not be kept ({problem}): ask an admin to \
+                 revoke the runtime and register again",
+                registration.name
+            )
+        })
+    }
+}
+
+/// Keeps the new private key where this registration says: the keychain, or `--key-file` with
+/// `--print-token`. `false` when it is kept nowhere (the runtime then registers without a key).
+fn keep_identity(
+    store: &dyn CredentialStore,
+    args: &RegisterArgs,
+    url: &str,
+    identity: &RuntimeIdentity,
+) -> Result<bool, String> {
+    match (args.print_token, &args.key_file) {
+        (false, _) => keep(
+            store,
+            &runtime_identity_key(&args.name, url),
+            &identity.export(),
+        )
+        .map(|()| true),
+        (true, Some(path)) => write_key_file(path, identity).map(|()| true),
+        (true, None) => Ok(false),
+    }
+}
+
+/// Writes a new private key file, mode 0600, refusing to overwrite one.
+fn write_key_file(path: &Path, identity: &RuntimeIdentity) -> Result<(), String> {
+    use std::fs::OpenOptions;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|error| format!("cannot create {}: {}", path.display(), error.kind()))?;
+    writeln!(file, "{}", identity.export())
+        .map_err(|error| format!("cannot write {}: {}", path.display(), error.kind()))
+}
+
+/// The runtime's private key as `serve` and `key` find it: `None` when it has none.
+fn find_identity(
+    store: &dyn CredentialStore,
+    key_file: Option<&Path>,
+    name: &str,
+    url: &str,
+) -> Result<Option<RuntimeIdentity>, String> {
+    let key = runtime_identity_key(name, url);
+    let found = resolve_key(&Chain {
+        store,
+        key: &key,
+        credentials_dir: credentials_dir_from_env(),
+        token_file: key_file,
+        current_uid: &current_uid,
+    })?;
+    found
+        .map(|(secret, _)| RuntimeIdentity::parse(secret.expose()))
+        .transpose()
+}
+
+fn key(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    args: &KeyArgs,
+    home: &Path,
+    store: &dyn CredentialStore,
+) -> ExitCode {
+    let Some(saved) = load(home) else {
+        return failed(
+            err,
+            "this machine is not registered as a runtime: run `fogon runtime register`",
+        );
+    };
+    let token = match runtime_token(
+        store,
+        args.token_file.as_deref(),
+        &saved.name,
+        &saved.orchestrator,
+    ) {
+        Ok((token, _)) => token,
+        Err(message) => return failed(err, &message),
+    };
+    // A key file that does not exist yet is where a new key goes; one that does is read.
+    let existing_file = args.key_file.as_deref().filter(|path| path.exists());
+    let identity = match find_identity(store, existing_file, &saved.name, &saved.orchestrator) {
+        Ok(Some(identity)) => identity,
+        Ok(None) => {
+            let identity = RuntimeIdentity::generate();
+            let kept = match &args.key_file {
+                Some(path) => write_key_file(path, &identity),
+                None => keep(
+                    store,
+                    &runtime_identity_key(&saved.name, &saved.orchestrator),
+                    &identity.export(),
+                ),
+            };
+            if let Err(problem) = kept {
+                return failed(
+                    err,
+                    &format!("the runtime key could not be kept: {problem}"),
+                );
+            }
+            identity
+        }
+        Err(message) => return failed(err, &message),
+    };
+    let Some(runtime) = current_thread() else {
+        return failed(err, "cannot start the async runtime");
+    };
+    let sent = RuntimeClient::new(&saved.orchestrator, token.expose())
+        .map_err(|error| error.to_string())
+        .and_then(|client| {
+            runtime
+                .block_on(client.put_key(&identity.recipient()))
+                .map_err(|error| error.to_string())
+        });
+    if let Err(message) = sent {
+        return failed(
+            err,
+            &format!("the orchestrator did not take the key: {message}"),
+        );
+    }
+    say(out, &identity.recipient());
+    say(
+        err,
+        &format!(
+            "runtime {} has a key ({KEY_CREDENTIAL_NAME} for a systemd credential)",
+            saved.name
+        ),
     );
     ExitCode::SUCCESS
 }
@@ -448,6 +639,10 @@ fn serve(
         Ok((token, _)) => token,
         Err(message) => return failed(err, &message),
     };
+    let identity = match find_identity(store, args.key_file.as_deref(), &name, &url) {
+        Ok(identity) => identity,
+        Err(message) => return failed(err, &message),
+    };
     let parts = match parts(args, home, launcher, &name) {
         Ok(parts) => parts,
         Err(message) => return usage(err, &message),
@@ -457,6 +652,7 @@ fn serve(
         settings.labels.clone_from(&saved.labels);
         settings.slots = saved.capacity;
     }
+    settings.secrets = identity.map(|identity| Arc::new(identity) as Arc<dyn SecretOpener>);
     settings.heartbeat_every =
         Duration::from_millis(HEARTBEAT_MS.unsigned_abs()) / test_time_scale();
     settings.report = Arc::new(|line| {

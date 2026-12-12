@@ -1714,6 +1714,28 @@ impl ControlPlane {
         self.held(run, runtime).await
     }
 
+    /// The agent a run works as: the one its ticket names, else its project's default (the same
+    /// rule the claim follows). None when neither exists.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when the ticket of the run is gone; [`WorkError::Unavailable`].
+    pub async fn agent_of_run(&self, run: &Run) -> Result<Option<AgentName>, WorkError> {
+        let ticket = self
+            .store
+            .ticket(&run.ticket)
+            .await?
+            .ok_or_else(|| WorkError::NotFound {
+                kind: "ticket",
+                id: run.ticket.to_string(),
+            })?;
+        let default = self
+            .store
+            .project(&run.project)
+            .await?
+            .and_then(|project| project.default_agent);
+        Ok(crate::work::domain::agent_of(&ticket, default.as_ref()))
+    }
+
     /// Runs and tokens by project and state, the source of `GET /v1/stats`.
     ///
     /// # Errors

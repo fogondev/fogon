@@ -15,12 +15,12 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use fogon_core::work::application::{
-    AuthService, ControlPlane, EmptyPromptSource, Ports, TokenKind,
+    AuthService, ControlPlane, EmptyPromptSource, Ports, SecretService, TokenKind,
 };
 use fogon_core::work::domain::{AgentProfile, KeyPrefix, Project, WorkspaceName};
 use fogon_core::work::testing::{
-    FixedClock, InMemoryAuditLog, InMemoryAuthStore, InMemoryWorkStore, SequentialIds,
-    StaticAgentTemplates,
+    FixedClock, InMemoryAuditLog, InMemoryAuthStore, InMemorySecretStore, InMemoryWorkStore,
+    SequentialIds, StaticAgentTemplates,
 };
 use fogon_orchestrator_http::{EventHub, OrchestratorApi, Sha256Tokens, TokioWaker};
 use http_body_util::BodyExt;
@@ -34,6 +34,7 @@ pub struct World {
     pub auth: AuthService,
     pub auth_store: Arc<InMemoryAuthStore>,
     pub audit_log: Arc<InMemoryAuditLog>,
+    pub secret_store: Arc<InMemorySecretStore>,
     pub clock: Arc<FixedClock>,
     pub hub: Arc<EventHub>,
     pub admin: String,
@@ -46,8 +47,9 @@ pub async fn world_with(long_poll_ms: u64) -> World {
     let hub = Arc::new(EventHub::with_epoch("0badcafe"));
     let waker = Arc::new(TokioWaker::default());
     let ids = Arc::new(SequentialIds::default());
+    let work_store = Arc::new(InMemoryWorkStore::default());
     let plane = ControlPlane::new(Ports {
-        store: Arc::new(InMemoryWorkStore::default()),
+        store: work_store.clone(),
         clock: clock.clone(),
         ids: ids.clone(),
         bus: hub.clone(),
@@ -78,8 +80,16 @@ pub async fn world_with(long_poll_ms: u64) -> World {
         .expect("operator")
         .secret;
     let audit_log = Arc::new(InMemoryAuditLog::default());
+    let secret_store = Arc::new(InMemorySecretStore::default());
+    let secrets = SecretService::new(
+        secret_store.clone(),
+        work_store,
+        auth_store.clone(),
+        clock.clone(),
+    );
     let api = OrchestratorApi::new(plane.clone(), auth.clone(), waker, hub.clone())
         .with_audit_log(audit_log.clone())
+        .with_secrets(secrets)
         .with_long_poll_ms(long_poll_ms);
     let router = api.router();
     plane
@@ -97,6 +107,7 @@ pub async fn world_with(long_poll_ms: u64) -> World {
         auth,
         auth_store,
         audit_log,
+        secret_store,
         clock,
         hub,
         admin,

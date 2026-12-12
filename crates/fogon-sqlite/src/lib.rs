@@ -10,6 +10,7 @@ mod location;
 mod migrations;
 mod problems;
 mod schema;
+mod secrets;
 mod store;
 mod work;
 mod work_auth;

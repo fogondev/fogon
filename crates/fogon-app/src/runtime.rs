@@ -13,7 +13,7 @@ use fogon_core::work::application::{Clock, HeartbeatReply};
 use fogon_core::work::domain::{ClaimRequest, HEARTBEAT_MS, RunId};
 use fogon_core::work::runtime::{
     ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, Launcher, ProviderDriver, RunExecutor,
-    RuntimeLink, Signal, ToolGateway, Workspace,
+    RuntimeLink, SecretOpener, Signal, ToolGateway, Workspace,
 };
 use fogon_launcher::{
     DockerLauncher, Gateway, GitWorkspace, HostLauncher, PairSbxLauncher, SbxLauncher,
@@ -51,6 +51,9 @@ pub struct RuntimeSettings {
     pub executor: ExecutorConfig,
     /// Where it reports what it could not do (the loop never fails on it).
     pub report: Arc<dyn Fn(&str) + Send + Sync>,
+    /// What decrypts the secrets of its runs, with the key only this runtime holds (S6, D143);
+    /// none until it has one, and a run that has secrets then fails naming them.
+    pub secrets: Option<Arc<dyn SecretOpener>>,
 }
 
 impl RuntimeSettings {
@@ -65,6 +68,7 @@ impl RuntimeSettings {
             heartbeat_every: Duration::from_millis(HEARTBEAT_MS.unsigned_abs()),
             executor: ExecutorConfig::default(),
             report: Arc::new(|_| {}),
+            secrets: None,
         }
     }
 }
@@ -426,7 +430,8 @@ pub fn start_runtime(
                 .map(|gateway| gateway as Arc<dyn ToolGateway>),
         },
         settings.executor.clone(),
-    );
+    )
+    .with_secrets(settings.secrets.clone());
     let heartbeat = tokio::spawn(heartbeat_loop(
         link.clone(),
         channels.clone(),

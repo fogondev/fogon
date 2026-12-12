@@ -443,6 +443,7 @@ async fn remote_mode_every_tool_goes_over_http_to_the_orchestrator() {
             providers: vec!["claude-code".to_owned()],
             launchers: vec!["host".to_owned()],
             capacity: 1,
+            public_key: None,
         },
     )
     .await

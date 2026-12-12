@@ -384,6 +384,8 @@ async fn every_write_route_of_the_contract_records_an_entry() {
                 .replace("{project}", "fogon")
                 .replace("{key}", "FOGO-1")
                 .replace("{agent}", "reviewer")
+                .replace("{scope}", "project:fogon")
+                .replace("{name}", "API_KEY")
                 .replace("{runtime}", "nope")
                 .replace("{run}", "run-1")
                 .replace("{tool}", "tool")

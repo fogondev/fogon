@@ -32,7 +32,7 @@ const TOKEN_COLUMNS: [AuthTokens; 10] = [
     AuthTokens::RevokedAt,
 ];
 
-const RUNTIME_COLUMNS: [OrchRuntimes; 10] = [
+const RUNTIME_COLUMNS: [OrchRuntimes; 11] = [
     OrchRuntimes::Id,
     OrchRuntimes::Name,
     OrchRuntimes::Labels,
@@ -43,6 +43,7 @@ const RUNTIME_COLUMNS: [OrchRuntimes; 10] = [
     OrchRuntimes::RegisteredAt,
     OrchRuntimes::LastSeenAt,
     OrchRuntimes::DeregisteredAt,
+    OrchRuntimes::PublicKey,
 ];
 
 fn workspace_of(row: &SqliteRow, column: &str) -> Result<WorkspaceName, WorkError> {
@@ -93,6 +94,7 @@ fn runtime_from(row: &SqliteRow) -> Result<RuntimeRecord, WorkError> {
         workspace: workspace_of(row, "workspace")?,
         registered_at: int(row, "registered_at")?,
         last_seen_at: int(row, "last_seen_at")?,
+        public_key: opt_text(row, "public_key")?,
         deregistered_at: opt_int(row, "deregistered_at")?,
     })
 }
@@ -231,6 +233,7 @@ impl AuthStore for SqliteWorkStore {
                 runtime.registered_at.into(),
                 runtime.last_seen_at.into(),
                 runtime.deregistered_at.into(),
+                runtime.public_key.clone().into(),
             ]);
         exec(&mut tx, &insert).await?;
         tx.commit().await.map_err(|e| crate::work::driver(&e))?;
@@ -288,6 +291,7 @@ impl AuthStore for SqliteWorkStore {
                 runtime.registered_at.into(),
                 runtime.last_seen_at.into(),
                 runtime.deregistered_at.into(),
+                runtime.public_key.clone().into(),
             ]);
         exec(&mut tx, &insert).await?;
         tx.commit().await.map_err(|e| crate::work::driver(&e))
@@ -331,6 +335,19 @@ impl AuthStore for SqliteWorkStore {
             .and_where(Expr::col(OrchRuntimes::Id).eq(id));
         exec(&mut tx, &update).await?;
         tx.commit().await.map_err(|e| crate::work::driver(&e))
+    }
+
+    async fn set_runtime_key(&self, id: &str, public_key: &str) -> Result<bool, WorkError> {
+        let mut tx = self.state().write().await.map_err(from_state)?;
+        let mut update = Query::update();
+        update
+            .table(OrchRuntimes::Table)
+            .value(OrchRuntimes::PublicKey, public_key)
+            .and_where(Expr::col(OrchRuntimes::Id).eq(id))
+            .and_where(Expr::col(OrchRuntimes::DeregisteredAt).is_null());
+        let changed = exec(&mut tx, &update).await?;
+        tx.commit().await.map_err(|e| crate::work::driver(&e))?;
+        Ok(changed == 1)
     }
 
     async fn deregister_runtime(&self, id: &str, now: i64) -> Result<bool, WorkError> {

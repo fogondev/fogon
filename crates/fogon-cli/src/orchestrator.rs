@@ -17,8 +17,8 @@ use fogon_orchestrator_client::UserClient;
 use tokio::net::TcpListener;
 
 pub(crate) use connect::{
-    admin_token, keep, keychain_problem, orchestrator_url, runtime_key, shutdown_signal,
-    test_time_scale, token_from_stdin,
+    admin_token, keep, keychain_problem, orchestrator_url, runtime_identity_key, runtime_key,
+    shutdown_signal, test_time_scale, token_from_stdin,
 };
 
 use crate::say;

@@ -188,3 +188,24 @@ fn a_run_file_is_written_inside_the_sandbox_and_its_content_is_only_in_the_env_f
     assert!(plan.env.names().contains(&"FOGON_FILE_0"));
     assert!(!format!("{plan:?}").contains("S3CRET"));
 }
+
+#[test]
+fn a_secret_in_the_environment_is_only_in_the_env_file_never_in_the_arguments() {
+    let dir = PathBuf::from("/h");
+    let mut run = invocation(&dir);
+    run.env
+        .insert("API_KEY".to_owned(), "hunter2-plaintext".to_owned());
+    let plan = launcher(&dir)
+        .plan(&run, None, &|_| None, "fallback")
+        .unwrap();
+    assert!(plan.env.render().contains("API_KEY=hunter2-plaintext\n"));
+    assert!(
+        !plan.args.iter().any(|arg| arg.contains("hunter2")),
+        "argv: {:?}",
+        plan.args
+    );
+    assert!(
+        !format!("{:?}", plan.env).contains("hunter2"),
+        "Debug shows names only"
+    );
+}

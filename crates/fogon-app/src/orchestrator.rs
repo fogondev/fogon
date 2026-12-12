@@ -14,7 +14,8 @@ use brasa_sqlite::SqliteStore;
 use fogon_brasa::{BrasaTools, WorkTools};
 use fogon_core::work::application::{
     AuditLog, AuthError, AuthService, Clock, ControlPlane, EmptyPromptSource, HarnessCatalog,
-    HarnessPromptSource, MemoryPacks, NoTools, Ports, PromptSource, TokenKind, ToolHost, WorkError,
+    HarnessPromptSource, MemoryPacks, NoTools, Ports, PromptSource, SecretService, TokenKind,
+    ToolHost, WorkError,
 };
 use fogon_orchestrator_http::{EventHub, OrchestratorApi, Sha256Tokens, TokioWaker};
 use fogon_sqlite::SqliteWorkStore;
@@ -205,10 +206,13 @@ async fn build_server(
         prompts,
     });
     let audit: Arc<dyn AuditLog> = store.clone();
+    // The secrets are end-to-end encrypted ciphertext in the same state database (S6, D143).
+    let secrets = SecretService::new(store.clone(), store.clone(), store.clone(), clock.clone());
     let auth = AuthService::new(store, Arc::new(Sha256Tokens), clock, ids);
     let api = OrchestratorApi::new(control_plane.clone(), auth.clone(), waker, hub.clone())
         .with_tools(tools)
-        .with_audit_log(audit);
+        .with_audit_log(audit)
+        .with_secrets(secrets);
     Ok(OrchestratorServer {
         control_plane,
         auth,

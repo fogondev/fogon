@@ -31,7 +31,7 @@ const UNAUDITED: [(&str, &str); 6] = [
 ];
 
 /// The stable action of each write, by method and route (with the workspace prefix left out).
-const ACTIONS: [(&str, &str, &str); 17] = [
+const ACTIONS: [(&str, &str, &str); 19] = [
     ("POST", "/v1/workspaces", "workspace.create"),
     ("PUT", "/v1/projects/{project}", "project.apply"),
     ("POST", "/v1/projects/{project}/tickets", "ticket.create"),
@@ -58,14 +58,17 @@ const ACTIONS: [(&str, &str, &str); 17] = [
         "/v1/projects/{project}/default-agent",
         "agent.default",
     ),
+    ("PUT", "/v1/secrets/{scope}/{name}", "secret.put"),
+    ("DELETE", "/v1/secrets/{scope}/{name}", "secret.delete"),
     ("POST", "/v1/tokens", "token.create"),
     ("DELETE", "/v1/tokens/{id}", "token.revoke"),
     ("DELETE", "/v1/runtimes/{runtime}", "runtime.revoke"),
 ];
 
 /// The writes with their own name apart from the table: registration tokens and the runtime's own
-/// two (registering, leaving).
-const MORE_ACTIONS: [(&str, &str, &str); 3] = [
+/// three (registering, giving its key, leaving).
+const MORE_ACTIONS: [(&str, &str, &str); 4] = [
+    ("PUT", "/v1/runtime/key", "runtime.key"),
     ("POST", "/v1/runtimes/tokens", "runtime_token.create"),
     ("POST", "/v1/runtimes/register", "runtime.register"),
     ("DELETE", "/v1/runtime", "runtime.deregister"),

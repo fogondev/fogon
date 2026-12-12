@@ -174,6 +174,16 @@ impl AuthStore for InMemoryAuthStore {
         Ok(found)
     }
 
+    async fn set_runtime_key(&self, id: &str, public_key: &str) -> Result<bool, WorkError> {
+        match self.lock().runtimes.get_mut(id) {
+            Some(runtime) if runtime.deregistered_at.is_none() => {
+                runtime.public_key = Some(public_key.to_owned());
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     async fn touch_runtime(&self, id: &str, now: i64) -> Result<(), WorkError> {
         if let Some(runtime) = self.lock().runtimes.get_mut(id) {
             runtime.last_seen_at = now;

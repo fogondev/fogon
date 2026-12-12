@@ -22,10 +22,10 @@ use crate::db::{driver_error, exec, fetch, int, opt_int, opt_text, text};
 use crate::schema::{
     Agents, ApprovalCards, AuditLog, AuthTokens, ChatSessions, ChatTasks, Chats, MetricComments,
     MetricGuardRefusals, MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges,
-    MetricUsage, OrchRuntimes, Problems, ProjectMembers, Projects, RegistryRepos, Routing,
-    RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations,
-    SkillLoads, SyncChanges, SyncRuns, WorkAgentProjects, WorkAgents, WorkMessages, WorkProjects,
-    WorkRunEvents, WorkRuns, WorkTickets, Workflows, Workspaces,
+    MetricUsage, OrchRuntimes, OrchSecrets, Problems, ProjectMembers, Projects, RegistryRepos,
+    Routing, RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes,
+    SchemaMigrations, SkillLoads, SyncChanges, SyncRuns, WorkAgentProjects, WorkAgents,
+    WorkMessages, WorkProjects, WorkRunEvents, WorkRuns, WorkTickets, Workflows, Workspaces,
 };
 
 /// One schema statement of a migration.
@@ -200,6 +200,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_agents(),
         add_ticket_agents(),
         add_audit_log(),
+        add_secrets(),
     ]
 }
 
@@ -223,6 +224,41 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 29: end-to-end encrypted secrets (S6, D143). A runtime may have a public `age` key
+/// (`orch_runtimes.public_key`, nullable: a runtime registered before this has none until it
+/// gives one), and `orch_secrets` holds one armored ciphertext per (workspace, scope, name,
+/// runtime), the scope being `agent:<name>` or `project:<name>`. No plaintext column exists.
+/// Additive: no pre-migration backup, but a build that does not know this migration refuses the
+/// file (`NewerSchema`).
+fn add_secrets() -> Migration {
+    Migration {
+        version: 29,
+        name: "add_secrets",
+        statements: vec![
+            add_to(OrchRuntimes::Table, null_text_col(OrchRuntimes::PublicKey)),
+            create_table(
+                Table::create()
+                    .table(OrchSecrets::Table)
+                    .col(text_col(OrchSecrets::Workspace))
+                    .col(text_col(OrchSecrets::Scope))
+                    .col(text_col(OrchSecrets::Name))
+                    .col(text_col(OrchSecrets::Runtime))
+                    .col(text_col(OrchSecrets::Ciphertext))
+                    .col(big_col(OrchSecrets::CreatedAt))
+                    .col(big_col(OrchSecrets::UpdatedAt))
+                    .primary_key(
+                        Index::create()
+                            .col(OrchSecrets::Workspace)
+                            .col(OrchSecrets::Scope)
+                            .col(OrchSecrets::Name)
+                            .col(OrchSecrets::Runtime),
+                    )
+                    .take(),
+            ),
+        ],
     }
 }
 

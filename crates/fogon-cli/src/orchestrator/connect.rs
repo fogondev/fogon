@@ -36,6 +36,11 @@ pub(crate) fn runtime_key(name: &str, url: &str) -> CredentialKey {
     CredentialKey::orchestrator(&format!("runtime/{name}@{url}"))
 }
 
+/// The keychain entry of the private key (`age` identity) of runtime `name` (S6, D143).
+pub(crate) fn runtime_identity_key(name: &str, url: &str) -> CredentialKey {
+    CredentialKey::orchestrator(&format!("runtime-key/{name}@{url}"))
+}
+
 /// What the keychain said, without anything it could have carried.
 pub(crate) fn keychain_problem(store: &dyn CredentialStore, error: CredentialError) -> String {
     format!("{} ({})", error, store.name())

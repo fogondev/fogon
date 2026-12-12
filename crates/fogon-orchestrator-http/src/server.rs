@@ -18,16 +18,17 @@ use fogon_core::work::application::wire::{
     CreateAgentBody, CreateRegistrationBody, CreateTicketBody, CreateTokenBody,
     CreateWorkspaceBody, EventDto, EventsAckDto, EventsBatchDto, HeartbeatDto, MessageDto,
     MoveTicketBody, PostMessageBody, PostedDto, ProjectDto, ProjectStatsDto, PutAgentBody,
-    RegisterBody, RegisteredDto, RunDto, RuntimeDto, TaskDto, TicketDto, TokenDto, WorkspaceDto,
+    PutKeyBody, PutSecretBody, RegisterBody, RegisteredDto, RunDto, RunSecretDto, RuntimeDto,
+    SecretDto, TaskDto, TicketDto, TokenDto, WorkspaceDto,
 };
 use fogon_core::work::application::{
     AuditLog, AuditQuery, AuthError, AuthService, Completion, ControlPlane, CreateTicket,
-    NoAuditLog, NoTools, PostMessage, Principal, QueueWaker, RegisterRuntime, TicketFilter,
-    TokenKind, ToolHost,
+    NoAuditLog, NoTools, PostMessage, Principal, QueueWaker, RegisterRuntime, SecretService,
+    TicketFilter, TokenKind, ToolHost,
 };
 use fogon_core::work::domain::{
-    AgentName, ClaimRequest, DEFAULT_WORKSPACE, Origin, Project, RunId, TicketKey, TicketStatus,
-    WorkspaceName,
+    AgentName, ClaimRequest, DEFAULT_WORKSPACE, Origin, Project, RunId, SecretName, SecretScope,
+    TicketKey, TicketStatus, WorkspaceName,
 };
 use fogon_core::work::runtime::ToolCall;
 use serde::Deserialize;
@@ -44,7 +45,7 @@ use crate::error::ApiError;
 use crate::hub::{EventHub, Logged, Start, Subject};
 
 /// The contract version this server implements (`info.version` of `orchestrator.yaml`).
-pub const CONTRACT_VERSION: &str = "1.3.0";
+pub const CONTRACT_VERSION: &str = "1.4.0";
 
 /// A JSON body of most routes.
 const BODY_MAX: usize = 1024 * 1024;
@@ -71,6 +72,7 @@ pub(crate) struct Shared {
     pub(crate) hub: Arc<EventHub>,
     pub(crate) long_poll_max_ms: u64,
     pub(crate) audit: Arc<dyn AuditLog>,
+    pub(crate) secrets: Option<SecretService>,
 }
 
 /// The orchestrator's HTTP face: the use cases it serves and the hub its streams read.
@@ -98,6 +100,7 @@ impl OrchestratorApi {
                 hub,
                 long_poll_max_ms: LONG_POLL_MAX_MS,
                 audit: Arc::new(NoAuditLog),
+                secrets: None,
             }),
         }
     }
@@ -115,6 +118,14 @@ impl OrchestratorApi {
         self.rebuilt(|shared| shared.audit = audit)
     }
 
+    /// Keeps the end-to-end encrypted secrets of agents and projects (S6, D143) with `secrets`.
+    /// Without it the secret routes answer `501`: an orchestrator that is not given a place to keep
+    /// ciphertext keeps none.
+    #[must_use]
+    pub fn with_secrets(self, secrets: SecretService) -> Self {
+        self.rebuilt(|shared| shared.secrets = Some(secrets))
+    }
+
     /// Caps the long-poll lower than the protocol's 30 s (tests use a short one).
     #[must_use]
     pub fn with_long_poll_ms(self, max_ms: u64) -> Self {
@@ -130,6 +141,7 @@ impl OrchestratorApi {
             hub: self.shared.hub.clone(),
             long_poll_max_ms: self.shared.long_poll_max_ms,
             audit: self.shared.audit.clone(),
+            secrets: self.shared.secrets.clone(),
         };
         change(&mut shared);
         Self {
@@ -158,6 +170,8 @@ fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/v1/runs/{run}/tools/{tool}", post(call_tool))
         .route("/v1/runs/{run}/complete", post(complete_run))
+        .route("/v1/runs/{run}/secrets", get(run_secrets))
+        .route("/v1/runtime/key", axum::routing::put(put_runtime_key))
         .merge(user_routes())
         .fallback(|| async { ApiError::not_found() })
         .method_not_allowed_fallback(|| async {
@@ -301,6 +315,25 @@ fn agent_routes() -> Router<Arc<Shared>> {
             "/v1/workspaces/{ws}/tickets/{key}/agent",
             put(reassign_ticket),
         )
+        .merge(secret_routes())
+}
+
+/// The secret routes (S6): an administrator of the workspace stores the ciphertexts of a secret and
+/// lists what exists; no route ever returns a ciphertext to a user, and a runtime reads only its
+/// own (`/v1/runs/{run}/secrets`).
+fn secret_routes() -> Router<Arc<Shared>> {
+    use axum::routing::put;
+    Router::new()
+        .route("/v1/secrets", get(list_secrets))
+        .route("/v1/workspaces/{ws}/secrets", get(list_secrets))
+        .route(
+            "/v1/secrets/{scope}/{name}",
+            put(put_secret).delete(delete_secret),
+        )
+        .route(
+            "/v1/workspaces/{ws}/secrets/{scope}/{name}",
+            put(put_secret).delete(delete_secret),
+        )
 }
 
 /// The headers every response carries.
@@ -411,6 +444,7 @@ async fn register(
                 providers: body.providers,
                 launchers: body.launchers,
                 capacity: body.capacity,
+                public_key: body.public_key,
             },
         )
         .await?;
@@ -664,6 +698,86 @@ async fn revoke_runtime(
     no_content()
 }
 
+// ---- secrets (S6, D143)
+
+fn secret_service(shared: &Shared) -> Result<&SecretService, ApiError> {
+    shared.secrets.as_ref().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "secrets_unavailable",
+            "this orchestrator keeps no secrets",
+        )
+    })
+}
+
+fn secret_key(scope: &str, name: &str) -> Result<(SecretScope, SecretName), ApiError> {
+    Ok((SecretScope::parse(scope)?, SecretName::new(name)?))
+}
+
+async fn list_secrets(State(shared): State<Arc<Shared>>, caller: Caller<AsAdmin>) -> Reply {
+    let secrets = secret_service(&shared)?.list(&caller.workspace).await?;
+    ok(&json!({"secrets": secrets.iter().map(SecretDto::from).collect::<Vec<_>>()}))
+}
+
+async fn put_secret(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsAdmin>,
+    P((scope, name)): P<(String, String)>,
+    request: Request,
+) -> Reply {
+    let (scope, name) = secret_key(&scope, &name)?;
+    caller.audit_subject(&format!("{scope}/{name}"));
+    let body: PutSecretBody = json_body(request, BODY_MAX).await?;
+    let stored = secret_service(&shared)?
+        .put(&caller.workspace, &scope, &name, &body.ciphertexts)
+        .await?;
+    ok(&SecretDto::from(&stored))
+}
+
+async fn delete_secret(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsAdmin>,
+    P((scope, name)): P<(String, String)>,
+) -> Reply {
+    let (scope, name) = secret_key(&scope, &name)?;
+    secret_service(&shared)?
+        .delete(&caller.workspace, &scope, &name)
+        .await?;
+    no_content()
+}
+
+/// The secrets of a run the runtime holds, each with the runtime's own ciphertext (or none).
+async fn run_secrets(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsRuntime>,
+    P(run): P<String>,
+) -> Reply {
+    let (_, name) = caller.runtime()?;
+    let held = shared.plane.held_run(&RunId::new(run), name).await?;
+    let Some(service) = &shared.secrets else {
+        // No secret store: a run has none, whatever its agent is called.
+        return ok(&json!({"secrets": Vec::<RunSecretDto>::new()}));
+    };
+    let agent = shared.plane.agent_of_run(&held).await?;
+    let secrets = service
+        .for_run(&caller.workspace, name, agent.as_ref(), &held.project)
+        .await?;
+    ok(&json!({"secrets": secrets.iter().map(RunSecretDto::from).collect::<Vec<_>>()}))
+}
+
+/// A runtime gives its public key: what clients encrypt its secrets to.
+async fn put_runtime_key(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsRuntime>,
+    request: Request,
+) -> Reply {
+    let (id, name) = caller.runtime()?;
+    caller.audit_subject(name);
+    let body: PutKeyBody = json_body(request, BODY_MAX).await?;
+    shared.auth.set_runtime_key(id, &body.public_key).await?;
+    no_content()
+}
+
 // ---- agents
 
 fn agent_name(text: &str) -> Result<AgentName, ApiError> {
@@ -744,10 +858,14 @@ async fn delete_agent(
     caller: Caller<AsAdmin>,
     P(agent): P<String>,
 ) -> Reply {
-    shared
-        .plane
-        .delete_agent(&caller.workspace, &agent_name(&agent)?)
-        .await?;
+    let name = agent_name(&agent)?;
+    shared.plane.delete_agent(&caller.workspace, &name).await?;
+    // Its secrets go with it: an agent created later with the same name must not inherit them.
+    if let Some(secrets) = &shared.secrets {
+        secrets
+            .forget_scope(&caller.workspace, &SecretScope::Agent(name))
+            .await?;
+    }
     no_content()
 }
 

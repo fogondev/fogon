@@ -18,6 +18,7 @@ mod invocation;
 mod launcher;
 mod link;
 mod local_link;
+mod secrets;
 mod workspace;
 
 #[cfg(any(test, feature = "testing"))]
@@ -38,4 +39,5 @@ pub use invocation::{Invocation, RunFile};
 pub use launcher::{Canceller, LaunchError, Launcher, Process, ProcessExit, RunOwner};
 pub use link::{RuntimeLink, ToolCall, ToolReply};
 pub use local_link::{CLAIM_WAIT_MS, LocalLink};
+pub use secrets::SecretOpener;
 pub use workspace::{Workspace, WorkspaceError, workdir, workdir_for};

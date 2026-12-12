@@ -31,10 +31,19 @@
 # a body nor a secret is kept. A runtime's own protocol (claim, heartbeat, a run's start, events, tools and complete) is
 # not audited. `GET /v1/audit` is an admin's (of the workspace) or the operator's; the operator-level entries (a
 # workspace created) have no workspace and show in the operator's `default` view. 1.3.0 added it.
+#
+# Secrets (S6, D143): the secrets of agents and projects are end to end encrypted. Each runtime has an `age` (X25519)
+# keypair and gives the orchestrator only its public key (at registration, or `PUT /v1/runtime/key`); the admin's client
+# encrypts a secret to the public keys of the runtimes it picks and sends one armored ciphertext per runtime
+# (`PUT /v1/secrets/{scope}/{name}`). The orchestrator stores that ciphertext and nothing else: it refuses any value
+# that is not an armored `age` ciphertext, it never returns a ciphertext to a user (a list names the runtimes that hold
+# one), and a runtime reads only its own (`GET /v1/runs/{run}/secrets`, for a run it holds). `{scope}` is
+# `agent:<name>` or `project:<name>`. Audit records `secret.put`, `secret.delete` and `runtime.key`, never a value.
+# 1.4.0 added them; a 1.3 client keeps working.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.3.0
+  version: 1.4.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -79,6 +88,7 @@ tags:
   - name: events
   - name: tokens
   - name: agents
+  - name: secrets
   - name: audit
 
 paths:
@@ -185,6 +195,45 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Heartbeat" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/runtime/key:
+    put:
+      tags: [runtime]
+      operationId: putRuntimeKey
+      x-fogon-who: runtime
+      summary: "The runtime gives its public `age` key."
+      description: >-
+        What clients encrypt the runtime's secrets to; a runtime that registered without one (or that changes it) gives
+        it here. A new key makes the ciphertexts made for the old one useless: the secrets are set again.
+        `400 invalid_request` for a text that is not an `age` recipient.
+      parameters: [{ $ref: "#/components/parameters/Protocol" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PutKeyBody" }
+      responses:
+        "204": { description: Kept. }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/runs/{run}/secrets:
+    get:
+      tags: [runs]
+      operationId: getRunSecrets
+      x-fogon-who: runtime
+      summary: "The secrets of a run the runtime holds, each with the runtime's own ciphertext."
+      description: >-
+        The secrets of the run's agent and of its project; when both have one of the same name the project's wins. A
+        secret not encrypted to this runtime is listed with a null `ciphertext`: the runtime fails the run naming it.
+        `409 lease_lost` for a run the runtime does not hold.
+      parameters: [{ $ref: "#/components/parameters/Protocol" }, { $ref: "#/components/parameters/Run" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunSecretList" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/runs/{run}/start:
@@ -1100,6 +1149,59 @@ paths:
 
   # ---- agents (D138): the agents of a workspace, their templates and their assignment
 
+  /v1/secrets:
+    get:
+      tags: [secrets]
+      operationId: listSecrets
+      x-fogon-who: admin
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "The secrets of the workspace: names, scopes and which runtimes hold one. Never a ciphertext."
+      description: >-
+        `501 secrets_unavailable` on an orchestrator that keeps none.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SecretList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/secrets/{scope}/{name}:
+    put:
+      tags: [secrets]
+      operationId: putSecret
+      x-fogon-who: admin
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Stores a secret as the ciphertexts of the runtimes that may read it, replacing the ones it had."
+      description: >-
+        The body has one armored `age` ciphertext per runtime name; a runtime left out no longer holds the secret. The
+        orchestrator never takes a plaintext: `400 invalid_request` for a value that is not an `age` ciphertext, a
+        runtime the workspace does not have, no runtime at all or a bad scope or name; `404 not_found` when the agent or
+        project is not in the workspace.
+      parameters: [{ $ref: "#/components/parameters/Scope" }, { $ref: "#/components/parameters/SecretName" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PutSecretBody" }
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Secret" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [secrets]
+      operationId: deleteSecret
+      x-fogon-who: admin
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Deletes a secret."
+      parameters: [{ $ref: "#/components/parameters/Scope" }, { $ref: "#/components/parameters/SecretName" }]
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/agents:
     get:
       tags: [agents]
@@ -1285,6 +1387,58 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Ticket" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/secrets:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    get:
+      tags: [secrets]
+      operationId: listSecretsInWorkspace
+      x-fogon-who: admin
+      summary: "The secrets of the workspace: names, scopes and which runtimes hold one. Never a ciphertext."
+      description: >-
+        `501 secrets_unavailable` on an orchestrator that keeps none.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SecretList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/secrets/{scope}/{name}:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    put:
+      tags: [secrets]
+      operationId: putSecretInWorkspace
+      x-fogon-who: admin
+      summary: "Stores a secret as the ciphertexts of the runtimes that may read it, replacing the ones it had."
+      description: >-
+        The body has one armored `age` ciphertext per runtime name; a runtime left out no longer holds the secret. The
+        orchestrator never takes a plaintext: `400 invalid_request` for a value that is not an `age` ciphertext, a
+        runtime the workspace does not have, no runtime at all or a bad scope or name; `404 not_found` when the agent or
+        project is not in the workspace.
+      parameters: [{ $ref: "#/components/parameters/Scope" }, { $ref: "#/components/parameters/SecretName" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PutSecretBody" }
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Secret" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [secrets]
+      operationId: deleteSecretInWorkspace
+      x-fogon-who: admin
+      summary: "Deletes a secret."
+      parameters: [{ $ref: "#/components/parameters/Scope" }, { $ref: "#/components/parameters/SecretName" }]
+      responses:
+        "204": { description: Deleted. }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/workspaces/{ws}/agents:
@@ -1508,6 +1662,18 @@ components:
       required: true
       description: An agent's name, unique within its workspace.
       schema: { type: string, minLength: 1, maxLength: 64, pattern: "^[a-z][a-z0-9-]*$" }
+    Scope:
+      name: scope
+      in: path
+      required: true
+      description: What a secret belongs to, `agent:<name>` or `project:<name>`.
+      schema: { type: string, pattern: "^(agent|project):.+$" }
+    SecretName:
+      name: name
+      in: path
+      required: true
+      description: The secret's name, which is the environment variable the run reads it from. Never `FOGON_*`.
+      schema: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }
     Key:
       name: key
       in: path
@@ -1539,7 +1705,7 @@ components:
         `empty_message`, `message_too_long`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `forbidden`;
         404 `not_found`; 409 `conflict`, `invalid_transition`, `lease_lost`, `seq_gap` (with `expected_seq`);
         413 `payload_too_large`, `batch_too_large`, `event_too_large`; 415 `unsupported_media_type`;
-        426 `protocol_unsupported` (with `supported`); 500 `internal`; 503 `unavailable`, `too_many_streams`.
+        426 `protocol_unsupported` (with `supported`); 500 `internal`; 501 `secrets_unavailable`; 503 `unavailable`, `too_many_streams`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1924,6 +2090,7 @@ components:
         providers: { type: array, minItems: 1, maxItems: 8, items: { type: string, minLength: 1, maxLength: 64 } }
         launchers: { type: array, maxItems: 8, items: { type: string, minLength: 1, maxLength: 64 } }
         capacity: { type: integer, minimum: 1, maximum: 64 }
+        public_key: { type: string, pattern: "^age1[a-z0-9]{58}$", description: "The runtime's public `age` key, which clients encrypt its secrets to (S6)." }
 
     Registered:
       type: object
@@ -1949,6 +2116,54 @@ components:
         registered_at: { type: integer }
         last_seen_at: { type: integer }
         online: { type: boolean }
+        public_key: { type: string, description: "The runtime's public `age` key; absent until the runtime gives one (S6)." }
+
+    PutKeyBody:
+      type: object
+      required: [public_key]
+      properties:
+        public_key: { type: string, pattern: "^age1[a-z0-9]{58}$" }
+
+    PutSecretBody:
+      type: object
+      required: [ciphertexts]
+      properties:
+        ciphertexts:
+          type: object
+          minProperties: 1
+          maxProperties: 64
+          description: "Runtime name to its armored `age` ciphertext (at most 32 KiB each)."
+          additionalProperties: { type: string }
+
+    Secret:
+      type: object
+      required: [scope, name, runtimes, created_at, updated_at]
+      properties:
+        scope: { type: string, description: "`agent:<name>` or `project:<name>`." }
+        name: { type: string }
+        runtimes: { type: array, items: { type: string }, description: "The runtimes that hold a ciphertext of it." }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+
+    SecretList:
+      type: object
+      required: [secrets]
+      properties:
+        secrets: { type: array, items: { $ref: "#/components/schemas/Secret" } }
+
+    RunSecret:
+      type: object
+      required: [scope, name, ciphertext]
+      properties:
+        scope: { type: string }
+        name: { type: string }
+        ciphertext: { type: [string, "null"], description: "The asking runtime's own ciphertext; null when there is none." }
+
+    RunSecretList:
+      type: object
+      required: [secrets]
+      properties:
+        secrets: { type: array, items: { $ref: "#/components/schemas/RunSecret" } }
 
     RuntimeList:
       type: object

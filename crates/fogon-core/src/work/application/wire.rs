@@ -1022,6 +1022,9 @@ pub struct RegisterBody {
     pub launchers: Vec<String>,
     /// How many runs at once.
     pub capacity: u32,
+    /// Its public `age` key, which clients encrypt its secrets to (S6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
 }
 
 /// The answer to a registration.
@@ -1072,6 +1075,9 @@ pub struct RuntimeDto {
     pub last_seen_at: i64,
     /// Whether it was heard from lately.
     pub online: bool,
+    /// Its public `age` key; none until the runtime gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
 }
 
 impl From<&super::RuntimeView> for RuntimeDto {
@@ -1086,7 +1092,101 @@ impl From<&super::RuntimeView> for RuntimeDto {
             registered_at: v.runtime.registered_at,
             last_seen_at: v.runtime.last_seen_at,
             online: v.online,
+            public_key: v.runtime.public_key.clone(),
         }
+    }
+}
+
+/// The body of `PUT /v1/runtime/key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutKeyBody {
+    /// The runtime's public `age` key.
+    pub public_key: String,
+}
+
+/// The body of `PUT /v1/secrets/{scope}/{name}`: the secret encrypted to each runtime that may
+/// read it. There is no plaintext field: the orchestrator never takes one.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutSecretBody {
+    /// Runtime name to its armored `age` ciphertext.
+    pub ciphertexts: std::collections::BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for PutSecretBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PutSecretBody")
+            .field("runtimes", &self.ciphertexts.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+/// A secret as the lists show it: never a ciphertext.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretDto {
+    /// What it belongs to: `agent:<name>` or `project:<name>`.
+    pub scope: String,
+    /// Its name (the variable of the run).
+    pub name: String,
+    /// The runtimes that can decrypt it.
+    pub runtimes: Vec<String>,
+    /// When it was first stored, Unix milliseconds.
+    pub created_at: i64,
+    /// When it was last written.
+    pub updated_at: i64,
+}
+
+impl From<&crate::work::domain::SecretSummary> for SecretDto {
+    fn from(secret: &crate::work::domain::SecretSummary) -> Self {
+        Self {
+            scope: secret.scope.to_string(),
+            name: secret.name.to_string(),
+            runtimes: secret.runtimes.clone(),
+            created_at: secret.created_at,
+            updated_at: secret.updated_at,
+        }
+    }
+}
+
+/// A secret of a run as the asking runtime gets it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSecretDto {
+    /// What it belongs to: `agent:<name>` or `project:<name>`.
+    pub scope: String,
+    /// Its name.
+    pub name: String,
+    /// The runtime's own armored ciphertext; null when the secret was not encrypted to it.
+    pub ciphertext: Option<String>,
+}
+
+impl std::fmt::Debug for RunSecretDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunSecretDto")
+            .field("scope", &self.scope)
+            .field("name", &self.name)
+            .field("has_ciphertext", &self.ciphertext.is_some())
+            .finish()
+    }
+}
+
+impl From<&crate::work::domain::RunSecret> for RunSecretDto {
+    fn from(secret: &crate::work::domain::RunSecret) -> Self {
+        Self {
+            scope: secret.scope.to_string(),
+            name: secret.name.to_string(),
+            ciphertext: secret.ciphertext.clone(),
+        }
+    }
+}
+
+impl TryFrom<RunSecretDto> for crate::work::domain::RunSecret {
+    type Error = DomainError;
+
+    fn try_from(dto: RunSecretDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            scope: crate::work::domain::SecretScope::parse(&dto.scope)?,
+            name: crate::work::domain::SecretName::new(&dto.name)?,
+            ciphertext: dto.ciphertext,
+        })
     }
 }
 

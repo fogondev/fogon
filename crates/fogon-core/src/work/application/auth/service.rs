@@ -363,6 +363,7 @@ impl AuthService {
             launchers: request.launchers.clone(),
             capacity: request.capacity,
             workspace: workspace.clone(),
+            public_key: request.public_key.clone(),
             registered_at: now,
             last_seen_at: now,
             deregistered_at: None,
@@ -478,6 +479,25 @@ impl AuthService {
                 id: id_or_name.to_owned(),
             })?;
         self.deregister(plane, &found.id).await
+    }
+
+    /// Sets the public key of the runtime that is calling (S6): what clients encrypt its secrets
+    /// to. Giving another key makes the ciphertexts made for the old one useless.
+    ///
+    /// # Errors
+    /// [`AuthError::Invalid`] for a text that is not a key; [`AuthError::Unauthorized`] when the
+    /// runtime is not registered.
+    pub async fn set_runtime_key(
+        &self,
+        runtime_id: &str,
+        public_key: &str,
+    ) -> Result<(), AuthError> {
+        super::model::check_public_key(public_key)?;
+        if self.store.set_runtime_key(runtime_id, public_key).await? {
+            Ok(())
+        } else {
+            Err(AuthError::Unauthorized)
+        }
     }
 
     /// The registry entry of a runtime that is calling, by id; notes that it was heard from.
