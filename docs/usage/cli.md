@@ -64,7 +64,7 @@ token's own otherwise. `fogon orchestrator token create|revoke` take `--workspac
 ## `fogon runtime`
 
 ```
-fogon runtime register --orchestrator <url> --name <name> [--launcher sbx|docker|host] [--label L] --token-stdin [--print-token]
+fogon runtime register --orchestrator <url> --name <name> [--launcher sbx|docker|host] [--label L] --token-stdin [--save-token <path>|-]
 fogon runtime serve [--token-file <path>] [--key-file <path>] [...]
 fogon runtime key [--key-file <path>] [--token-file <path>]
 fogon runtime status [--token-file <path>]
@@ -73,11 +73,14 @@ fogon runtime status [--token-file <path>]
 `serve` finds the runtime's token in the keychain, else in the systemd credential `fogon-runtime-token`
 (`$CREDENTIALS_DIRECTORY`, `LoadCredential=` in the unit), else in the file of `--token-file`. The flag has no default:
 the file is read only when you pass it, and only if it is a regular file (not a link) owned by you with mode 0600 or
-stricter; one trailing newline is ignored. `register --print-token` is for a machine without a keychain: it prints the
-runtime's token once on standard output and stores it nowhere. See
+stricter; one trailing newline is ignored. The file is opened once, without following a link and without blocking, and
+a pipe or a device is refused. `register --save-token` is for a machine without a keychain: `--save-token <path>` writes
+the runtime's token to a new 0600 file (an existing path is refused, before the registration token is spent; read it
+with `--token-file`), and `--save-token -` prints it once on standard output, only when that is not a terminal, to pipe
+into `systemd-creds encrypt --name=fogon-runtime-token - <file>`. Without the flag the token goes to the keychain. See
 [orchestrator-and-runtimes.md](orchestrator-and-runtimes.md). `register` also makes the runtime's keypair for end-to-end
 encrypted secrets (see [secrets.md](secrets.md)): the private key goes to the keychain, the public key to the
-orchestrator; with `--print-token` pass `--key-file <path>` to write it to a new 0600 file instead. `runtime key` gives an
+orchestrator; with `--save-token` pass `--key-file <path>` to write it to a new 0600 file instead. `runtime key` gives an
 already registered runtime a key (or publishes the one it has) and prints the public key. Exit code 0 when done, 1 when it
 failed, 2 on a usage error.
 

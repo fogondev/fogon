@@ -7,7 +7,7 @@ a plaintext secret. Only the runtimes you pick can open them.
 
 1. Each runtime makes an age (X25519) keypair at `fogon runtime register`. The public key goes to the orchestrator; the
    private key stays on the runtime's machine, stored like its token: the keychain, else the systemd credential
-   `fogon-runtime-key`, else a 0600 file passed with `fogon runtime serve --key-file`. With `register --print-token`
+   `fogon-runtime-key`, else a 0600 file passed with `fogon runtime serve --key-file`. With `register --save-token`
    (no keychain) pass `--key-file <path>` to `register` to write the new key to that file.
 2. `fogon secret set` reads the value from standard input, encrypts it once for each chosen runtime and uploads the
    ciphertexts. By default that is every runtime of the workspace that has a key; `--runtime <name>` (repeatable)
