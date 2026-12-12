@@ -27,3 +27,7 @@ it again changes nothing. Spaces that already contain a `/` are left as they are
 want a copy of the old names (`brasa` backups keep working).
 
 With the `brasa` CLI, pass the new name: `brasa --space default/shop show`.
+
+Upgrading moves every space of the old store to `default/<space>`, including the memory of projects that later belong
+to another workspace: workspaces arrived together with this move, so before it every project was in `default`. The
+`brasa` CLI reads `default/default` when no `--space` or `$BRASA_SPACE` is given, where the old `default` space went.
