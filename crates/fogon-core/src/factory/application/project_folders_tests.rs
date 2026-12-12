@@ -137,8 +137,56 @@ fn a_factory_without_folders_loads_exactly_as_before() {
     let loaded = load(factory_draft(), &folders).unwrap();
     let plain = load_factory(&Source(factory_draft()), &Env).unwrap();
     assert_eq!(loaded.factory, plain);
-    assert!(loaded.warnings.is_empty());
     assert!(loaded.opened.is_empty());
+}
+
+#[test]
+fn legacy_definitions_in_factory_yaml_load_with_one_warning_naming_export() {
+    let folders = FakeFolders::default();
+    let loaded = load(factory_draft(), &folders).unwrap();
+    // Nothing is lost: the listed project and its profile are still there.
+    assert_eq!(loaded.factory.projects().len(), 1);
+    assert_eq!(loaded.factory.agent_profiles().len(), 1);
+    assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+    assert!(
+        loaded.warnings[0].contains("fogon export"),
+        "{:?}",
+        loaded.warnings
+    );
+    assert!(
+        loaded.warnings[0].contains("projects"),
+        "{:?}",
+        loaded.warnings
+    );
+    assert!(
+        loaded.warnings[0].contains("agent_profiles"),
+        "{:?}",
+        loaded.warnings
+    );
+}
+
+#[test]
+fn a_factory_without_definitions_loads_without_the_legacy_warning() {
+    let mut draft = factory_draft();
+    draft.projects.clear();
+    draft.agent_profiles.clear();
+    let loaded = load(draft, &FakeFolders::default()).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+}
+
+#[test]
+fn a_folder_project_with_no_profile_in_the_file_uses_the_fallback_agent() {
+    let mut draft = factory_draft();
+    draft.projects.clear();
+    draft.agent_profiles.clear();
+    let mut web = project("web", "https://github.com/acme/web");
+    web.agent_profile = None;
+    let folders = FakeFolders::with(&[("/home/a/web", FolderProject::Found(web))]);
+    let loaded = load(draft, &folders).unwrap();
+    assert_eq!(
+        loaded.factory.projects()[0].agent_profile.as_str(),
+        "default"
+    );
 }
 
 #[test]
@@ -213,8 +261,17 @@ fn a_folder_that_is_gone_is_skipped_with_a_warning() {
             found("here", "https://github.com/acme/here"),
         ),
     ]);
-    let loaded = load(factory_draft(), &folders).unwrap();
-    assert_eq!(loaded.factory.projects().len(), 2);
+    let mut draft = factory_draft();
+    draft.projects.clear();
+    draft.agent_profiles.clear();
+    let mut here = project("here", "https://github.com/acme/here");
+    here.agent_profile = None;
+    folders
+        .projects
+        .borrow_mut()
+        .insert(PathBuf::from("/home/a/here"), FolderProject::Found(here));
+    let loaded = load(draft, &folders).unwrap();
+    assert_eq!(loaded.factory.projects().len(), 1);
     assert_eq!(loaded.warnings.len(), 1);
     assert!(loaded.warnings[0].contains("/home/a/gone"));
     assert_eq!(loaded.opened.len(), 1);

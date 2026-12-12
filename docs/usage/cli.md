@@ -24,7 +24,9 @@ A remote orchestrator needs a user token: `fogon login`, or the variable `FOGON_
 
 ## `fogon init`
 
-Sets the machine up and writes `~/.fogon/factory.yaml` (never with a token), then runs the doctor.
+Sets the machine up and writes `~/.fogon/factory.yaml` (never with a token), then runs the doctor. The file is
+machine config only (D151): the orchestrator, the provider, the memory repository and the usage-data answer.
+Projects and agents are definitions of the orchestrator, not lines of this file.
 
 ```sh
 fogon init                                              # asks; local is the default
@@ -37,6 +39,18 @@ It asks, in order: local or remote (and the URL), the launcher (local only), pro
 the usage-data answer. Every question has a flag; without a terminal a missing answer is a usage error. Without
 `--yes` it only prints the plan. An existing file is kept unless `--replace` (the old one is saved as
 `factory.yaml.bak.<time>`). With the `sbx` launcher and projects, the runtime makes each sandbox on its first run.
+
+`--project <clone>` opens the clone as a project folder, exactly as `fogon project add` does (it must be inside your
+home): it is listed in `~/.fogon/folders.yaml` and its `.fogon/project.yaml` is created when missing. Nothing about it
+is written to `factory.yaml`. Run `fogon sync` afterwards to create the project in the orchestrator.
+
+### Legacy `projects:` and `agent_profiles:`
+
+Older files still list `projects:` and `agent_profiles:`. They are read as before, and every command that loads the file
+prints one warning: `factory.yaml still defines projects and agent_profiles ... Run `fogon export` ...`. Nothing is
+lost: `fogon sync` still converts them into agents and assignments. To migrate, run `fogon export -o fogon.yaml
+--orchestrator <url>` after a sync, keep that file with `fogon apply`, and delete the two keys from `factory.yaml`.
+A project with no profile of its own uses the agent `default`, made from the first entry of `providers:`.
 
 ## `fogon login` and `fogon logout`
 
@@ -270,7 +284,9 @@ fogon project add ~/code/shop --name shop   # opens a folder as a project (.fogo
 fogon project remove shop                   # closes it; the folder is untouched
 ```
 
-Run `fogon sync` afterwards. Closing a project never deletes it from the orchestrator.
+Run `fogon sync` afterwards. Closing a project never deletes it from the orchestrator. Neither command writes
+`projects:` or `agent_profiles:` to `factory.yaml` (D151); a project that file still lists (legacy) cannot be closed
+from here.
 
 ## `fogon sandbox`
 

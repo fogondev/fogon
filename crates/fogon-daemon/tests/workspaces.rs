@@ -128,7 +128,10 @@ fn without_the_parameter_the_list_is_every_project_in_file_order() {
     let daemon = home.start(&[]);
     let all = until_ok(&daemon, "/v1/projects");
     assert_eq!(names(&all, "projects"), ["demo", "shop"]);
-    assert_eq!(all["warnings"], json!([]));
+    // The file still lists its projects (legacy, D151): one warning names `fogon export`.
+    let warnings = all["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].as_str().unwrap().contains("fogon export"));
 }
 
 #[test]

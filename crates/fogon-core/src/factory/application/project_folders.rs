@@ -107,6 +107,9 @@ pub fn load_factory_with_folders(
     let list = folders.opened()?;
     let mut issues = Vec::new();
     let mut warnings = Vec::new();
+    if let Some(warning) = legacy_warning(&draft) {
+        warnings.push(warning);
+    }
     let mut opened: Vec<OpenedProject> = Vec::new();
     // The file that defined each name, for the error of a repeat.
     let mut origins: Vec<(String, String)> = draft
@@ -164,6 +167,23 @@ pub fn load_factory_with_folders(
             Err(LoadFactoryError::Invalid(merged))
         }
     }
+}
+
+/// The one line that says `factory.yaml` still defines what the orchestrator owns (D151).
+fn legacy_warning(draft: &crate::factory::domain::FactoryDraft) -> Option<String> {
+    let legacy: Vec<&str> = [
+        (!draft.projects.is_empty()).then_some("projects"),
+        (!draft.agent_profiles.is_empty()).then_some("agent_profiles"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!legacy.is_empty()).then(|| {
+        format!(
+            "factory.yaml still defines {}: they are definitions of the orchestrator now (D151); they are read for now. Run `fogon export` to save them as a file `fogon apply` takes, then remove them from factory.yaml",
+            legacy.join(" and ")
+        )
+    })
 }
 
 /// An issue found under `projects[i]` of a folder project, pointing at its file instead.

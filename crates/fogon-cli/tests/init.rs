@@ -23,9 +23,10 @@ fn init(machine: &Machine, extra: &[&str], stdin: &str) -> std::process::Output 
     machine.run(&args, stdin)
 }
 
-/// A git clone whose `origin` is `url`, with `.fogon/`.
-fn clone_of(url: &str) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+/// A git clone whose `origin` is `url`, with `.fogon/`, inside the machine's home (a folder must
+/// be inside it to be opened).
+fn clone_of(machine: &Machine, url: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir_in(machine.home.path()).unwrap();
     for args in [vec!["init", "-q"], vec!["remote", "add", "origin", url]] {
         let status = std::process::Command::new("git")
             .arg("-C")
@@ -123,7 +124,7 @@ fn the_doctor_runs_at_the_end_and_its_failure_is_the_exit_code() {
 #[test]
 fn projects_with_sandboxes_wait_for_sandbox_up_before_the_doctor() {
     let machine = Machine::new();
-    let clone = clone_of("https://github.com/acme/web");
+    let clone = clone_of(&machine, "https://github.com/acme/web");
     let run = init(
         &machine,
         &[
@@ -145,8 +146,52 @@ fn projects_with_sandboxes_wait_for_sandbox_up_before_the_doctor() {
         "{shown}"
     );
     let written = fs::read_to_string(file(&machine)).unwrap();
-    assert!(written.contains("home: true"), "{written}");
     assert!(written.contains("sbx"), "{written}");
+}
+
+#[test]
+fn init_writes_no_projects_or_agent_profiles_and_opens_the_clone_as_a_folder() {
+    let machine = Machine::new();
+    let clone = clone_of(&machine, "https://github.com/acme/web");
+    let run = init(
+        &machine,
+        &["--project", as_str(clone.path()), "--skip-doctor"],
+        "",
+    );
+    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
+    let written = fs::read_to_string(file(&machine)).unwrap();
+    assert!(!written.contains("projects:"), "{written}");
+    assert!(!written.contains("agent_profiles:"), "{written}");
+    assert!(!written.contains("home: true"), "{written}");
+    let folders = fs::read_to_string(machine.home.path().join(".fogon/folders.yaml")).unwrap();
+    assert!(folders.contains("web"), "{folders}");
+    let project = fs::read_to_string(clone.path().join(".fogon/project.yaml")).unwrap();
+    assert!(project.contains("https://github.com/acme/web"), "{project}");
+}
+
+#[test]
+fn a_clone_outside_the_home_is_refused_before_anything_is_written() {
+    let machine = Machine::new();
+    let outside = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "https://github.com/acme/web"],
+    ] {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(outside.path())
+            .args(args)
+            .status()
+            .unwrap();
+    }
+    fs::create_dir(outside.path().join(".fogon")).unwrap();
+    let run = init(
+        &machine,
+        &["--project", as_str(outside.path()), "--skip-doctor"],
+        "",
+    );
+    assert_eq!(run.status.code(), Some(2), "{}", text(&run.stderr));
+    assert!(!file(&machine).exists());
 }
 
 #[test]

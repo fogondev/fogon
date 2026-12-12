@@ -84,7 +84,21 @@ pub(super) fn validate(
     let orchestrator = v.orchestrator(&draft.orchestrator);
     let (providers, billing) = v.providers(&draft);
     let pricing = v.pricing(&draft.pricing);
-    let agent_profiles = v.agent_profiles(&draft.agent_profiles, &providers);
+    // Definitions left `factory.yaml` (D151): without profiles, projects fall back to one made
+    // from the first provider.
+    let fallback;
+    let profile_drafts = match (draft.agent_profiles.is_empty(), draft.providers.first()) {
+        (true, Some(provider)) => {
+            fallback = [AgentProfileDraft {
+                name: super::init::DEFAULT_PROFILE.to_owned(),
+                provider: provider.clone(),
+                ..AgentProfileDraft::default()
+            }];
+            &fallback[..]
+        }
+        _ => &draft.agent_profiles[..],
+    };
+    let agent_profiles = v.agent_profiles(profile_drafts, &providers);
     let (projects, key_prefixes) = v.projects(&draft.projects, &agent_profiles);
     let allow = v.project_allow(&draft.allow);
     let human = v.human(draft.human.and_then(|human| human.language));
