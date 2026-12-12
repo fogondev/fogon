@@ -19,6 +19,9 @@ pub struct ClaimRequest {
     pub providers: Vec<String>,
     /// Its labels.
     pub labels: Vec<String>,
+    /// Whether it runs conversation turns (S9): an older runtime does not, and would run a turn as
+    /// a ticket's work with the project's guard instead of the closed `talk` profile.
+    pub talk: bool,
 }
 
 /// What the queue knows about the runs already active: how many per project and which tickets.

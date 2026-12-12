@@ -21,7 +21,8 @@ pub use decoder::ClaudeStreamDecoder;
 pub use driver::{ClaudeCodeConfig, ClaudeCodeDriver, GuardConfig, PROVIDER};
 pub use guard::{Verdict, evaluate_bash, run_guard};
 pub use install::{
-    FsPermissionsInstaller, agent_mcp_config, agent_policy_file, agent_settings, guard_hook_command,
+    FsPermissionsInstaller, agent_mcp_config, agent_policy_file, agent_settings,
+    guard_hook_command, talk_policy_file,
 };
 pub use skill_load::loaded_skill;
 pub use skills::FsSkillInstaller;

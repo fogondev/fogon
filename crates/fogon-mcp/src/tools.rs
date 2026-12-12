@@ -110,3 +110,21 @@ pub(crate) fn all() -> Vec<Tool> {
 pub(crate) fn instructions() -> String {
     format!("{INSTRUCTIONS}\n\n{PROBLEM_INSTRUCTIONS}")
 }
+
+/// The tools of a conversation turn (S9, T5.2): the memory reads and nothing that writes or
+/// delivers. The host that answers the calls refuses the rest too (`WorkTools`).
+pub(crate) const TALK_TOOLS: [&str; 2] = ["recall", "context_pack"];
+
+/// The tools of a conversation: [`all`] without the ones that write, deliver or need a ticket.
+pub(crate) fn talk() -> Vec<Tool> {
+    all()
+        .into_iter()
+        .filter(|tool| TALK_TOOLS.contains(&tool.name.as_ref()))
+        .collect()
+}
+
+/// What a conversation adds to what Brasa's server says at start.
+pub(crate) fn talk_instructions() -> String {
+    "You are in a conversation: there is no ticket, and nothing here changes anything. `recall` and `context_pack` read the project's memory; use them when earlier work could answer the question."
+        .to_owned()
+}

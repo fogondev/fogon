@@ -60,6 +60,7 @@ where
     claims_without_agent_caps_behave_as_before(&make().await).await;
     an_agent_cap_of_zero_is_refused(&make().await).await;
     super::conversation_conformance::run_all(&make).await;
+    super::turn_conformance::run_all(&make).await;
 }
 
 fn agent_named(workspace: &str, name: &str) -> Agent {
@@ -476,6 +477,7 @@ fn request(runtime: &str) -> ClaimRequest {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec!["gpu".to_owned()],
+        talk: false,
     }
 }
 

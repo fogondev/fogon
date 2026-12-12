@@ -157,6 +157,7 @@ async fn a_chat_message_runs_and_every_feature_follows_it_over_the_stream() {
             free_slots: 1,
             providers: vec!["claude-code".to_owned()],
             labels: Vec::new(),
+            talk: false,
         })
         .await
         .unwrap()

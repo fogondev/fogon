@@ -56,6 +56,7 @@ async fn claimed() -> (Harness, Run, Ticket) {
             free_slots: 1,
             providers: vec!["claude-code".to_owned()],
             labels: vec![],
+            talk: false,
         })
         .await
         .unwrap()
@@ -988,4 +989,99 @@ async fn an_approved_proposal_reaches_the_next_pack_of_the_agent() {
     memory.approve("acme", "reviewer", id).await.unwrap();
     let pack = memory.pack(&ticket, &[]).await.unwrap().unwrap();
     assert!(pack.contains("migrations"), "{pack}");
+}
+
+/// A harness with one claimed turn of a conversation about `fogon`.
+async fn claimed_turn() -> (Harness, Run) {
+    use fogon_core::work::application::OpenConversation;
+    use fogon_core::work::domain::WorkspaceName;
+    let harness = Harness::new();
+    let workspace = WorkspaceName::default();
+    let conversation = harness
+        .plane
+        .open_conversation(
+            &workspace,
+            OpenConversation {
+                agent: AgentName::new("fogon-agent").unwrap(),
+                project: Some("fogon".to_owned()),
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+    harness
+        .plane
+        .post_conversation_message(&workspace, &conversation.id, "what changed lately?")
+        .await
+        .unwrap();
+    let task = harness
+        .plane
+        .claim_once(&ClaimRequest {
+            runtime: "local".to_owned(),
+            free_slots: 1,
+            providers: vec!["claude-code".to_owned()],
+            labels: vec![],
+            talk: true,
+        })
+        .await
+        .unwrap()
+        .expect("a turn");
+    (harness, task.run)
+}
+
+/// T5.2: a conversation turn reads the memory and calls nothing else, whatever the agent's
+/// server lists.
+#[tokio::test]
+async fn a_conversation_turn_reads_memory_and_every_other_tool_is_refused() {
+    let (harness, turn) = claimed_turn().await;
+    assert!(turn.is_turn());
+    let memory = Arc::new(FakeMemory::default());
+    let tools = WorkTools::new(harness.plane.clone()).with_memory(memory.clone());
+
+    let read = tools
+        .call(&turn, &call("recall", &json!({"query": "sync"})))
+        .await;
+    assert!(!read.is_error, "{}", read.content);
+    assert_eq!(read.content, "remembered");
+    assert_eq!(*memory.calls.lock().unwrap(), ["fogon:recall"]);
+
+    for tool in [
+        "remember",
+        "reflect",
+        "consolidate",
+        "outcomes",
+        "deliver_result",
+        "link_pr",
+        "report_problem",
+        "get_ticket",
+        "made_up",
+    ] {
+        let reply = tools
+            .call(
+                &turn,
+                &call(tool, &json!({"outcome": "done", "summary": "x", "url": "https://github.com/a/b/pull/1"})),
+            )
+            .await;
+        assert!(reply.is_error, "{tool}");
+        assert!(
+            reply.content.contains("read-only"),
+            "{tool}: {}",
+            reply.content
+        );
+    }
+    assert_eq!(
+        memory.calls.lock().unwrap().len(),
+        1,
+        "no write reached the memory"
+    );
+    assert!(memory.proposals.lock().unwrap().is_empty());
+    assert!(
+        harness
+            .plane
+            .tickets(&fogon_core::work::application::TicketFilter::default(), 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "nothing became a ticket"
+    );
 }

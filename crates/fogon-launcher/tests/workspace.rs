@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fogon_core::work::domain::TicketKey;
+use fogon_core::work::domain::{AgentName, ConversationId, TicketKey};
 use fogon_core::work::runtime::Workspace;
 use fogon_launcher::GitWorkspace;
 
@@ -232,4 +232,101 @@ async fn the_directory_of_a_ticket_from_before_agents_moves_to_its_agent() {
         "unsaved"
     );
     assert!(!legacy.exists(), "the old directory is gone");
+}
+
+/// T5.2: a conversation reads the default branch of the project as it is now, in a directory of
+/// its own under the project's folder, never on a ticket's branch.
+#[tokio::test]
+async fn a_conversation_gets_the_default_branch_fetched_fresh_in_its_own_directory() {
+    let scene = scene();
+    let workspace = workspace(&scene, &[URL]);
+    let agent = AgentName::new("fogon-agent").unwrap();
+    let conversation = ConversationId::new("c-1");
+
+    // A ticket's branch exists in the same project: the conversation never sees it.
+    let ticket_dir = workspace.prepare("fogon", &key()).await.unwrap();
+    let clone = ticket_dir.join("kitchen");
+    let config = scene.git_env[0].1.clone();
+    git(
+        &clone,
+        Path::new(&config),
+        &["checkout", "-q", "-b", "fogon/FOGO-4"],
+    );
+    std::fs::write(clone.join("ticket.txt"), "work on the ticket").unwrap();
+
+    let dir = workspace
+        .prepare_talk("fogon", Some(&agent), &conversation)
+        .await
+        .unwrap();
+    assert_eq!(
+        dir,
+        scene
+            .root
+            .canonicalize()
+            .unwrap_or(scene.root.clone())
+            .join("work/fogon/fogon-agent/talk-c-1"),
+        "under the project's folder, apart from every ticket's"
+    );
+    assert!(dir.join("kitchen/README.md").is_file());
+    assert!(!dir.join("kitchen/ticket.txt").exists());
+
+    // The default branch moves on the remote: the next turn reads it, after a fetch.
+    let seed = scene.root.parent().unwrap().join("seed");
+    std::fs::write(seed.join("NEWS.md"), "fresh\n").unwrap();
+    git(&seed, Path::new(&config), &["add", "."]);
+    git(&seed, Path::new(&config), &["commit", "-qm", "news"]);
+    let remote = scene.root.parent().unwrap().join("remotes/kitchen");
+    git(
+        &seed,
+        Path::new(&config),
+        &[
+            "push",
+            "-q",
+            remote.to_str().unwrap(),
+            "HEAD:refs/heads/main",
+        ],
+    );
+    // A leftover edit of the checkout does not survive the refresh.
+    std::fs::write(dir.join("kitchen/README.md"), "tampered").unwrap();
+    let again = workspace
+        .prepare_talk("fogon", Some(&agent), &conversation)
+        .await
+        .unwrap();
+    assert_eq!(again, dir);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("kitchen/NEWS.md")).unwrap(),
+        "fresh\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("kitchen/README.md")).unwrap(),
+        "kitchen\n"
+    );
+    let head = Command::new("git")
+        .args([
+            "-C",
+            dir.join("kitchen").to_str().unwrap(),
+            "rev-parse",
+            "--abbrev-ref",
+            "HEAD",
+        ])
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&head.stdout).trim(),
+        "HEAD",
+        "detached: no branch to write to"
+    );
+}
+
+#[tokio::test]
+async fn a_conversation_whose_clone_cannot_be_fetched_fails_with_the_reason() {
+    let scene = scene();
+    let agent = AgentName::new("fogon-agent").unwrap();
+    let missing = "https://github.com/example/missing";
+    let error = workspace(&scene, &[missing])
+        .prepare_talk("fogon", Some(&agent), &ConversationId::new("c-2"))
+        .await
+        .unwrap_err();
+    assert!(error.0.contains(missing), "{}", error.0);
 }

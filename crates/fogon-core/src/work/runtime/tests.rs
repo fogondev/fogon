@@ -85,6 +85,7 @@ fn claim(rig: &Rig) -> RunTask {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: true,
     }))
     .expect("claim")
     .expect("a task")
@@ -663,6 +664,7 @@ fn a_run_for_another_provider_is_refused_without_launching() {
         free_slots: 1,
         providers: vec!["codex".to_owned()],
         labels: vec![],
+        talk: true,
     }))
     .unwrap()
     .unwrap();
@@ -1482,4 +1484,78 @@ fn a_lost_lease_during_before_start_kills_the_script_and_reports_nothing() {
     let result = block_on(rig.executor.begin_watched(task, &mut guard));
     assert!(matches!(result, Err(WorkError::LeaseLost { .. })));
     assert!(launcher.stopped.load(Ordering::SeqCst));
+}
+
+/// T5.2: a conversation turn runs in the directory `prepare_talk` gives, resumes the session the
+/// first turn recorded and its reply lands in the thread; a ticket run next to it is unchanged.
+#[test]
+fn a_conversation_turn_runs_in_the_talk_directory_resumes_and_replies() {
+    use crate::work::application::OpenConversation;
+    use crate::work::domain::{AgentName, WorkspaceName};
+    let rig = rig(
+        Harness::new(),
+        vec![
+            Script::ok(&["session:s1", "text:It syncs."]),
+            Script::ok(&["text:Again."]),
+        ],
+    );
+    let ws = WorkspaceName::default();
+    let conversation = block_on(rig.harness.plane.open_conversation(
+        &ws,
+        OpenConversation {
+            agent: AgentName::new("fogon-agent").unwrap(),
+            project: Some("fogon".to_owned()),
+            title: None,
+        },
+    ))
+    .unwrap();
+    for text in ["how does sync work?", "and failures?"] {
+        block_on(
+            rig.harness
+                .plane
+                .post_conversation_message(&ws, &conversation.id, text),
+        )
+        .unwrap();
+        let run = run_to_end(&rig);
+        assert!(run.is_turn());
+        assert_eq!(run.status, RunStatus::Succeeded);
+    }
+    let launched = rig.launcher.launched();
+    assert_eq!(launched[0].cwd, std::path::Path::new("/work/fogon/FOGO-1"));
+    assert!(!launched[0].args.iter().any(|a| a == "--resume"));
+    assert_eq!(
+        launched[1].args,
+        ["--resume", "s1"],
+        "the second turn resumes"
+    );
+    assert_eq!(launched[1].stdin.as_deref(), Some("and failures?"));
+    let thread = block_on(
+        rig.harness
+            .plane
+            .conversation_messages_in(&ws, &conversation.id, 0, 50),
+    )
+    .unwrap();
+    let agent: Vec<&str> = thread
+        .iter()
+        .filter(|m| m.author != crate::work::domain::Author::Human)
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(agent, ["It syncs.", "Again."]);
+}
+
+/// T5.2: a work run is as before: a ticket, its directory from `prepare_for`, no conversation.
+#[test]
+fn a_work_run_still_prepares_its_ticket_directory_and_is_not_a_turn() {
+    let rig = rig(
+        Harness::new(),
+        vec![Script::ok(&["session:s1", "text:done"])],
+    );
+    post(&rig, "build it", None);
+    let run = run_to_end(&rig);
+    assert!(!run.is_turn());
+    assert!(run.conversation.is_none());
+    assert_eq!(
+        rig.launcher.launched()[0].cwd,
+        std::path::Path::new("/work/fogon/FOGO-1")
+    );
 }

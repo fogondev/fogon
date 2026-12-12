@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 mod conversations;
+mod turns;
 pub use conversations::OpenConversation;
 
 use super::error::WorkError;
@@ -1211,6 +1212,14 @@ impl ControlPlane {
         workspace: &WorkspaceName,
         request: &ClaimRequest,
     ) -> Result<Option<RunTask>, WorkError> {
+        // A person is waiting on a conversation's turn: it goes before the queue of tickets. Only
+        // a runtime that talks gets one: an older one would run it as a ticket's work.
+        if request.free_slots > 0
+            && request.talk
+            && let Some(task) = self.claim_turn(workspace, request).await?
+        {
+            return Ok(Some(task));
+        }
         let now = self.clock.now_ms();
         let Some(claimed) = self
             .store
@@ -1293,7 +1302,10 @@ impl ControlPlane {
         let lost = || WorkError::LeaseLost {
             run: run.to_string(),
         };
-        let found = self.store.run(run).await?.ok_or_else(lost)?;
+        let found = match self.store.run(run).await? {
+            Some(found) => found,
+            None => self.store.turn(run).await?.ok_or_else(lost)?,
+        };
         if found.holds(runtime, self.clock.now_ms()) {
             Ok(found)
         } else {
@@ -1327,6 +1339,7 @@ impl ControlPlane {
             changes.runs.push(run);
         }
         self.store.commit(changes).await?;
+        self.heartbeat_turns(runtime, now, &mut reply).await?;
         Ok(reply)
     }
 
@@ -1340,6 +1353,9 @@ impl ControlPlane {
 
     async fn start_once(&self, run: &RunId, runtime: &str) -> Result<Run, WorkError> {
         let mut held = self.held(run, runtime).await?;
+        if held.is_turn() {
+            return self.start_turn(held).await;
+        }
         let mut ticket = self.required_ticket_by_id(&held.ticket).await?;
         held.start(self.clock.now_ms())?;
         ticket.consumed_messages = ticket.consumed_messages.max(held.messages_to);
@@ -1378,7 +1394,11 @@ impl ControlPlane {
         runtime: &str,
         batch: &[RunEvent],
     ) -> Result<EventsAck, WorkError> {
-        let mut held = self.held(run, runtime).await?;
+        let held = self.held(run, runtime).await?;
+        if held.is_turn() {
+            return self.turn_events(held, batch).await;
+        }
+        let mut held = held;
         let last = self.store.last_event_seq(run).await?;
         // The run in the path decides: whatever run an event names, it belongs to this one.
         let batch: Vec<RunEvent> = batch
@@ -1447,6 +1467,9 @@ impl ControlPlane {
         completion: Completion,
     ) -> Result<Run, WorkError> {
         let mut held = self.held(run, runtime).await?;
+        if held.is_turn() {
+            return self.complete_turn(held, completion).await;
+        }
         let now = self.clock.now_ms();
         let mut ticket = self.required_ticket_by_id(&held.ticket).await?;
         let session = completion.outcome.session.clone();
@@ -1727,6 +1750,7 @@ impl ControlPlane {
                 self.bus.publish(event);
             }
         }
+        self.sweep_turns(None, &mut report).await?;
         if !report.requeued.is_empty() || !report.retried.is_empty() {
             self.waker.wake();
         }
@@ -1810,6 +1834,7 @@ impl ControlPlane {
                 self.bus.publish(event);
             }
         }
+        self.sweep_turns(Some(runtime), &mut report).await?;
         if !report.requeued.is_empty() || !report.retried.is_empty() {
             self.waker.wake();
         }
@@ -1961,13 +1986,14 @@ impl ControlPlane {
     }
 
     async fn required_run(&self, id: &RunId) -> Result<Run, WorkError> {
-        self.store
-            .run(id)
-            .await?
-            .ok_or_else(|| WorkError::NotFound {
-                kind: "run",
-                id: id.to_string(),
-            })
+        let found = match self.store.run(id).await? {
+            Some(found) => Some(found),
+            None => self.store.turn(id).await?,
+        };
+        found.ok_or_else(|| WorkError::NotFound {
+            kind: "run",
+            id: id.to_string(),
+        })
     }
 
     /// A ticket by key.

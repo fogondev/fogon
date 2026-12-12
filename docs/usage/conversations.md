@@ -5,14 +5,15 @@ own entity, not the thread of a ticket: it belongs to a workspace and an agent, 
 workspace, and keeps its own numbered thread of messages. It also stores the provider session its turns resume, so a
 later turn continues the earlier one.
 
-This page covers the first piece (T5.1): the entity, its storage and its API. A conversation takes messages today but
-does not answer them yet.
+A conversation answers: every message you post queues a **turn** that the agent runs read-only (T5.2). Nothing a turn
+does changes the project: it can read the checkout, read memory and answer, nothing else.
 
 | Done | Not yet |
 | --- | --- |
-| Open, list, read, post to and close a conversation, in the orchestrator and through `fogond` | The agent's turn with `--resume` in a warm sandbox, read-only by the `talk` guard profile (T5.2) |
-| A thread numbered from 1, paged by `seq`, with a stored provider session id | The talk model and effort, and the token budget per conversation (T5.3) |
-| Isolation between workspaces, and an audit entry for every write | `propose_ticket` and the desktop chat on conversations (T5.4) |
+| Open, list, read, post to and close a conversation, in the orchestrator and through `fogond` | The talk model and effort, and the token budget per conversation (T5.3) |
+| A thread numbered from 1, paged by `seq`, with a stored provider session id | `propose_ticket` and the desktop chat on conversations (T5.4) |
+| The agent's turn: `--resume`, warm sandbox, the `talk` guard profile, read-only memory tools, the default branch fetched | A conversation of a whole workspace, which has no project to read (T7.3) |
+| Isolation between workspaces, and an audit entry for every write | |
 
 ## What a conversation is
 
@@ -29,7 +30,7 @@ does not answer them yet.
 A message has a `seq` (from 1 inside its conversation), an `author` (`human` or `agent`), its `text` (at most 16 KiB)
 and its time.
 
-**Posting never creates a ticket and never queues a run.** The ticket chat (`POST /v1/projects/{project}/messages`) is
+**Posting never creates a ticket.** It queues a turn (below). The ticket chat (`POST /v1/projects/{project}/messages`) is
 unchanged and still creates or continues a ticket; the desktop chat keeps using it until T5.4.
 
 ## Orchestrator API
@@ -44,13 +45,55 @@ another workspace is `404 not_found`, exactly as for one that does not exist.
 | `GET /conversations` | The workspace's, most recently updated first. Filters: `agent`, `project`, `limit` |
 | `GET /conversations/{conversation}` | One conversation |
 | `GET /conversations/{conversation}/messages` | The thread after `after` (a `seq`), in order, at most `limit` |
-| `POST /conversations/{conversation}/messages` | A human message: `{"text"}`. `201`; empty or over 16 KiB `400`; closed `409` |
+| `POST /conversations/{conversation}/messages` | A human message: `{"text"}`. `201`; empty or over 16 KiB `400`; closed, or a conversation of a whole workspace (no turns yet, T7.3), `409` |
 | `POST /conversations/{conversation}/close` | Close it. Closing a closed one changes nothing |
 
 Every write is in the audit trail as `conversation.open`, `conversation.message` or `conversation.close`, with no text of
-the message. The write of the provider session id is a use case of the control plane
-(`ControlPlane::record_provider_session`) with no HTTP route yet: it is runtime-only and will hang off the run of the
-turn that holds the conversation (T5.2).
+the message.
+
+## How a turn runs
+
+- **A turn is a run linked to the conversation**, not to a ticket (`Run.conversation`; orchestrator contract 1.7.0).
+  It is stored apart from the runs of tickets (migration 31, `work_conversation_turns`), so ticket runs, their queue and
+  their statistics are untouched. Its events are acknowledged but not kept: a turn has no event history; the thread is
+  the record. A turn that is lost (lease lapsed, runtime gone) is not retried: a line in the thread says it did not
+  finish and you write again.
+- **One turn at a time per conversation.** Posting appends the message and queues a turn unless one is queued or
+  running. A message written meanwhile waits in the thread; when the turn ends, the next one is queued and carries every
+  human message since the last finished turn.
+- **The runtime claims it** like a work run, and gets the conversation, the messages since the last turn and the
+  provider session. Turns go ahead of ticket runs in the queue: a person is waiting. Only a runtime that declares
+  `talk` in its claim (`"talk": true` in the claim body) is offered a turn; an older runtime would run it as a ticket's
+  work, so it never gets one. A driver with no command guard refuses to start a turn.
+- **`--resume`.** The first turn records the provider session (only the runtime that holds the turn can); the next one
+  resumes it. If the provider lost the session, the turn says so and answers from the thread. The agent's reply is
+  appended as an `agent` message; a failure is appended as one too.
+- **Warm sandbox.** A turn runs in the same sandbox as the work runs of the same workspace, agent and project, and
+  shares its idle stop; it starts no timer of its own.
+- **Checkout.** The turn's directory is `work/<project>/<agent>/talk-<conversation>`. Each repository of the project is
+  cloned when missing and then fetched at every turn, and left on the **default branch of origin** (detached, so there
+  is no branch to write to). It is never a ticket's branch.
+
+## What a turn can and cannot do
+
+Read-only is enforced, not asked for (D145). Four walls, each failing closed:
+
+1. Claude Code is told not to use `Write`, `Edit`, `MultiEdit` and `NotebookEdit`.
+2. The guard runs the `talk` profile (a closed allow-list on top of every other rule, see
+   [Guardrails](guardrails.md)): the same four tools are blocked; `Bash` may run `ls`, `cat`, `rg`, `grep`, `find`
+   (without `-delete`, `-exec`, `-fprint`), `head`, `tail`, `wc`, `sort` (without `-o`, `--output` or `--compress-program`, abbreviations included), `jq` and
+   similar readers (`rg` without `--pre` or `--hostname-bin`), `git status`, `log`,
+   `show`, `diff`, `ls-files`, `ls-tree`, `rev-parse`, `cat-file`, `branch` (listing only) and `gh pr view|list|diff|status|checks`,
+   `gh issue view|list`, `gh repo view`. Everything else is blocked: redirects (except to `/dev/null`), `tee`, `touch`,
+   `rm`, `mv`, `cp`, `sed -i`, `git commit|push|add|checkout|fetch|merge|reset|stash`, `gh pr create|merge`, `gh api`,
+   `curl`, `uniq` and `file` (they can write a file), interpreters and build tools. MCP tools: only
+   `mcp__fogon__recall` and `mcp__fogon__context_pack` pass; any other tool of any server is blocked. A policy file
+   without the profile behaves as before.
+3. The MCP server of a turn lists two tools only, `recall` and `context_pack`.
+4. The runtime's tool host refuses any other tool of a turn, even if a server listed it: `remember`, `reflect`,
+   `consolidate`, `outcomes`, `deliver_result`, `link_pr`, `report_problem` and `get_ticket`.
+
+A conversation about a whole workspace (no project) takes no message yet: a turn needs a checkout (T7.3).
 
 ## `fogond` API
 
@@ -64,4 +107,5 @@ provider session is not exposed. The contract is `.fogon/contracts/fogond.yaml`.
 `fogon-core`: `Conversation`, `ConversationMessage` and the `ControlPlane` use cases (`open_conversation`,
 `conversations_in`, `conversation_in`, `conversation_messages_in`, `post_conversation_message`,
 `record_provider_session`, `close_conversation`). `fogon-sqlite`: migration 30 (`work_conversations` and
-`work_conversation_messages`). Deleting an agent does not delete its conversations.
+`work_conversation_messages`) and migration 31 (`work_conversation_turns`). The guard profile is in `fogon-claude-code`
+(`guard/talk.rs`), the checkout in `fogon-launcher` (`GitWorkspace::prepare_talk`). Deleting an agent does not delete its conversations.

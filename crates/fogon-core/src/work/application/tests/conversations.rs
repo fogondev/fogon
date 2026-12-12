@@ -88,7 +88,7 @@ fn a_conversation_of_the_whole_workspace_has_no_project() {
 }
 
 #[test]
-fn posting_appends_a_human_message_and_never_creates_a_ticket_or_a_run() {
+fn posting_appends_a_human_message_and_never_creates_a_ticket_or_one_of_the_runs_of_tickets() {
     let harness = Harness::new();
     let opened = open(&harness, "fogon-agent", Some("fogon"));
     harness.clock.advance(500);
@@ -105,16 +105,19 @@ fn posting_appends_a_human_message_and_never_creates_a_ticket_or_a_run() {
         "no ticket"
     );
     assert!(
-        block_on(harness.store.runs_in(&[
-            RunStatus::Queued,
-            RunStatus::Claimed,
-            RunStatus::Running
-        ]))
-        .expect("runs")
-        .is_empty(),
-        "no run"
+        block_on(harness.store.runs_in(&RunStatus::ALL))
+            .expect("runs")
+            .is_empty(),
+        "no run of a ticket"
     );
-    assert_eq!(harness.waker.wakes(), 0, "nobody is woken for a turn yet");
+    // The turn that answers is T5.2's (see `turns`): one, however many messages wait for it.
+    assert_eq!(
+        block_on(harness.plane.conversation_turns_in(&default(), &opened.id))
+            .expect("turns")
+            .len(),
+        1
+    );
+    assert_eq!(harness.waker.wakes(), 1, "a runtime is woken for the turn");
 
     let touched = block_on(harness.plane.conversation_in(&default(), &opened.id)).expect("get");
     assert_eq!(touched.updated_at, 1_000_500);
@@ -123,7 +126,7 @@ fn posting_appends_a_human_message_and_never_creates_a_ticket_or_a_run() {
 #[test]
 fn the_messages_come_back_in_order_and_page_by_seq() {
     let harness = Harness::new();
-    let opened = open(&harness, "fogon-agent", None);
+    let opened = open(&harness, "fogon-agent", Some("fogon"));
     for n in 1..=5 {
         post(&harness, &opened.id, &format!("m{n}"));
     }
@@ -149,7 +152,7 @@ fn the_messages_come_back_in_order_and_page_by_seq() {
 #[test]
 fn a_blank_or_long_message_is_refused_and_stores_nothing() {
     let harness = Harness::new();
-    let opened = open(&harness, "fogon-agent", None);
+    let opened = open(&harness, "fogon-agent", Some("fogon"));
     for text in ["", "  \n", &"x".repeat(MAX_MESSAGE_BYTES + 1)] {
         assert!(matches!(
             block_on(
@@ -347,7 +350,7 @@ fn the_list_filters_by_agent_and_project_and_puts_the_latest_first() {
 #[test]
 fn closing_stops_messages_but_keeps_the_thread_readable_and_is_idempotent() {
     let harness = Harness::new();
-    let opened = open(&harness, "fogon-agent", None);
+    let opened = open(&harness, "fogon-agent", Some("fogon"));
     post(&harness, &opened.id, "one");
     harness.clock.advance(7);
     let closed = block_on(harness.plane.close_conversation(&default(), &opened.id)).expect("close");

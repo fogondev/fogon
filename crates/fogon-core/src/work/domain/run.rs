@@ -1,5 +1,5 @@
 use super::error::DomainError;
-use super::ids::{RunId, TicketId};
+use super::ids::{ConversationId, RunId, TicketId};
 use super::project::AgentProfile;
 
 /// Extra time past the watchdog's limit before the orchestrator asks the runtime to stop.
@@ -213,9 +213,41 @@ pub struct Run {
     pub finished_at: Option<i64>,
     /// The revision the store checks before it writes.
     pub rev: u64,
+    /// The conversation this run is a turn of (S9, D145); none for a run of a ticket. A turn is
+    /// never a ticket's: its `ticket` holds the conversation's id and no ticket has that id.
+    pub conversation: Option<ConversationId>,
 }
 
 impl Run {
+    /// A queued turn of a conversation: the agent answers it read-only (the `talk` profile). Its
+    /// `ticket` carries the conversation's id, so every place that names a run names a thing; the
+    /// store keeps turns apart from the runs of tickets.
+    #[must_use]
+    pub fn enqueue_turn(
+        id: RunId,
+        conversation: ConversationId,
+        project: &str,
+        profile: &AgentProfile,
+        now: i64,
+    ) -> Self {
+        let mut run = Self::enqueue(
+            id,
+            TicketId::new(conversation.as_str()),
+            project,
+            profile,
+            now,
+        );
+        run.retry_lost = false;
+        run.conversation = Some(conversation);
+        run
+    }
+
+    /// Whether this is the turn of a conversation.
+    #[must_use]
+    pub fn is_turn(&self) -> bool {
+        self.conversation.is_some()
+    }
+
     /// A queued run of the ticket, with what the profile asks of a runtime.
     #[must_use]
     pub fn enqueue(
@@ -246,6 +278,7 @@ impl Run {
             started_at: None,
             finished_at: None,
             rev: 0,
+            conversation: None,
         }
     }
 

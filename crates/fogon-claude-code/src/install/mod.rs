@@ -56,6 +56,14 @@ pub fn agent_policy_file(policy: &AgentPolicy, open_commands: bool) -> String {
     render::run_policy_json(policy, open_commands)
 }
 
+/// The policy file of a conversation turn (S9, D145): the closed `talk` profile. The agent reads
+/// the project and writes nothing: the guard blocks every file tool that writes, every command
+/// that is not a read, and any `git` or `gh` that changes anything or reaches a remote.
+#[must_use]
+pub fn talk_policy_file(station: &str) -> String {
+    render::talk_policy_json(station)
+}
+
 /// The installer that writes to the local filesystem.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FsPermissionsInstaller;

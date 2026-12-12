@@ -1,13 +1,13 @@
 //! The conversation use cases (S9, D145). A conversation is not a ticket: posting to one appends
-//! to its own thread and never creates a ticket nor queues a run (the turn that answers is T5.2's).
+//! to its own thread, never creates a ticket and queues a turn that answers (see `turns`).
 //! Every use case takes the caller's workspace, and a conversation of another one answers as if it
 //! did not exist.
 
 use super::{ControlPlane, WorkError};
 use crate::work::application::ports::ConversationFilter;
 use crate::work::domain::{
-    AgentName, Author, Conversation, ConversationId, ConversationMessage, NewConversationMessage,
-    WorkspaceName, validate_provider_session,
+    AgentName, Author, Conversation, ConversationId, ConversationMessage, ConversationStatus,
+    NewConversationMessage, WorkspaceName, validate_provider_session,
 };
 
 /// What opens a conversation.
@@ -116,22 +116,32 @@ impl ControlPlane {
         self.store.conversation_messages(id, after, limit).await
     }
 
-    /// A human message of an open conversation. It only appends to the thread: no ticket is
-    /// created and no run is queued (T5.2 adds the turn).
+    /// A human message of an open conversation. It appends to the thread and queues the turn that
+    /// answers it, unless a turn of the conversation is already queued or running: that one, or
+    /// the next, picks the message up. No ticket is created.
     ///
     /// # Errors
     /// [`WorkError::NotFound`]; [`WorkError::Domain`] for an empty or long text;
-    /// [`WorkError::Conflict`] when the conversation is closed.
+    /// [`WorkError::Conflict`] when the conversation is closed, or is about a whole workspace:
+    /// a turn works in a project's checkout, so such a conversation takes no message yet (T7.3).
     pub async fn post_conversation_message(
         &self,
         workspace: &WorkspaceName,
         id: &ConversationId,
         text: &str,
     ) -> Result<ConversationMessage, WorkError> {
-        self.conversation_in(workspace, id).await?;
+        let conversation = self.conversation_in(workspace, id).await?;
         let message =
             NewConversationMessage::new(id.clone(), Author::Human, text, self.clock.now_ms())?;
-        self.store.append_conversation_message(message).await
+        if conversation.status == ConversationStatus::Open && conversation.project.is_none() {
+            return Err(WorkError::Conflict(
+                "a conversation of the whole workspace cannot take turns yet: open it about a project"
+                    .to_owned(),
+            ));
+        }
+        let message = self.store.append_conversation_message(message).await?;
+        self.queue_turn_for(&conversation).await?;
+        Ok(message)
     }
 
     /// Records the provider session a turn started, for the next turn to resume. Only a runtime
@@ -163,6 +173,24 @@ impl ControlPlane {
         id: &ConversationId,
     ) -> Result<Conversation, WorkError> {
         self.conversation_in(workspace, id).await?;
-        self.store.close_conversation(id, self.clock.now_ms()).await
+        let closed = self
+            .store
+            .close_conversation(id, self.clock.now_ms())
+            .await?;
+        self.cancel_turns_of(id).await?;
+        Ok(closed)
+    }
+
+    /// The turns of a conversation of `workspace`, oldest first.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn conversation_turns_in(
+        &self,
+        workspace: &WorkspaceName,
+        id: &ConversationId,
+    ) -> Result<Vec<crate::work::domain::Run>, WorkError> {
+        self.conversation_in(workspace, id).await?;
+        self.store.turns_of(id).await
     }
 }

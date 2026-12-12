@@ -162,6 +162,7 @@ fn a_run_uses_the_profile_of_the_default_agent_as_the_project_applied_it() {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec!["gpu".to_owned()],
+        talk: false,
     };
     let task = block_on(harness.plane.claim_once(&claim))
         .expect("claim")

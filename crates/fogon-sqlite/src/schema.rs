@@ -552,3 +552,14 @@ pub(crate) enum WorkConversationMessages {
     Text,
     At,
 }
+
+/// The turns of conversations (migration 31, S9, T5.2): the shape of `work_runs` without its
+/// ticket, and with the conversation each turn answers. A turn is a run of the conversation, kept
+/// apart from the runs of tickets (no foreign key to a ticket, none to a conversation: the store
+/// checks the conversation when it queues the turn). The columns are the names of
+/// [`WorkRuns`], read through the same row mapping.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkConversationTurns {
+    Table,
+    Conversation,
+}

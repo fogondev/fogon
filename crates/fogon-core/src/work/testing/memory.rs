@@ -7,10 +7,10 @@ use crate::work::application::{
     Changes, Claimed, Committed, ConversationFilter, NewTicket, TicketFilter, WorkError, WorkStore,
 };
 use crate::work::domain::{
-    Agent, AgentName, ClaimContext, ClaimRequest, ClaimStamp, Conversation, ConversationId,
-    ConversationMessage, ConversationStatus, Message, NewConversationMessage, Project, Run,
-    RunEvent, RunId, RunStatus, Ticket, TicketId, TicketKey, Workspace, WorkspaceName, agent_of,
-    apply_claim, plan,
+    Agent, AgentName, ClaimContext, ClaimGrant, ClaimRequest, ClaimStamp, Conversation,
+    ConversationId, ConversationMessage, ConversationStatus, Message, NewConversationMessage,
+    Project, Run, RunEvent, RunId, RunStatus, Ticket, TicketId, TicketKey, Workspace,
+    WorkspaceName, agent_of, apply_claim, plan,
 };
 
 #[derive(Debug, Clone)]
@@ -27,6 +27,7 @@ struct State {
     events: BTreeMap<(RunId, u64), RunEvent>,
     conversations: BTreeMap<ConversationId, Conversation>,
     conversation_messages: Vec<ConversationMessage>,
+    turns: BTreeMap<RunId, Run>,
 }
 
 impl Default for State {
@@ -45,6 +46,7 @@ impl Default for State {
             events: BTreeMap::new(),
             conversations: BTreeMap::new(),
             conversation_messages: Vec::new(),
+            turns: BTreeMap::new(),
         }
     }
 }
@@ -673,6 +675,141 @@ impl WorkStore for InMemoryWorkStore {
 
     async fn run(&self, id: &RunId) -> Result<Option<Run>, WorkError> {
         Ok(self.lock()?.runs.get(id).cloned())
+    }
+
+    async fn queue_turn(&self, turn: &Run) -> Result<bool, WorkError> {
+        let mut state = self.lock()?;
+        let Some(conversation) = &turn.conversation else {
+            return conflict("a turn names its conversation");
+        };
+        if !state.conversations.contains_key(conversation) {
+            return Err(not_found("conversation", conversation.as_str()));
+        }
+        let active = state.turns.values().any(|t| {
+            t.conversation.as_ref() == Some(conversation)
+                && matches!(
+                    t.status,
+                    RunStatus::Queued | RunStatus::Claimed | RunStatus::Running
+                )
+        });
+        if active {
+            return Ok(false);
+        }
+        if state.turns.contains_key(&turn.id) {
+            return conflict("the turn already exists");
+        }
+        state.turns.insert(turn.id.clone(), turn.clone());
+        Ok(true)
+    }
+
+    async fn turn(&self, id: &RunId) -> Result<Option<Run>, WorkError> {
+        Ok(self.lock()?.turns.get(id).cloned())
+    }
+
+    async fn turns_of(&self, conversation: &ConversationId) -> Result<Vec<Run>, WorkError> {
+        let state = self.lock()?;
+        let mut turns: Vec<Run> = state
+            .turns
+            .values()
+            .filter(|t| t.conversation.as_ref() == Some(conversation))
+            .cloned()
+            .collect();
+        turns.sort_by(|a, b| (a.queued_at, &a.id).cmp(&(b.queued_at, &b.id)));
+        Ok(turns)
+    }
+
+    async fn turns_in(&self, statuses: &[RunStatus]) -> Result<Vec<Run>, WorkError> {
+        let state = self.lock()?;
+        let mut turns: Vec<Run> = state
+            .turns
+            .values()
+            .filter(|t| statuses.contains(&t.status))
+            .cloned()
+            .collect();
+        turns.sort_by(|a, b| (a.queued_at, &a.id).cmp(&(b.queued_at, &b.id)));
+        Ok(turns)
+    }
+
+    async fn commit_turn(&self, turn: &Run) -> Result<(), WorkError> {
+        let mut state = self.lock()?;
+        let stored = state
+            .turns
+            .get(&turn.id)
+            .ok_or_else(|| not_found("turn", turn.id.as_str()))?;
+        if stored.rev != turn.rev {
+            return conflict("the turn changed since it was read");
+        }
+        let mut next = turn.clone();
+        next.rev += 1;
+        state.turns.insert(next.id.clone(), next);
+        Ok(())
+    }
+
+    async fn claim_next_turn(
+        &self,
+        workspace: &WorkspaceName,
+        request: &ClaimRequest,
+        now: i64,
+        lease_ttl_ms: i64,
+    ) -> Result<Option<Run>, WorkError> {
+        if request.free_slots == 0 {
+            return Ok(None);
+        }
+        let mut state = self.lock()?;
+        let inside = |project: &str| {
+            state
+                .projects
+                .get(project)
+                .is_some_and(|p| p.workspace == *workspace)
+        };
+        let next = state
+            .turns
+            .values()
+            .filter(|t| {
+                t.status == RunStatus::Queued
+                    && inside(&t.project)
+                    && request.providers.contains(&t.requirements.provider)
+                    && t.requirements
+                        .runtime
+                        .as_ref()
+                        .is_none_or(|name| *name == request.runtime)
+                    && t.requirements
+                        .label
+                        .as_ref()
+                        .is_none_or(|label| request.labels.contains(label))
+            })
+            .min_by(|a, b| (a.queued_at, &a.id).cmp(&(b.queued_at, &b.id)))
+            .map(|t| t.id.clone());
+        let Some(id) = next else {
+            return Ok(None);
+        };
+        let Some(mut turn) = state.turns.get(&id).cloned() else {
+            return Ok(None);
+        };
+        let thread = state
+            .conversation_messages
+            .iter()
+            .filter(|m| turn.conversation.as_ref() == Some(&m.conversation))
+            .map(|m| m.seq)
+            .max()
+            .unwrap_or(0);
+        let session = turn
+            .conversation
+            .as_ref()
+            .and_then(|c| state.conversations.get(c))
+            .and_then(|c| c.provider_session.clone());
+        turn.claim(
+            ClaimGrant {
+                runtime: request.runtime.clone(),
+                messages_to: thread,
+                session_in: session,
+            },
+            now,
+            lease_ttl_ms,
+        )?;
+        turn.rev += 1;
+        state.turns.insert(turn.id.clone(), turn.clone());
+        Ok(Some(turn))
     }
 
     async fn runs_of_ticket(&self, ticket: &TicketId) -> Result<Vec<Run>, WorkError> {

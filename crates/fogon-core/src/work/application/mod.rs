@@ -57,6 +57,9 @@ mod tests;
 #[path = "tests/ticket_agents.rs"]
 mod ticket_agents_tests;
 #[cfg(test)]
+#[path = "tests/turns.rs"]
+mod turns_tests;
+#[cfg(test)]
 mod wire_tests;
 #[cfg(test)]
 #[path = "tests/workspaces.rs"]

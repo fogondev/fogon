@@ -46,7 +46,7 @@ use crate::error::ApiError;
 use crate::hub::{EventHub, Logged, Start, Subject};
 
 /// The contract version this server implements (`info.version` of `orchestrator.yaml`).
-pub const CONTRACT_VERSION: &str = "1.6.0";
+pub const CONTRACT_VERSION: &str = "1.7.0";
 
 /// A JSON body of most routes.
 const BODY_MAX: usize = 1024 * 1024;
@@ -461,6 +461,7 @@ async fn claim(
         free_slots: body.free_slots.min(record.capacity),
         providers: record.providers,
         labels: record.labels,
+        talk: body.talk,
     };
     if claim.free_slots == 0 {
         return no_content();

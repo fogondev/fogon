@@ -55,6 +55,7 @@ async fn world() -> World {
             free_slots: 1,
             providers: vec!["claude-code".to_owned()],
             labels: vec![],
+            talk: false,
         })
         .await
         .unwrap()

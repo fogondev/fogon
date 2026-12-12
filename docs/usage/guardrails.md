@@ -59,6 +59,13 @@ A bad value is refused where it enters (the API, `fogon apply`, a template file)
 the value, for example `guardrails.network.allow[1]: invalid host pattern "https://evil.example/x": it is a host name,
 not a URL or a path`.
 
+## Conversations are read-only
+
+A conversation turn runs under the `talk` guard profile (`"profile": "talk"` in the policy file): writing tools, writing
+commands, `git commit`/`push` and every delivery tool are blocked, and anything the profile does not list is blocked too (only the `recall` and `context_pack` MCP tools of the `fogon`
+server pass). A turn only starts under the command guard, and only a runtime that claims with `talk` is offered one.
+The lists are in [Conversations](conversations.md#what-a-turn-can-and-cannot-do).
+
 ## Pull request rules
 
 When the agent calls `link_pr`, the orchestrator reads the pull request from GitHub (`gh`, additions, deletions and the

@@ -40,13 +40,15 @@
 # Conversations (S9, D145): talking with an agent is not a ticket. A conversation belongs to a workspace and an agent,
 # optionally to one project of it (the agent must be assigned to that project), stores the provider session its turns
 # resume, and has its own numbered thread. A member opens, lists, reads, posts to and closes them (`user`); posting
-# only appends to the thread (no ticket, no run: the turn that answers is a later addition). A conversation of another
-# workspace is `404`, and a closed one takes no message (`409 conflict`). 1.6.0 added them: new routes and schemas, so
-# a 1.5 client keeps working.
+# appends to the thread and queues a turn (a run linked to the conversation, never a ticket); one turn runs at a time
+# and a message written meanwhile is taken by the next. A conversation of another workspace is `404`; a closed one, or
+# one about a whole workspace (no project to read yet), takes no message (`409 conflict`). 1.6.0 added them: new routes
+# and schemas, so a 1.5 client keeps working. 1.7.0 added the optional `conversation` of a run (the conversation a turn
+# belongs to; `ticket` then holds the conversation id): a 1.6 client keeps working.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.6.0
+  version: 1.7.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -2142,6 +2144,9 @@ components:
       properties:
         id: { type: string }
         ticket: { type: string }
+        conversation:
+          type: string
+          description: The conversation this run is a turn of; absent for the run of a ticket.
         project: { type: string }
         attempt: { type: integer, minimum: 1 }
         status: { $ref: "#/components/schemas/RunStatus" }
@@ -2232,6 +2237,7 @@ components:
       required: [free_slots]
       properties:
         free_slots: { type: integer, minimum: 0, maximum: 64 }
+        talk: { type: boolean, default: false, description: "The runtime runs conversation turns (read-only, guard profile talk). Without it the orchestrator never offers it a turn." }
 
     Heartbeat:
       type: object
