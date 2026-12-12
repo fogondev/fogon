@@ -57,11 +57,12 @@ pub trait ProviderProbe {
     fn probe(&self) -> Vec<AgentCli>;
 }
 
-/// The provider `init` proposes: the first CLI found (in probe order), else Claude Code.
+/// The provider `init` proposes: the first CLI found (in probe order) that Fogón can run (D147),
+/// else Claude Code.
 #[must_use]
 pub fn default_provider(clis: &[AgentCli]) -> Provider {
     clis.iter()
-        .find(|cli| cli.installed)
+        .find(|cli| cli.installed && cli.provider.has_driver())
         .map_or(Provider::ClaudeCode, |cli| cli.provider)
 }
 
@@ -181,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_provider_is_the_first_cli_found() {
+    fn the_default_provider_is_the_first_cli_found_that_fogon_can_run() {
         let cli = |provider, installed| AgentCli {
             provider,
             installed,
@@ -193,7 +194,7 @@ mod tests {
         ];
         assert_eq!(default_provider(&none), Provider::ClaudeCode);
         let codex = [cli(Provider::ClaudeCode, false), cli(Provider::Codex, true)];
-        assert_eq!(default_provider(&codex), Provider::Codex);
+        assert_eq!(default_provider(&codex), Provider::ClaudeCode);
         let both = [cli(Provider::ClaudeCode, true), cli(Provider::Codex, true)];
         assert_eq!(default_provider(&both), Provider::ClaudeCode);
     }

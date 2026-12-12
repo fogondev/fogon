@@ -22,8 +22,9 @@ Fogón is an open source software kitchen: a desktop app and CLI where a develop
   say what failed.
 - **Lean or guided.** The harness profile (`lean` for frontier models, `guided` for small ones) is chosen per agent
   profile.
-- **Multi-provider.** Claude Code, Codex and Gemini sit behind ports, as do the orchestrator, the
-  runtime and the memory.
+- **Ports and adapters.** The provider, the orchestrator, the runtime and the memory sit behind ports.
+  Claude Code is the only provider that runs today; another one joins only when it passes the
+  driver's conformance suite (D147), so `fogon init` does not offer Codex.
 
 The design, and why it changed from a brigade of roles, is in [`docs/DESIGN.md`](docs/DESIGN.md) (in Spanish).
 

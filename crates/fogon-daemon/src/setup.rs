@@ -56,9 +56,11 @@ pub(crate) async fn setup_check(State(app): State<Arc<App>>) -> Response {
 
 /// The provider CLIs and `gh` of `probe`'s machine. No output of any CLI, no token.
 fn check_body(probe: &CliProbe, deadline: Duration) -> Value {
-    let mut providers: Vec<Value> = probe
+    // Only the providers Fogón can run (D147).
+    let providers: Vec<Value> = probe
         .probe()
         .iter()
+        .filter(|cli| cli.provider.has_driver())
         .map(|cli| {
             let name = match cli.provider {
                 Provider::ClaudeCode => "claude",
@@ -73,11 +75,6 @@ fn check_body(probe: &CliProbe, deadline: Duration) -> Value {
             json!({"name": name, "installed": cli.installed, "signed_in": signed_in})
         })
         .collect();
-    providers.push(json!({
-        "name": "gemini",
-        "installed": probe.gemini_installed(),
-        "signed_in": Value::Null,
-    }));
     let gh = probe.gh_status(deadline);
     json!({
         "providers": providers,
@@ -325,6 +322,30 @@ mod tests {
 
     /// The list of opened folders: the inspect never reads it.
     const NO_LIST: &str = "/nonexistent/folders.yaml";
+
+    #[test]
+    fn the_machine_check_lists_only_the_providers_fogon_can_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        for name in ["claude", "codex", "gemini"] {
+            let path = bin.path().join(name);
+            std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let probe = CliProbe {
+            search_path: bin.path().as_os_str().to_owned(),
+            ..CliProbe::default()
+        };
+        let body = check_body(&probe, Duration::from_millis(10));
+        let names: Vec<&str> = body["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["claude"]);
+        assert_eq!(body["providers"][0]["installed"], true);
+    }
 
     #[tokio::test]
     async fn runs_are_one_at_a_time() {

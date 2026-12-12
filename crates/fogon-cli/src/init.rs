@@ -62,7 +62,7 @@ pub(crate) struct InitArgs {
     pub(crate) token_stdin: bool,
     /// Provider of the default agent profile.
     /// Without it: the first agent CLI found (claude first) when asking, else `claude-code`.
-    #[arg(long, value_name = "PROVIDER", value_parser = ["claude-code", "codex"])]
+    #[arg(long, value_name = "PROVIDER", value_parser = ["claude-code"])]
     pub(crate) provider: Option<String>,
     /// A local clone to add as a project (repeatable).
     #[arg(long, value_name = "PATH")]
@@ -239,7 +239,7 @@ impl Flow<'_, '_, '_> {
     fn cli_step(&mut self) {
         say(self.out, "1. Agent CLIs");
         let clis = self.place.probe.probe();
-        for cli in &clis {
+        for cli in clis.iter().filter(|cli| cli.provider.has_driver()) {
             say(self.out, &format!("  {}: {}", cli.binary(), cli.describe()));
         }
         if self.args.provider.is_none() && self.session.prompter.is_some() {

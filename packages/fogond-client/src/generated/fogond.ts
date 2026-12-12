@@ -762,11 +762,12 @@ export interface components {
             notes: string[];
         };
         SetupCheck: {
+            /** @description Only the providers Fogón can run (D147); today `claude`. The enum keeps the other names for older clients. */
             providers: {
                 /** @enum {string} */
                 name: "claude" | "codex" | "gemini";
                 installed: boolean;
-                /** @description Null when Fogón cannot tell: always for gemini in v1, and for claude on macOS when no credential file or variable is visible (the session may be in the Keychain, which Fogón does not read). */
+                /** @description Null when Fogón cannot tell: for claude on macOS when no credential file or variable is visible (the session may be in the Keychain, which Fogón does not read). */
                 signed_in: boolean | null;
             }[];
             /** @description `signed_in` is the exit code of `gh auth status --hostname github.com` only (run with a clean environment, killed after 10 s); nothing `gh` prints is read. `false` when `gh` is not installed. */
