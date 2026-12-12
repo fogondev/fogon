@@ -5,3 +5,5 @@
 c65a9f18fa77db5dd4819a901d41d68649e6ed33:crates/fogon-core/src/shared/domain/untrusted.rs:private-key:164
 # Fake connection-file token in the fogond start tests (desktop-v1 T7 @ e4c2ffb); the fixture now builds it at run time.
 e4c2ffbb21719bcbd8b48d021e4cf724e90196de:apps/desktop/src-tauri/src/start.rs:generic-api-key:346
+# base64 of the made-up value "hunter2-very-secret" in the T3.4 secret-scan tests (since split in the source).
+4884d47921512dee1db684775baf1340fd7100af:crates/fogon-cli/tests/check.rs:generic-api-key:420
