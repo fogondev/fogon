@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand, ValueEnum};
 use fogon_app::{ServerTuning, build_orchestrator_server_tuned};
 use fogon_core::factory::application::CredentialStore;
+use fogon_core::work::application::TokenKind;
 use fogon_orchestrator_client::UserClient;
 use tokio::net::TcpListener;
 
@@ -45,7 +46,7 @@ enum OrchestratorCommand {
     /// proxy in front (runtimes and clients refuse plain http to anything but loopback). It prints
     /// `listening on <url>` on stderr.
     ///
-    /// `--init-token` creates an admin token and prints it, alone, on stdout: it is shown once and
+    /// `--init-token` creates an operator token and prints it, alone, on stdout: it is shown once and
     /// only its hash is kept. Use it on the first start (or to get back in); every run adds one.
     /// Exit code 0 after a clean stop, 1 when it could not start, 2 on a usage error.
     Serve(ServeArgs),
@@ -59,7 +60,7 @@ struct ServeArgs {
     /// Address to listen on (default 127.0.0.1:7410; port 0 lets the system pick one).
     #[arg(long, value_name = "ADDR", default_value = DEFAULT_BIND)]
     bind: SocketAddr,
-    /// Create an admin token and print it once on stdout.
+    /// Create an operator token and print it once on stdout.
     #[arg(long)]
     init_token: bool,
 }
@@ -204,13 +205,15 @@ fn serve(out: &mut dyn Write, err: &mut dyn Write, args: &ServeArgs, env: Env<'_
             }
         };
         if args.init_token {
-            match server.bootstrap_admin("init").await {
-                Ok(token) => {
-                    let _ = writeln!(out, "{token}");
+            // The bootstrap token is the operator's (D140): it belongs to no workspace and acts
+            // as the administrator of all of them.
+            match server.auth.issue(TokenKind::Operator, "init", None).await {
+                Ok(issued) => {
+                    let _ = writeln!(out, "{}", issued.secret);
                     let _ = out.flush();
                 }
                 Err(error) => {
-                    return failed(err, &format!("cannot create the admin token: {error}"));
+                    return failed(err, &format!("cannot create the operator token: {error}"));
                 }
             }
         }

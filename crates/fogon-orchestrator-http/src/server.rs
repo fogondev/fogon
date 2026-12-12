@@ -310,6 +310,8 @@ async fn claim(
 ) -> Reply {
     let (id, name) = caller.runtime()?;
     let principal = caller.principal.clone();
+    // The workspace is the authenticated runtime's, never the request's (D140).
+    let workspace = caller.workspace.clone();
     let body: ClaimBody = json_body(request, BODY_MAX).await?;
     let record = shared.auth.seen(id).await?;
     let claim = ClaimRequest {
@@ -331,7 +333,7 @@ async fn claim(
         // Register for the wake-up before looking at the queue: a run queued in between rouses us.
         let mut wait = Box::pin(shared.waker.wait(left_ms));
         let woken = poll_once(&mut wait);
-        if let Some(task) = shared.plane.claim_once(&claim).await? {
+        if let Some(task) = shared.plane.claim_in(&workspace, &claim).await? {
             // It may have left between the check and the lease: give the run back.
             if let Err(error) = shared.auth.still_valid(&principal).await {
                 shared.plane.release_runtime(name).await?;
@@ -463,10 +465,13 @@ async fn list_runtimes(State(shared): State<Arc<Shared>>, _: Caller<AsUser>) -> 
 
 async fn revoke_runtime(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsAdmin>,
+    caller: Caller<AsAdmin>,
     P(runtime): P<String>,
 ) -> Reply {
-    shared.auth.revoke_runtime(&shared.plane, &runtime).await?;
+    shared
+        .auth
+        .revoke_runtime_as(&caller.principal, &shared.plane, &runtime)
+        .await?;
     no_content()
 }
 
@@ -748,7 +753,7 @@ async fn stream_events(
 
 async fn create_token(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsAdmin>,
+    caller: Caller<AsAdmin>,
     request: Request,
 ) -> Reply {
     let body: CreateTokenBody = json_body(request, BODY_MAX).await?;
@@ -757,13 +762,16 @@ async fn create_token(
     } else {
         TokenKind::User
     };
-    let issued = shared.auth.issue(kind, &body.label, None).await?;
+    let issued = shared
+        .auth
+        .issue_in(kind, Some(&caller.workspace), &body.label, None)
+        .await?;
     with_status(StatusCode::CREATED, &TokenDto::from(&issued))
 }
 
 async fn create_registration_token(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsAdmin>,
+    caller: Caller<AsAdmin>,
     request: Request,
 ) -> Reply {
     let body: CreateRegistrationBody = json_body(request, BODY_MAX).await?;
@@ -773,8 +781,9 @@ async fn create_registration_token(
     }
     let issued = shared
         .auth
-        .issue(
+        .issue_in(
             TokenKind::Registration,
+            Some(&caller.workspace),
             &body.label,
             Some(i64::from(seconds) * 1000),
         )
@@ -784,9 +793,9 @@ async fn create_registration_token(
 
 async fn revoke_token(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsAdmin>,
+    caller: Caller<AsAdmin>,
     P(id): P<String>,
 ) -> Reply {
-    shared.auth.revoke(&id).await?;
+    shared.auth.revoke_as(&caller.principal, &id).await?;
     no_content()
 }

@@ -216,6 +216,7 @@ impl WorkStore for InMemoryWorkStore {
 
     async fn claim_next(
         &self,
+        workspace: &WorkspaceName,
         request: &ClaimRequest,
         now: i64,
         lease_ttl_ms: i64,
@@ -225,6 +226,12 @@ impl WorkStore for InMemoryWorkStore {
             .runs
             .values()
             .filter(|r| r.status == RunStatus::Queued)
+            .filter(|r| {
+                state
+                    .projects
+                    .get(&r.project)
+                    .is_some_and(|p| p.workspace == *workspace)
+            })
             .cloned()
             .collect();
         let active: Vec<Run> = state

@@ -13,7 +13,7 @@ pub mod wire;
 pub use auth::{
     Access, AuthError, AuthService, AuthStore, IssuedToken, LONG_POLL_MAX_MS, ONLINE_WINDOW_MS,
     Principal, RegisterRuntime, Registered, RuntimeRecord, RuntimeView, TokenCrypto, TokenKind,
-    TokenRecord, authorize,
+    TokenRecord, authorize, authorize_in,
 };
 pub use control_plane::{
     Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply, Ports, PostMessage, Posted,

@@ -122,12 +122,14 @@ pub trait WorkStore: Send + Sync {
     /// Takes the next run for a runtime, atomically: two concurrent claims never get the same run.
     /// The store loads the queue, asks [`crate::work::domain::plan`] which run, and applies
     /// [`crate::work::domain::apply_claim`], in one transaction (`FOR UPDATE SKIP LOCKED` on
-    /// Postgres). `None` when nothing qualifies.
+    /// Postgres). Only runs of projects in `workspace` qualify: a runtime belongs to one (D140).
+    /// `None` when nothing qualifies.
     ///
     /// # Errors
     /// [`WorkError::Unavailable`] and the like.
     async fn claim_next(
         &self,
+        workspace: &WorkspaceName,
         request: &ClaimRequest,
         now: i64,
         lease_ttl_ms: i64,

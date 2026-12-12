@@ -827,6 +827,7 @@ async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Resul
 
 async fn claim_in(
     conn: &mut SqliteConnection,
+    workspace: &WorkspaceName,
     request: &ClaimRequest,
     now: i64,
     lease_ttl_ms: i64,
@@ -835,13 +836,24 @@ async fn claim_in(
     let active = runs_with(conn, &[RunStatus::Claimed, RunStatus::Running]).await?;
     let mut projects = Query::select();
     projects.columns(PROJECT_COLUMNS).from(WorkProjects::Table);
-    let limits = fetch(conn, &projects)
+    let all = fetch(conn, &projects)
         .await?
         .iter()
-        .map(|row| project_from(row).map(|p| (p.name, p.max_concurrent_runs)))
-        .collect::<Result<_, _>>()?;
+        .map(project_from)
+        .collect::<Result<Vec<_>, _>>()?;
+    // Only the runs of this workspace's projects can be claimed (D140).
+    let inside: std::collections::HashSet<&str> = all
+        .iter()
+        .filter(|p| p.workspace == *workspace)
+        .map(|p| p.name.as_str())
+        .collect();
+    let limits = all
+        .iter()
+        .map(|p| (p.name.clone(), p.max_concurrent_runs))
+        .collect();
     let context = ClaimContext::new(limits, &active);
     let mut queued = queued;
+    queued.retain(|run| inside.contains(run.project.as_str()));
     // A run whose ticket cannot take the claim is skipped: it never blocks the others.
     let (mut run, mut ticket) = loop {
         let Some(id) = plan(request, &queued, &context) else {
@@ -955,12 +967,13 @@ impl WorkStore for SqliteWorkStore {
 
     async fn claim_next(
         &self,
+        workspace: &WorkspaceName,
         request: &ClaimRequest,
         now: i64,
         lease_ttl_ms: i64,
     ) -> Result<Option<Claimed>, WorkError> {
         let mut tx = self.state.write().await.map_err(from_state)?;
-        let claimed = claim_in(&mut tx, request, now, lease_ttl_ms).await?;
+        let claimed = claim_in(&mut tx, workspace, request, now, lease_ttl_ms).await?;
         tx.commit().await.map_err(|e| driver(&e))?;
         Ok(claimed)
     }

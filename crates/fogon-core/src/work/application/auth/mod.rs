@@ -1,4 +1,4 @@
-//! Who may call the orchestrator (D129): tokens of four kinds, what each may reach, and the
+//! Who may call the orchestrator (D129): tokens of five kinds, each in a workspace, what each may reach, and the
 //! registry of runtimes. Pure rules and use cases over two ports: [`AuthStore`] keeps the records
 //! and [`TokenCrypto`] makes and hashes secrets, so the core has no crypto of its own.
 //!
@@ -14,7 +14,7 @@ mod service;
 pub use error::AuthError;
 pub use model::{
     Access, ONLINE_WINDOW_MS, Principal, RegisterRuntime, RuntimeRecord, TokenKind, TokenRecord,
-    authorize,
+    authorize, authorize_in,
 };
 pub use ports::{AuthStore, TokenCrypto};
 pub use service::{AuthService, IssuedToken, LONG_POLL_MAX_MS, Registered, RuntimeView};

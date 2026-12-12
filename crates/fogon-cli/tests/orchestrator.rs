@@ -16,6 +16,11 @@ fn serve_prints_the_admin_token_only_when_asked_and_only_on_stdout() {
     let dir = tempfile::tempdir().unwrap();
     let mut with = Server::start(&machine, dir.path(), &[]);
     assert!(with.admin.len() >= 32, "an admin token: {:?}", with.admin);
+    assert!(
+        with.admin.starts_with("fgo_"),
+        "the bootstrap issues an operator token (D140): {:?}",
+        with.admin
+    );
     with.signal("TERM");
     with.wait_for("stopped");
     assert_eq!(exit_code(&mut with.child, Duration::from_secs(10)), Some(0));

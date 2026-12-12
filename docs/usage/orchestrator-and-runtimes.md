@@ -17,12 +17,12 @@ with TLS, tokens, upgrades and backups, see [Deploy the orchestrator](deploy.md)
 ## 1. Run the orchestrator (on the server)
 
 ```sh
-fogon orchestrator serve --init-token                   # prints the admin token once, on stdout
+fogon orchestrator serve --init-token                   # prints the operator token once, on stdout
 fogon orchestrator serve --bind 127.0.0.1:7410 --state /var/lib/fogon/state.db
 ```
 
 `--state` defaults to `$FOGON_STATE_PATH`, then `~/.fogon/state.db`; `--bind` defaults to `127.0.0.1:7410`. It stops
-cleanly on SIGTERM or SIGINT. `--init-token` creates an admin token and prints it, alone, on stdout: only its hash is
+cleanly on SIGTERM or SIGINT. `--init-token` creates the operator token (it creates workspaces and acts as admin in every one, D140) and prints it, alone, on stdout: only its hash is
 kept, so save it (every run with the flag adds one). Binding beyond loopback prints a warning.
 
 ## 2. Create a registration token (admin)

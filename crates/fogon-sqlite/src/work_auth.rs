@@ -6,10 +6,11 @@
 
 use async_trait::async_trait;
 use fogon_core::work::application::{AuthStore, RuntimeRecord, TokenKind, TokenRecord, WorkError};
+use fogon_core::work::domain::WorkspaceName;
 use sea_query::{Expr, ExprTrait, Order, Query};
 use sqlx::sqlite::SqliteRow;
 
-use crate::schema::{AuthTokens, OrchRuntimes};
+use crate::schema::{AuthTokens, OrchRuntimes, Workspaces};
 use crate::work::{
     SqliteWorkStore, corrupt, exec, fetch, from_state, int, opt_int, opt_text, small, text,
 };
@@ -18,38 +19,53 @@ use crate::work::{
 /// characters in a name, so it never appears inside one).
 const SEP: char = '\u{1f}';
 
-const TOKEN_COLUMNS: [AuthTokens; 9] = [
+const TOKEN_COLUMNS: [AuthTokens; 10] = [
     AuthTokens::Id,
     AuthTokens::Kind,
     AuthTokens::Label,
     AuthTokens::Hash,
     AuthTokens::Runtime,
+    AuthTokens::Workspace,
     AuthTokens::CreatedAt,
     AuthTokens::ExpiresAt,
     AuthTokens::UsedAt,
     AuthTokens::RevokedAt,
 ];
 
-const RUNTIME_COLUMNS: [OrchRuntimes; 9] = [
+const RUNTIME_COLUMNS: [OrchRuntimes; 10] = [
     OrchRuntimes::Id,
     OrchRuntimes::Name,
     OrchRuntimes::Labels,
     OrchRuntimes::Providers,
     OrchRuntimes::Launchers,
     OrchRuntimes::Capacity,
+    OrchRuntimes::Workspace,
     OrchRuntimes::RegisteredAt,
     OrchRuntimes::LastSeenAt,
     OrchRuntimes::DeregisteredAt,
 ];
 
+fn workspace_of(row: &SqliteRow, column: &str) -> Result<WorkspaceName, WorkError> {
+    WorkspaceName::new(&text(row, column)?).map_err(|e| corrupt(&e))
+}
+
 fn token_from(row: &SqliteRow) -> Result<TokenRecord, WorkError> {
     let kind = text(row, "kind")?;
+    let kind = TokenKind::parse(&kind).ok_or_else(|| corrupt(&"unknown token kind"))?;
+    // A NULL workspace is the operator's, and only the operator's.
+    let workspace = opt_text(row, "workspace")?
+        .map(|name| WorkspaceName::new(&name).map_err(|e| corrupt(&e)))
+        .transpose()?;
+    if workspace.is_none() != (kind == TokenKind::Operator) {
+        return Err(corrupt(&"a token without a workspace is not an operator's"));
+    }
     Ok(TokenRecord {
         id: text(row, "id")?,
-        kind: TokenKind::parse(&kind).ok_or_else(|| corrupt(&"unknown token kind"))?,
+        kind,
         label: text(row, "label")?,
         hash: text(row, "hash")?,
         runtime: opt_text(row, "runtime")?,
+        workspace,
         created_at: int(row, "created_at")?,
         expires_at: opt_int(row, "expires_at")?,
         used_at: opt_int(row, "used_at")?,
@@ -74,6 +90,7 @@ fn runtime_from(row: &SqliteRow) -> Result<RuntimeRecord, WorkError> {
         providers: list(row, "providers")?,
         launchers: list(row, "launchers")?,
         capacity: small(row, "capacity")?,
+        workspace: workspace_of(row, "workspace")?,
         registered_at: int(row, "registered_at")?,
         last_seen_at: int(row, "last_seen_at")?,
         deregistered_at: opt_int(row, "deregistered_at")?,
@@ -86,6 +103,16 @@ fn joined(items: &[String]) -> String {
 
 #[async_trait]
 impl AuthStore for SqliteWorkStore {
+    async fn workspace_exists(&self, name: &WorkspaceName) -> Result<bool, WorkError> {
+        let mut conn = self.state().read().await.map_err(from_state)?;
+        let mut select = Query::select();
+        select
+            .column(Workspaces::Name)
+            .from(Workspaces::Table)
+            .and_where(Expr::col(Workspaces::Name).eq(name.as_str()));
+        Ok(!fetch(&mut conn, &select).await?.is_empty())
+    }
+
     async fn insert_token(&self, token: &TokenRecord) -> Result<(), WorkError> {
         let mut tx = self.state().write().await.map_err(from_state)?;
         let mut insert = Query::insert();
@@ -98,6 +125,7 @@ impl AuthStore for SqliteWorkStore {
                 token.label.as_str().into(),
                 token.hash.as_str().into(),
                 token.runtime.clone().into(),
+                token.workspace.as_ref().map(ToString::to_string).into(),
                 token.created_at.into(),
                 token.expires_at.into(),
                 token.used_at.into(),
@@ -199,6 +227,7 @@ impl AuthStore for SqliteWorkStore {
                 joined(&runtime.providers).into(),
                 joined(&runtime.launchers).into(),
                 i64::from(runtime.capacity).into(),
+                runtime.workspace.as_str().into(),
                 runtime.registered_at.into(),
                 runtime.last_seen_at.into(),
                 runtime.deregistered_at.into(),
@@ -255,6 +284,7 @@ impl AuthStore for SqliteWorkStore {
                 joined(&runtime.providers).into(),
                 joined(&runtime.launchers).into(),
                 i64::from(runtime.capacity).into(),
+                runtime.workspace.as_str().into(),
                 runtime.registered_at.into(),
                 runtime.last_seen_at.into(),
                 runtime.deregistered_at.into(),
