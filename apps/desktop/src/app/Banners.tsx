@@ -18,7 +18,7 @@ export function Banners() {
         <Notice tone="warning" title="Reconnecting…" role="status" />
       ) : null}
       {message === null ? null : (
-        <Notice tone="failure" title="The kitchen lost touch with Multica:" role="status">
+        <Notice tone="failure" title="The kitchen lost touch with the orchestrator:" role="status">
           {message}
         </Notice>
       )}

@@ -6,9 +6,8 @@ use super::{MetricsError, MetricsStore, UNMAPPED_PROJECT, usage_report, usage_re
 use crate::factory::application::StateError;
 use crate::factory::domain::{RemoteId, StateScope, Timestamp};
 use crate::metrics::domain::{
-    ActivityQuery, ActivityRecord, Billing, BoardIssue, CostRules, IssueBatch, IssueCursor,
-    IssueKey, IssueTimeline, ModelId, ProviderName, RemoteRun, RunStatus, StoreOutcome, StoredRun,
-    TokenCounts, UsageLine,
+    ActivityQuery, ActivityRecord, Billing, BoardIssue, CostRules, IssueKey, IssueTimeline,
+    ModelId, ProviderName, RemoteRun, RunStatus, StoredRun, TokenCounts, UsageLine,
 };
 use crate::shared::domain::Name;
 
@@ -16,14 +15,6 @@ struct Runs(Vec<StoredRun>);
 
 #[async_trait]
 impl MetricsStore for Runs {
-    async fn issue_cursors(&self, _: &StateScope) -> Result<Vec<IssueCursor>, StateError> {
-        Ok(vec![])
-    }
-
-    async fn store_issue(&self, _: &StateScope, _: IssueBatch) -> Result<StoreOutcome, StateError> {
-        Ok(StoreOutcome::default())
-    }
-
     async fn runs_between(
         &self,
         _: &StateScope,
@@ -126,7 +117,7 @@ fn rules(yaml_billing: Billing, pricing: &[(&str, u64)]) -> CostRules {
     struct Env;
     impl crate::factory::application::Environment for Env {
         fn var(&self, name: &str) -> Option<String> {
-            (name == "MULTICA_T").then(|| "tok".to_owned())
+            (name == "FOGON_T").then(|| "tok".to_owned())
         }
     }
     struct Draft(FactoryDraft);
@@ -136,12 +127,7 @@ fn rules(yaml_billing: Billing, pricing: &[(&str, u64)]) -> CostRules {
         }
     }
     let draft = FactoryDraft {
-        orchestrator: OrchestratorDraft {
-            kind: "multica".into(),
-            url: "https://m.example".into(),
-            token: Some("${MULTICA_T}".into()),
-            workspace: "w".into(),
-        },
+        orchestrator: OrchestratorDraft::default(),
         providers: vec!["claude-code".into()],
         provider_billing: vec![Some(yaml_billing.id().into())],
         pricing: pricing
@@ -317,8 +303,8 @@ async fn tokens_that_do_not_fit_in_64_bits_are_an_error_not_a_wrap() {
 }
 
 #[tokio::test]
-async fn the_stats_document_has_sorted_keys_and_the_collection_counters() {
-    use super::{CollectSummary, StatsDocument};
+async fn the_stats_document_has_sorted_keys() {
+    use super::StatsDocument;
     let report = report(vec![stored(
         "FOGO-1",
         Some("fogon"),
@@ -328,22 +314,8 @@ async fn the_stats_document_has_sorted_keys_and_the_collection_counters() {
     .await
     .expect("report");
     let period = (Timestamp(100), Timestamp(200));
-    let summary = CollectSummary {
-        issues_seen: 4,
-        issues_fetched: 3,
-        runs_added: 2,
-        runs_updated: 1,
-        changes_added: 5,
-        ..CollectSummary::default()
-    };
-    let json =
-        serde_json::to_string(&StatsDocument::new(period, Some(&summary), &report)).expect("json");
+    let json = serde_json::to_string(&StatsDocument::new(period, &report)).expect("json");
     let value: serde_json::Value = serde_json::from_str(&json).expect("parse");
-    assert_eq!(
-        value["collection"],
-        serde_json::json!({"issues_seen": 4, "issues_fetched": 3, "runs_added": 2,
-                           "runs_updated": 1, "status_changes_added": 5, "skipped": false})
-    );
     assert_eq!(value["schema"], "fogon.stats/v2");
     assert_eq!(value["period"]["since"], "1970-01-01T00:00:00Z");
     assert_eq!(value["by_project"][0]["project"], "fogon");
@@ -352,10 +324,7 @@ async fn the_stats_document_has_sorted_keys_and_the_collection_counters() {
         json.starts_with("{\"by_issue\":[{\"cache_read_tokens\":2,"),
         "{json}"
     );
-    assert!(json.contains("\"collection\":{\"issues_fetched\":3,\"issues_seen\":4,"));
-    let skipped = serde_json::to_value(StatsDocument::new(period, None, &report)).expect("value");
-    assert_eq!(skipped["collection"]["skipped"], true);
-    assert_eq!(skipped["collection"]["runs_added"], 0);
+    assert!(value.get("collection").is_none());
 }
 
 #[tokio::test]

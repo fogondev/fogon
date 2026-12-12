@@ -6,7 +6,6 @@
 mod arguments;
 mod bash;
 mod git_scope;
-mod multica;
 mod open;
 mod paths;
 mod policy;

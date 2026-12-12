@@ -19,14 +19,6 @@ const FOGOND = join(process.cwd(), "..", "..", "target", "debug", "fogond");
 
 const ROOT = join(process.cwd(), "..", "..");
 const FOGON = join(ROOT, "target", "debug", "fogon");
-const EMULATOR = join(ROOT, "target", "debug", "fogon-multica-emulator");
-const BRIGADE_SEED = join(
-  ROOT,
-  "crates",
-  "fogon-multica-emulator",
-  "examples",
-  "handmade-project.json",
-);
 
 /** A real `fogond` on a temporary HOME, allowing the E2E app's origin. By default it starts in setup mode (no `factory.yaml`). */
 export class Daemon {
@@ -44,11 +36,16 @@ export class Daemon {
 
   /** Starts the daemon and waits until it has written its connection file. */
   async start(): Promise<void> {
+    await this.startWith([], {});
+  }
+
+  /** Starts the daemon with more options and variables (the remote orchestrator and its token). */
+  async startWith(args: string[], env: Record<string, string>): Promise<void> {
     this.child = spawn(
       FOGOND,
-      ["--port", "0", "--allow-origin", "http://localhost:1420", ...this.args],
+      ["--port", "0", "--allow-origin", "http://localhost:1420", ...this.args, ...args],
       {
-        env: { PATH: process.env.PATH ?? "", HOME: this.home, ...this.env },
+        env: { PATH: process.env.PATH ?? "", HOME: this.home, ...this.env, ...env },
         stdio: "ignore",
       },
     );
@@ -237,49 +234,203 @@ export function writeGhStandIn(dir: string, world: GithubWorld): void {
   execFileSync("chmod", ["755", gh], { stdio: "ignore" });
 }
 
-const TOKEN = "mul_e2e_placeholder_token";
-/** A Multica user that is not the human: the chat guard (D32) refuses a runtime owned by the human. */
-const BRIGADE_USER = "00000000-0000-4000-8000-0000000e0002";
-/** The id of the project agent in `handmade-project.json`; the scripted replies are keyed by it. */
-const AGENT_ID = "00000000-0000-4000-8000-00000000000a";
-
-/** The agent of the project `fogon` (D105): its name is the project's, and it adopts the agent the seed scripts. */
-const AGENTS = [["fogon", AGENT_ID]] as const;
-const PROJECT_ID = "00000000-0000-4000-8000-00000000001e";
-
 /** Extra parts of a {@link Kitchen}. */
 export interface KitchenOptions {
   /** A signed-in `gh` stand-in that answers from this world (without it, the HOME's `gh` is signed out). */
   github?: GithubWorld;
 }
 
+/** The runs the hand-driven runtime can take at once. */
+const CAPACITY = 4;
+
+/** The parts of the orchestrator's answers the harness reads. */
+interface Reply {
+  token?: string;
+  run?: { id: string };
+  ticket?: { key: string };
+}
+
+/** A JSON call to the orchestrator; `null` for a `204`. */
+async function call(
+  base: string,
+  token: string,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<Reply | null> {
+  const response = await fetch(`${base}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "Fogon-Protocol": "1",
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (response.status === 204) {
+    return null;
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(`${method} ${path}: ${response.status} ${text}`);
+  }
+  return text === "" ? null : (JSON.parse(text) as Reply);
+}
+
+/** What a run does in a {@link World} before it ends (or does not end). */
+export interface Turn {
+  /** What the agent says last: the chat shows it as the answer. */
+  said?: string;
+  /** The tools the agent called, labelled as the runtime labels them. */
+  tools?: string[];
+  /** The pull requests it delivered. */
+  pullRequests?: string[];
+  /** How the run ends: `review` (default), `done`, `blocked` (a failed run) or `running` (it stays open). */
+  ends?: "review" | "done" | "blocked" | "running";
+  /** The tokens it used. */
+  output?: number;
+}
+
+/** The orchestrator the kitchen runs on, and the runtime the test drives by hand (an agent's host). */
+export class World {
+  private runtimeToken = "";
+
+  constructor(
+    readonly url: string,
+    private readonly admin: string,
+  ) {}
+
+  /** A call as the human's user. */
+  api(method: string, path: string, body?: unknown): Promise<Reply | null> {
+    return call(this.url, this.admin, method, path, body);
+  }
+
+  async register(): Promise<void> {
+    const registration = await this.api("POST", "/v1/runtimes/tokens", { label: "e2e" });
+    const registered = await call(
+      this.url,
+      String(registration?.token),
+      "POST",
+      "/v1/runtimes/register",
+      {
+        name: "hand",
+        labels: [],
+        providers: ["claude-code"],
+        launchers: ["host"],
+        capacity: CAPACITY,
+      },
+    );
+    this.runtimeToken = String(registered?.token);
+  }
+
+  private runtime(method: string, path: string, body?: unknown) {
+    return call(this.url, this.runtimeToken, method, path, body);
+  }
+
+  /** Claims the next queued run (waiting for it a moment), starts it and returns its id. */
+  async claim(): Promise<string> {
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const task = await this.runtime("POST", "/v1/runtime/claim", { free_slots: CAPACITY });
+      if (task !== null) {
+        const run = String(task.run?.id);
+        await this.runtime("POST", `/v1/runs/${run}/start`);
+        return run;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("no run was queued");
+  }
+
+  /** Reports what the agent did in a claimed run and ends it as `turn` says. */
+  async finish(run: string, turn: Turn): Promise<void> {
+    const events: Array<{ seq: number; at: number; kind: string; payload: string }> = [];
+    const add = (kind: string, payload: string) =>
+      events.push({ seq: events.length + 1, at: Date.now(), kind, payload });
+    for (const [index, label] of (turn.tools ?? []).entries()) {
+      add("tool_use", JSON.stringify({ id: `c${index}`, label }));
+    }
+    if (turn.said !== undefined) {
+      add("text", turn.said);
+    }
+    if (events.length > 0) {
+      await this.runtime("POST", `/v1/runs/${run}/events`, { events });
+    }
+    const ends = turn.ends ?? "review";
+    if (ends === "running") {
+      return;
+    }
+    const output = turn.output ?? 1_000;
+    await this.runtime("POST", `/v1/runs/${run}/complete`, {
+      status: ends === "blocked" ? "failed" : "succeeded",
+      usage: {
+        input_tokens: 400,
+        output_tokens: output,
+        cache_read_tokens: output * 30,
+        cache_creation_tokens: output * 2,
+      },
+      failure:
+        ends === "blocked"
+          ? { code: "agent_failed", text: "The agent could not finish." }
+          : undefined,
+      delivered: ends === "done" ? "done" : undefined,
+      result: {
+        summary: turn.said ?? "Done.",
+        pull_requests: turn.pullRequests ?? [],
+      },
+    });
+  }
+
+  /** A ticket of `project` that went through a run: it ends as `turn` says. Returns its key. */
+  async ticket(project: string, title: string, turn: Turn): Promise<string> {
+    const posted = await this.api("POST", `/v1/projects/${project}/tickets`, {
+      title,
+      description: "",
+      origin: "api",
+      send_to_work: true,
+    });
+    const run = await this.claim();
+    await this.finish(run, turn);
+    return String(posted?.ticket?.key);
+  }
+
+  /** A ticket waiting for the agent (status `todo`). Create these after the runs: they are never claimed. */
+  async waiting(project: string, title: string): Promise<string> {
+    const posted = await this.api("POST", `/v1/projects/${project}/tickets`, {
+      title,
+      description: "",
+      origin: "api",
+      send_to_work: true,
+    });
+    return String(posted?.ticket?.key);
+  }
+}
+
 /**
- * A whole kitchen on a temporary HOME: the real Multica emulator seeded from `handmade-project.json` (with the
- * scripted agent replies), a `factory.yaml` for the project `fogon`, the state brought to synced by the real
- * `fogon adopt` and `fogon sync --apply`, and a connected `fogond` (not setup mode).
+ * A whole kitchen on a temporary HOME: a real orchestrator (`fogon orchestrator serve`), a `factory.yaml` for the
+ * project `fogon`, a runtime the test drives by hand, and a connected `fogond` in remote mode (not setup mode).
  */
 export class Kitchen {
   readonly daemon: Daemon;
   private readonly home = mkdtempSync(join(tmpdir(), "fogon-e2e-kitchen-"));
-  private emulator: ChildProcess | undefined;
-  private emulatorUrl = "";
+  private orchestrator: ChildProcess | undefined;
+  private world: World | undefined;
+  private readonly replies: string[];
 
   /**
-   * `replies` are the scripted agent replies, one per message the human sends; `comments` are the comments
-   * the issues already hold (issue id → comments, as the seed's `comments` says); `shape` changes the rest of the
-   * seed before the emulator reads it (the screens spec adds issues, runs and messages).
+   * `replies` are what the agent answers to the messages the human sends in the chat, one per message, each when
+   * the spec calls `finishTurn`; `shape` seeds the orchestrator (tickets, runs) before the daemon starts.
    */
   constructor(
-    private readonly replies: string[],
-    private readonly comments: Record<string, unknown[]> = {},
-    private readonly shape: (seed: Record<string, unknown>) => void = () => {},
+    replies: string[],
+    private readonly shape: (world: World) => Promise<void> = async () => {},
     private readonly options: KitchenOptions = {},
   ) {
-    const env: Record<string, string> = { MULTICA_API_TOKEN: TOKEN, TZ: "UTC" };
+    this.replies = [...replies];
+    const env: Record<string, string> = { TZ: "UTC" };
     if (options.github !== undefined) {
       env.PATH = `${this.ghDir()}:${process.env.PATH ?? ""}`;
     }
-    this.daemon = new Daemon(this.home, env, ["--poll-interval", "5"]);
+    this.daemon = new Daemon(this.home, env, []);
   }
 
   /** The `gh` calls the stand-in answered, one argument line each (empty without a stand-in). */
@@ -296,44 +447,64 @@ export class Kitchen {
     if (this.options.github !== undefined) {
       writeGhStandIn(this.ghDir(), this.options.github);
     }
-    const seed = JSON.parse(readFileSync(BRIGADE_SEED, "utf8")) as Record<string, unknown>;
-    seed.token = TOKEN;
-    const [runtime] = seed.runtimes as Array<Record<string, unknown>>;
-    if (runtime) {
-      runtime.owner_id = BRIGADE_USER;
+    const state = join(this.home, "orchestrator.db");
+    const out = join(this.home, "orchestrator.out");
+    const err = join(this.home, "orchestrator.err");
+    const outFd = openSync(out, "w");
+    const errFd = openSync(err, "w");
+    this.orchestrator = spawn(
+      FOGON,
+      ["orchestrator", "serve", "--bind", "127.0.0.1:0", "--init-token", "--state", state],
+      { env: { PATH: process.env.PATH ?? "", HOME: this.home }, stdio: ["ignore", outFd, errFd] },
+    );
+    closeSync(outFd);
+    closeSync(errFd);
+    let url = "";
+    let token = "";
+    for (let waited = 0; waited < 15_000 && (url === "" || token === ""); waited += 50) {
+      url = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(readFileSync(err, "utf8"))?.[1] ?? "";
+      token = readFileSync(out, "utf8").trim();
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    seed.comments = this.comments;
-    seed.chat_scripts = { [AGENT_ID]: this.replies.map((content) => ({ content })) };
-    this.shape(seed);
-    writeFileSync(join(this.home, "seed.json"), JSON.stringify(seed));
-
-    const url = await this.startEmulator();
-    this.emulatorUrl = url;
-    const state = join(this.home, ".fogon", "state.db");
+    if (url === "" || token === "") {
+      throw new Error("the orchestrator did not report its URL and token");
+    }
     mkdirSync(join(this.home, ".fogon"), { recursive: true });
     writeFileSync(join(this.home, ".fogon", "factory.yaml"), factory(url));
-    const fogon = (...args: string[]): string =>
-      execFileSync(FOGON, [...args, "--state", state], {
-        env: { PATH: process.env.PATH ?? "", HOME: this.home, MULTICA_API_TOKEN: TOKEN },
-        encoding: "utf8",
-      });
-    for (const [name, id] of AGENTS) {
-      fogon("adopt", "agent", name, id);
-    }
-    fogon("adopt", "project", "fogon", PROJECT_ID);
-    const plan = fogon("sync");
-    const fingerprint = /fogon sync --apply (\S+)/.exec(plan)?.[1];
-    if (!fingerprint) {
-      throw new Error(`fogon sync printed no fingerprint:\n${plan}`);
-    }
-    fogon("sync", "--apply", fingerprint, "--confirm-deletes");
+    this.world = new World(url, token);
+    await this.world.api("PUT", "/v1/projects/fogon", {
+      name: "fogon",
+      key_prefix: "FOGO",
+      max_concurrent_runs: 1,
+      profile: { provider: "claude-code" },
+    });
+    await this.world.register();
+    await this.shape(this.world);
 
-    await this.daemon.start();
+    await this.daemon.startWith(["--launcher", "none"], {
+      FOGON_ORCHESTRATOR_TOKEN: token,
+    });
+    // The daemon put the project at one run at a time; a run left open by the seed must not block the chat's turn.
+    await this.waitForFirstPoll();
+    await this.world.api("PUT", "/v1/projects/fogon", {
+      name: "fogon",
+      key_prefix: "FOGO",
+      max_concurrent_runs: 6,
+      profile: { provider: "claude-code" },
+    });
+  }
+
+  /** The orchestrator the kitchen runs on, for what a spec seeds after the start. */
+  get orchestratorWorld(): World {
+    if (this.world === undefined) {
+      throw new Error("the kitchen is not started");
+    }
+    return this.world;
   }
 
   /**
-   * Files a problem as `fogon-mcp`'s `report_problem` would, straight into the state database (the agent's tool and
-   * fogond share that file); fogond announces it on its next collector cycle. Needs the `sqlite3` command.
+   * Files a problem as the agent's `report_problem` ends up (a `problem` event of its run), straight into the state
+   * database, which fogond reads; fogond announces it on its next read. Needs the `sqlite3` command.
    */
   reportProblem(kind: string, summary: string, count = 1, project = "fogon"): void {
     const state = join(this.home, ".fogon", "state.db");
@@ -353,104 +524,60 @@ export class Kitchen {
     );
   }
 
-  /** Waits until the daemon has read the messages of the chat session from Multica at least once. */
+  /** Waits until the daemon has read the orchestrator at least once. */
   async waitForFirstPoll(): Promise<void> {
+    const connection = this.connection();
     for (let attempt = 0; attempt < 200; attempt += 1) {
-      const log = (await (
-        await fetch(`${this.emulatorUrl}/_emulator/log`, {
-          headers: { Authorization: `Bearer ${TOKEN}` },
+      const health = (await (
+        await fetch(`${connection.url}/v1/health`, {
+          headers: { Authorization: `Bearer ${connection.token}` },
         })
-      ).json()) as { requests: Array<{ path?: string }> };
-      if (log.requests.some((request) => request.path?.includes("/messages/page"))) {
+      ).json()) as { collector: { last_success_at: string | null } };
+      if (health.collector.last_success_at !== null) {
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    throw new Error("the daemon never polled the chat session");
-  }
-
-  /** The bodies of the comments the daemon posted to Multica, with the issue they went to. */
-  async postedComments(): Promise<Array<{ path: string; body: Record<string, unknown> }>> {
-    const log = (await (
-      await fetch(`${this.emulatorUrl}/_emulator/log`, {
-        headers: { Authorization: `Bearer ${TOKEN}` },
-      })
-    ).json()) as { requests: Array<{ method?: string; path?: string; body?: string }> };
-    return log.requests
-      .filter((r) => r.method === "POST" && r.path?.endsWith("/comments"))
-      .map((r) => ({ path: r.path ?? "", body: JSON.parse(r.body ?? "{}") }));
+    throw new Error("the daemon never read the orchestrator");
   }
 
   /**
-   * Ends the running turn of the scripted agent: its next reply is posted to the project's chat session.
-   * The emulator holds a turn (the thinking state) until this is called, so the spec decides when the reply lands.
-   * A queued task becomes running at the next request, so a 409 is retried for a moment.
+   * Ends the running turn of the scripted agent: the run the human's message queued is claimed and its next scripted
+   * reply is the agent's last words, which the chat shows. The turn stays queued (the thinking state) until this is
+   * called, so the spec decides when the reply lands.
    */
-  async finishTurn(project = "fogon"): Promise<void> {
-    const connection = JSON.parse(
-      readFileSync(join(this.home, ".fogon", "fogond.json"), "utf8"),
-    ) as { url: string; token: string };
-    const chat = (await (
-      await fetch(`${connection.url}/v1/chat/${project}`, {
-        headers: { Authorization: `Bearer ${connection.token}` },
-      })
-    ).json()) as { chats: Array<{ id: string }> };
-    const sessionId = chat.chats.at(-1)?.id;
-    for (let attempt = 0; attempt < 40; attempt += 1) {
-      const response = await fetch(
-        `${this.emulatorUrl}/_emulator/chat/sessions/${sessionId}/finish`,
-        { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` } },
-      );
-      if (response.status === 200) {
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
+  async finishTurn(): Promise<void> {
+    const run = await this.world?.claim();
+    if (run === undefined || this.world === undefined) {
+      throw new Error("the kitchen is not started");
     }
-    throw new Error("the emulator never had a running turn to finish");
+    await this.world.finish(run, { said: this.replies.shift() ?? "Done." });
+  }
+
+  private connection(): { url: string; token: string } {
+    return JSON.parse(readFileSync(join(this.home, ".fogon", "fogond.json"), "utf8")) as {
+      url: string;
+      token: string;
+    };
   }
 
   stop(): void {
     this.daemon.stop();
-    this.emulator?.kill("SIGTERM");
+    this.orchestrator?.kill("SIGTERM");
     rmSync(this.home, { recursive: true, force: true });
-  }
-
-  private async startEmulator(): Promise<string> {
-    const out = join(this.home, "emulator.out");
-    const fd = openSync(out, "w");
-    this.emulator = spawn(EMULATOR, ["--seed", join(this.home, "seed.json")], {
-      env: { PATH: process.env.PATH ?? "" },
-      stdio: ["ignore", fd, "ignore"],
-    });
-    closeSync(fd);
-    for (let waited = 0; waited < 10_000; waited += 50) {
-      const url = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(readFileSync(out, "utf8"))?.[1];
-      if (url) {
-        return url;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    throw new Error("the Multica emulator did not report its URL");
   }
 }
 
 function factory(url: string): string {
   return `orchestrator:
-  type: multica
+  mode: remote
   url: ${url}
-  token: \${MULTICA_API_TOKEN}
-  workspace: fogondev
 providers: [claude-code]
 memory:
   repo: https://github.com/fogondev/project-memory
-runtimes:
-  - name: local
-    type: host
-    machine: m1
 agent_profiles:
   - name: frontier
     provider: claude-code
-    runtime: local
     model: opus
 projects:
   - name: fogon

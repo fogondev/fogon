@@ -95,9 +95,9 @@ fn each_project_gets_its_own_config_dir_with_policy_guard_hook_and_no_other_stat
             .unwrap();
         assert!(
             guard.ends_with(&format!(
-                "guard --policy {}/stations/{station}/policy.json",
+                "guard --policy '{}/stations/{station}/policy.json'",
                 s.dir.display()
-            )),
+            )) && guard.contains("exit 2"),
             "{guard}"
         );
         assert_eq!(settings["sandbox"]["enabled"], true);
@@ -145,28 +145,28 @@ fn the_agent_with_limits_gets_the_meter_hook_with_them_and_the_manifest_keeps_th
 }
 
 #[test]
-fn the_agents_memory_server_is_told_where_the_problem_reports_go() {
+fn the_recorded_options_keep_the_state_database_and_check_regenerates_the_same_files() {
     let Some(s) = setup() else { return };
     install(&s.options());
-    let mcp = s.json("stations/shop/mcp.json");
-    let args: Vec<&str> = mcp["mcpServers"]["fogon-memory"]["args"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a.as_str().unwrap())
-        .collect();
-    let at = args
-        .iter()
-        .position(|a| *a == "--state-db")
-        .expect("the flag");
-    assert_eq!(args[at + 1], s.dir.join("state.db").display().to_string());
-    // The recorded options keep it, so `fogon permissions check` regenerates the same files.
     let recorded = FsPermissionsInstaller.recorded_options(&s.dir).unwrap();
     assert_eq!(recorded.mcp.unwrap().state, s.dir.join("state.db"));
     assert_eq!(
         check_permissions(&FsPermissionsInstaller, &s.dir).unwrap(),
         []
     );
+}
+
+#[test]
+fn the_agents_mcp_server_is_the_relay_with_no_flag() {
+    let Some(s) = setup() else { return };
+    install(&s.options());
+    for station in ["shop", "blog"] {
+        let mcp = s.json(&format!("stations/{station}/mcp.json"));
+        assert_eq!(
+            mcp["mcpServers"]["fogon"]["args"],
+            serde_json::json!(["serve"])
+        );
+    }
 }
 
 #[test]
@@ -207,39 +207,6 @@ fn the_policy_writes_the_repo_but_denies_the_gate_files_and_has_the_stack_comman
     let settings = s.json("stations/shop/claude/settings.json");
     let deny = settings["permissions"]["deny"].to_string();
     assert!(deny.contains(".github/**"), "{deny}");
-}
-
-#[test]
-fn memory_and_the_clone_hook_are_bound_to_the_stations_own_project() {
-    let Some(s) = setup() else { return };
-    install(&s.options());
-    for station in ["shop", "blog"] {
-        let mcp = s.json(&format!("stations/{station}/mcp.json"));
-        let args: Vec<String> = mcp["mcpServers"]["fogon-memory"]["args"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap().to_owned())
-            .collect();
-        let at = args.iter().position(|a| a == "--project").unwrap();
-        assert_eq!(args[at + 1], station, "{args:?}");
-        assert_eq!(args.iter().filter(|a| *a == "--project").count(), 1);
-
-        let settings = s.json(&format!("stations/{station}/claude/settings.json"));
-        let hooks = settings["hooks"]["UserPromptSubmit"].to_string();
-        assert!(hooks.contains(&format!("--project {station} ")), "{hooks}");
-        // Only the station's own repository is cloned.
-        assert!(
-            hooks.contains(&format!("https://github.com/acme/{station}")),
-            "{hooks}"
-        );
-        let other = if station == "shop" { "blog" } else { "shop" };
-        assert!(
-            !hooks.contains(&format!("https://github.com/acme/{other}")),
-            "{hooks}"
-        );
-        assert!(!hooks.contains(&format!("--project {other}")), "{hooks}");
-    }
 }
 
 #[test]
@@ -295,10 +262,7 @@ fn a_permitir_siempre_rule_reaches_only_the_policy_of_its_station() {
     let mut options = s.options();
     options.allow = BTreeMap::from([(
         "shop".to_owned(),
-        vec![
-            AllowRule::Command("pnpm".to_owned()),
-            AllowRule::Multica("issue create".to_owned()),
-        ],
+        vec![AllowRule::Command("pnpm".to_owned())],
     )]);
     install_permissions(&FsPermissionsInstaller, &options).unwrap();
     let list = |station: &str, key: &str| -> Vec<String> {
@@ -310,42 +274,22 @@ fn a_permitir_siempre_rule_reaches_only_the_policy_of_its_station() {
             .collect()
     };
     assert!(list("shop", "commands").contains(&"pnpm".to_owned()));
-    assert!(list("shop", "multica").contains(&"issue create".to_owned()));
     assert!(!list("blog", "commands").contains(&"pnpm".to_owned()));
-    assert!(!list("blog", "multica").contains(&"issue create".to_owned()));
     // The recorded inputs keep the rule, so `check` finds no drift and sees the same policy.
     let drift = check_permissions(&FsPermissionsInstaller, &s.dir).unwrap();
     assert!(drift.is_empty(), "{drift:?}");
 }
 
 #[test]
-fn the_memory_server_is_told_whether_the_agents_policy_has_network() {
-    use fogon_core::factory::application::agent_policy;
-    // The agent policy has no network today, so the flag is absent from every station's args.
-    let Some(s) = setup() else { return };
-    install(&s.options());
-    assert!(!agent_policy("shop", &StackCommands::new(Vec::new())).network);
-    let mcp = s.json("stations/shop/mcp.json").to_string();
-    assert!(!mcp.contains("--network"), "{mcp}");
-}
-
-#[test]
-fn every_project_agent_notes_the_skills_it_loads_in_the_state_database() {
+fn no_project_agent_has_a_skill_hook_any_more() {
     let Some(s) = setup() else { return };
     install(&s.options());
     for station in ["shop", "blog"] {
         let settings = s.json(&format!("stations/{station}/claude/settings.json"));
-        let skill = settings["hooks"]["PostToolUse"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|matcher| matcher["matcher"] == "Skill|Read")
-            .unwrap_or_else(|| panic!("no skill hook for {station}"));
-        let command = skill["hooks"][0]["command"].as_str().unwrap();
+        let matchers = settings["hooks"]["PostToolUse"].as_array();
         assert!(
-            command.contains(" skill-loaded --project ")
-                && command.ends_with(&s.dir.join("state.db").display().to_string()),
-            "{command}"
+            matchers.is_none_or(|m| m.iter().all(|m| m["matcher"] != "Skill|Read")),
+            "skill hook for {station}"
         );
     }
 }

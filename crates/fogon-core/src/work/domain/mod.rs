@@ -1,0 +1,39 @@
+//! Pure rules of the work (D119, D126): no I/O, no clock and no id source of its own. Every
+//! function takes the time it needs as an argument, so each rule is a unit test.
+//!
+//! The ticket machine and the run machine are the tables of the design; a move that is not in a
+//! table is a [`DomainError`]. The claim policy, lease expiry and event ordering are functions over
+//! plain values that the stores and the use cases both call, so one rule has one implementation.
+
+mod claim;
+mod error;
+mod event;
+mod ids;
+mod key;
+mod lease;
+mod message;
+mod project;
+mod run;
+mod ticket;
+
+pub use claim::{ClaimContext, ClaimRequest, ClaimStamp, apply_claim, plan};
+pub use error::DomainError;
+pub use event::{Accepted, EventKind, MAX_BATCH_EVENTS, MAX_EVENT_BYTES, RunEvent, accept_events};
+pub use ids::{MessageId, RunId, TicketId};
+pub use key::{KeyPrefix, TicketKey};
+pub use lease::{Expiry, HEARTBEAT_MS, LEASE_TTL_MS, MAX_ATTEMPTS, expiry};
+pub use message::{Author, MAX_MESSAGE_BYTES, Message, NewMessage};
+pub use project::{
+    AgentProfile, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_MAX_RUN_MINUTES, Project, Repo,
+};
+pub use run::{
+    CancelEffect, ClaimGrant, Failure, Lease, Outcome, Requirements, Run, RunStatus, RunUsage,
+    WATCHDOG_GRACE_MS,
+};
+pub use ticket::{
+    MAX_TITLE_CHARS, Origin, Ticket, TicketDraft, TicketResult, TicketSession, TicketStatus,
+    title_from,
+};
+
+#[cfg(test)]
+mod tests;

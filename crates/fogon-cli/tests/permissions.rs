@@ -138,7 +138,7 @@ fn check_without_an_install_names_the_missing_manifest() {
     );
 }
 
-const FACTORY_HEAD: &str = "orchestrator:\n  type: multica\n  url: https://multica.example.com\n  token: ${MULTICA_API_TOKEN}\n  workspace: ws\nproviders: [claude-code]\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n";
+const FACTORY_HEAD: &str = "orchestrator:\n  mode: remote\n  url: https://orchestrator.example.com\nproviders: [claude-code]\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n";
 
 /// A project with an agent, its home repository and `extra` lines after it.
 fn project_yaml(name: &str, extra: &str) -> String {
@@ -155,7 +155,6 @@ fn with_factory(home: &Path, tail: &str, args: &[&str]) -> Run {
         .args(["--config", config.to_str().unwrap(), "permissions"])
         .args(args)
         .env("HOME", home)
-        .env("MULTICA_API_TOKEN", "t")
         .env_remove("FOGON_MEMORY_PATH")
         .output()
         .unwrap();
@@ -188,30 +187,22 @@ fn install_writes_one_station_per_project_and_check_reports_drift() {
             .contains(&format!("installed into {}", dir.display()))
     );
     assert!(run.stdout.contains(&format!(
-        "hook: {guard} guard --policy {}/stations/kitchen/policy.json",
+        "exec '{guard}' guard --policy '{}/stations/kitchen/policy.json'",
         dir.display()
     )));
+    assert!(run.stdout.contains("hook: [ -f "));
     assert!(station_file(&home, "kitchen", "claude/settings.json").is_file());
     assert!(!dir.join("roles").exists());
 
     let path = station_file(&home, "kitchen", "mcp.json");
     let value: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    let server = &value["mcpServers"]["fogon-memory"];
+    let server = &value["mcpServers"]["fogon"];
     // The installed path is canonical: `/bin/ls` is a symlink on some systems.
     let canonical = fs::canonicalize(MCP_SERVER).unwrap();
     assert_eq!(server["command"], canonical.to_str().unwrap());
-    let args = server["args"].as_array().unwrap();
-    assert_eq!(
-        args[..5],
-        [
-            serde_json::json!("serve"),
-            serde_json::json!("--project"),
-            serde_json::json!("kitchen"),
-            serde_json::json!("--agent"),
-            serde_json::json!("kitchen"),
-        ]
-    );
+    // `fogon-mcp serve` takes no flag: the run's gateway and secret come from its environment.
+    assert_eq!(server["args"], serde_json::json!(["serve"]));
     // The database's directory exists and only its user can enter it.
     let brasa = fs::metadata(home.join(".fogon/brasa")).unwrap();
     assert_eq!(
@@ -268,18 +259,9 @@ fn the_memory_path_comes_from_the_flag_then_the_environment_then_the_default() {
     };
     let tail = project_yaml("kitchen", "");
     let read = |home: &Path| -> String {
-        let text = fs::read_to_string(station_file(home, "kitchen", "mcp.json")).unwrap();
+        let text = fs::read_to_string(home.join(".fogon/permissions.json")).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        value["mcpServers"]["fogon-memory"]["args"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .skip_while(|arg| *arg != "--db")
-            .nth(1)
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .to_owned()
+        value["mcp"]["memory"].as_str().unwrap().to_owned()
     };
     let from_flag = home.join(".fogon/flag/memory.db");
     let from_env = home.join(".fogon/env/memory.db");
@@ -298,7 +280,6 @@ fn the_memory_path_comes_from_the_flag_then_the_environment_then_the_default() {
         .args(["--config", config.to_str().unwrap(), "permissions"])
         .args(&args)
         .env("HOME", &home)
-        .env("MULTICA_API_TOKEN", "t")
         .env("FOGON_MEMORY_PATH", &from_env)
         .output()
         .unwrap();
@@ -338,10 +319,10 @@ fn a_memory_path_outside_the_fogon_directory_is_refused_and_nothing_is_written()
     }
 }
 
-/// The guard as the hook runs it, with the policy `install` wrote, refuses `multica agent update`
-/// and still lets a comment through.
+/// The guard as the hook runs it, with the policy `install` wrote: a command nobody listed is
+/// refused, and what the agent may run is unchanged.
 #[test]
-fn the_installed_guard_refuses_multica_agent_update_and_allows_a_comment() {
+fn the_installed_guard_refuses_an_unlisted_command_and_allows_git() {
     use std::io::Write;
     use std::process::Stdio;
 
@@ -375,19 +356,19 @@ fn the_installed_guard_refuses_multica_agent_update_and_allows_a_comment() {
             String::from_utf8_lossy(&output.stderr).into_owned(),
         )
     };
-    let (code, stderr) = hook("multica agent update ID --mcp-config-file /tmp/x.json");
+    let (code, stderr) = hook("fogon-unlisted-tool --flag");
     assert_eq!(code, Some(2));
     assert!(
         stderr.contains(
-            "fogon policy (kitchen): multica subcommand not allowed for this agent: agent update"
+            "fogon policy (kitchen): command not allowed for this agent: fogon-unlisted-tool"
         ),
         "{stderr}"
     );
-    let (code, stderr) = hook("multica issue comment add X --content-file f");
+    let (code, stderr) = hook("git status");
     assert_eq!(code, Some(0), "{stderr}");
 }
 
-/// The sandbox lets `multica` reach the factory's orchestrator, and nothing else of the file.
+/// The sandbox lets the agent reach the factory's orchestrator, and nothing else of the file.
 #[test]
 fn the_sandbox_allows_the_factory_orchestrator_host() {
     let Some((_tmp, home, guard)) = setup() else {
@@ -402,16 +383,16 @@ fn the_sandbox_allows_the_factory_orchestrator_host() {
         .as_array()
         .unwrap();
     assert!(
-        domains.contains(&serde_json::json!("multica.example.com")),
+        domains.contains(&serde_json::json!("orchestrator.example.com")),
         "{domains:?}"
     );
     let check = with_factory(&home, &tail, &["check"]);
     assert_eq!(check.code, Some(0), "{}", check.stderr);
 }
 
-/// D70: the settings clone the project's home repository before a turn; other repos are not cloned.
+/// The settings carry no `UserPromptSubmit` hook: the runtime clones the repositories now.
 #[test]
-fn the_clone_hook_carries_the_home_repository_of_the_project() {
+fn the_settings_have_no_clone_hook() {
     let Some((_tmp, home, guard)) = setup() else {
         return;
     };
@@ -419,13 +400,9 @@ fn the_clone_hook_carries_the_home_repository_of_the_project() {
     let run = with_factory(&home, &tail, &install_args(&guard));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let text = fs::read_to_string(station_file(&home, "kitchen", "claude/settings.json")).unwrap();
-    let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let command = settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
-        .as_str()
-        .unwrap();
     assert!(
-        command.ends_with(" prepare-run --repo 'https://github.com/example/kitchen'"),
-        "{command}"
+        !text.contains("prepare-run") && !text.contains("UserPromptSubmit"),
+        "{text}"
     );
 }
 

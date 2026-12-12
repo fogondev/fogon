@@ -92,7 +92,7 @@ pub fn install_inputs(
             memory: machine.memory,
             state: machine.state,
         }),
-        orchestrator_host: host_of(factory.orchestrator().url()),
+        orchestrator_host: factory.orchestrator().url().and_then(host_of),
         allow,
     })
 }

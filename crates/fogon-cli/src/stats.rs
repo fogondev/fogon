@@ -1,23 +1,27 @@
-//! `fogon stats`: collects the usage of the agents' runs into the state, then reports the
-//! runs and tokens of a period by project, model and issue, as text tables or as JSON.
+//! `fogon stats`: the runs and tokens of a period by project and ticket, read from the
+//! orchestrator (the local store or the remote one), as text tables or as JSON.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write;
-use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use fogon_core::factory::application::{Clock, Environment, sync_scope};
-use fogon_core::factory::domain::{StateScope, Timestamp};
-use fogon_core::metrics::application::{
-    CollectContext, CollectSummary, Group, StatsDocument, UsageReport, collect_usage, usage_report,
-};
-use fogon_core::metrics::domain::{Cost, CostRules};
+use fogon_app::open_local_config;
+use fogon_core::chat::control::ControlApi;
+use fogon_core::factory::application::Clock;
+use fogon_core::factory::domain::{OrchestratorMode, Timestamp};
+use fogon_core::metrics::application::{Group, StatsDocument, UsageReport};
+use fogon_core::metrics::domain::{Cost, IssueKey, TokenCounts, UsageTotal};
 use fogon_core::shared::domain::{format_rfc3339, parse_date, parse_rfc3339};
-use fogon_multica::MulticaOrchestrator;
-use fogon_sqlite::{SqliteStateStore, resolve_state_path};
+use fogon_core::work::application::{TicketFilter, WorkError};
+use fogon_core::work::domain::{Run, TicketStatus};
+use fogon_orchestrator_client::RemoteControl;
 
-use crate::sync::{Setup, SystemClock};
+use crate::sync::{Setup, SystemClock, local_state_path};
 use crate::{config, say};
+
+/// The most tickets of one state the orchestrator gives in one read.
+const TICKETS_PER_STATE: u32 = 500;
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
@@ -73,9 +77,7 @@ impl When {
 pub(crate) struct Args<'a> {
     pub(crate) since: &'a str,
     pub(crate) until: Option<&'a str>,
-    pub(crate) full: bool,
     pub(crate) json: bool,
-    pub(crate) no_collect: bool,
 }
 
 /// The period to report, `[since, until)` in Unix milliseconds.
@@ -104,9 +106,9 @@ fn show(millis: i64) -> String {
     format_rfc3339(millis).unwrap_or_else(|| millis.to_string())
 }
 
-/// `fogon stats`: validates the period before reading anything, then collects (unless
-/// `--no-collect`) and reports. Exit code 0 when printed, 1 on a collection or state failure,
-/// 2 on a usage error.
+/// `fogon stats`: validates the period before reading anything, then reads the orchestrator and
+/// reports. Exit code 0 when printed, 1 when the orchestrator could not be read, 2 on a usage
+/// error or an invalid `factory.yaml`.
 pub(crate) fn command(
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -120,36 +122,8 @@ pub(crate) fn command(
             return ExitCode::from(2);
         }
     };
-    let offline = config::WithoutToken(setup.env);
-    let env: &dyn Environment = if args.no_collect { &offline } else { setup.env };
-    let Some(factory) = config::load(err, setup.config, env) else {
+    let Some(factory) = config::load(err, setup.config, setup.env) else {
         return ExitCode::from(2);
-    };
-    // A report from the state alone never reads the keychain.
-    let store = (!args.no_collect).then_some(setup.store);
-    let Some(connection) = config::connect(err, setup.config, &factory, store) else {
-        return ExitCode::from(2);
-    };
-    let orchestrator = connection.orchestrator;
-    let destination = orchestrator.destination();
-    let scope = match sync_scope(&destination, factory.orchestrator().workspace()) {
-        Ok(scope) => scope,
-        Err(error) => {
-            say(err, &format!("error: {error}"));
-            return ExitCode::FAILURE;
-        }
-    };
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let path = match resolve_state_path(
-        setup.state,
-        std::env::var_os("FOGON_STATE_PATH"),
-        home.clone(),
-    ) {
-        Ok(path) => path,
-        Err(error) => {
-            say(err, &format!("error: {error}"));
-            return ExitCode::FAILURE;
-        }
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -158,55 +132,58 @@ pub(crate) fn command(
         say(err, "error: could not start the async runtime");
         return ExitCode::FAILURE;
     };
-    let rules = CostRules::from_factory(&factory);
-    let target = Target {
-        orchestrator: &orchestrator,
-        scope: &scope,
-        path: &path,
-        rules: &rules,
-    };
-    runtime.block_on(collect_and_report(out, err, &target, &period, args))
-}
-
-/// Where the usage is read from and kept.
-struct Target<'a> {
-    orchestrator: &'a MulticaOrchestrator,
-    scope: &'a StateScope,
-    path: &'a Path,
-    rules: &'a CostRules,
-}
-
-async fn collect_and_report(
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-    target: &Target<'_>,
-    period: &Period,
-    args: &Args<'_>,
-) -> ExitCode {
-    let store = match SqliteStateStore::open(target.path).await {
-        Ok(store) => store,
-        Err(error) => {
-            say(err, &format!("error: {error}"));
-            return ExitCode::FAILURE;
+    let usage = match factory.orchestrator().mode() {
+        OrchestratorMode::Local => {
+            let path = match local_state_path(setup.state) {
+                Ok(path) => path,
+                Err(error) => {
+                    say(err, &format!("error: {error}"));
+                    return ExitCode::FAILURE;
+                }
+            };
+            runtime.block_on(async {
+                match open_local_config(&path).await {
+                    Ok(control) => read_usage(&control, &period).await,
+                    Err(error) => Err(error),
+                }
+            })
+        }
+        OrchestratorMode::Remote => {
+            let url = factory.orchestrator().url().unwrap_or_default();
+            let Some(remote) = config::connect(err, url, setup.env, setup.store) else {
+                return ExitCode::FAILURE;
+            };
+            say(err, &format!("contacting {}", remote.destination));
+            let control = RemoteControl::new(remote.client);
+            runtime.block_on(read_usage(&control, &period))
         }
     };
-    let summary = match collect_if_wanted(err, target, &store, args).await {
-        Ok(summary) => summary,
-        Err(code) => return code,
-    };
-    let since = Timestamp(period.since);
-    let until = Timestamp(period.until);
-    let shown = usage_report(&store, target.scope, since, until, target.rules)
-        .await
-        .map(|report| {
-            if args.json {
-                render_json(period, summary.as_ref(), &report)
-            } else {
-                render_text(period, summary.as_ref(), &report)
+    match usage {
+        Ok(usage) => {
+            for warning in &usage.warnings {
+                say(err, &format!("warning: {warning}"));
             }
-        });
-    match shown {
-        Ok(text) => {
+            let text = if args.json {
+                match render_json(&period, &usage) {
+                    Ok((text, dropped)) => {
+                        if dropped > 0 {
+                            say(
+                                err,
+                                &format!(
+                                    "warning: {dropped} ticket(s) with an invalid key are left out of by_issue (the totals still count them)"
+                                ),
+                            );
+                        }
+                        text
+                    }
+                    Err(error) => {
+                        say(err, &format!("error: {error}"));
+                        return ExitCode::FAILURE;
+                    }
+                }
+            } else {
+                render_text(&period, &usage)
+            };
             say(out, &text);
             ExitCode::SUCCESS
         }
@@ -217,44 +194,84 @@ async fn collect_and_report(
     }
 }
 
-/// Collects unless `--no-collect`; the error is the exit code to return after saying why.
-async fn collect_if_wanted(
-    err: &mut dyn Write,
-    target: &Target<'_>,
-    store: &SqliteStateStore,
-    args: &Args<'_>,
-) -> Result<Option<CollectSummary>, ExitCode> {
-    if args.no_collect {
-        return Ok(None);
+/// The counters of one group.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Counts {
+    runs: u64,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+}
+
+impl Counts {
+    fn add(&mut self, run: &Run) {
+        self.runs += 1;
+        self.input = self.input.saturating_add(run.usage.input_tokens);
+        self.output = self.output.saturating_add(run.usage.output_tokens);
+        self.cache_read = self.cache_read.saturating_add(run.usage.cache_read_tokens);
+        self.cache_write = self
+            .cache_write
+            .saturating_add(run.usage.cache_creation_tokens);
     }
-    // The file chooses where the token goes: show the destination before any request.
-    say(
-        err,
-        &format!("contacting {}", target.orchestrator.destination()),
-    );
-    let ctx = CollectContext {
-        state: store,
-        source: target.orchestrator,
-        store,
-        scope: target.scope,
-        clock: &SystemClock,
-    };
-    match collect_usage(&ctx, args.full).await {
-        Ok(summary) => {
-            for warning in &summary.warnings {
-                say(err, &format!("warning: {warning}"));
-            }
-            Ok(Some(summary))
-        }
-        Err(error) => {
-            say(err, &format!("error: {error}"));
-            Err(ExitCode::FAILURE)
-        }
+
+    fn total(self) -> u64 {
+        self.input
+            .saturating_add(self.output)
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
     }
 }
 
-/// Text from the state reaches a terminal: a control character (an ANSI escape included) is
-/// shown as `?`.
+/// What was read: the runs of the period, grouped.
+#[derive(Debug, Default)]
+struct Usage {
+    total: Counts,
+    by_project: BTreeMap<String, Counts>,
+    by_ticket: BTreeMap<String, Counts>,
+    warnings: Vec<String>,
+}
+
+/// Reads the tickets of every state and the runs that started (else were queued) in the period.
+async fn read_usage(control: &dyn ControlApi, period: &Period) -> Result<Usage, WorkError> {
+    let mut usage = Usage::default();
+    for status in TicketStatus::ALL {
+        let filter = TicketFilter {
+            project: None,
+            status: Some(status),
+        };
+        let tickets = control.tickets(&filter, TICKETS_PER_STATE).await?;
+        if tickets.len() >= TICKETS_PER_STATE as usize {
+            usage.warnings.push(format!(
+                "only the first {TICKETS_PER_STATE} tickets in state {} were read",
+                status.as_str()
+            ));
+        }
+        for ticket in tickets {
+            for run in control.runs(&ticket.key).await? {
+                let at = run.started_at.unwrap_or(run.queued_at);
+                if at < period.since || at >= period.until {
+                    continue;
+                }
+                usage.total.add(&run);
+                usage
+                    .by_project
+                    .entry(ticket.project.clone())
+                    .or_default()
+                    .add(&run);
+                usage
+                    .by_ticket
+                    .entry(ticket.key.to_string())
+                    .or_default()
+                    .add(&run);
+            }
+        }
+    }
+    Ok(usage)
+}
+
+/// Text from the orchestrator reaches a terminal: a control character (an ANSI escape included)
+/// is shown as `?`.
 fn clean(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { '?' } else { c })
@@ -270,54 +287,43 @@ const COLUMNS: [&str; 6] = [
     "total",
 ];
 
-fn numbers<K>(group: &Group<K>) -> [u64; 6] {
-    let tokens = group.tokens;
+fn numbers(counts: Counts) -> [u64; 6] {
     [
-        group.runs,
-        tokens.input,
-        tokens.output,
-        tokens.cache_read,
-        tokens.cache_write,
-        group.total_tokens,
+        counts.runs,
+        counts.input,
+        counts.output,
+        counts.cache_read,
+        counts.cache_write,
+        counts.total(),
     ]
 }
 
-/// A table row: a label, the numbers and the estimated cost as text.
-type Row = (String, [u64; 6], String);
-
-fn row<K>(label: &str, group: &Group<K>) -> Row {
-    (clean(label), numbers(group), cost_text(&group.cost))
+/// The groups, the biggest first; equal totals by name.
+fn sorted(groups: &BTreeMap<String, Counts>) -> Vec<(&String, Counts)> {
+    let mut rows: Vec<_> = groups
+        .iter()
+        .map(|(name, counts)| (name, *counts))
+        .collect();
+    rows.sort_by_key(|(_, counts)| std::cmp::Reverse(counts.total()));
+    rows
 }
 
-/// `~$12.34` (an estimate), `~$12.34+` (at least: some rows have no cost), `subscription`
-/// (tokens only) or `—` (nothing to estimate).
-fn cost_text(cost: &Cost) -> String {
-    match cost.cents() {
-        Some(cents) => format!(
-            "~${}.{:02}{}",
-            cents / 100,
-            cents % 100,
-            if cost.complete() { "" } else { "+" }
-        ),
-        None if cost.only_subscription() => "subscription".to_owned(),
-        None => "—".to_owned(),
-    }
-}
-
-/// One table: a label column, right-aligned numbers, then the cost.
-fn table(title: &str, rows: &[Row]) -> String {
-    let widths: Vec<usize> = (0..=7)
+/// One table: a label column, then right-aligned numbers.
+fn table(title: &str, groups: &BTreeMap<String, Counts>) -> String {
+    let rows: Vec<(String, [u64; 6])> = sorted(groups)
+        .into_iter()
+        .map(|(name, counts)| (clean(name), numbers(counts)))
+        .collect();
+    let widths: Vec<usize> = (0..=6)
         .map(|i| {
-            let header = match i {
-                0 => title,
-                7 => "cost",
-                _ => COLUMNS[i - 1],
-            };
+            let header = if i == 0 { title } else { COLUMNS[i - 1] };
             rows.iter()
-                .map(|(label, nums, cost)| match i {
-                    0 => label.chars().count(),
-                    7 => cost.chars().count(),
-                    _ => nums[i - 1].to_string().len(),
+                .map(|(label, nums)| {
+                    if i == 0 {
+                        label.chars().count()
+                    } else {
+                        nums[i - 1].to_string().len()
+                    }
                 })
                 .chain([header.chars().count()])
                 .max()
@@ -328,115 +334,145 @@ fn table(title: &str, rows: &[Row]) -> String {
     for (i, name) in COLUMNS.iter().enumerate() {
         let _ = write!(text, "  {name:>w$}", w = widths[i + 1]);
     }
-    let _ = write!(text, "  {:>w$}", "cost", w = widths[7]);
-    for (label, nums, cost) in rows {
+    for (label, nums) in &rows {
         let _ = write!(text, "\n{label:<w$}", w = widths[0]);
         for (i, number) in nums.iter().enumerate() {
             let _ = write!(text, "  {number:>w$}", w = widths[i + 1]);
         }
-        let _ = write!(text, "  {cost:>w$}", w = widths[7]);
     }
     text
 }
 
-/// What the cost column means, for the end of the report.
-fn notes(report: &UsageReport) -> Vec<String> {
-    let mut notes = Vec::new();
-    if !report.subscription_providers.is_empty() {
-        notes.push(format!(
-            "Tokens only for subscription providers: {}.",
-            clean(&report.subscription_providers.join(", "))
-        ));
-    }
-    if !report.unpriced_models.is_empty() {
-        let models: Vec<_> = report
-            .unpriced_models
-            .iter()
-            .map(|m| clean(m.as_str()))
-            .collect();
-        notes.push(format!(
-            "No price for: {} (tokens only; add them under pricing in factory.yaml).",
-            models.join(", ")
-        ));
-    }
-    notes.push("Costs are estimates at list prices; + means at least.".to_owned());
-    notes
-}
-
-fn render_text(period: &Period, summary: Option<&CollectSummary>, report: &UsageReport) -> String {
-    let collected = collected_line(summary);
+fn render_text(period: &Period, usage: &Usage) -> String {
     let mut text = format!(
-        "Period: {} .. {}  ({collected})",
+        "Period: {} .. {}  (read from the orchestrator)",
         show(period.since),
         show(period.until)
     );
-    if report.total.runs == 0 {
+    if usage.total.runs == 0 {
         text.push_str("\nNo runs in this period.");
         return text;
     }
-    let projects: Vec<_> = report.by_project.iter().map(|g| row(&g.key, g)).collect();
-    let models: Vec<_> = report
-        .by_model
-        .iter()
-        .map(|g| row(&format!("{}/{}", g.key.provider, g.key.model), g))
-        .collect();
-    let issues: Vec<_> = report
-        .by_issue
-        .iter()
-        .map(|g| row(g.key.as_str(), g))
-        .collect();
-    for (title, rows) in [
-        ("By project", projects),
-        ("By model", models),
-        ("By issue", issues),
+    for (title, groups) in [
+        ("By project", &usage.by_project),
+        ("By ticket", &usage.by_ticket),
     ] {
         text.push_str("\n\n");
-        text.push_str(&table(title, &rows));
+        text.push_str(&table(title, groups));
     }
-    let total = report.total.tokens;
+    let total = usage.total;
     let _ = write!(
         text,
-        "\n\nTotal: {} runs, input {}, output {}, cache_read {}, cache_write {}, total {} tokens, cost {}",
-        report.total.runs,
+        "\n\nTotal: {} runs, input {}, output {}, cache_read {}, cache_write {}, total {} tokens",
+        total.runs,
         total.input,
         total.output,
         total.cache_read,
         total.cache_write,
-        total.total().unwrap_or_default(),
-        cost_text(&report.total_cost),
+        total.total(),
     );
-    for note in notes(report) {
-        let _ = write!(text, "\n{note}");
-    }
+    text.push_str(
+        "\nTokens only: the orchestrator does not record the model or the price of a run.",
+    );
     text
 }
 
-/// The line that says what the collection did.
-fn collected_line(summary: Option<&CollectSummary>) -> String {
-    summary.map_or_else(
-        || "not collected: --no-collect".to_owned(),
-        |s| {
-            format!(
-                "collected: {} issues, {} fetched, {} new runs, {} updated, {} new status changes",
-                s.issues_seen, s.issues_fetched, s.runs_added, s.runs_updated, s.changes_added
-            )
+/// The `fogon.stats/v2` document, on one line: the one `GET /v1/stats` serves (one definition,
+/// `StatsDocument` in `fogon-core`). The runs of the orchestrator carry no model or price, so
+/// those parts are empty and the collection is `skipped`.
+///
+/// # Errors
+/// The reason when the document cannot be serialized. The count is of the tickets left out of
+/// `by_issue` because their key is not a valid issue key.
+fn render_json(period: &Period, usage: &Usage) -> Result<(String, usize), String> {
+    let mut dropped = 0;
+    let tokens = |c: Counts| TokenCounts {
+        input: c.input,
+        output: c.output,
+        cache_read: c.cache_read,
+        cache_write: c.cache_write,
+    };
+    let group = |counts: Counts| (counts.runs, tokens(counts), counts.total());
+    let groups = |source: &BTreeMap<String, Counts>| {
+        sorted(source)
+            .into_iter()
+            .map(|(name, counts)| {
+                let (runs, tokens, total_tokens) = group(counts);
+                (name.clone(), runs, tokens, total_tokens)
+            })
+            .collect::<Vec<_>>()
+    };
+    let report = UsageReport {
+        total: UsageTotal {
+            runs: usage.total.runs,
+            tokens: tokens(usage.total),
         },
-    )
-}
-
-/// The `fogon.stats/v2` object, on one line.
-fn render_json(period: &Period, summary: Option<&CollectSummary>, report: &UsageReport) -> String {
-    let document = StatsDocument::new(
-        (Timestamp(period.since), Timestamp(period.until)),
-        summary,
-        report,
-    );
-    serde_json::to_string(&document).unwrap_or_default()
+        total_cost: Cost::default(),
+        by_project: groups(&usage.by_project)
+            .into_iter()
+            .map(|(key, runs, tokens, total_tokens)| Group {
+                key,
+                runs,
+                tokens,
+                total_tokens,
+                cost: Cost::default(),
+            })
+            .collect(),
+        by_model: Vec::new(),
+        by_issue: groups(&usage.by_ticket)
+            .into_iter()
+            .filter_map(|(key, runs, tokens, total_tokens)| {
+                let Ok(key) = IssueKey::new(key) else {
+                    dropped += 1;
+                    return None;
+                };
+                Some(Group {
+                    key,
+                    runs,
+                    tokens,
+                    total_tokens,
+                    cost: Cost::default(),
+                })
+            })
+            .collect(),
+        unpriced_models: Vec::new(),
+        subscription_providers: Vec::new(),
+    };
+    let document = StatsDocument::new((Timestamp(period.since), Timestamp(period.until)), &report);
+    serde_json::to_string(&document)
+        .map(|text| (text, dropped))
+        .map_err(|error| format!("cannot write the stats document: {error}"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_MS, HOUR_MS, When, clean};
+    use std::collections::BTreeMap;
+
+    use super::{Counts, DAY_MS, HOUR_MS, Period, Usage, When, clean, render_json};
+
+    #[test]
+    fn a_ticket_with_an_invalid_key_is_counted_not_silently_dropped() {
+        let counts = Counts {
+            runs: 1,
+            input: 1,
+            ..Counts::default()
+        };
+        let usage = Usage {
+            total: counts,
+            by_ticket: BTreeMap::from([
+                ("FOGO-1".to_owned(), counts),
+                ("not a key".to_owned(), counts),
+            ]),
+            ..Usage::default()
+        };
+        let period = Period::parse("7d", None).unwrap();
+        let (text, dropped) = render_json(&period, &usage).unwrap();
+        assert_eq!(dropped, 1);
+        assert!(
+            text.contains("FOGO-1") && !text.contains("not a key"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn ac13_accepted_and_refused_times() {

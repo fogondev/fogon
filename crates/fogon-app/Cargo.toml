@@ -1,0 +1,35 @@
+[package]
+name = "fogon-app"
+description = "Composition library: wires the core's use cases to their adapters for the entry points (fogon, fogond)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+brasa-core = { path = "../brasa/brasa-core" }
+brasa-sqlite = { path = "../brasa/brasa-sqlite" }
+fogon-brasa = { path = "../fogon-brasa" }
+fogon-claude-code = { path = "../fogon-claude-code" }
+fogon-core = { path = "../fogon-core" }
+fogon-launcher = { path = "../fogon-launcher" }
+fogon-orchestrator-client = { path = "../fogon-orchestrator-client" }
+fogon-orchestrator-http = { path = "../fogon-orchestrator-http" }
+fogon-sqlite = { path = "../fogon-sqlite" }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+uuid.workspace = true
+
+[dev-dependencies]
+fogon-core = { path = "../fogon-core", features = ["testing"] }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

@@ -12,8 +12,8 @@ use crate::factory::domain::{
     NewAgent, NewProject, NewRuntime, Provider, RemoteId, RuntimeKind, StateScope, Timestamp,
 };
 use crate::metrics::domain::{
-    ActivityIssue, ActivityQuery, ActivityRecord, ActivityStatus, BoardIssue, BoardRun, IssueBatch,
-    IssueCursor, IssueKey, IssueTimeline, RunStatus, RunTokens, StatusKey, StoreOutcome, StoredRun,
+    ActivityIssue, ActivityQuery, ActivityRecord, ActivityStatus, BoardIssue, BoardRun, IssueKey,
+    IssueTimeline, RunStatus, RunTokens, StatusKey, StoredRun,
 };
 use crate::shared::domain::Name;
 
@@ -36,14 +36,6 @@ impl MetricsStore for Canned {
     ) -> Result<Vec<ActivityRecord>, StateError> {
         self.asked.lock().expect("lock").push(query.clone());
         Ok(self.records.clone())
-    }
-
-    async fn issue_cursors(&self, _: &StateScope) -> Result<Vec<IssueCursor>, StateError> {
-        Ok(vec![])
-    }
-
-    async fn store_issue(&self, _: &StateScope, _: IssueBatch) -> Result<StoreOutcome, StateError> {
-        Ok(StoreOutcome::default())
     }
 
     async fn runs_between(
@@ -92,7 +84,7 @@ fn record(n: i64, status: &str, issue_status: &str, agent: Option<&str>) -> Acti
 
 async fn world() -> (FakeState, StateScope) {
     let state = FakeState::default();
-    let scope = StateScope::new("multica:test/acme").expect("scope");
+    let scope = StateScope::new("orchestrator:test/acme").expect("scope");
     let runtime = state
         .insert_runtime(
             &scope,

@@ -16,10 +16,12 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
-    Agents, ApprovalCards, ChatSessions, ChatTasks, Chats, MetricComments, MetricGuardRefusals,
-    MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges, MetricUsage, Problems,
-    ProjectMembers, Projects, RegistryRepos, Routing, RoutingEscalation, RoutingMove, RoutingQueue,
-    RoutingWatermark, Runtimes, SchemaMigrations, SkillLoads, SyncChanges, SyncRuns, Workflows,
+    Agents, ApprovalCards, AuthTokens, ChatSessions, ChatTasks, Chats, MetricComments,
+    MetricGuardRefusals, MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges,
+    MetricUsage, OrchRuntimes, Problems, ProjectMembers, Projects, RegistryRepos, Routing,
+    RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations,
+    SkillLoads, SyncChanges, SyncRuns, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns,
+    WorkTickets, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -175,7 +177,347 @@ pub(crate) fn migrations() -> Vec<Migration> {
         drop_role_model(),
         add_problems(),
         add_project_chats(),
+        add_work_tables(),
+        add_auth_tables(),
+        add_work_project_config(),
+        drop_collected_work(),
     ]
+}
+
+/// Migration 20: the orchestrator's own work (D116 to D131): projects with their key prefix and
+/// agent profile, tickets with their keys, the messages of their threads, the runs with their
+/// leases, and the ordered events of each run. Additive: new `work_*` tables, no pre-migration
+/// backup, and the previous build keeps working on the file (it never reads them). A message
+/// names its project so one unique index makes a submission id idempotent per project; a null
+/// submission id never collides.
+fn add_work_tables() -> Migration {
+    let mut statements = work_project_tables();
+    for more in [
+        work_ticket_tables(),
+        work_message_tables(),
+        work_run_tables(),
+        work_event_tables(),
+    ] {
+        statements.extend(more);
+    }
+    Migration {
+        version: 20,
+        name: "add_work_tables",
+        statements,
+    }
+}
+
+/// Migration 23: drops what the previous orchestrator's collector kept: the issues, runs, usage and
+/// status changes it copied into the state, and the chat sessions it mapped (`chats`, and the
+/// older `chat_sessions` that migration 19 only copied from). Nothing reads them since the
+/// orchestrator keeps its own work (D116 to D131), and nothing is migrated: the data was a copy
+/// (S2). A file with rows in them is copied to `<file>.before-v23.bak` first (the runner does it
+/// for every migration that drops). The children go before their parents.
+fn drop_collected_work() -> Migration {
+    Migration {
+        version: 23,
+        name: "drop_collected_work",
+        statements: vec![
+            drop_table(MetricUsage::Table),
+            drop_table(MetricRuns::Table),
+            drop_table(MetricStatusChanges::Table),
+            drop_table(MetricIssues::Table),
+            drop_table(Chats::Table),
+            drop_table(ChatSessions::Table),
+        ],
+    }
+}
+
+/// Migration 22: what `fogon sync` applies to a project besides its key and provider (D133): the
+/// repositories, the model and effort of the agent, the token limit of a run and the system prompt
+/// rendered from the profile. Additive: five nullable columns, no pre-migration backup. A build that
+/// does not know this migration refuses a file at version 22 (`NewerSchema`), so there is no going
+/// back to the previous build on the same file without restoring a copy.
+fn add_work_project_config() -> Migration {
+    Migration {
+        version: 22,
+        name: "add_work_project_config",
+        statements: vec![
+            add_to(
+                WorkProjects::Table,
+                null_big_col(WorkProjects::LimitsTokens),
+            ),
+            add_to(WorkProjects::Table, null_text_col(WorkProjects::Model)),
+            add_to(WorkProjects::Table, null_text_col(WorkProjects::Effort)),
+            add_to(
+                WorkProjects::Table,
+                null_text_col(WorkProjects::SystemPrompt),
+            ),
+            add_to(WorkProjects::Table, null_text_col(WorkProjects::Repos)),
+        ],
+    }
+}
+
+/// Migration 21: who may call the orchestrator (D129): the tokens, kept as hashes (the secret is
+/// shown once and never stored), and the registry of runtimes. Additive: new tables, no
+/// pre-migration backup, and the previous build keeps working on the file (it never reads them).
+fn add_auth_tables() -> Migration {
+    Migration {
+        version: 21,
+        name: "add_auth_tables",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(AuthTokens::Table)
+                    .col(text_col(AuthTokens::Id).primary_key())
+                    .col(text_col(AuthTokens::Kind))
+                    .col(text_col(AuthTokens::Label))
+                    .col(text_col(AuthTokens::Hash))
+                    .col(null_text_col(AuthTokens::Runtime))
+                    .col(big_col(AuthTokens::CreatedAt))
+                    .col(null_big_col(AuthTokens::ExpiresAt))
+                    .col(null_big_col(AuthTokens::UsedAt))
+                    .col(null_big_col(AuthTokens::RevokedAt))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_auth_tokens_hash")
+                    .table(AuthTokens::Table)
+                    .col(AuthTokens::Hash)
+                    .unique()
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(OrchRuntimes::Table)
+                    .col(text_col(OrchRuntimes::Id).primary_key())
+                    .col(text_col(OrchRuntimes::Name))
+                    .col(text_col(OrchRuntimes::Labels))
+                    .col(text_col(OrchRuntimes::Providers))
+                    .col(text_col(OrchRuntimes::Launchers))
+                    .col(big_col(OrchRuntimes::Capacity))
+                    .col(big_col(OrchRuntimes::RegisteredAt))
+                    .col(big_col(OrchRuntimes::LastSeenAt))
+                    .col(null_big_col(OrchRuntimes::DeregisteredAt))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_orch_runtimes_name")
+                    .table(OrchRuntimes::Table)
+                    .col(OrchRuntimes::Name)
+                    .take(),
+            ),
+        ],
+    }
+}
+
+fn work_project_tables() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .table(WorkProjects::Table)
+                .col(text_col(WorkProjects::Name).primary_key())
+                .col(text_col(WorkProjects::KeyPrefix))
+                .col(big_col(WorkProjects::MaxConcurrentRuns))
+                .col(text_col(WorkProjects::Provider))
+                .col(null_text_col(WorkProjects::Runtime))
+                .col(null_text_col(WorkProjects::Label))
+                .col(big_col(WorkProjects::RetryLost))
+                .col(null_big_col(WorkProjects::LimitsMinutes))
+                .col(big_col(WorkProjects::NextNumber))
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .name("idx_work_projects_prefix")
+                .table(WorkProjects::Table)
+                .col(WorkProjects::KeyPrefix)
+                .unique()
+                .take(),
+        ),
+    ]
+}
+
+fn work_ticket_tables() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .table(WorkTickets::Table)
+                .col(text_col(WorkTickets::Id).primary_key())
+                .col(text_col(WorkTickets::Project))
+                .col(big_col(WorkTickets::Number))
+                .col(text_col(WorkTickets::Key))
+                .col(text_col(WorkTickets::Title))
+                .col(text_col(WorkTickets::Description))
+                .col(text_col(WorkTickets::Status))
+                .col(null_text_col(WorkTickets::ResultSummary))
+                .col(null_text_col(WorkTickets::ResultPullRequests))
+                .col(null_text_col(WorkTickets::SessionId))
+                .col(null_text_col(WorkTickets::SessionRuntime))
+                .col(text_col(WorkTickets::Origin))
+                .col(big_col(WorkTickets::ConsumedMessages))
+                .col(big_col(WorkTickets::CreatedAt))
+                .col(big_col(WorkTickets::UpdatedAt))
+                .col(big_col(WorkTickets::Rev))
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_work_tickets_project")
+                        .from(WorkTickets::Table, WorkTickets::Project)
+                        .to(WorkProjects::Table, WorkProjects::Name)
+                        .on_delete(ForeignKeyAction::Restrict),
+                )
+                .take(),
+        ),
+        unique_name_index(
+            "idx_work_tickets_number",
+            WorkTickets::Table,
+            WorkTickets::Project,
+            WorkTickets::Number,
+        ),
+        create_index(
+            Index::create()
+                .name("idx_work_tickets_key")
+                .table(WorkTickets::Table)
+                .col(WorkTickets::Key)
+                .unique()
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .name("idx_work_tickets_board")
+                .table(WorkTickets::Table)
+                .col(WorkTickets::Project)
+                .col(WorkTickets::Status)
+                .take(),
+        ),
+    ]
+}
+
+fn work_message_tables() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .table(WorkMessages::Table)
+                .col(text_col(WorkMessages::Id).primary_key())
+                .col(text_col(WorkMessages::Ticket))
+                .col(text_col(WorkMessages::Project))
+                .col(big_col(WorkMessages::Seq))
+                .col(text_col(WorkMessages::Author))
+                .col(text_col(WorkMessages::Text))
+                .col(null_text_col(WorkMessages::SubmissionId))
+                .col(big_col(WorkMessages::CreatedAt))
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_work_messages_ticket")
+                        .from(WorkMessages::Table, WorkMessages::Ticket)
+                        .to(WorkTickets::Table, WorkTickets::Id)
+                        .on_delete(ForeignKeyAction::Restrict),
+                )
+                .take(),
+        ),
+        unique_name_index(
+            "idx_work_messages_seq",
+            WorkMessages::Table,
+            WorkMessages::Ticket,
+            WorkMessages::Seq,
+        ),
+        unique_name_index(
+            "idx_work_messages_submission",
+            WorkMessages::Table,
+            WorkMessages::Project,
+            WorkMessages::SubmissionId,
+        ),
+    ]
+}
+
+fn work_run_tables() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .table(WorkRuns::Table)
+                .col(text_col(WorkRuns::Id).primary_key())
+                .col(text_col(WorkRuns::Ticket))
+                .col(text_col(WorkRuns::Project))
+                .col(big_col(WorkRuns::Attempt))
+                .col(text_col(WorkRuns::Status))
+                .col(text_col(WorkRuns::RequiredProvider))
+                .col(null_text_col(WorkRuns::RequiredRuntime))
+                .col(null_text_col(WorkRuns::RequiredLabel))
+                .col(big_col(WorkRuns::RetryLost))
+                .col(big_col(WorkRuns::MaxMinutes))
+                .col(null_text_col(WorkRuns::Runtime))
+                .col(null_text_col(WorkRuns::LeaseRuntime))
+                .col(null_big_col(WorkRuns::LeaseExpiresAt))
+                .col(null_big_col(WorkRuns::LeaseHeartbeatAt))
+                .col(big_col(WorkRuns::CancelRequested))
+                .col(null_text_col(WorkRuns::SessionIn))
+                .col(null_text_col(WorkRuns::SessionOut))
+                .col(big_col(WorkRuns::MessagesTo))
+                .col(big_col(WorkRuns::InputTokens))
+                .col(big_col(WorkRuns::OutputTokens))
+                .col(big_col(WorkRuns::CacheReadTokens))
+                .col(big_col(WorkRuns::CacheCreationTokens))
+                .col(null_text_col(WorkRuns::FailureCode))
+                .col(null_text_col(WorkRuns::FailureText))
+                .col(big_col(WorkRuns::QueuedAt))
+                .col(null_big_col(WorkRuns::StartedAt))
+                .col(null_big_col(WorkRuns::FinishedAt))
+                .col(big_col(WorkRuns::Rev))
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_work_runs_ticket")
+                        .from(WorkRuns::Table, WorkRuns::Ticket)
+                        .to(WorkTickets::Table, WorkTickets::Id)
+                        .on_delete(ForeignKeyAction::Restrict),
+                )
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .name("idx_work_runs_queue")
+                .table(WorkRuns::Table)
+                .col(WorkRuns::Status)
+                .col(WorkRuns::QueuedAt)
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .name("idx_work_runs_ticket")
+                .table(WorkRuns::Table)
+                .col(WorkRuns::Ticket)
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .name("idx_work_runs_lease")
+                .table(WorkRuns::Table)
+                .col(WorkRuns::LeaseRuntime)
+                .take(),
+        ),
+    ]
+}
+
+fn work_event_tables() -> Vec<SchemaStatement> {
+    vec![create_table(
+        Table::create()
+            .table(WorkRunEvents::Table)
+            .col(text_col(WorkRunEvents::Run))
+            .col(big_col(WorkRunEvents::Seq))
+            .col(big_col(WorkRunEvents::At))
+            .col(text_col(WorkRunEvents::Kind))
+            .col(text_col(WorkRunEvents::Payload))
+            .col(big_col(WorkRunEvents::Truncated))
+            .primary_key(
+                Index::create()
+                    .col(WorkRunEvents::Run)
+                    .col(WorkRunEvents::Seq),
+            )
+            .foreign_key(
+                ForeignKey::create()
+                    .name("fk_work_run_events_run")
+                    .from(WorkRunEvents::Table, WorkRunEvents::Run)
+                    .to(WorkRuns::Table, WorkRuns::Id)
+                    .on_delete(ForeignKeyAction::Restrict),
+            )
+            .take(),
+    )]
 }
 
 /// `ALTER TABLE <table> DROP COLUMN <column>`; one per statement, as `SQLite` takes one change each.
@@ -405,7 +747,7 @@ fn add_agent_project() -> Migration {
 
 /// Migration 15: the approval cards (D59, part AP1), so a card survives a restart of `fogond`: one
 /// per (station, kind, subject) and day, with how many refusals it counted and where it stands.
-/// Only the validated subject (a program name or `multica` words) is kept: nothing of the command,
+/// Only the validated subject (a program name) is kept: nothing of the command,
 /// its output or the hook's text.
 fn add_approval_cards() -> Migration {
     Migration {

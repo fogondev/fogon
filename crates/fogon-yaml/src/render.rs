@@ -5,8 +5,7 @@ use std::fmt::Write as _;
 
 use fogon_core::factory::domain::{FactoryDraft, ProjectDraft};
 
-const HEADER: &str =
-    "# Written by fogon init. Secrets never live here: the token is in the system keychain.\n";
+const HEADER: &str = "# Written by fogon init. Secrets never live here: the token of a remote orchestrator is in the system keychain.\n";
 
 /// A double-quoted YAML scalar: backslash, quote and every control or line-break character escaped.
 pub(crate) fn quoted(value: &str) -> String {
@@ -51,33 +50,16 @@ fn list_header(out: &mut String, name: &str, len: usize) {
 #[allow(clippy::too_many_lines)] // one flat writer, section by section
 pub fn render_factory(draft: &FactoryDraft) -> String {
     let mut out = String::from(HEADER);
-    let orchestrator = &draft.orchestrator;
-    out.push_str("orchestrator:\n");
-    let fields = [
-        ("type", Some(orchestrator.kind.as_str())),
-        ("url", Some(orchestrator.url.as_str())),
-        ("token", orchestrator.token.as_deref()),
-        ("workspace", Some(orchestrator.workspace.as_str())),
-    ];
-    put(&mut out, "  ", &fields);
+    orchestrator(&mut out, draft);
     providers(&mut out, draft);
     pricing(&mut out, draft);
-    list_header(&mut out, "runtimes", draft.runtimes.len());
-    for runtime in &draft.runtimes {
-        let _ = writeln!(out, "  - name: {}", quoted(&runtime.name));
-        let fields = [
-            ("type", runtime.kind.as_deref()),
-            ("machine", runtime.machine.as_deref()),
-        ];
-        put(&mut out, "    ", &fields);
-    }
     if !draft.agent_profiles.is_empty() {
         list_header(&mut out, "agent_profiles", draft.agent_profiles.len());
         for profile in &draft.agent_profiles {
             let fields = [
                 ("name", Some(profile.name.as_str())),
                 ("provider", Some(profile.provider.as_str())),
-                ("runtime", Some(profile.runtime.as_str())),
+                ("runtime", profile.runtime.as_deref()),
                 ("model", profile.model.as_deref()),
                 ("effort", profile.effort.as_deref()),
                 ("harness", profile.harness.as_deref()),
@@ -146,17 +128,8 @@ fn allow(out: &mut String, draft: &FactoryDraft) {
     for project in projects {
         let _ = writeln!(out, "  {}:", quoted(&project.project));
         for entry in &project.rules {
-            let fields = [
-                ("command", entry.command.as_deref()),
-                ("multica", entry.multica.as_deref()),
-            ];
-            let mut first = true;
-            for (key, value) in fields {
-                if let Some(value) = value {
-                    let lead = if first { "    - " } else { "      " };
-                    first = false;
-                    let _ = writeln!(out, "{lead}{key}: {}", quoted(value));
-                }
+            if let Some(command) = entry.command.as_deref() {
+                let _ = writeln!(out, "    - command: {}", quoted(command));
             }
         }
     }
@@ -219,5 +192,33 @@ fn project_entry(out: &mut String, project: &ProjectDraft) {
     }
     if let Some(base) = &project.base_branch {
         let _ = writeln!(out, "    base_branch: {}", quoted(base));
+    }
+    if let Some(prefix) = &project.key_prefix {
+        let _ = writeln!(out, "    key_prefix: {}", quoted(prefix));
+    }
+}
+
+/// The `orchestrator:` section: written only when the draft sets something (a missing section is
+/// local mode with the defaults).
+fn orchestrator(out: &mut String, draft: &FactoryDraft) {
+    let orchestrator = &draft.orchestrator;
+    if orchestrator.mode.is_none() && orchestrator.url.is_none() && orchestrator.runtime.is_none() {
+        return;
+    }
+    out.push_str("orchestrator:\n");
+    put(
+        out,
+        "  ",
+        &[
+            ("mode", orchestrator.mode.as_deref()),
+            ("url", orchestrator.url.as_deref()),
+        ],
+    );
+    if let Some(runtime) = &orchestrator.runtime {
+        out.push_str("  runtime:\n");
+        put(out, "    ", &[("launcher", runtime.launcher.as_deref())]);
+        if let Some(count) = runtime.max_concurrent {
+            let _ = writeln!(out, "    max_concurrent: {count}");
+        }
     }
 }

@@ -1,4 +1,4 @@
-//! What a program or a `multica` subcommand is, for the guard, for the approval cards and for
+//! What a program is, for the guard, for the approval cards and for
 //! `fogon permissions install` (FOGO-85, "What can never be allowed from the app", CISO F2).
 //!
 //! One source of truth: the guard imports its own lists from here (unchanged), the refusal parser
@@ -153,36 +153,6 @@ pub const PROJECT_RUNNERS: [&str; 15] = [
     "tox", "gradle", "mvn",
 ];
 
-/// The `multica` words an approval card may allow (anything else is hard-denied, so the roles
-/// stay apart). Nothing under `agent`, `auth`, `login`, `config`, `daemon`, `workspace`, `member`,
-/// `runtime`, `squad`, `autopilot`, `skill`, `project`, `workflow`, `chat` or `env` is here.
-pub const APPROVABLE_MULTICA: [&str; 16] = [
-    "issue get",
-    "issue list",
-    "issue children",
-    "issue runs",
-    "issue pull-requests",
-    "issue comment list",
-    "issue comment add",
-    "issue metadata get",
-    "issue metadata list",
-    "issue metadata set",
-    "issue status",
-    "issue assign",
-    "issue create",
-    "issue update",
-    "repo checkout",
-    "version",
-];
-
-/// The words that can move an issue between gates or reset its review counters (CISO N8).
-pub const WORKFLOW_MULTICA: [&str; 4] = [
-    "issue status",
-    "issue assign",
-    "issue metadata set",
-    "issue update",
-];
-
 /// The longest program name a rule may hold.
 const MAX_PROGRAM: usize = 32;
 
@@ -283,40 +253,6 @@ pub fn classify_program(name: &str) -> ProgramClass {
         return ProgramClass::Never;
     };
     ProgramClass::Allowable { runs_code }
-}
-
-/// What `multica` words are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MulticaClass {
-    /// Not on the allow-list: never from the app.
-    Never,
-    /// May be allowed.
-    Allowable {
-        /// The words can move issues between gates or reset review counters (CISO N8).
-        affects_workflow: bool,
-    },
-}
-
-/// Whether `words` are one to three words of `[a-z-]{1,24}` separated by one space.
-#[must_use]
-pub fn is_multica_words(words: &str) -> bool {
-    let parts: Vec<&str> = words.split(' ').collect();
-    (1..=3).contains(&parts.len())
-        && parts.iter().all(|part| {
-            (1..=24).contains(&part.len())
-                && part.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
-        })
-}
-
-/// Classifies `multica` words (exactly as the guard shows them in its refusal).
-#[must_use]
-pub fn classify_multica(words: &str) -> MulticaClass {
-    if !is_multica_words(words) || !APPROVABLE_MULTICA.contains(&words) {
-        return MulticaClass::Never;
-    }
-    MulticaClass::Allowable {
-        affects_workflow: WORKFLOW_MULTICA.contains(&words),
-    }
 }
 
 #[cfg(test)]

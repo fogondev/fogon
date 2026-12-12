@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use super::collect::MetricsError;
+use super::error::MetricsError;
 use super::ports::MetricsStore;
 use crate::factory::application::StateStore;
-use crate::factory::domain::{ProjectState, RemoteId, StateScope, Timestamp};
+use crate::factory::domain::{AgentState, ProjectState, RemoteId, StateScope, Timestamp};
 use crate::metrics::domain::{
     ActivityCursor, ActivityQuery, ActivityStatus, IssueKey, IssueRef, RunView, activity_status,
     duration_seconds, run_view,
@@ -84,14 +84,27 @@ pub async fn activity_page(
     ctx: &ActivityContext<'_>,
     filter: &ActivityFilter,
 ) -> Result<ActivityPage, MetricsError> {
+    let projects = ctx.state.projects(ctx.scope).await?;
+    let agents = ctx.state.agents(ctx.scope).await?;
+    activity_over(&projects, &agents, ctx, filter).await
+}
+
+/// [`activity_page`] over projects and agents the caller already has.
+///
+/// # Errors
+/// As [`activity_page`].
+pub async fn activity_over(
+    projects: &[ProjectState],
+    agents: &[AgentState],
+    ctx: &ActivityContext<'_>,
+    filter: &ActivityFilter,
+) -> Result<ActivityPage, MetricsError> {
     let empty = ActivityPage {
         runs: Vec::new(),
         next_cursor: None,
     };
-    let projects = ctx.state.projects(ctx.scope).await?;
-    let agents = ctx.state.agents(ctx.scope).await?;
     // A project that is not one of the factory's has no runs.
-    let projects = wanted_projects(&projects, filter.project.as_ref());
+    let projects = wanted_projects(projects, filter.project.as_ref());
     if filter.project.is_some() && projects.is_empty() {
         return Ok(empty);
     }

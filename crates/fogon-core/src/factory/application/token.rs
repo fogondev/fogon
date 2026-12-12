@@ -1,6 +1,5 @@
 //! The system keychain port and the resolution of the orchestrator's token.
 
-use crate::factory::domain::TokenSource;
 use crate::shared::domain::Secret;
 
 /// The service name of every Fogón entry in the keychain.
@@ -21,7 +20,7 @@ impl CredentialKey {
         Self {
             service: SERVICE,
             account: base_url.to_owned(),
-            label: "Fogón: Multica token",
+            label: "Fogón: orchestrator token",
         }
     }
 
@@ -115,12 +114,15 @@ pub struct ResolvedToken {
     pub origin: TokenOrigin,
 }
 
+/// The variable that overrides the keychain: a deployment that has no keychain sets it.
+pub const TOKEN_VARIABLE: &str = "FOGON_ORCHESTRATOR_TOKEN";
+
 /// Why a token could not be found. The messages hold no secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TokenError {
     /// Nothing stored for this orchestrator.
     #[error(
-        "no Multica token for {host}: run 'fogon login', or set orchestrator.token to an environment variable such as ${{MULTICA_API_TOKEN}}"
+        "no token for {host}: run 'fogon login', or set the environment variable FOGON_ORCHESTRATOR_TOKEN"
     )]
     Missing {
         /// The host the token would be for.
@@ -136,36 +138,37 @@ pub enum TokenError {
     },
 }
 
-/// The token to use for the orchestrator at `key`: the environment variable the file names, or
-/// else the keychain entry. The keychain is never read when the file names a variable.
+/// The user token of the orchestrator at `key`: `from_environment` (the value of
+/// [`TOKEN_VARIABLE`], when set) or else the keychain entry. The keychain is never read when the
+/// variable is set.
 ///
 /// # Errors
 ///
 /// [`TokenError`] when the keychain has nothing for `key` or cannot be read.
 pub fn resolve_token(
-    source: &TokenSource,
+    from_environment: Option<Secret>,
     key: &CredentialKey,
     host: &str,
     store: &dyn CredentialStore,
 ) -> Result<ResolvedToken, TokenError> {
-    match source {
-        TokenSource::Environment { variable, secret } => Ok(ResolvedToken {
-            secret: secret.clone(),
-            origin: TokenOrigin::Environment(variable.clone()),
+    if let Some(secret) = from_environment {
+        return Ok(ResolvedToken {
+            secret,
+            origin: TokenOrigin::Environment(TOKEN_VARIABLE.to_owned()),
+        });
+    }
+    match store.get(key) {
+        Ok(Some(secret)) => Ok(ResolvedToken {
+            secret,
+            origin: TokenOrigin::Store(store.name().to_owned()),
         }),
-        TokenSource::CredentialStore => match store.get(key) {
-            Ok(Some(secret)) => Ok(ResolvedToken {
-                secret,
-                origin: TokenOrigin::Store(store.name().to_owned()),
-            }),
-            Ok(None) => Err(TokenError::Missing {
-                host: host.to_owned(),
-            }),
-            Err(reason) => Err(TokenError::Unreadable {
-                store: store.name().to_owned(),
-                reason,
-            }),
-        },
+        Ok(None) => Err(TokenError::Missing {
+            host: host.to_owned(),
+        }),
+        Err(reason) => Err(TokenError::Unreadable {
+            store: store.name().to_owned(),
+            reason,
+        }),
     }
 }
 
@@ -175,24 +178,17 @@ mod tests {
     use crate::factory::application::test_support::FakeCredentialStore;
 
     const TOKEN: &str = "distinctive-store-token";
-    const URL: &str = "https://multica.example.com";
-
-    fn from_environment() -> TokenSource {
-        TokenSource::Environment {
-            variable: "MULTICA_API_TOKEN".into(),
-            secret: Secret::new("from-env"),
-        }
-    }
+    const URL: &str = "https://fogon.example.com";
 
     #[test]
     fn a_variable_wins_and_the_store_is_never_read() {
         let store = FakeCredentialStore::holding(URL, TOKEN);
         let key = CredentialKey::orchestrator(URL);
-        let resolved = resolve_token(&from_environment(), &key, "host", &store).unwrap();
+        let resolved = resolve_token(Some(Secret::new("from-env")), &key, "host", &store).unwrap();
         assert_eq!(resolved.secret.expose(), "from-env");
         assert_eq!(
             resolved.origin.describe(),
-            "token from environment variable MULTICA_API_TOKEN"
+            "token from environment variable FOGON_ORCHESTRATOR_TOKEN"
         );
         assert_eq!(store.calls(), Vec::<&str>::new());
     }
@@ -201,7 +197,7 @@ mod tests {
     fn without_a_variable_the_entry_of_that_url_is_used() {
         let store = FakeCredentialStore::holding(URL, TOKEN);
         let key = CredentialKey::orchestrator(URL);
-        let resolved = resolve_token(&TokenSource::CredentialStore, &key, "host", &store).unwrap();
+        let resolved = resolve_token(None, &key, "host", &store).unwrap();
         assert_eq!(resolved.secret.expose(), TOKEN);
         assert_eq!(resolved.origin.describe(), "token from the fake keychain");
     }
@@ -210,16 +206,10 @@ mod tests {
     fn the_token_of_another_host_is_never_handed_over() {
         let store = FakeCredentialStore::holding(URL, TOKEN);
         let key = CredentialKey::orchestrator("https://evil.example.com");
-        let error = resolve_token(
-            &TokenSource::CredentialStore,
-            &key,
-            "evil.example.com",
-            &store,
-        )
-        .unwrap_err();
+        let error = resolve_token(None, &key, "evil.example.com", &store).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "no Multica token for evil.example.com: run 'fogon login', or set orchestrator.token to an environment variable such as ${MULTICA_API_TOKEN}"
+            "no token for evil.example.com: run 'fogon login', or set the environment variable FOGON_ORCHESTRATOR_TOKEN"
         );
     }
 
@@ -241,8 +231,7 @@ mod tests {
         ] {
             let store = FakeCredentialStore::failing(reason);
             let key = CredentialKey::orchestrator(URL);
-            let error =
-                resolve_token(&TokenSource::CredentialStore, &key, "host", &store).unwrap_err();
+            let error = resolve_token(None, &key, "host", &store).unwrap_err();
             assert_eq!(error.to_string(), text);
         }
     }
@@ -252,6 +241,6 @@ mod tests {
         let key = CredentialKey::orchestrator(URL);
         assert_eq!(key.service(), "dev.fogon.orchestrator");
         assert_eq!(key.account(), URL);
-        assert_eq!(key.label(), "Fogón: Multica token");
+        assert_eq!(key.label(), "Fogón: orchestrator token");
     }
 }

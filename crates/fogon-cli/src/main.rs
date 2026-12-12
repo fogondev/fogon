@@ -1,4 +1,4 @@
-//! Fogón command line: init, sync, doctor and login.
+//! Fogón command line: init, login, sync, doctor and project.
 //!
 //! Driving adapter. In the MVP it runs the use cases of `fogon-core` in process (D41).
 
@@ -6,15 +6,15 @@ mod build_info;
 mod check;
 mod config;
 mod doctor;
-mod doctor_host;
 mod guard;
 mod init;
 mod init_project;
 mod login;
 mod memory;
+mod orchestrator;
 mod permissions;
-mod prepare_run;
 mod project;
+mod runtime;
 mod sandbox;
 mod stats;
 mod store;
@@ -26,10 +26,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use fogon_core::factory::application::{AdoptTarget, CredentialStore, Environment, ForgetTarget};
+use fogon_core::factory::application::{CredentialStore, Environment};
 use fogon_core::factory::domain::Limits;
 
-/// Fogón command line: init, sync, doctor and login.
+/// Fogón command line: init, login, sync, doctor and project.
 #[derive(Debug, Parser)]
 #[command(name = "fogon", version = build_info::VERSION, about)]
 struct Cli {
@@ -70,48 +70,41 @@ enum Command {
     /// be checked (no `gh`, no project file, GitHub unreachable, no pull request), 2 on a usage
     /// error.
     Check(check::CheckArgs),
-    /// Check that Fogón can work with Multica: it is reachable, accepts the credentials and
-    /// reports its version.
+    /// Check that Fogón can work: the orchestrator answers, a runtime is online and every
+    /// project has its sandbox.
     ///
     /// The configuration comes from `factory.yaml` (see `--config`; the default is
-    /// `./factory.yaml`), in its `orchestrator` section. Before the first request it prints the
-    /// host it is going to contact. Exit code 0 when every check passes, 1 otherwise, 2 on a usage
-    /// error.
-    ///
-    /// It also checks that every runtime of `factory.yaml` maps to an online Multica daemon. With
-    /// `--host <RUNTIME>`, run on that runtime's machine as the agents' user, it also checks that
-    /// the provider CLI is installed and that every project agent is logged in. It never sends a prompt and
-    /// never prints a credential.
-    Doctor {
-        /// Also check, from this machine, the provider CLIs and the logins of the agents of this
-        /// runtime (of type host).
-        #[arg(long, value_name = "RUNTIME")]
-        host: Option<String>,
-        /// The Fogón directory whose `stations/<station>/claude` are the agents' config dirs (default
-        /// `$HOME/.fogon`).
-        #[arg(long, value_name = "PATH", requires = "host")]
-        dir: Option<PathBuf>,
-    },
-    /// Check a Multica token and keep it in the system keychain.
+    /// `./factory.yaml`), in its `orchestrator` section. In local mode nothing is contacted: it
+    /// looks at the sandbox of each project (`sbx`: it exists and runs, `claude` answers inside it,
+    /// and the network rule of the runtime's gateway is there). With a remote orchestrator it
+    /// prints the host it is going to contact first, then checks its version and its runtimes.
+    /// It never sends a prompt and never prints a credential. Exit code 0 when every check passes,
+    /// 1 otherwise, 2 on a usage error.
+    Doctor,
+    /// Keep the token of a remote orchestrator in the system keychain.
     ///
     /// The token is read from a prompt without echo, or from one line of stdin with
-    /// `--token-stdin`; it is never an argument. The URL and workspace come from the options, else
-    /// from `factory.yaml`, else from a prompt. Exit code 0 when stored, 1 when Multica or the
-    /// keychain refused, 2 on a usage error.
+    /// `--token-stdin`; it is never an argument. The URL comes from `--url`, else from
+    /// `orchestrator.url` of `factory.yaml`, else from a prompt; the token is checked against the
+    /// orchestrator before it is stored. The local orchestrator needs no login. Exit code 0 when
+    /// stored (or when none is needed), 1 when the orchestrator or the keychain refused, 2 on a
+    /// usage error.
     Login(login::LoginArgs),
-    /// Remove the stored Multica token from the system keychain. Never contacts Multica.
+    /// Remove the stored orchestrator token from the system keychain. Never contacts the
+    /// orchestrator.
     Logout {
-        /// Base URL of Multica (default: `orchestrator.url` of `factory.yaml`).
+        /// Base URL of the orchestrator (default: `orchestrator.url` of `factory.yaml`).
         #[arg(long, value_name = "URL")]
         url: Option<String>,
     },
-    /// Set up Fogón on this machine: log in to Multica, write `~/.fogon/factory.yaml` and run the
-    /// doctor.
+    /// Set up Fogón on this machine: choose a local or a remote orchestrator, write
+    /// `~/.fogon/factory.yaml` and run the doctor.
     ///
     /// Asks only when stdin is a terminal (and without `--no-input`); every question has a flag.
-    /// Prints the plan before writing; an existing `factory.yaml` is kept unless `--replace`.
-    /// The token goes to the system keychain and never to the file. Exit code 0 when done or when
-    /// only the plan was printed, 1 when Multica, the keychain, a file or the doctor failed, 2 on a
+    /// A local orchestrator (the default) needs no login; for a remote one it logs in. Prints the
+    /// plan before writing; an existing `factory.yaml` is kept unless `--replace`. The token goes
+    /// to the system keychain and never to the file. Exit code 0 when done or when only the plan
+    /// was printed, 1 when the orchestrator, the keychain, a file or the doctor failed, 2 on a
     /// usage error.
     Init(InitCommandArgs),
     /// The `PreToolUse` hook of an agent: reads one tool call as JSON on stdin and allows it
@@ -122,15 +115,6 @@ enum Command {
         /// The agent's policy to enforce (`policy.json`).
         #[arg(long, value_name = "PATH")]
         policy: Option<PathBuf>,
-    },
-    /// The `UserPromptSubmit` hook of an agent (D70): reads the hook event as JSON on stdin and
-    /// clones each `--repo` its working directory lacks, outside the agent's sandbox.
-    ///
-    /// Never touches a path that exists and never fails the turn: problems go to stderr, exit 0.
-    PrepareRun {
-        /// A project repository (`https://`), cloned into `<cwd>/<name>`. Repeatable.
-        #[arg(long = "repo", value_name = "URL")]
-        repos: Vec<String>,
     },
     /// The `PostToolUse` hook of the turn meter (E-002, toggle `turn_meter`): reads the hook event on
     /// stdin and prints the JSON that adds one line of context after the tool call: its number,
@@ -160,6 +144,16 @@ enum Command {
     /// Uses `$HOME/.fogon/brasa/memory.db` unless `--db` or `$FOGON_MEMORY_PATH` names another
     /// database. Exit code 0 when done, 1 when the command failed, 2 on a usage error.
     Memory(memory::MemoryArgs),
+    /// Run the orchestrator as a server, and manage its tokens (S5b).
+    ///
+    /// `serve` runs the control plane and its HTTP API; `token create` and `token revoke` need an
+    /// admin token. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    Orchestrator(orchestrator::OrchestratorArgs),
+    /// Register this machine as a runtime of an orchestrator and serve it (S5b).
+    ///
+    /// The runtime connects out to the orchestrator and listens on no port. Its token lives in the
+    /// system keychain. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    Runtime(runtime::RuntimeArgs),
     /// Open a folder as a project, or close it (D93, D94).
     ///
     /// The projects of the opened folders come from their `.fogon/project.yaml`; the folders are
@@ -168,63 +162,35 @@ enum Command {
     Project(project::ProjectCommand),
     /// Run the agents in Docker Sandboxes: one microVM per project agent (D82).
     ///
-    /// `build` makes the template, `up` creates the sandboxes and installs the agents' settings,
-    /// `serve` runs the memory bridge and the Multica daemon, `status` and `down` manage them.
+    /// `build` makes the template, `up` creates the sandboxes of the projects and opens the
+    /// runtime's gateway to each,
+    /// `status` and `down` manage them.
     /// Settings in `~/.fogon/sandbox.yaml` (every key optional). Exit code 0 when done, 1 when it
     /// failed, 2 on a usage or configuration error.
     Sandbox(sandbox::SandboxArgs),
-    /// Make Multica match `factory.yaml`.
+    /// Apply `factory.yaml` to the orchestrator: its projects, with their agent profile,
+    /// repositories and key prefix.
     ///
-    /// Without options it prints the plan (what would be created, updated and deleted, with a
+    /// Without options it prints the plan (what would be created and updated, with a
     /// fingerprint) and changes nothing. `--apply <FINGERPRINT>` recomputes the plan and applies it
-    /// only if it has that fingerprint; a plan with deletes also needs `--confirm-deletes`. A
+    /// only if it has that fingerprint. Nothing is ever deleted: a project that is in the
+    /// orchestrator and not in the file is reported and left as it is. The local orchestrator is
+    /// the store at `--state`; a remote one is reached with the token of `fogon login`. A
     /// fingerprint is only valid for the Fogón version that printed it. Exit code 0 when the plan
     /// was printed or applied, 1 when it has blockers, was refused or failed.
     Sync {
         /// Apply the plan with this fingerprint.
         #[arg(long, value_name = "FINGERPRINT")]
         apply: Option<String>,
-        /// Allow the plan to delete (archive) entities.
-        #[arg(long, requires = "apply")]
-        confirm_deletes: bool,
     },
-    /// Collect the token usage of the agents' runs from Multica into the state, then report the
-    /// runs and tokens of a period by project, model and issue (text tables, or `--json`).
-    /// `--no-collect` reports from the state alone.
+    /// Report the runs and tokens of a period by project and ticket (text tables, or `--json`),
+    /// read from the orchestrator (the local store, or the remote one).
     ///
     /// `<WHEN>` is an RFC 3339 timestamp (`2026-12-01T00:00:00Z`), a date (`2026-12-01`, 00:00 UTC)
-    /// or a span back from now (`7d`, `24h`; 1 hour to 3650 days). Only what changed in Multica is
-    /// fetched again; `--full` fetches every issue. Exit code 0 when printed, 1 when collection or
-    /// the state failed, 2 on a usage error or an invalid `factory.yaml`.
-    ///
-    /// Costs are estimates. Claude Haiku 5.5 bills prompts over 100K tokens at a higher rate;
-    /// Fogón stores token usage per run, not per request, so it cannot tell which requests crossed
-    /// that line and uses the base rate: the estimated cost of Haiku 5.5 runs with prompts over
-    /// 100K tokens is lower than the bill.
+    /// or a span back from now (`7d`, `24h`; 1 hour to 3650 days). A run counts in the period
+    /// where it started (else where it was queued). Exit code 0 when printed, 1 when the
+    /// orchestrator could not be read, 2 on a usage error or an invalid `factory.yaml`.
     Stats(StatsArgs),
-    /// Put an entity that already exists in Multica under sync's control.
-    ///
-    /// Changes the local state only. `<KIND>` is agent, project, workflow or runtime; `<NAME>` is its
-    /// name in `factory.yaml` (the project for a workflow); `<ID>` is its ID in Multica (the daemon
-    /// ID for a runtime).
-    Adopt {
-        /// agent, project, workflow or runtime.
-        kind: String,
-        /// Name in `factory.yaml`.
-        name: String,
-        /// ID in Multica.
-        id: String,
-    },
-    /// Release an entity from sync's control without touching Multica.
-    ///
-    /// `<KIND>` is agent, project, workflow or repo; `<SUBJECT>` is its name in `factory.yaml` (the
-    /// URL for a repo).
-    Forget {
-        /// agent, project, workflow or repo.
-        kind: String,
-        /// Name in `factory.yaml`, or the URL of a repo.
-        subject: String,
-    },
 }
 
 /// `fogon init`, or one of its subcommands.
@@ -311,7 +277,7 @@ impl Environment for ProcessEnvironment {
     }
 }
 
-/// What the commands that talk to Multica need: the files, the process environment and the
+/// What the commands that talk to the orchestrator need: the files, the process environment and the
 /// keychain.
 fn setup<'a>(
     config: &'a std::path::Path,
@@ -393,7 +359,6 @@ fn init_command(
         config: &target,
         explicit: explicit.is_some(),
         state,
-        host: init::system_host(),
         probe: &probe,
     };
     init::run_init((out, err), &place, store, &args)
@@ -408,15 +373,9 @@ struct StatsArgs {
     /// End of the period, excluded (default: now).
     #[arg(long, value_name = "WHEN")]
     until: Option<String>,
-    /// Fetch every issue again, not only the ones that changed.
-    #[arg(long)]
-    full: bool,
-    /// Print one JSON object (`fogon.stats/v2`) instead of tables.
+    /// Print one JSON object (`fogon.stats/v2`, the document of `GET /v1/stats`) instead of tables.
     #[arg(long)]
     json: bool,
-    /// Report from the state only: no request to Multica, no token needed.
-    #[arg(long)]
-    no_collect: bool,
 }
 
 /// `fogon stats`.
@@ -429,14 +388,24 @@ fn stats_command(
     let args = stats::Args {
         since: &typed.since,
         until: typed.until.as_deref(),
-        full: typed.full,
         json: typed.json,
-        no_collect: typed.no_collect,
     };
     stats::command(out, err, setup, &args)
 }
 
+#[allow(clippy::too_many_lines)] // one arm per command: a table, not logic
 fn main() -> ExitCode {
+    // Claude Code treats a hook exit other than 2 as "go on": a panicking guard (exit 101) would
+    // let the tool run. The guard blocks on any panic.
+    if std::env::args().nth(1).as_deref() == Some("guard") {
+        std::panic::set_hook(Box::new(|info| {
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!("fogon policy (?): the guard failed: {info}\n"),
+            );
+            std::process::exit(2);
+        }));
+    }
     let mut cli = Cli::parse();
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
@@ -446,15 +415,12 @@ fn main() -> ExitCode {
         return code;
     }
     let keychain = store::open(&mut err);
+    if let Some(code) = remote_command(&mut cli, &*keychain, home_dir.clone()) {
+        return code;
+    }
     let action = match cli.command {
-        Some(Command::Doctor { host, dir }) => {
-            let host = host.map(|runtime| doctor_host::HostArgs { runtime, dir });
-            return doctor::run(
-                &mut out,
-                &mut err,
-                setup(&config, cli.state, &*keychain),
-                host,
-            );
+        Some(Command::Doctor) => {
+            return doctor::run(&mut out, &mut err, setup(&config, cli.state, &*keychain));
         }
         Some(Command::Init(init)) => {
             let streams = (&mut out as &mut dyn Write, &mut err as &mut dyn Write);
@@ -468,7 +434,6 @@ fn main() -> ExitCode {
             return login::run_logout((&mut out, &mut err), &config, &*keychain, url);
         }
         Some(Command::Guard { policy }) => return guard_command(&mut err, policy.as_deref()),
-        Some(Command::PrepareRun { repos }) => return prepare_run_command(&repos),
         Some(Command::Project(command)) => {
             return project::run(&mut out, &mut err, command, &config, home_dir.as_deref());
         }
@@ -478,68 +443,33 @@ fn main() -> ExitCode {
         Some(Command::Permissions(command)) => {
             return permissions_command(&mut out, &mut err, command, &config);
         }
-        Some(Command::Sandbox(_) | Command::TurnMeter { .. } | Command::Check(_)) | None => {
+        Some(
+            Command::Sandbox(_)
+            | Command::TurnMeter { .. }
+            | Command::Check(_)
+            | Command::Orchestrator(_)
+            | Command::Runtime(_),
+        )
+        | None => {
             return ExitCode::SUCCESS;
         }
         Some(Command::Stats(args)) => {
             let setup = setup(&config, cli.state, &*keychain);
             return stats_command(&mut out, &mut err, setup, &args);
         }
-        Some(Command::Sync {
-            apply: None,
-            confirm_deletes: _,
-        }) => Ok(sync::Action::Plan),
+        Some(Command::Sync { apply: None }) => sync::Action::Plan,
         Some(Command::Sync {
             apply: Some(fingerprint),
-            confirm_deletes,
-        }) => Ok(sync::Action::Apply {
-            fingerprint,
-            confirm_deletes,
-        }),
-        // Arguments are validated before anything is read or contacted.
-        Some(Command::Adopt { kind, name, id }) => {
-            AdoptTarget::parse(&kind, &name, &id).map(sync::Action::Adopt)
-        }
-        Some(Command::Forget { kind, subject }) => {
-            ForgetTarget::parse(&kind, &subject).map(sync::Action::Forget)
-        }
+        }) => sync::Action::Apply { fingerprint },
     };
-    match action {
-        Ok(action) => {
-            let setup = setup(&config, cli.state, &*keychain);
-            sync::run(&mut out, &mut err, setup, action)
-        }
-        Err(error) => {
-            say(&mut err, &format!("error: {error}"));
-            ExitCode::FAILURE
-        }
-    }
+    let setup = setup(&config, cli.state, &*keychain);
+    sync::run(&mut out, &mut err, setup, &action)
 }
 
 /// The `PreToolUse` hook, reading the tool call from standard input.
 fn guard_command(err: &mut dyn Write, policy: Option<&std::path::Path>) -> ExitCode {
     let home = std::env::var("HOME").ok();
     guard::run(err, &mut std::io::stdin().lock(), policy, home.as_deref())
-}
-
-/// The `UserPromptSubmit` hook (D70), reading the hook event from standard input.
-fn prepare_run_command(repos: &[String]) -> ExitCode {
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-    let project = std::env::var("CLAUDE_PROJECT_DIR").ok();
-    let home = std::env::var("HOME").ok();
-    let staging = std::env::var("FOGON_PREPARE_RUN_STAGING").ok();
-    let place = prepare_run::Place {
-        project: project.as_deref(),
-        home: home.as_deref(),
-        staging: staging.as_deref(),
-    };
-    prepare_run::run(
-        &mut out,
-        &mut err,
-        &mut std::io::stdin().lock(),
-        repos,
-        &place,
-    )
 }
 
 /// Writes a line, ignoring a closed pipe: there is nobody left to tell.
@@ -556,6 +486,36 @@ fn before_keychain(cli: &mut Cli, config: &Path, home: Option<&Path>) -> Option<
             turn_meter::clock(),
             (tokens.is_some() || minutes.is_some()).then_some(Limits { tokens, minutes }),
         )),
+        other => {
+            cli.command = other;
+            None
+        }
+    }
+}
+
+/// `fogon orchestrator` and `fogon runtime`: the commands of the remote topology (S5b).
+fn remote_command(
+    cli: &mut Cli,
+    keychain: &dyn CredentialStore,
+    home: Option<PathBuf>,
+) -> Option<ExitCode> {
+    let (out, err) = (&mut std::io::stdout(), &mut std::io::stderr());
+    match cli.command.take() {
+        Some(Command::Orchestrator(args)) => {
+            let env = orchestrator::Env {
+                state: cli.state.take(),
+                home,
+                store: keychain,
+            };
+            Some(orchestrator::run(out, err, args, env))
+        }
+        Some(Command::Runtime(args)) => {
+            let env = runtime::Env {
+                home,
+                store: keychain,
+            };
+            Some(runtime::run(out, err, args, env))
+        }
         other => {
             cli.command = other;
             None

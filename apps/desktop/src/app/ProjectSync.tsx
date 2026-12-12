@@ -26,15 +26,14 @@ function planOf(error: unknown): SyncPlan | null {
 }
 
 /**
- * What `fogon sync` would change in Multica (D95): the plan, the human's confirmation and the apply. A plan that
- * deletes or archives needs a second, explicit confirmation. `done` is what to offer once the sync is over
- * (a close button by default).
+ * What `fogon sync` would change in the orchestrator (D95): the plan, the human's confirmation and the apply. The
+ * sync only creates and updates projects, so there is nothing to confirm twice. `done` is what to offer once the
+ * sync is over (a close button by default).
  */
 export function SyncFlow({ onClose, done }: { onClose: () => void; done?: ReactNode }) {
   const client = useFogond();
   const queryClient = useQueryClient();
   const [moved, setMoved] = useState(false);
-  const [confirmingDeletes, setConfirmingDeletes] = useState(false);
   const plan = useQuery({
     queryKey: keys.syncPlan(),
     queryFn: () => client.get<SyncPlan>(buildPath(["sync", "plan"])),
@@ -43,13 +42,8 @@ export function SyncFlow({ onClose, done }: { onClose: () => void; done?: ReactN
     retry: false,
   });
   const apply = useMutation({
-    mutationFn: (current: { fingerprint: string; confirmDeletes: boolean }) =>
-      client.post<ApplyResult>(
-        buildPath(["sync"]),
-        current.confirmDeletes
-          ? { fingerprint: current.fingerprint, confirm_deletes: true }
-          : { fingerprint: current.fingerprint },
-      ),
+    mutationFn: (current: { fingerprint: string }) =>
+      client.post<ApplyResult>(buildPath(["sync"]), { fingerprint: current.fingerprint }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: keys.projects() });
       void queryClient.invalidateQueries({ queryKey: ["fogond", "chat"] });
@@ -59,7 +53,6 @@ export function SyncFlow({ onClose, done }: { onClose: () => void; done?: ReactN
       if (current !== null) {
         queryClient.setQueryData(keys.syncPlan(), current);
         setMoved(true);
-        setConfirmingDeletes(false);
       }
     },
   });
@@ -101,16 +94,13 @@ export function SyncFlow({ onClose, done }: { onClose: () => void; done?: ReactN
   }
 
   const current = plan.data;
-  const deletes = current.changes.filter((change) => change.action === "delete");
   const blocked = current.blockers.length > 0;
-  const applyNow = (confirmDeletes: boolean) =>
-    apply.mutate({ fingerprint: current.fingerprint, confirmDeletes });
   return (
     <div className="flex flex-col gap-3">
       {moved ? (
         <Notice tone="warning" title="The plan changed">
-          Multica or the project list changed while you were looking at it. Nothing was applied;
-          review the new plan.
+          The orchestrator or the project list changed while you were looking at it. Nothing was
+          applied; review the new plan.
         </Notice>
       ) : null}
       {current.blockers.length > 0 ? (
@@ -136,7 +126,7 @@ export function SyncFlow({ onClose, done }: { onClose: () => void; done?: ReactN
         </Notice>
       ) : null}
       {current.empty ? (
-        <p className="text-ink-muted">Multica is up to date: there is nothing to sync.</p>
+        <p className="text-ink-muted">The orchestrator is up to date: there is nothing to sync.</p>
       ) : (
         <ul aria-label="Sync plan" className="flex flex-col gap-1 text-body">
           {current.changes.map((change) => (
@@ -158,37 +148,15 @@ export function SyncFlow({ onClose, done }: { onClose: () => void; done?: ReactN
           <ErrorText error={apply.error} />
         </Notice>
       ) : null}
-      {confirmingDeletes ? (
-        <Notice
-          tone="warning"
-          title={`This plan deletes or archives ${plural(deletes.length, "thing", "things")} in Multica`}
-        >
-          <ul className="list-disc pl-4">
-            {deletes.map((change) => (
-              <li key={`${change.kind}:${change.target}`}>
-                {change.kind} <SafeText text={change.target} />
-              </li>
-            ))}
-          </ul>
-        </Notice>
-      ) : null}
       <DialogFooter>
-        <Button onClick={confirmingDeletes ? () => setConfirmingDeletes(false) : onClose}>
-          {confirmingDeletes ? "Back" : "Not now"}
+        <Button onClick={onClose}>Not now</Button>
+        <Button
+          variant="primary"
+          disabled={blocked || current.empty || apply.isPending}
+          onClick={() => apply.mutate({ fingerprint: current.fingerprint })}
+        >
+          Apply
         </Button>
-        {confirmingDeletes ? (
-          <Button variant="primary" disabled={apply.isPending} onClick={() => applyNow(true)}>
-            Confirm deletes and apply
-          </Button>
-        ) : (
-          <Button
-            variant="primary"
-            disabled={blocked || current.empty || apply.isPending}
-            onClick={() => (deletes.length > 0 ? setConfirmingDeletes(true) : applyNow(false))}
-          >
-            Apply
-          </Button>
-        )}
       </DialogFooter>
     </div>
   );
@@ -205,8 +173,8 @@ export function SyncDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        title="Sync with Multica"
-        description="What Fogón would change in Multica. Nothing happens until you apply it."
+        title="Sync the configuration"
+        description="What Fogón would change in the orchestrator. Nothing happens until you apply it."
       >
         <SyncFlow onClose={() => onOpenChange(false)} />
       </DialogContent>

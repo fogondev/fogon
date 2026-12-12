@@ -1,79 +1,16 @@
-//! [`ChatSessionStore`] and [`SkillStore`] on the state database: the chats of each project
-//! (migration 19; one row per orchestrator chat session) and the skills loaded in them.
+//! [`SkillStore`] on the state database: the skills the agents load, by task (migration 19), and
+//! the tasks of each chat.
 
 use async_trait::async_trait;
-use fogon_core::chat::application::{ChatSessionStore, StoredSession};
 use fogon_core::factory::application::StateError;
 use fogon_core::factory::domain::{RemoteId, StateScope};
 use fogon_core::perspective::application::SkillStore;
 use fogon_core::perspective::domain::NewSkillLoad;
 use sea_query::{Expr, ExprTrait, JoinType, OnConflict, Order, Query};
 
-use crate::db::{driver_error, exec, fetch, int, text};
-use crate::schema::{ChatTasks, Chats, SkillLoads};
-use crate::store::{SqliteStateStore, read_remote};
-
-#[async_trait]
-impl ChatSessionStore for SqliteStateStore {
-    async fn put_chat_session(
-        &self,
-        scope: &StateScope,
-        session: &StoredSession,
-    ) -> Result<(), StateError> {
-        let mut tx = self.write().await?;
-        let mut insert = Query::insert();
-        insert
-            .into_table(Chats::Table)
-            .columns([
-                Chats::Scope,
-                Chats::Project,
-                Chats::RemoteSessionId,
-                Chats::AgentId,
-                Chats::CreatedAt,
-            ])
-            .values_panic([
-                scope.as_str().into(),
-                session.project.as_str().into(),
-                session.session.as_str().into(),
-                session.agent.as_str().into(),
-                session.created_at.into(),
-            ])
-            .on_conflict(
-                OnConflict::columns([Chats::Scope, Chats::RemoteSessionId])
-                    .do_nothing()
-                    .to_owned(),
-            );
-        exec(&mut tx, &insert).await?;
-        tx.commit().await.map_err(|e| driver_error(&e))
-    }
-
-    async fn chat_sessions(&self, scope: &StateScope) -> Result<Vec<StoredSession>, StateError> {
-        let mut conn = self.read().await?;
-        let mut select = Query::select();
-        select
-            .columns([
-                Chats::Project,
-                Chats::RemoteSessionId,
-                Chats::AgentId,
-                Chats::CreatedAt,
-            ])
-            .from(Chats::Table)
-            .and_where(Expr::col(Chats::Scope).eq(scope.as_str()))
-            .order_by(Chats::Project, Order::Asc)
-            .order_by(Chats::CreatedAt, Order::Asc)
-            .order_by(Chats::RemoteSessionId, Order::Asc);
-        let mut sessions = Vec::new();
-        for row in fetch(&mut conn, &select).await? {
-            sessions.push(StoredSession {
-                project: text(&row, "project")?,
-                session: read_remote(&text(&row, "remote_session_id")?)?,
-                agent: read_remote(&text(&row, "agent_id")?)?,
-                created_at: int(&row, "created_at")?,
-            });
-        }
-        Ok(sessions)
-    }
-}
+use crate::db::{driver_error, exec, fetch, text};
+use crate::schema::{ChatTasks, SkillLoads};
+use crate::store::SqliteStateStore;
 
 #[async_trait]
 impl SkillStore for SqliteStateStore {

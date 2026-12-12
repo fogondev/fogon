@@ -1,6 +1,6 @@
 //! Approval cards (D59, parts AP1 and AP2).
 //!
-//! AP1: after each collector cycle the engine hands this module the runs it is reading. A tool
+//! AP1: after each read of the orchestrator the engine hands this module the runs it is watching. A tool
 //! result becomes a card only when all three checks hold (FOGO-85, CISO F1): it is exactly the
 //! guard's line for the run's station; the refused subject is a command word of the same tool
 //! call; and the guard's own evaluator, on the station's computed policy, refuses that command
@@ -31,7 +31,17 @@ use serde_json::{Value, json};
 
 use crate::events::EventLog;
 use crate::factory_file::{EditError, edit};
-use crate::runs::Live;
+
+/// A run of a project's agent as the last read of the orchestrator shows it.
+#[derive(Debug, Clone)]
+pub(crate) struct Live {
+    pub(crate) run: String,
+    /// The ticket's key (`FOGO-12`), for the approval cards.
+    pub(crate) issue_key: String,
+    /// The project's station.
+    pub(crate) agent: String,
+    pub(crate) in_flight: bool,
+}
 
 /// How long an `Idempotency-Key` keeps its stored answer, and how many are kept.
 const IDEMPOTENT_FOR: Duration = Duration::from_hours(24);
@@ -69,7 +79,7 @@ impl Default for AgentsSetup {
 struct Station {
     /// The station id: the project's name.
     name: String,
-    /// `<guard> guard --policy <dir>/stations/<station>/policy.json`
+    /// The fail-closed guard command over `<dir>/stations/<station>/policy.json`.
     hook: String,
     /// The station's computed `policy.json`.
     policy: String,
@@ -146,12 +156,7 @@ impl Approvals {
 
     /// Reads the refusals of the runs in flight (and of the runs that just ended) and makes the
     /// cards. A failed read changes nothing: the next cycle reads from the same place.
-    pub(crate) async fn scan(
-        &self,
-        live: &[Live],
-        work_dirs: &HashMap<String, String>,
-        (baseline, now, day_start): (bool, i64, i64),
-    ) {
+    pub(crate) async fn scan(&self, live: &[Live], (baseline, now, day_start): (bool, i64, i64)) {
         if self.stations.is_empty() {
             return;
         }
@@ -194,7 +199,8 @@ impl Approvals {
                     .unwrap_or_else(PoisonError::into_inner)
                     .remove(&run.run);
             }
-            let work_dir = work_dirs.get(&run.run).cloned();
+            // The orchestrator does not know where a runtime keeps the workspace.
+            let work_dir: Option<String> = None;
             for found in read.refusals {
                 let Some(station) = self.stations.get(&run.agent) else {
                     continue;
@@ -362,7 +368,6 @@ impl Approvals {
             "card": card_json(&card),
             "rule": match &rule {
                 AllowRule::Command(program) => json!({"command": program}),
-                AllowRule::Multica(words) => json!({"multica": words}),
             },
             "reinstall_command": format!("sudo -u {} -H fogon permissions install", self.user),
         });
@@ -403,15 +408,9 @@ impl Approvals {
 /// Adds `rule` to the `allow` of the project called `station`: nothing changes when it is there.
 /// The agent of a project is installed with its project's rules (D59).
 fn add_rule(draft: &mut FactoryDraft, station: &str, rule: &AllowRule) -> Result<(), &'static str> {
-    let entry = match rule {
-        AllowRule::Command(program) => AllowDraft {
-            command: Some(program.clone()),
-            multica: None,
-        },
-        AllowRule::Multica(words) => AllowDraft {
-            command: None,
-            multica: Some(words.clone()),
-        },
+    let AllowRule::Command(program) = rule;
+    let entry = AllowDraft {
+        command: Some(program.clone()),
     };
     if !draft.projects.iter().any(|project| project.name == station) {
         return Err("the station is not in factory.yaml");
@@ -532,7 +531,6 @@ pub(crate) fn card_json(card: &StoredCard) -> Value {
         "allowable": card.allowable && refusal.allowable,
         "runs_code": refusal.runs_code.is_some() && card.allowable,
         "runs_code_reason": refusal.runs_code.filter(|_| card.allowable).map(fogon_core::shared::domain::RunsCodeReason::id),
-        "affects_workflow": refusal.affects_workflow && card.allowable,
         "count": card.count,
         "refused_at": format_rfc3339(card.refused_at),
         "status": card.status.id(),
@@ -552,18 +550,11 @@ mod tests {
     use super::*;
 
     const FACTORY: &str = "orchestrator:
-  type: multica
-  url: https://multica.example.invalid
-  workspace: fogondev
+  mode: local
 providers: [claude-code]
-runtimes:
-  - name: local
-    type: host
-    machine: mac-mini
 agent_profiles:
   - name: frontier
     provider: claude-code
-    runtime: local
 projects:
   - name: demo
     agent_profile: frontier
@@ -647,7 +638,7 @@ projects:
         let demo = &stations["demo"];
         assert_eq!(demo.name, "demo");
         assert!(
-            demo.hook.ends_with("/stations/demo/policy.json"),
+            demo.hook.ends_with("/stations/demo/policy.json'") && demo.hook.contains("exit 2"),
             "{}",
             demo.hook
         );

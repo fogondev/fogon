@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::collect::MetricsError;
+use super::error::MetricsError;
 use super::ports::MetricsStore;
 use crate::factory::domain::{StateScope, Timestamp};
 use crate::metrics::domain::{

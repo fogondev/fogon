@@ -1,6 +1,6 @@
 [package]
 name = "fogon-brasa"
-description = "Fogón's side of Brasa: the run's host (task, taint), read from Multica (D66)."
+description = "The agent's tools on the orchestrator's side: the work tools as a ToolHost and Brasa's memory for the project of the run (D122, D128)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,10 +14,13 @@ async-trait.workspace = true
 brasa-core = { path = "../brasa/brasa-core" }
 brasa-mcp = { path = "../brasa/brasa-mcp" }
 fogon-core = { path = "../fogon-core" }
+rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+brasa-sqlite = { path = "../brasa/brasa-sqlite" }
+fogon-core = { path = "../fogon-core", features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 

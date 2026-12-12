@@ -171,7 +171,7 @@ describe("the banners (AC23c)", () => {
     await h.push("collector.failed", { message: `<img src=x onerror=alert(1)>${"y".repeat(400)}` });
     expect(container.querySelector("img")).toBeNull();
     const banner = screen
-      .getByText(/The kitchen lost touch with Multica:/)
+      .getByText(/The kitchen lost touch with the orchestrator:/)
       .closest("[role=status]");
     expect(banner).toBeTruthy();
     const shown = banner?.textContent ?? "";

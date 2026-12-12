@@ -1,0 +1,158 @@
+//! Composition (D125): the wiring of the orchestrator and of the runtime. A library of the
+//! entry-points layer: it may depend on the core and on every adapter, and only `fogon-cli` and
+//! `fogon-daemon` may depend on it. It holds no rule of its own.
+//!
+//! R1 wired the control plane over `SqliteWorkStore`, the system clock and UUID v7 ids. R2 adds the
+//! runtime side: `runtime` is the claim loop, the heartbeat and the per-run loop over a
+//! `RuntimeLink`, and `local` is the all-in-one `build_local` that joins the control plane and a
+//! runtime in memory. R3 adds the HTTP server (`orchestrator`) and the remote runtime (`build_remote_runtime`).
+
+mod local;
+mod production;
+mod runtime;
+
+pub use local::{
+    LocalBus, LocalControl, LocalNode, NotifyWaker, SWEEP_EVERY, build_local, build_local_over,
+    build_local_wired, open_local_config,
+};
+pub use production::{
+    Placement, ProductionError, ProductionSetup, parse_bridge_gateway, production_runtime,
+    production_runtime_with,
+};
+pub use runtime::{
+    ClaudeCodeSetup, LauncherKind, ProfileDriver, RuntimeHandle, RuntimeParts, RuntimeSettings,
+    build_remote_runtime, claude_code_parts, register_runtime, start_runtime,
+};
+
+mod orchestrator;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use fogon_core::work::application::{
+    Clock, ControlPlane, EmptyPromptSource, IdSource, NoopEventBus, NoopQueueWaker, Ports,
+    WorkError,
+};
+use fogon_sqlite::SqliteWorkStore;
+use uuid::Uuid;
+
+pub use orchestrator::{
+    AgentWiring, OrchestratorServer, SERVER_SWEEP_EVERY, ScaledClock, ServerTuning,
+    build_orchestrator_server, build_orchestrator_server_for_agents,
+    build_orchestrator_server_tuned,
+};
+
+/// The wall clock.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_ms(&self) -> i64 {
+        let since = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        i64::try_from(since).unwrap_or(i64::MAX)
+    }
+}
+
+/// Time-ordered UUID v7 ids (ADR 0004).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UuidIds;
+
+impl IdSource for UuidIds {
+    fn next_id(&self) -> String {
+        Uuid::now_v7().to_string()
+    }
+}
+
+/// The orchestrator as one process hosts it.
+#[derive(Clone)]
+pub struct Orchestrator {
+    /// The use cases of the control plane.
+    pub control_plane: ControlPlane,
+}
+
+/// Builds the orchestrator over the SQLite state database at `state_path` (created and migrated
+/// when missing). The event bus, the queue waker and the prompt source are the do-nothing ones
+/// until the stages that fill them (R2 to R4).
+///
+/// # Errors
+/// [`WorkError::Unavailable`] when the database cannot be opened.
+pub async fn build_orchestrator(state_path: &Path) -> Result<Orchestrator, WorkError> {
+    let store = SqliteWorkStore::open(state_path).await?;
+    let control_plane = ControlPlane::new(Ports {
+        store: Arc::new(store),
+        clock: Arc::new(SystemClock),
+        ids: Arc::new(UuidIds),
+        bus: Arc::new(NoopEventBus),
+        waker: Arc::new(NoopQueueWaker),
+        prompts: Arc::new(EmptyPromptSource),
+    });
+    Ok(Orchestrator { control_plane })
+}
+
+#[cfg(test)]
+mod tests {
+    use fogon_core::work::application::{PostMessage, WorkStore as _};
+    use fogon_core::work::domain::{
+        AgentProfile, ClaimRequest, KeyPrefix, Origin, Project, TicketStatus,
+    };
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_wired_orchestrator_takes_a_message_to_a_claimed_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        let orchestrator = build_orchestrator(&path).await.expect("build");
+        let plane = &orchestrator.control_plane;
+        let prefix = KeyPrefix::new("FOGO").expect("prefix");
+        let project = Project::new("fogon", prefix, AgentProfile::new("claude-code"));
+        plane.apply_project(project).await.expect("project");
+
+        let posted = plane
+            .post_message(PostMessage {
+                project: "fogon".to_owned(),
+                ticket: None,
+                text: "hello".to_owned(),
+                submission_id: Some("s-1".to_owned()),
+                origin: Origin::Chat,
+            })
+            .await
+            .expect("post");
+        assert_eq!(posted.ticket.key.to_string(), "FOGO-1");
+
+        let request = ClaimRequest {
+            runtime: "local".to_owned(),
+            free_slots: 1,
+            providers: vec!["claude-code".to_owned()],
+            labels: vec![],
+        };
+        let task = plane
+            .claim_once(&request)
+            .await
+            .expect("claim")
+            .expect("a task");
+        assert_eq!(task.ticket.status, TicketStatus::InProgress);
+        assert_eq!(task.messages.len(), 1);
+        assert_eq!(task.run.id, posted.run.expect("run").id);
+    }
+
+    #[tokio::test]
+    async fn the_work_survives_reopening_the_database() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        let first = build_orchestrator(&path).await.expect("build");
+        let prefix = KeyPrefix::new("FOGO").expect("prefix");
+        let project = Project::new("fogon", prefix, AgentProfile::new("claude-code"));
+        first
+            .control_plane
+            .apply_project(project)
+            .await
+            .expect("project");
+        drop(first);
+        let again = SqliteWorkStore::open(&path).await.expect("reopen");
+        assert_eq!(again.projects().await.expect("projects").len(), 1);
+    }
+}

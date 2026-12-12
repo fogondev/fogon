@@ -1,4 +1,4 @@
-//! The port the pass needs: the pull requests Multica linked to an issue.
+//! The port the pass needs: the pull requests linked to an issue.
 
 use async_trait::async_trait;
 
@@ -25,7 +25,7 @@ pub struct LinkedList {
     pub dropped: usize,
 }
 
-/// Port to the orchestrator's list of an issue's linked pull requests (`fogon-multica`). Read only.
+/// Port to the orchestrator's list of an issue's linked pull requests (the ticket's). Read only.
 #[async_trait]
 pub trait LinkedPrs: Send + Sync {
     /// The pull requests linked to the issue.

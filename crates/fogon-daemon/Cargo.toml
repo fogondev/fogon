@@ -16,14 +16,17 @@ path = "src/main.rs"
 [dependencies]
 axum.workspace = true
 clap.workspace = true
+fogon-app = { path = "../fogon-app" }
 fogon-claude-code = { path = "../fogon-claude-code" }
 fogon-core = { path = "../fogon-core" }
 fogon-github = { path = "../fogon-github" }
 fogon-host-runtime = { path = "../fogon-host-runtime" }
 fogon-keyring = { path = "../fogon-keyring" }
-fogon-multica = { path = "../fogon-multica" }
+fogon-launcher = { path = "../fogon-launcher" }
+fogon-orchestrator-client = { path = "../fogon-orchestrator-client" }
 fogon-sqlite = { path = "../fogon-sqlite" }
 fogon-yaml = { path = "../fogon-yaml" }
+async-trait.workspace = true
 getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -40,8 +43,7 @@ name = "api"
 required-features = ["test-credential-store"]
 
 [dev-dependencies]
-async-trait.workspace = true
-fogon-multica-emulator = { path = "../fogon-multica-emulator" }
+fogon-core = { path = "../fogon-core", features = ["testing"] }
 sqlx.workspace = true
 tempfile.workspace = true
 

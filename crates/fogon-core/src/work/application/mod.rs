@@ -1,0 +1,38 @@
+//! The control-plane use cases (D117, D123): what the orchestrator does with tickets, messages and
+//! runs, as steps over output ports. A runtime or an entry point drives them: this module has no
+//! loop, no timer and no thread. `claim_once` takes one run, `sweep_leases` is one pass; whoever
+//! hosts the orchestrator calls them on its own schedule (a long-poll, every 10 s).
+
+mod auth;
+mod control_plane;
+mod error;
+mod ports;
+mod prompts;
+pub mod wire;
+
+pub use auth::{
+    Access, AuthError, AuthService, AuthStore, IssuedToken, LONG_POLL_MAX_MS, ONLINE_WINDOW_MS,
+    Principal, RegisterRuntime, Registered, RuntimeRecord, RuntimeView, TokenCrypto, TokenKind,
+    TokenRecord, authorize,
+};
+pub use control_plane::{
+    Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply, Ports, PostMessage, Posted,
+    ProjectStats, RunTask, SweepReport, TicketOutcome,
+};
+pub use error::WorkError;
+pub use ports::{
+    Changes, Claimed, Clock, Committed, DomainEvent, EmptyPromptSource, EventBus, IdSource,
+    NewTicket, NoTools, NoopEventBus, NoopQueueWaker, PromptPack, PromptSource, QueueWaker,
+    TicketFilter, ToolHost, WorkStore,
+};
+pub use prompts::{
+    HarnessCatalog, HarnessPromptSource, MemoryPacks, RenderedHarness, StaticHarnessCatalog,
+    task_name,
+};
+
+#[cfg(test)]
+mod prompts_tests;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod wire_tests;

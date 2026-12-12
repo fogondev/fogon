@@ -16,6 +16,8 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
+fogon-core = { path = "../fogon-core", features = ["testing"] }
 fogon-yaml = { path = "../fogon-yaml" }
 tempfile.workspace = true
 

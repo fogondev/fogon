@@ -159,7 +159,6 @@ fn an_allowed_program_runs_for_that_station_only_and_nothing_wider() {
             .unwrap()
             .contains(&json!("pnpm"))
     );
-    assert!(!policy["multica"].to_string().contains("pnpm"));
     assert!(!s.policy("blog")["commands"].to_string().contains("pnpm"));
 }
 
@@ -236,43 +235,13 @@ fn an_allowed_git_or_gh_keeps_the_guards_scoped_refusals() {
 }
 
 #[test]
-fn an_allowed_multica_subcommand_is_exactly_those_words() {
-    let Some(s) = setup() else { return };
-    // A project agent has no `issue update` today: the card for it names exactly those words.
-    let before = s.options(&[]);
-    install(&before).unwrap();
-    let refused = s
-        .reason("blog", "multica issue update FOGO-1 --title x")
-        .unwrap_or_default();
-    assert!(
-        refused.starts_with("multica subcommand not allowed for this agent: issue update"),
-        "{refused}"
-    );
-    fs::remove_dir_all(&s.dir).unwrap();
-    let rule = AllowRule::Multica("issue update".to_owned());
-    install(&s.options(&[("blog", rule)])).unwrap();
-    assert_eq!(
-        s.reason("blog", "multica issue update FOGO-1 --title x"),
-        None
-    );
-    let other = s
-        .reason("blog", "multica issue delete FOGO-1")
-        .unwrap_or_default();
-    assert!(
-        other.starts_with("multica subcommand not allowed for this agent: issue delete"),
-        "{other}"
-    );
-    assert!(s.reason("shop", "multica issue get FOGO-1").is_none());
-}
-
-#[test]
 fn an_entry_that_can_never_be_allowed_refuses_the_whole_install_and_writes_nothing() {
     let Some(s) = setup() else { return };
     let rules = [
         ("shop", command("awk")),
         ("shop", command("bash")),
         ("shop", command("python3.12")),
-        ("blog", AllowRule::Multica("agent update".to_owned())),
+        ("blog", command("sudo")),
         ("blog", command("pnpm")),
     ];
     let error = install(&s.options(&rules)).unwrap_err();
@@ -280,7 +249,7 @@ fn an_entry_that_can_never_be_allowed_refuses_the_whole_install_and_writes_nothi
         "command awk",
         "command bash",
         "command python3.12",
-        "multica agent update",
+        "command sudo",
     ] {
         assert!(error.contains(bad), "{bad} missing from: {error}");
     }
@@ -292,10 +261,7 @@ fn an_entry_that_can_never_be_allowed_refuses_the_whole_install_and_writes_nothi
 #[test]
 fn check_sees_no_drift_after_an_install_with_allowed_rules_and_sees_a_hand_edit() {
     let Some(s) = setup() else { return };
-    let rules = [
-        ("shop", command("pnpm")),
-        ("shop", AllowRule::Multica("issue update".to_owned())),
-    ];
+    let rules = [("shop", command("pnpm")), ("shop", command("cargo"))];
     install(&s.options(&rules)).unwrap();
     let drift = check_permissions(&FsPermissionsInstaller, &s.dir);
     assert_eq!(drift, Ok(Vec::<Drift>::new()));

@@ -126,7 +126,7 @@ fn relative_to_root(path: &str, ctx: &Context) -> Result<String, Blocked> {
     })
 }
 
-/// The path relative to the git checkout that contains it, if any: Multica checks repositories
+/// The path relative to the git checkout that contains it, if any: the runtime checks repositories
 /// out into subdirectories of the run directory.
 fn repo_relative(rel: &str, ctx: &Context) -> Option<String> {
     let parts: Vec<&str> = rel.split('/').collect();

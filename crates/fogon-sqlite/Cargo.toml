@@ -19,6 +19,8 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# The conformance suite of the work store.
+fogon-core = { path = "../fogon-core", features = ["testing"] }
 # Postgres rendering of the migrations (AC16); no server involved.
 sea-query = { workspace = true, features = ["backend-postgres"] }
 tempfile.workspace = true

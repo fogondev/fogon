@@ -1,4 +1,4 @@
-//! Which linked pull requests the pass acts on (FOGO-94 Decision 5). Multica links a PR by
+//! Which linked pull requests the pass acts on (FOGO-94 Decision 5). A PR is linked by
 //! title, branch or by hand, so a row can name any repository, a fork or hostile text. Only the
 //! project's own repositories count, the URL is rebuilt from validated parts, and GitHub confirms
 //! the head repository before a PR is shown.
@@ -111,7 +111,7 @@ pub fn is_same_repo(pull: &Pull, repo: &str) -> bool {
     same(&pull.head_repo) && same(&pull.base_repo)
 }
 
-/// The page of a pull request, built from validated parts; no URL of Multica or GitHub is used.
+/// The page of a pull request, built from validated parts; no URL of the orchestrator or GitHub is used.
 #[must_use]
 pub fn pull_url(repo: &str, number: u64) -> String {
     format!("https://github.com/{repo}/pull/{number}")

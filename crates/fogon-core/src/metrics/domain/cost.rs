@@ -11,7 +11,7 @@ use crate::factory::domain::{Billing, Factory, Price, Provider, parse_micro_usd}
 const MILLION: u128 = 1_000_000;
 
 /// Default list prices, USD per million tokens, as `(model, input, output, cache_read,
-/// cache_write)`. Model ids are as Multica reports them.
+/// cache_write)`. Model ids are as the provider reports them.
 ///
 /// Source: <https://www.anthropic.com/pricing> (API pricing), read on 2026-12-06. `cache_write`
 /// is the 5-minute cache write rate (1.25 × input). Keep them in sync with the page.
@@ -66,11 +66,11 @@ impl PriceTable {
     }
 }
 
-/// The factory provider a Multica provider id stands for: `claude` is `claude-code`; `codex` and
+/// The factory provider a usage row's provider id stands for: `claude` is `claude-code`; `codex` and
 /// `gemini` are themselves; anything else keeps its own name.
 #[must_use]
-pub fn factory_provider(multica: &ProviderName) -> &str {
-    match multica.as_str() {
+pub fn factory_provider(provider: &ProviderName) -> &str {
+    match provider.as_str() {
         "claude" => Provider::ClaudeCode.id(),
         other => other,
     }

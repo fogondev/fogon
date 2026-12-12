@@ -116,7 +116,7 @@ fn anything_unreadable_or_malformed_blocks() {
         (
             vec!["--policy", not_json.to_str().unwrap()],
             event(&dir, "ls"),
-            "fogon policy (?): invalid policy\n",
+            "fogon policy (?): invalid policy, run `fogon permissions install`\n",
         ),
         (
             vec!["--policy", &good],

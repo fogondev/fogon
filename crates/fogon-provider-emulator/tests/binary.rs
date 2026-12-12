@@ -87,6 +87,35 @@ fn args_match_exactly() {
 }
 
 #[test]
+fn args_contain_matches_in_any_position_and_the_first_rule_wins() {
+    let dir = tempfile::tempdir().expect("dir");
+    let s = script(
+        &dir,
+        r#"{"version":1,"rules":[
+        {"args_contain":["--resume","dead"],"stdout":"resume dead\n","exit":1},
+        {"args_contain":["-p"],"stdout":"any turn\n","exit":0}]}"#,
+    );
+    let o = run(BIN, Some(&s), &["-p", "--resume", "dead", "--verbose"], &[]);
+    assert_eq!(
+        (o.status.code(), text(&o.stdout).as_str()),
+        (Some(1), "resume dead\n")
+    );
+    let o = run(BIN, Some(&s), &["--verbose", "-p"], &[]);
+    assert_eq!(text(&o.stdout), "any turn\n");
+    let o = run(BIN, Some(&s), &["--resume", "alive"], &[]);
+    assert_eq!(o.status.code(), Some(97), "-p is missing");
+}
+
+#[test]
+fn a_rule_needs_args_or_args_contain() {
+    let dir = tempfile::tempdir().expect("dir");
+    let s = script(&dir, r#"{"version":1,"rules":[{"exit":0}]}"#);
+    let o = run(BIN, Some(&s), &[], &[]);
+    assert_eq!(o.status.code(), Some(98));
+    assert!(text(&o.stderr).contains("needs args or args_contain"));
+}
+
+#[test]
 fn bad_scripts_exit_98() {
     let dir = tempfile::tempdir().expect("dir");
     let unset = run(BIN, None, &[], &[]);
@@ -249,11 +278,7 @@ fn example_scripts_answer_like_the_real_cli() {
 }
 
 /// The test emulators: dev and test tools, never part of a product binary (D48).
-const EMULATORS: [&str; 3] = [
-    "fogon-provider-emulator",
-    "fogon-agent-cli-emulator",
-    "fogon-multica-emulator",
-];
+const EMULATORS: [&str; 1] = ["fogon-provider-emulator"];
 
 /// One line per workspace package that depends on an emulator other than as a dev dependency.
 ///
@@ -312,9 +337,9 @@ fn the_dependency_check_sees_renames_workspace_entries_and_build_dependencies() 
         {"name": "renamed", "dependencies": [
             {"name": "fogon-provider-emulator", "rename": "emu", "kind": null}]},
         {"name": "inherited", "dependencies": [
-            {"name": "fogon-multica-emulator", "rename": null, "kind": null}]},
+            {"name": "fogon-provider-emulator", "rename": null, "kind": null}]},
         {"name": "builder", "dependencies": [
-            {"name": "fogon-agent-cli-emulator", "rename": null, "kind": "build"}]},
+            {"name": "fogon-provider-emulator", "rename": null, "kind": "build"}]},
         {"name": "fine", "dependencies": [
             {"name": "fogon-provider-emulator", "rename": null, "kind": "dev"},
             {"name": "serde", "rename": null, "kind": null}]},
@@ -323,8 +348,8 @@ fn the_dependency_check_sees_renames_workspace_entries_and_build_dependencies() 
         emulator_violations(&metadata),
         [
             "renamed has a normal dependency on fogon-provider-emulator",
-            "inherited has a normal dependency on fogon-multica-emulator",
-            "builder has a build dependency on fogon-agent-cli-emulator",
+            "inherited has a normal dependency on fogon-provider-emulator",
+            "builder has a build dependency on fogon-provider-emulator",
         ]
     );
 }

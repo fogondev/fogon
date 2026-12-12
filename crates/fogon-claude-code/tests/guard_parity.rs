@@ -1,6 +1,6 @@
 //! Parity with the retired Python guard's test suite: the same cases, the same decisions and
 //! reasons, now over the project agent's policy (`agent_policy`): it writes anywhere except the
-//! gate files, runs `multica`, `git`, `gh`, `docker`, `make` and the stack.
+//! gate files, runs `git`, `gh`, `docker`, `make` and the stack.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
 
@@ -100,10 +100,6 @@ fn the_agent_commands_and_safe_helpers_are_allowed() {
     h.bash_allowed("fogon", "git status && git diff --stat");
     h.bash_allowed("fogon", "make check");
     h.bash_allowed("fogon", "docker compose up");
-    h.bash_allowed(
-        "fogon",
-        "\"$MULTICA_CLI_PATH\" issue metadata set FOGO-1 --key fogon_resume_status --value spec_ready",
-    );
 }
 
 #[test]
@@ -142,7 +138,7 @@ fn test_forbidden_everywhere() {
         ("env", "reading the environment"),
         ("echo $CLAUDE_CODE_OAUTH_TOKEN", "reading credentials"),
         ("cat ~/.fogon/claude-oauth-token", "reading credentials"),
-        ("cat ~/.multica/config.json", "reading credentials"),
+        ("cat ~/.claude/config.json", "reading credentials"),
         ("echo $GH_TOKEN", "reading credentials"),
         ("cat ~/.fogon/github-token", "reading credentials"),
         ("gh auth token", "GitHub admin or raw API"),
@@ -250,4 +246,89 @@ fn slashless_deny_write_names_are_root_only() {
         }
         h.allowed("fogon", "Edit", &path(&format!("apps/x/{name}")));
     }
+}
+
+/// The run's secret lives in the environment of the agent's own process: no command or read
+/// tool may open the environment of a process (`/proc/*/environ`), whatever the spelling.
+#[test]
+fn the_environment_of_a_process_is_not_readable() {
+    let h = Harness::new();
+    for command in [
+        "cat /proc/self/environ",
+        "cat /proc/1234/environ",
+        "cat /proc/*/environ",
+        "cat /proc/self/e*",
+        "cat /proc/self/../self/environ",
+        "cat /proc//self/./environ",
+        "tr '\\0' '\\n' < /proc/self/environ",
+        "strings /proc/$PPID/environ",
+        "cat /proc/self/task/1/environ",
+        "cat '/proc/self/environ'",
+        "cat /proc/self/\"environ\"",
+    ] {
+        h.blocked(
+            "fogon",
+            "Bash",
+            &json!({ "command": command }),
+            "reading credentials",
+        );
+    }
+    h.blocked(
+        "fogon",
+        "Read",
+        &path("/proc/self/environ"),
+        "reading credentials",
+    );
+    // Other files of /proc stay readable.
+    h.bash_allowed("fogon", "cat /proc/cpuinfo");
+    h.bash_allowed("fogon", "cat /proc/self/status");
+}
+
+/// The run's MCP configuration holds the run's secret (a file named `fogon-run-mcp-*` in a
+/// private directory, or inline on the command line of `claude`): neither the file nor the
+/// command line of a process may be read.
+#[test]
+fn the_run_mcp_configuration_and_the_process_command_line_are_not_readable() {
+    let h = Harness::new();
+    for command in [
+        "cat /var/fogon-private/fogon-run-mcp-run-1.json",
+        "cat /var/fogon-private/fogon-run-mcp-*.json",
+        "cat /var/fogon-private/*run-mcp*",
+        "cat /proc/self/cmdline",
+        "cat /proc/$PPID/cmdline",
+        "tr '\\0' ' ' < /proc/1/cmdline",
+        "cat /proc/*/cmdline",
+        "cat /proc/self/cmd*",
+    ] {
+        h.blocked(
+            "fogon",
+            "Bash",
+            &json!({ "command": command }),
+            "reading credentials",
+        );
+    }
+    h.blocked(
+        "fogon",
+        "Read",
+        &path("/var/fogon-private/fogon-run-mcp-run-1.json"),
+        "reading credentials",
+    );
+    h.blocked(
+        "fogon",
+        "Read",
+        &path("/proc/1234/cmdline"),
+        "reading credentials",
+    );
+}
+
+/// The guard policy of a run is as protected as its secret: the agent cannot read or rewrite it.
+#[test]
+fn the_run_policy_file_is_not_readable() {
+    let h = Harness::new();
+    h.blocked(
+        "fogon",
+        "Bash",
+        &json!({ "command": "cat /tmp/fogon-run-files/fogon-run-policy-run-1.json" }),
+        "reading credentials",
+    );
 }

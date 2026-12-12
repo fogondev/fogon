@@ -1,9 +1,6 @@
 //! What an agent may do: the command lists and the rules the human allowed.
 
-use crate::shared::domain::{
-    MulticaClass, ProgramClass, classify_multica, classify_program, is_multica_words,
-    is_program_name,
-};
+use crate::shared::domain::{ProgramClass, classify_program, is_program_name};
 
 /// Where a role's `git` may reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,108 +120,6 @@ const NOT_ALLOWED: [&str; 37] = [
     "flock",
 ];
 
-/// The `multica` subcommand paths a role may ever be granted: every one is a leaf command of the
-/// `multica` CLI 0.11.1 (checked with `multica <path> --help`), except `issue pull-requests`,
-/// which has `link` and `unlink`: the guard refuses those two words. The `chat` paths are the agent-side
-/// commands: they act on the current conversation only (FOGO-111). Everything else, in particular `agent`,
-/// `workspace`, `daemon`, `runtime`, `skill`, `config` and `auth`, is never grantable. Neither is
-/// `repo checkout` (D70): its worktrees keep their git data in the daemon's bare repository, outside
-/// the sandbox, where the daemon runs git unsandboxed; every run clones into its own directory.
-pub const GRANTABLE_MULTICA: [&str; 33] = [
-    "version",
-    "attachment download",
-    "issue get",
-    "issue list",
-    "issue search",
-    "issue children",
-    "issue runs",
-    "issue timeline",
-    "issue usage",
-    "issue pull-requests",
-    "issue comment list",
-    "issue comment add",
-    "issue metadata get",
-    "issue metadata list",
-    "issue metadata set",
-    "issue status",
-    "issue assign",
-    "issue create",
-    "issue update",
-    "issue wakeup create",
-    "issue wakeup list",
-    "issue wakeup get",
-    "issue wakeup disable",
-    "issue wakeup checkin",
-    "chat history",
-    "chat thread",
-    "chat wakeup create",
-    "chat wakeup list",
-    "chat wakeup get",
-    "chat wakeup cancel",
-    "chat wakeup checkin",
-    "chat wakeup finish",
-    "chat wakeup update",
-];
-
-/// A validated list of `multica` subcommand paths, each in [`GRANTABLE_MULTICA`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MulticaCommands(Vec<String>);
-
-/// Why a `multica` list is refused.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum MulticaCommandsError {
-    /// Not one to three lowercase words separated by one space.
-    #[error("{0} is invalid")]
-    Invalid(String),
-    /// Well formed, but not in [`GRANTABLE_MULTICA`].
-    #[error("{0} is not grantable")]
-    NotGrantable(String),
-}
-
-fn is_valid_path(entry: &str) -> bool {
-    let words: Vec<&str> = entry.split(' ').collect();
-    (1..=3).contains(&words.len())
-        && words.iter().all(|word| {
-            let mut chars = word.chars();
-            chars.next().is_some_and(|c| c.is_ascii_lowercase())
-                && chars.all(|c| c.is_ascii_lowercase() || c == '-')
-        })
-}
-
-impl MulticaCommands {
-    /// Validates entries: each must equal a catalog path. Duplicates are dropped, order is kept.
-    ///
-    /// # Errors
-    /// [`MulticaCommandsError`] on the first entry that is malformed or not grantable.
-    pub fn parse(entries: &[String]) -> Result<Self, MulticaCommandsError> {
-        let mut names: Vec<String> = Vec::new();
-        for entry in entries {
-            if !is_valid_path(entry) {
-                return Err(MulticaCommandsError::Invalid(entry.clone()));
-            }
-            if !GRANTABLE_MULTICA.contains(&entry.as_str()) {
-                return Err(MulticaCommandsError::NotGrantable(entry.clone()));
-            }
-            if !names.contains(entry) {
-                names.push(entry.clone());
-            }
-        }
-        Ok(Self(names))
-    }
-
-    /// A list of paths, in order, trusted.
-    #[must_use]
-    pub fn new(names: Vec<String>) -> Self {
-        Self(names)
-    }
-
-    /// The paths, in order.
-    #[must_use]
-    pub fn names(&self) -> &[String] {
-        &self.0
-    }
-}
-
 /// Why a stack command list is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StackCommandsError {
@@ -285,28 +180,25 @@ impl StackCommands {
 }
 
 /// One entry of an agent's `allow` list in `factory.yaml` (D59, "Always allow"): exactly the
-/// program or the `multica` words an approval card was about, never a glob.
+/// program an approval card was about, never a glob.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AllowRule {
     /// A program (`pnpm`), as the guard names it.
     Command(String),
-    /// `multica` words (`issue comment add`), as the guard shows them.
-    Multica(String),
 }
 
 impl AllowRule {
-    /// The rule as `command pnpm` or `multica issue comment add`.
+    /// The rule as `command pnpm`.
     #[must_use]
     pub fn describe(&self) -> String {
         match self {
             Self::Command(program) => format!("command {program}"),
-            Self::Multica(words) => format!("multica {words}"),
         }
     }
 
     /// Re-checks the rule against the lists the guard and the approval cards share (CISO F2): a
     /// program must be a plain name that is not forbidden, an interpreter or hard-denied (with or
-    /// without a trailing version); `multica` words must be on the allow-list and grantable.
+    /// without a trailing version).
     ///
     /// # Errors
     /// Why the rule can never be allowed.
@@ -318,14 +210,6 @@ impl AllowRule {
                 ProgramClass::Never => {
                     Err("never allowed: it runs code, reaches the network or changes the machine")
                 }
-            },
-            Self::Multica(words) => match classify_multica(words) {
-                MulticaClass::Allowable { .. } if GRANTABLE_MULTICA.contains(&words.as_str()) => {
-                    Ok(())
-                }
-                MulticaClass::Allowable { .. } => Err("not a grantable multica subcommand"),
-                MulticaClass::Never if !is_multica_words(words) => Err("not multica words"),
-                MulticaClass::Never => Err("multica subcommand never allowed from an approval"),
             },
         }
     }
@@ -373,35 +257,6 @@ mod tests {
     }
 
     #[test]
-    fn every_catalog_entry_parses_and_duplicates_are_dropped() {
-        let all = strings(&GRANTABLE_MULTICA);
-        let parsed = MulticaCommands::parse(&all).map(|m| m.names().to_vec());
-        assert_eq!(parsed, Ok(all));
-        let twice = strings(&["issue get", "version", "issue get"]);
-        let parsed = MulticaCommands::parse(&twice).map(|m| m.names().to_vec());
-        assert_eq!(parsed, Ok(strings(&["issue get", "version"])));
-    }
-
-    #[test]
-    fn multica_refuses_what_is_not_in_the_catalog() {
-        for bad in [
-            "agent update",
-            "daemon stop",
-            "issue delete",
-            "issue comment",
-            "attachment upload",
-            "attachment delete",
-            "agent",
-        ] {
-            assert_eq!(
-                MulticaCommands::parse(&strings(&[bad])),
-                Err(MulticaCommandsError::NotGrantable(bad.to_owned())),
-                "{bad}"
-            );
-        }
-    }
-
-    #[test]
     fn git_scope_is_only_workdir_and_gh_entries_are_two_words() {
         assert_eq!(GitScope::parse("workdir"), Ok(GitScope::Workdir));
         assert_eq!(GitScope::parse("any"), Err("any".to_owned()));
@@ -414,25 +269,6 @@ mod tests {
             assert_eq!(
                 GhCommands::parse(&strings(&[bad])),
                 Err(bad.to_owned()),
-                "{bad}"
-            );
-        }
-    }
-
-    #[test]
-    fn multica_refuses_malformed_entries() {
-        for bad in [
-            "Issue Get",
-            "issue  get",
-            "",
-            " issue",
-            "a b c d",
-            "issue_get",
-            "issue/get",
-        ] {
-            assert_eq!(
-                MulticaCommands::parse(&strings(&[bad])),
-                Err(MulticaCommandsError::Invalid(bad.to_owned())),
                 "{bad}"
             );
         }

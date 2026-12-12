@@ -67,7 +67,7 @@ fn a_stack_command_list_with_fogon_is_refused() {
         &path,
         json!({
             "station": policy.station, "write": policy.write, "deny_write": policy.deny_write,
-            "commands": policy.commands, "multica": policy.multica, "network": policy.network,
+            "commands": policy.commands, "network": policy.network,
         })
         .to_string(),
     )

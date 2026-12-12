@@ -37,7 +37,7 @@ fn describes_itself_in_the_help() {
     let Run { code, stdout, .. } = run(&["--help"]);
     assert_eq!(code, Some(0));
     assert!(
-        stdout.contains("Fogón memory MCP server for the agents."),
+        stdout.contains("Fogón MCP server for the agents"),
         "help was: {stdout}"
     );
 }

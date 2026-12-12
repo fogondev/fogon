@@ -69,8 +69,8 @@ function OpenFolderDialog({ path, onClose }: { path: string; onClose: () => void
     body = opened.sync_needed ? (
       <div className="flex flex-col gap-3">
         <p role="status">
-          <strong>{opened.name} is open.</strong> It has no chat until it is in Multica: here is
-          what the sync would do.
+          <strong>{opened.name} is open.</strong> It has no chat until the orchestrator has it: here
+          is what the sync would do.
         </p>
         <SyncFlow
           onClose={onClose}

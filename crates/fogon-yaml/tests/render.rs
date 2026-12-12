@@ -3,8 +3,8 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
 
 use fogon_core::factory::domain::{
-    AllowDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft, ProjectAllowDraft,
-    ProjectDraft, RepoDraft, RuntimeDraft,
+    AllowDraft, FactoryDraft, HumanDraft, LocalRuntimeDraft, OrchestratorDraft, PriceDraft,
+    ProjectAllowDraft, ProjectDraft, RepoDraft,
 };
 use fogon_yaml::{parse_factory, render_factory};
 
@@ -27,10 +27,9 @@ const NASTY: [&str; 12] = [
 fn draft(text: &str) -> FactoryDraft {
     FactoryDraft {
         orchestrator: OrchestratorDraft {
-            kind: "multica".to_owned(),
-            url: text.to_owned(),
-            token: None,
-            workspace: text.to_owned(),
+            mode: Some("remote".to_owned()),
+            url: Some(text.to_owned()),
+            runtime: None,
         },
         providers: vec![text.to_owned(), "codex".to_owned()],
         provider_billing: vec![None, Some(text.to_owned())],
@@ -41,23 +40,11 @@ fn draft(text: &str) -> FactoryDraft {
             cache_read: None,
             cache_write: None,
         }],
-        runtimes: vec![RuntimeDraft {
-            name: text.to_owned(),
-            kind: Some("host".to_owned()),
-            machine: Some(text.to_owned()),
-        }],
         allow: vec![ProjectAllowDraft {
             project: text.to_owned(),
-            rules: vec![
-                AllowDraft {
-                    command: Some(text.to_owned()),
-                    multica: None,
-                },
-                AllowDraft {
-                    command: None,
-                    multica: Some(text.to_owned()),
-                },
-            ],
+            rules: vec![AllowDraft {
+                command: Some(text.to_owned()),
+            }],
         }],
         agent_profiles: Vec::new(),
         projects: vec![ProjectDraft {
@@ -75,6 +62,7 @@ fn draft(text: &str) -> FactoryDraft {
             agent_profile: None,
             done_criteria: Vec::new(),
             base_branch: Some(text.to_owned()),
+            key_prefix: Some(text.to_owned()),
         }],
         human: Some(HumanDraft {
             language: Some(text.to_owned()),
@@ -112,10 +100,12 @@ fn the_output_has_no_unescaped_control_character() {
 fn empty_lists_and_sections_round_trip() {
     let original = FactoryDraft {
         orchestrator: OrchestratorDraft {
-            kind: "multica".to_owned(),
-            url: "https://m.example.com".to_owned(),
-            token: Some("${MULTICA_API_TOKEN}".to_owned()),
-            workspace: "acme".to_owned(),
+            mode: Some("local".to_owned()),
+            url: None,
+            runtime: Some(LocalRuntimeDraft {
+                launcher: Some("host".to_owned()),
+                max_concurrent: Some(2),
+            }),
         },
         human: Some(HumanDraft { language: None }),
         ..FactoryDraft::default()
@@ -124,4 +114,30 @@ fn empty_lists_and_sections_round_trip() {
     assert_eq!(back.orchestrator, original.orchestrator);
     assert_eq!(back.human, original.human);
     assert!(back.allow.is_empty() && back.projects.is_empty());
+}
+
+#[test]
+fn a_draft_without_an_orchestrator_section_renders_none_and_reads_back_the_default() {
+    let original = FactoryDraft::default();
+    let rendered = render_factory(&original);
+    assert!(!rendered.contains("orchestrator:"), "{rendered}");
+    let back = parse_factory("rendered", &rendered).unwrap();
+    assert_eq!(back.orchestrator, OrchestratorDraft::default());
+}
+
+#[test]
+fn an_agent_profile_without_a_runtime_round_trips() {
+    let original = FactoryDraft {
+        agent_profiles: vec![fogon_core::factory::domain::AgentProfileDraft {
+            name: "default".to_owned(),
+            provider: "claude-code".to_owned(),
+            runtime: None,
+            ..fogon_core::factory::domain::AgentProfileDraft::default()
+        }],
+        ..FactoryDraft::default()
+    };
+    let rendered = render_factory(&original);
+    assert!(!rendered.contains("runtime"), "{rendered}");
+    let back = parse_factory("rendered", &rendered).unwrap();
+    assert_eq!(back.agent_profiles, original.agent_profiles);
 }

@@ -100,13 +100,12 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The orchestrator in `factory.yaml` and whether a token is stored. Never the token.
-         * @description `token_stored` is whether the keychain has an entry for the orchestrator's URL, asked at each request (a token given by the file's variable does not count). In setup mode: `null`, `null`, `false`. A keychain that cannot answer is `500 internal`.
+         * Where the orchestrator is (D134) and, for a remote one, whether a user token is stored. Never the token.
+         * @description `mode` is `local` (the orchestrator is inside fogond; `url` null and `token_stored` false) or `remote` (`url` is the one of `factory.yaml`). `token_stored` is whether the keychain has an entry for that URL, asked at each request (a token in `FOGON_ORCHESTRATOR_TOKEN` does not count). In setup mode: `local`, `null`, `false`. A keychain that cannot answer is `500 internal`.
          */
         get: operations["getSetupOrchestrator"];
         put?: never;
-        /** The `fogon login` use case. The body is never logged and the token is never echoed. */
-        post: operations["connectOrchestrator"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -365,7 +364,7 @@ export interface paths {
         post?: never;
         /**
          * Removes a project that was opened from a folder (D93, D95).
-         * @description Takes the folder out of the machine's list of opened folders; the folder and its `.fogon/` are never touched. The project is archived in Multica at the next sync (`sync_needed` is always true). A project that `factory.yaml` lists is `409 not_allowed` (remove it from `factory.yaml`); an unknown one is `404 not_found`. Emits `kitchen.changed`.
+         * @description Takes the folder out of the machine's list of opened folders; the folder and its `.fogon/` are never touched. The project stays in the orchestrator, which a sync never deletes from (`sync_needed` is always true). A project that `factory.yaml` lists is `409 not_allowed` (remove it from `factory.yaml`); an unknown one is `404 not_found`. Emits `kitchen.changed`.
          */
         delete: operations["removeProject"];
         options?: never;
@@ -381,8 +380,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * What `fogon sync` would change in Multica, with the plan's fingerprint (D95).
-         * @description The same plan and fingerprint `fogon sync` prints. Reads Multica; `502 orchestrator_unavailable` when it cannot be reached. `409 setup_required` in setup mode.
+         * What `fogon sync` would change in the orchestrator, with the plan's fingerprint (D95).
+         * @description The same plan and fingerprint `fogon sync` prints. Reads the orchestrator (the local one or the remote one); `502 orchestrator_unavailable` when it cannot be reached. `409 setup_required` in setup mode.
          */
         get: operations["planSync"];
         put?: never;
@@ -404,7 +403,7 @@ export interface paths {
         put?: never;
         /**
          * Applies the plan whose fingerprint the human confirmed (D95).
-         * @description Applies only if the current plan's fingerprint equals `fingerprint` (else `409 conflict` with the current plan as `error.details.plan`) and, when the plan deletes or archives something, `confirm_deletes` is true (else `409 not_allowed`). A plan with blockers is `409 refused`. It stops at the first change that fails: that one is in `failed` and the changes before it are in `applied`. Emits `kitchen.changed`; after it the chat roster holds the projects the sync created. One change of projects or sync runs at a time: a second apply waits for the first and, its fingerprint then no longer being the plan's, gets `409 conflict` with the new plan. The orchestrator is the daemon's own connection (`orchestrator.token` of the factory). `502 orchestrator_unavailable` when it cannot be reached; `409 setup_required` in setup mode.
+         * @description Applies only if the current plan's fingerprint equals `fingerprint` (else `409 conflict` with the current plan as `error.details.plan`). A plan with blockers is `409 refused`. The sync never deletes anything. It stops at the first change that fails: that one is in `failed` and the changes before it are in `applied`. Emits `kitchen.changed`; after it the chat roster holds the projects the sync created. One change of projects or sync runs at a time: a second apply waits for the first and, its fingerprint then no longer being the plan's, gets `409 conflict` with the new plan. The orchestrator is the daemon's own (local mode) or its connection to the remote one. `502 orchestrator_unavailable` when it cannot be reached; `409 setup_required` in setup mode.
          */
         post: operations["applySync"];
         delete?: never;
@@ -462,7 +461,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The `fogon.stats/v1` document for a period, from the state.
+         * The `fogon.stats/v2` document for a period, from the state.
          * @description The document `fogon stats --no-collect --json` prints for the same period and state, except `collection`.
          *     `since` and `until` are RFC 3339 only (not the CLI's dates or `7d`); a bad value, `since` before 1970 or
          *     `since` not before `until` is `400 invalid_period`. The period counts runs by `started_at`, else
@@ -486,10 +485,10 @@ export interface paths {
         };
         /**
          * The pass of one issue (screen 7) - linked PRs with CI and reviews.
-         * @description Spec `.fogon/specs/FOGO-94.md`. Read on demand: Multica's linked PRs and, per PR of the project's repositories,
+         * @description Spec `.fogon/specs/FOGO-94.md`. Read on demand: the orchestrator's linked PRs and, per PR of the project's repositories,
          *     GitHub's pull, reviews and check runs through the human's `gh`.
          *     At most 2 pass reads run at once. Errors: `404 not_found` (a key the state does not hold, or an issue of a
-         *     project outside the factory), `409 setup_required`, `502 orchestrator_unavailable` (Multica failed, or no read
+         *     project outside the factory), `409 setup_required`, `502 orchestrator_unavailable` (the orchestrator failed, or no read
          *     slot within 10 seconds, as the other bounded reads). A GitHub failure is not an error:
          *     `github: unavailable` with its reason and `prs: []`.
          */
@@ -573,7 +572,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** The project's agent and its chats, the newest first. A chat is one Multica chat session with the agent (D105); every chat of the project shares the project's memory. A chat whose session Multica no longer has (archived or deleted) is not listed. No upstream call: answered from the stored sessions and the chat poller's last view (`agent_state` is `idle` before the first poll). `404 not_found` for an unknown project, `409 setup_required` in setup mode. `409 not_allowed` while the N3 guard refuses the chat: some agent of the workspace runs on a runtime owned by the human's own Multica user, so its runs could write as the human (D32), or the guard has not been checked yet; the message says which, and `GET /v1/health` reports it as `chat.refused`. The same answer applies to every other chat route. */
+        /** The project's agent and its chats, the newest first. A chat is the thread of one ticket of the project (D119): its id is the ticket key. Every chat of the project shares the project's memory. A cancelled chat is not listed. `agent_state` is `thinking` while a run of the ticket waits or works. `404 not_found` for an unknown project, `409 setup_required` in setup mode, `502 orchestrator_unavailable` when the orchestrator cannot be read. */
         get: operations["listChats"];
         put?: never;
         post?: never;
@@ -595,7 +594,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Opens a new chat: a Multica chat session owned by the human, with the project's agent (`POST /api/chat/sessions`). Every call opens one; the new chat has no messages. `409 not_allowed` when the project has no agent, or it or the project is not synced to Multica yet, when Multica refuses the create, or while the N3 guard refuses the chat; `502 orchestrator_unavailable` when Multica fails (nothing is stored in either case). */
+        /** Opens a new chat: a ticket in the project's backlog with no run yet. Every call opens one; the new chat has no messages, and the first message sends the ticket to work. `404 not_found` for an unknown project, `409 not_allowed` when the project is not on the orchestrator yet, `502 orchestrator_unavailable` when the orchestrator fails (nothing is stored). */
         post: operations["createChat"];
         delete?: never;
         options?: never;
@@ -610,12 +609,12 @@ export interface paths {
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
-                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                /** @description A chat id, as `listChats` returns it (the key of the chat's ticket). */
                 chat: components["parameters"]["Chat"];
             };
             cookie?: never;
         };
-        /** One chat of the project. `404 not_found` when the project has no such chat, `409 session_missing` when its session is gone in Multica (open a new chat). */
+        /** One chat of the project. `404 not_found` when the project has no such chat. */
         get: operations["getChat"];
         put?: never;
         post?: never;
@@ -632,18 +631,18 @@ export interface paths {
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
-                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                /** @description A chat id, as `listChats` returns it (the key of the chat's ticket). */
                 chat: components["parameters"]["Chat"];
             };
             cookie?: never;
         };
         /**
-         * The merged thread: the session's messages (`source: chat`) and fogond's notices of the project (`source: fogond`, shown in every chat of the project). Thread order is `at`, then source (`chat`, `fogond`), then `id`. Pages go from the newest backwards: the first page (no `cursor`) holds the newest messages, `next_cursor` leads to older ones, and the messages inside each page are oldest first. `limit` is the number of session messages asked of Multica; a page also holds every other item of its time window, so it can be longer.
-         * @description A cursor is valid only for the chat and the daemon run that issued it, and only while fogond keeps it (the last 1,024); otherwise `400 invalid_query`, and the client starts again from the newest page. New messages arrive as `chat.message` events, not by paging forward. `409 not_allowed` while the N3 guard refuses the chat (see `listChats`). `404 not_found` when the project has no such chat, `409 session_missing` when its session is gone in Multica.
+         * The merged thread: the ticket's thread (`source: chat`: what the human said, and the agent's last words of each run that ended) and fogond's notices of the project (`source: fogond`, shown in every chat of the project). Thread order is `at`, then source (`chat`, `fogond`), then `id`. Pages go from the newest backwards: the first page (no `cursor`) holds the newest messages, `next_cursor` leads to older ones, and the messages inside each page are oldest first. `limit` is the number of thread messages in the page; a page also holds every other item of its time window, so it can be longer.
+         * @description A cursor is valid only for the chat and the daemon run that issued it, and only while fogond keeps it (the last 1,024); otherwise `400 invalid_query`, and the client starts again from the newest page. New messages arrive as `chat.message` events, not by paging forward. `404 not_found` when the project has no such chat.
          */
         get: operations["listChatMessages"];
         put?: never;
-        /** Sends one human message to the chat's session (`submission_id` = the `Idempotency-Key`). The content is a header fogond writes (`fogon: note`, `from: human`, and `reply_to`/`choice` when answering a card), then the text. `404 not_found` when the project has no such chat, `409 session_missing` when its session is gone. `404 not_found` also when `in_reply_to` names a message the thread does not hold; `400 invalid_body` for a `choice` without `in_reply_to`, or one the answered card does not offer, or an `in_reply_to` of a `chat` message with no card. */
+        /** Sends one human message to the chat's ticket (`submission_id` = the `Idempotency-Key`) and queues a run for it. The content is the text as it is; when answering a card it carries a header fogond writes (`fogon: note`, `from: human`, `reply_to` and `choice`), then the text. `404 not_found` when the project has no such chat, `409 conflict` when the ticket is closed. `404 not_found` also when `in_reply_to` names a message the thread does not hold; `400 invalid_body` for a `choice` without `in_reply_to`, or one the answered card does not offer, or an `in_reply_to` of a `chat` message with no card. */
         post: operations["sendChatMessage"];
         delete?: never;
         options?: never;
@@ -707,14 +706,10 @@ export interface components {
             pid: number;
             /** @description No `factory.yaml`; only health, setup and events answer. */
             setup_mode: boolean;
+            /** @description The last read of the orchestrator (the daemon follows its event stream; it does not poll). */
             collector: {
-                poll_interval_seconds: number;
                 last_success_at: components["schemas"]["NullableTimestamp"];
                 last_error: string | null;
-            };
-            /** @description Added in 1.2.0 (CH1, FOGO-96); absent in setup mode. `refused` is the fixed message of the N3 guard while the chat is refused (an agent of the workspace runs on a runtime owned by the human's own Multica user, or the guard could not be checked yet; D32), else null. */
-            chat?: {
-                refused: string | null;
             };
         };
         /** @enum {string} */
@@ -722,9 +717,9 @@ export interface components {
         Kitchen: {
             orchestrator: {
                 /** @enum {string} */
-                kind: "multica";
-                url: string;
-                workspace: string;
+                kind: "local" | "remote";
+                /** @description The remote orchestrator's URL; null when it is local. */
+                url: string | null;
             };
             projects: {
                 name: string;
@@ -744,11 +739,6 @@ export interface components {
                 /** @enum {string} */
                 harness: "lean" | "guided";
             }[];
-            runtimes: {
-                name: string;
-                kind: string;
-                machine: string | null;
-            }[];
         };
         KitchenState: {
             agents_active: number;
@@ -762,7 +752,7 @@ export interface components {
         DoctorReport: {
             healthy: boolean;
             checks: {
-                /** @description May hold Multica runtime names; hidden characters escaped as `<U+XXXX>`. */
+                /** @description May hold runtime names; hidden characters escaped as `<U+XXXX>`. */
                 name: string;
                 /** @enum {string} */
                 status: "passed" | "failed" | "skipped";
@@ -826,23 +816,23 @@ export interface components {
                 home: boolean;
             }[];
             base_branch: string;
-            /** @description The state holds the project's Multica id. */
+            /** @description The orchestrator has the project. */
             synced: boolean;
             /** @description The chat can open (the project is synced and has its agent). */
             chat: boolean;
         };
         SyncChange: {
             /** @enum {string} */
-            action: "create" | "update" | "delete";
+            action: "create" | "update";
             /** @enum {string} */
-            kind: "status" | "agent" | "workflow" | "project" | "repo";
+            kind: "project";
             target: string;
         };
         SyncPlan: {
             fingerprint: string;
             /** @description There is nothing to apply. */
             empty: boolean;
-            /** @description In the order apply runs them. A `delete` needs `confirm_deletes`. */
+            /** @description In the order apply runs them. */
             changes: (components["schemas"]["SyncChange"] & {
                 /** @description Why, and the fields that change. */
                 detail: string;
@@ -914,8 +904,7 @@ export interface components {
         };
         /**
          * @description Exactly the object `fogon stats --json` prints (`schema: fogon.stats/v2`); its fields are defined by that
-         *     command (one definition in `fogon-core` since FOGO-91). `collection` describes the daemon's last successful
-         *     collector cycle (`skipped: true` before the first); a failed cycle does not replace it.
+         *     command (one definition in `fogon-core` since FOGO-91).
          */
         StatsDocument: {
             /** @constant */
@@ -924,7 +913,6 @@ export interface components {
                 since: string;
                 until: string;
             };
-            collection: Record<string, never>;
             total: Record<string, never>;
             by_project: Record<string, never>[];
             by_model: Record<string, never>[];
@@ -932,7 +920,7 @@ export interface components {
             unpriced_models: string[];
             subscription_providers: string[];
         };
-        /** @description One linked PR of one of the project's repositories, as GitHub shows it now, never from a fork: GitHub's `head.repo` and `base.repo` both equal the linked repository (spec FOGO-94, CISO F1). `url` is built by the daemon as `https://github.com/<repo>/pull/<number>`, never copied from Multica or GitHub. `repo` is `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later). `ci` rolls up the check runs of `head_sha` (commit statuses are not read). */
+        /** @description One linked PR of one of the project's repositories, as GitHub shows it now, never from a fork: GitHub's `head.repo` and `base.repo` both equal the linked repository (spec FOGO-94, CISO F1). `url` is built by the daemon as `https://github.com/<repo>/pull/<number>`, never copied from the orchestrator or GitHub. `repo` is `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later). `ci` rolls up the check runs of `head_sha` (commit statuses are not read). */
         PullRequest: {
             url: string;
             number: number;
@@ -957,7 +945,7 @@ export interface components {
             github_reason: "gh_missing" | "gh_signed_out" | "github_failed" | null;
             /** @description Empty when `github` is `unavailable`. Ordered by `repo`, then `number`. */
             prs: components["schemas"]["PullRequest"][];
-            /** @description Linked PRs Multica returned that are not shown: another provider than GitHub, a malformed owner, name or number, a repository that is not one of the project's in `factory.yaml`, a PR GitHub shows coming from a fork (`head.repo` not equal to `base.repo` and the linked repository, or null), or beyond the first 20. */
+            /** @description Linked PRs the orchestrator returned that are not shown: another provider than GitHub, a malformed owner, name or number, a repository that is not one of the project's in `factory.yaml`, a PR GitHub shows coming from a fork (`head.repo` not equal to `base.repo` and the linked repository, or null), or beyond the first 20. */
             prs_ignored: number;
         };
         Check: {
@@ -1020,11 +1008,11 @@ export interface components {
             }[];
         };
         Chat: {
-            /** @description The Multica chat session id. */
+            /** @description The key of the chat's ticket (`FOGO-12`). */
             id: string;
             created_at: components["schemas"]["Timestamp"];
             /**
-             * @description `thinking` while the session has a pending or running task.
+             * @description `thinking` while a run of the ticket is queued, claimed or running.
              * @enum {string}
              */
             agent_state: "thinking" | "idle";
@@ -1039,20 +1027,20 @@ export interface components {
             chats: components["schemas"]["Chat"][];
         };
         ChatMessage: {
-            /** @description `chat:<Multica message id>` or `fogond:<n>`; unique in the thread. */
+            /** @description `chat:<message id>` (or `chat:run-<run id>` for a run's answer) or `fogond:<n>`; unique in the thread. */
             id: string;
             at: components["schemas"]["Timestamp"];
             /**
-             * @description `chat`: a message of the project's session. `fogond`: a notice fogond generates (`order_up`, `approval`).
+             * @description `chat`: a message of the chat's ticket thread. `fogond`: a notice fogond generates (`order_up`, `approval`).
              * @enum {string}
              */
             source: "chat" | "fogond";
             /**
-             * @description `agent` only for assistant messages of a session whose agent is the project's own agent.
+             * @description `agent` only for assistant messages of a thread whose agent is the project's own agent.
              * @enum {string}
              */
             author: "human" | "agent" | "fogond" | "other";
-            /** @description Reply chips Multica created with the newest agent reply of the session; `[]` on every other message. Agent-made and untrusted. Tapping one sends a normal human message with the label as text. */
+            /** @description Reply chips the orchestrator created with the newest agent reply of the session; `[]` on every other message. Agent-made and untrusted. Tapping one sends a normal human message with the label as text. */
             quick_actions: {
                 label: string;
             }[];
@@ -1107,12 +1095,12 @@ export interface components {
             issue: string | null;
             run: string;
             /** @enum {string} */
-            kind: "command" | "multica" | "structural";
-            /** @description The refused program (`[a-z0-9][a-z0-9._+-]{0,31}`) or multica words (1 to 3 of `[a-z-]{1,24}`); null for a structural refusal. Nothing else of the command. */
+            kind: "command" | "structural";
+            /** @description The refused program (`[a-z0-9][a-z0-9._+-]{0,31}`); null for a structural refusal. Nothing else of the command. */
             subject: string | null;
             /** @enum {string} */
-            reason: "command_not_allowed" | "multica_subcommand_not_allowed" | "structural";
-            /** @description False for structural refusals, the guard's forbidden commands and interpreters, the hard-deny list, and multica words outside the allow-list. Programs are matched after removing a trailing version (`-?[0-9][0-9.]*$`), so `python3.12` and `node22` are not allowable. */
+            reason: "command_not_allowed" | "structural";
+            /** @description False for structural refusals, the guard's forbidden commands and interpreters, and the hard-deny list. Programs are matched after removing a trailing version (`-?[0-9][0-9.]*$`), so `python3.12` and `node22` are not allowable. */
             allowable: boolean;
             /** @description True when the subject is a project code runner (cargo, make, npm, pnpm, ...) or a program on no list (not on the small known-safe list of read-only tools); the app shows a warning before "Always allow". */
             runs_code: boolean;
@@ -1121,8 +1109,6 @@ export interface components {
              * @enum {string|null}
              */
             runs_code_reason: "project_runner" | "unknown_program" | null;
-            /** @description True for the multica words `issue status`, `issue assign`, `issue metadata set` and `issue update`: the station could move issues between gates or reset their review counters. The app shows a warning before "Always allow". False for every other card. */
-            affects_workflow: boolean;
             /** @description Refusals of the same station, kind and subject that day. */
             count: number;
             refused_at: components["schemas"]["Timestamp"];
@@ -1220,8 +1206,8 @@ export interface components {
          * @description Any error. Status and `code`: 400 `invalid_query`, `invalid_period`, `invalid_role`, `invalid_reason`,
          *     `invalid_comment`, `invalid_title`, `invalid_path`, `invalid_name`, `invalid_token`, `invalid_body`,
          *     `invalid_choice`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`,
-         *     `origin_not_allowed`; 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`,
-         *     `session_missing`; 413 `payload_too_large`;
+         *     `origin_not_allowed`; 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`;
+         *     413 `payload_too_large`;
          *     415 `unsupported_media_type`; 502 `orchestrator_unavailable`, `github_unavailable`; 503 `too_many_streams`;
          *     500 `internal`.
          */
@@ -1237,7 +1223,7 @@ export interface components {
     parameters: {
         ApprovalCardId: string;
         ProblemId: string;
-        /** @description A chat id, as `listChats` returns it (the Multica session id). */
+        /** @description A chat id, as `listChats` returns it (the key of the chat's ticket). */
         Chat: string;
         /** @description A project name, as `listProjects` returns it. */
         Project: string;
@@ -1376,42 +1362,10 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        /** @enum {string} */
+                        mode: "local" | "remote";
                         url: string | null;
-                        workspace: string | null;
                         token_stored: boolean;
-                    };
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    connectOrchestrator: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    url: string;
-                    workspace: string;
-                    token: string;
-                };
-            };
-        };
-        responses: {
-            /** @description Checked with the orchestrator, stored in the keychain, written to `factory.yaml`. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        url: string;
-                        workspace: string;
-                        orchestrator_version: string;
                     };
                 };
             };
@@ -1668,10 +1622,8 @@ export interface operations {
                 content: {
                     "application/json": {
                         card: components["schemas"]["ApprovalCard"];
-                        /** @description Exactly one of `command` or `multica`. */
                         rule: {
-                            command?: string;
-                            multica?: string;
+                            command: string;
                         };
                         /** @description For example `sudo -u fogon -H fogon permissions install`; fogond never runs it. */
                         reinstall_command: string;
@@ -1760,7 +1712,7 @@ export interface operations {
                         name: string;
                         path: string;
                         created: string[];
-                        /** @description The project is not in Multica yet. */
+                        /** @description The project is not in the orchestrator yet. */
                         sync_needed: boolean;
                     };
                 };
@@ -1852,8 +1804,6 @@ export interface operations {
             content: {
                 "application/json": {
                     fingerprint: string;
-                    /** @default false */
-                    confirm_deletes?: boolean;
                 };
             };
         };
@@ -2159,7 +2109,7 @@ export interface operations {
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
-                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                /** @description A chat id, as `listChats` returns it (the key of the chat's ticket). */
                 chat: components["parameters"]["Chat"];
             };
             cookie?: never;
@@ -2189,7 +2139,7 @@ export interface operations {
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
-                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                /** @description A chat id, as `listChats` returns it (the key of the chat's ticket). */
                 chat: components["parameters"]["Chat"];
             };
             cookie?: never;
@@ -2221,7 +2171,7 @@ export interface operations {
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
-                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                /** @description A chat id, as `listChats` returns it (the key of the chat's ticket). */
                 chat: components["parameters"]["Chat"];
             };
             cookie?: never;

@@ -94,7 +94,6 @@ function mount(setup: Setup = {}, path = "/chat") {
       return Response.json({
         contract_version: "2.0.0",
         setup_mode: false,
-        chat: { refused: null },
       });
     }
     if (url.pathname === "/v1/events") {
@@ -265,7 +264,7 @@ describe("the chat of a project", () => {
       { projects: [project("alpha", { synced: false, chat: false })] },
       "/chat/alpha",
     );
-    expect(await screen.findByText("alpha is not synced to Multica yet")).toBeTruthy();
+    expect(await screen.findByText("alpha is not synced yet")).toBeTruthy();
     expect(calls.some((c) => c.path === "/v1/chat/alpha")).toBe(false);
     await user.click(screen.getByRole("button", { name: "Review the sync" }));
     expect(await screen.findByRole("list", { name: "Sync plan" })).toBeTruthy();
@@ -443,31 +442,18 @@ describe("opening a folder (S2)", () => {
     ]);
   });
 
-  it("asks for an explicit extra confirmation before a plan that deletes, then sends confirm_deletes", async () => {
+  it("applies a plan with one click: a sync never deletes, so there is no extra confirmation", async () => {
     const user = userEvent.setup();
     const { calls } = mount({
       bring: () => Response.json({ name: "alpha", path: "/x", created: [], sync_needed: true }),
-      plan: () =>
-        Response.json(
-          plan({
-            changes: [
-              { action: "create", kind: "project", target: "alpha", detail: "new" },
-              { action: "delete", kind: "project", target: "old", detail: "archive it" },
-            ],
-          }),
-        ),
     });
     await openFolder(user, "/Users/me/alpha");
     const dialog = await screen.findByRole("dialog");
     await user.click(await within(dialog).findByRole("button", { name: "Open project" }));
     await user.click(await within(dialog).findByRole("button", { name: "Apply" }));
-    expect(await within(dialog).findByText(/deletes or archives 1 thing/)).toBeTruthy();
-    expect(calls.some((c) => c.path === "/v1/sync" && c.method === "POST")).toBe(false);
-    await user.click(within(dialog).getByRole("button", { name: "Confirm deletes and apply" }));
     await within(dialog).findByText(/^Synced:/);
     expect(calls.find((c) => c.method === "POST" && c.path === "/v1/sync")?.body).toEqual({
       fingerprint: "0123456789abcdef",
-      confirm_deletes: true,
     });
   });
 
@@ -478,14 +464,14 @@ describe("opening a folder (S2)", () => {
       apply: () =>
         Response.json({
           applied: [],
-          failed: [{ message: "Multica refused the project" }],
+          failed: [{ message: "The orchestrator refused the project" }],
         }),
     });
     await openFolder(user, "/Users/me/alpha");
     const dialog = await screen.findByRole("dialog");
     await user.click(await within(dialog).findByRole("button", { name: "Open project" }));
     await user.click(await within(dialog).findByRole("button", { name: "Apply" }));
-    expect(await within(dialog).findByText(/Multica refused the project/)).toBeTruthy();
+    expect(await within(dialog).findByText(/The orchestrator refused the project/)).toBeTruthy();
   });
 });
 
@@ -496,7 +482,7 @@ describe("removing a project (S6)", () => {
     const nav = await projectsNav();
     await user.click(await within(nav).findByRole("button", { name: "Remove project alpha" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/archived in Multica at the next sync/)).toBeTruthy();
+    expect(within(dialog).getByText(/It leaves Fogón's list/)).toBeTruthy();
     expect(within(dialog).getByText(/folder is not touched/)).toBeTruthy();
     expect(calls.some((c) => c.method === "DELETE")).toBe(false);
     await user.click(within(dialog).getByRole("button", { name: "Remove project" }));

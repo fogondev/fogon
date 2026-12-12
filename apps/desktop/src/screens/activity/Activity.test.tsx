@@ -85,7 +85,6 @@ async function pickDays(
 const STATS: Obj = {
   schema: "fogon.stats/v2",
   period: { since: "2026-12-01T00:00:00Z", until: "2026-12-07T00:00:00Z" },
-  collection: { skipped: true },
   total: {
     runs: 4,
     input_tokens: 650,
@@ -429,7 +428,7 @@ describe("Activity: runs", () => {
           ? error(502, "orchestrator_unavailable")
           : Response.json({ runs: [], next_cursor: null }),
     });
-    expect(await screen.findByText("Multica did not answer")).toBeTruthy();
+    expect(await screen.findByText("The orchestrator did not answer")).toBeTruthy();
     fail = false;
     await userEvent.click(screen.getAllByRole("button", { name: "Try again" })[0] as HTMLElement);
     expect(await screen.findByText("No runs yet")).toBeTruthy();

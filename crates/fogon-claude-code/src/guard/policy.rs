@@ -10,7 +10,11 @@ use super::Blocked;
 /// Largest policy file accepted, in bytes.
 const MAX_POLICY_BYTES: u64 = 64 * 1024;
 
-/// What one project agent may do. Every key is required (except `multica`) and unknown keys are refused.
+/// What the guard says of a policy it cannot use. The installer writes every policy, so an old or
+/// broken one is fixed by installing again.
+const INVALID: &str = "invalid policy, run `fogon permissions install`";
+
+/// What one project agent may do. Every key is required and unknown keys are refused.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Policy {
@@ -18,10 +22,6 @@ pub(super) struct Policy {
     pub(super) write: Vec<String>,
     pub(super) deny_write: Vec<String>,
     pub(super) commands: Vec<String>,
-    /// The `multica` subcommand paths the agent may run. Absent in files written before FOGO-79:
-    /// then every `multica` call is refused.
-    #[serde(default)]
-    pub(super) multica: Vec<String>,
     pub(super) network: bool,
     /// `workdir` confines `git` (FOGO-74). Absent: `git` is as it was.
     #[serde(default)]
@@ -57,7 +57,7 @@ pub(super) fn load(path: Option<&Path>) -> Result<Policy, Blocked> {
 /// Reads a policy from its bytes, with the same limits as a file.
 pub(super) fn parse(bytes: &[u8]) -> Result<Policy, Blocked> {
     if bytes.len() as u64 > MAX_POLICY_BYTES {
-        return Err(Blocked::new("invalid policy"));
+        return Err(Blocked::new(INVALID));
     }
-    serde_json::from_slice(bytes).map_err(|_| Blocked::new("invalid policy"))
+    serde_json::from_slice(bytes).map_err(|_| Blocked::new(INVALID))
 }

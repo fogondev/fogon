@@ -1,0 +1,1037 @@
+//! The JSON shapes of the orchestrator protocol (`.fogon/contracts/orchestrator.yaml`), shared by
+//! the HTTP server and the HTTP client so the two cannot drift apart. They are plain data with
+//! `serde`; the domain types stay free of any wire format, and every conversion back to the domain
+//! goes through its own constructors and parsers, so a bad value is a [`DomainError`].
+//!
+//! Names are `snake_case`, ids and keys are strings, times are Unix milliseconds. An absent
+//! optional field and `null` mean the same.
+
+use serde::{Deserialize, Serialize};
+
+use super::{Completion, EventsAck, HeartbeatReply, PromptPack, RunTask, TicketOutcome};
+use crate::work::domain::{
+    AgentProfile, Author, ClaimRequest, DomainError, EventKind, Failure, KeyPrefix, Lease, Message,
+    MessageId, Origin, Outcome, Project, Repo, Requirements, Run, RunEvent, RunId, RunStatus,
+    RunUsage, Ticket, TicketId, TicketResult, TicketSession, TicketStatus,
+};
+
+fn unknown(kind: &'static str, name: &str) -> DomainError {
+    DomainError::Unknown {
+        kind,
+        name: crate::shared::domain::quote(name),
+    }
+}
+
+/// An agent profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileDto {
+    /// The provider (`claude-code`).
+    pub provider: String,
+    /// The runtime it must run on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// The label a runtime must have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Whether a lost run is retried.
+    #[serde(default)]
+    pub retry_lost: bool,
+    /// The minutes the profile allows a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits_minutes: Option<u32>,
+    /// The tokens the profile allows a run (D133).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits_tokens: Option<u64>,
+    /// The model of the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The reasoning effort of the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The system prompt rendered when the configuration was applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+}
+
+/// A repository of a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoDto {
+    /// Its URL.
+    pub url: String,
+    /// Whether it is the home repository.
+    #[serde(default)]
+    pub home: bool,
+}
+
+/// A project with its profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectDto {
+    /// Its name.
+    pub name: String,
+    /// The prefix of its ticket keys.
+    pub key_prefix: String,
+    /// How many runs may be active at once.
+    pub max_concurrent_runs: u32,
+    /// Its repositories.
+    #[serde(default)]
+    pub repos: Vec<RepoDto>,
+    /// Its agent profile.
+    pub profile: ProfileDto,
+}
+
+impl From<&Project> for ProjectDto {
+    fn from(p: &Project) -> Self {
+        Self {
+            name: p.name.clone(),
+            key_prefix: p.key_prefix.as_str().to_owned(),
+            max_concurrent_runs: p.max_concurrent_runs,
+            repos: p
+                .repos
+                .iter()
+                .map(|repo| RepoDto {
+                    url: repo.url.clone(),
+                    home: repo.home,
+                })
+                .collect(),
+            profile: ProfileDto {
+                provider: p.profile.provider.clone(),
+                runtime: p.profile.runtime.clone(),
+                label: p.profile.label.clone(),
+                retry_lost: p.profile.retry_lost,
+                limits_minutes: p.profile.limits_minutes,
+                limits_tokens: p.profile.limits_tokens,
+                model: p.profile.model.clone(),
+                effort: p.profile.effort.clone(),
+                system_prompt: p.profile.system_prompt.clone(),
+            },
+        }
+    }
+}
+
+impl TryFrom<ProjectDto> for Project {
+    type Error = DomainError;
+
+    fn try_from(dto: ProjectDto) -> Result<Self, DomainError> {
+        let mut profile = AgentProfile::new(&dto.profile.provider);
+        profile.runtime = dto.profile.runtime;
+        profile.label = dto.profile.label;
+        profile.retry_lost = dto.profile.retry_lost;
+        profile.limits_minutes = dto.profile.limits_minutes;
+        profile.limits_tokens = dto.profile.limits_tokens;
+        profile.model = dto.profile.model;
+        profile.effort = dto.profile.effort;
+        profile.system_prompt = dto.profile.system_prompt;
+        let mut project = Project::new(&dto.name, KeyPrefix::new(&dto.key_prefix)?, profile);
+        project.max_concurrent_runs = dto.max_concurrent_runs.max(1);
+        project.repos = dto
+            .repos
+            .into_iter()
+            .map(|repo| Repo {
+                url: repo.url,
+                home: repo.home,
+            })
+            .collect();
+        Ok(project)
+    }
+}
+
+/// What a ticket delivered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultDto {
+    /// The summary.
+    pub summary: String,
+    /// The pull requests.
+    #[serde(default)]
+    pub pull_requests: Vec<String>,
+}
+
+/// The provider session a ticket resumes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionDto {
+    /// The provider's id.
+    pub id: String,
+    /// The runtime where it lives.
+    pub runtime: String,
+}
+
+/// A ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketDto {
+    /// Its id.
+    pub id: String,
+    /// Its project.
+    pub project: String,
+    /// Its key (`FOGO-3`).
+    pub key: String,
+    /// Its title.
+    pub title: String,
+    /// Its description.
+    pub description: String,
+    /// Its state.
+    pub status: String,
+    /// What it delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ResultDto>,
+    /// Its provider session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionDto>,
+    /// Where it came from (`chat`, `cli`, `api`).
+    pub origin: String,
+    /// How many thread messages the agent has seen.
+    pub consumed_messages: u32,
+    /// When it was created.
+    pub created_at: i64,
+    /// When it last changed.
+    pub updated_at: i64,
+    /// Its revision.
+    pub rev: u64,
+}
+
+impl From<&Ticket> for TicketDto {
+    fn from(t: &Ticket) -> Self {
+        Self {
+            id: t.id.to_string(),
+            project: t.project.clone(),
+            key: t.key.to_string(),
+            title: t.title.clone(),
+            description: t.description.clone(),
+            status: t.status.as_str().to_owned(),
+            result: t.result.as_ref().map(|r| ResultDto {
+                summary: r.summary.clone(),
+                pull_requests: r.pull_requests.clone(),
+            }),
+            session: t.session.as_ref().map(|s| SessionDto {
+                id: s.id.clone(),
+                runtime: s.runtime.clone(),
+            }),
+            origin: t.origin.as_str().to_owned(),
+            consumed_messages: t.consumed_messages,
+            created_at: t.created_at,
+            updated_at: t.updated_at,
+            rev: t.rev,
+        }
+    }
+}
+
+impl TryFrom<TicketDto> for Ticket {
+    type Error = DomainError;
+
+    fn try_from(dto: TicketDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            id: TicketId::new(dto.id),
+            project: dto.project,
+            key: dto.key.parse()?,
+            title: dto.title,
+            description: dto.description,
+            status: dto.status.parse::<TicketStatus>()?,
+            result: dto.result.map(|r| TicketResult {
+                summary: r.summary,
+                pull_requests: r.pull_requests,
+            }),
+            session: dto.session.map(|s| TicketSession {
+                id: s.id,
+                runtime: s.runtime,
+            }),
+            origin: Origin::parse(&dto.origin)?,
+            consumed_messages: dto.consumed_messages,
+            created_at: dto.created_at,
+            updated_at: dto.updated_at,
+            rev: dto.rev,
+        })
+    }
+}
+
+/// A message of a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageDto {
+    /// Its id.
+    pub id: String,
+    /// Its ticket's id.
+    pub ticket: String,
+    /// Its place in the thread, from 1.
+    pub seq: u32,
+    /// `human` or `agent`.
+    pub author: String,
+    /// The text.
+    pub text: String,
+    /// The id the client posted it with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_id: Option<String>,
+    /// When.
+    pub created_at: i64,
+}
+
+impl From<&Message> for MessageDto {
+    fn from(m: &Message) -> Self {
+        Self {
+            id: m.id.to_string(),
+            ticket: m.ticket.to_string(),
+            seq: m.seq,
+            author: m.author.as_str().to_owned(),
+            text: m.text.clone(),
+            submission_id: m.submission_id.clone(),
+            created_at: m.created_at,
+        }
+    }
+}
+
+impl TryFrom<MessageDto> for Message {
+    type Error = DomainError;
+
+    fn try_from(dto: MessageDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            id: MessageId::new(dto.id),
+            ticket: TicketId::new(dto.ticket),
+            seq: dto.seq,
+            author: Author::parse(&dto.author)?,
+            text: dto.text,
+            submission_id: dto.submission_id,
+            created_at: dto.created_at,
+        })
+    }
+}
+
+/// The tokens of a run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageDto {
+    /// Input tokens.
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// Output tokens.
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// Cache read tokens.
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    /// Cache creation tokens.
+    #[serde(default)]
+    pub cache_creation_tokens: u64,
+}
+
+impl From<&RunUsage> for UsageDto {
+    fn from(u: &RunUsage) -> Self {
+        Self {
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+            cache_read_tokens: u.cache_read_tokens,
+            cache_creation_tokens: u.cache_creation_tokens,
+        }
+    }
+}
+
+impl From<UsageDto> for RunUsage {
+    fn from(u: UsageDto) -> Self {
+        Self {
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+            cache_read_tokens: u.cache_read_tokens,
+            cache_creation_tokens: u.cache_creation_tokens,
+        }
+    }
+}
+
+/// Why a run failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailureDto {
+    /// A short code.
+    pub code: String,
+    /// A short text.
+    pub text: String,
+}
+
+/// What a run needs of a runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequirementsDto {
+    /// The provider.
+    pub provider: String,
+    /// The runtime by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// The label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// A lease.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaseDto {
+    /// The runtime that holds it.
+    pub runtime: String,
+    /// When it lapses.
+    pub expires_at: i64,
+    /// The last heartbeat.
+    pub last_heartbeat: i64,
+}
+
+impl From<&Lease> for LeaseDto {
+    fn from(l: &Lease) -> Self {
+        Self {
+            runtime: l.runtime.clone(),
+            expires_at: l.expires_at,
+            last_heartbeat: l.last_heartbeat,
+        }
+    }
+}
+
+impl From<LeaseDto> for Lease {
+    fn from(l: LeaseDto) -> Self {
+        Self {
+            runtime: l.runtime,
+            expires_at: l.expires_at,
+            last_heartbeat: l.last_heartbeat,
+        }
+    }
+}
+
+/// A run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunDto {
+    /// Its id.
+    pub id: String,
+    /// Its ticket's id.
+    pub ticket: String,
+    /// Its project.
+    pub project: String,
+    /// Which attempt it is.
+    pub attempt: u32,
+    /// Its state.
+    pub status: String,
+    /// What it needs of a runtime.
+    pub requirements: RequirementsDto,
+    /// Whether a lost run is retried.
+    pub retry_lost: bool,
+    /// The minutes it may take.
+    pub max_minutes: u32,
+    /// The runtime that took it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// Its lease.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<LeaseDto>,
+    /// Whether a person asked to stop it.
+    pub cancel_requested: bool,
+    /// The session it resumed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_in: Option<String>,
+    /// The session it produced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_out: Option<String>,
+    /// The last thread message it covers.
+    pub messages_to: u32,
+    /// Its tokens.
+    pub usage: UsageDto,
+    /// Why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<FailureDto>,
+    /// When it was queued.
+    pub queued_at: i64,
+    /// When it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    /// When it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
+    /// Its revision.
+    pub rev: u64,
+}
+
+impl From<&Run> for RunDto {
+    fn from(r: &Run) -> Self {
+        Self {
+            id: r.id.to_string(),
+            ticket: r.ticket.to_string(),
+            project: r.project.clone(),
+            attempt: r.attempt,
+            status: r.status.as_str().to_owned(),
+            requirements: RequirementsDto {
+                provider: r.requirements.provider.clone(),
+                runtime: r.requirements.runtime.clone(),
+                label: r.requirements.label.clone(),
+            },
+            retry_lost: r.retry_lost,
+            max_minutes: r.max_minutes,
+            runtime: r.runtime.clone(),
+            lease: r.lease.as_ref().map(LeaseDto::from),
+            cancel_requested: r.cancel_requested,
+            session_in: r.session_in.clone(),
+            session_out: r.session_out.clone(),
+            messages_to: r.messages_to,
+            usage: UsageDto::from(&r.usage),
+            failure: r.failure.as_ref().map(|f| FailureDto {
+                code: f.code.clone(),
+                text: f.text.clone(),
+            }),
+            queued_at: r.queued_at,
+            started_at: r.started_at,
+            finished_at: r.finished_at,
+            rev: r.rev,
+        }
+    }
+}
+
+impl TryFrom<RunDto> for Run {
+    type Error = DomainError;
+
+    fn try_from(dto: RunDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            id: RunId::new(dto.id),
+            ticket: TicketId::new(dto.ticket),
+            project: dto.project,
+            attempt: dto.attempt,
+            status: RunStatus::parse(&dto.status)?,
+            requirements: Requirements {
+                provider: dto.requirements.provider,
+                runtime: dto.requirements.runtime,
+                label: dto.requirements.label,
+            },
+            retry_lost: dto.retry_lost,
+            max_minutes: dto.max_minutes,
+            runtime: dto.runtime,
+            lease: dto.lease.map(Lease::from),
+            cancel_requested: dto.cancel_requested,
+            session_in: dto.session_in,
+            session_out: dto.session_out,
+            messages_to: dto.messages_to,
+            usage: dto.usage.into(),
+            failure: dto.failure.map(|f| Failure {
+                code: f.code,
+                text: f.text,
+            }),
+            queued_at: dto.queued_at,
+            started_at: dto.started_at,
+            finished_at: dto.finished_at,
+            rev: dto.rev,
+        })
+    }
+}
+
+/// One event of a run. In a batch the runtime sends, `run` may be left out: the path decides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventDto {
+    /// The run (always present in what the server sends).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// The number in the run's sequence, from 1.
+    pub seq: u64,
+    /// When.
+    pub at: i64,
+    /// The kind (`text`, `tool_use`, ...).
+    pub kind: String,
+    /// The payload text.
+    pub payload: String,
+    /// Whether the runtime cut it.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+impl From<&RunEvent> for EventDto {
+    fn from(e: &RunEvent) -> Self {
+        Self {
+            run: Some(e.run.to_string()),
+            seq: e.seq,
+            at: e.at,
+            kind: e.kind.as_str().to_owned(),
+            payload: e.payload.clone(),
+            truncated: e.truncated,
+        }
+    }
+}
+
+impl EventDto {
+    /// The domain event of a run (`run` is the run of the path when the body names none).
+    ///
+    /// # Errors
+    /// [`DomainError::Unknown`] for a kind that does not exist.
+    pub fn into_event(self, run: &RunId) -> Result<RunEvent, DomainError> {
+        let kind = self
+            .kind
+            .parse::<EventKind>()
+            .map_err(|_| unknown("event kind", &self.kind))?;
+        let mut event = RunEvent::new(
+            self.run.map_or_else(|| run.clone(), RunId::new),
+            self.seq,
+            self.at,
+            kind,
+            &self.payload,
+        );
+        event.truncated |= self.truncated;
+        Ok(event)
+    }
+}
+
+/// The body of `POST /v1/runs/{run}/events`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventsBatchDto {
+    /// The events, in order.
+    pub events: Vec<EventDto>,
+}
+
+/// The answer to a batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventsAckDto {
+    /// The last seq stored.
+    pub acked_seq: u64,
+    /// Whether a person asked to stop the run.
+    pub cancel: bool,
+}
+
+impl From<&EventsAck> for EventsAckDto {
+    fn from(a: &EventsAck) -> Self {
+        Self {
+            acked_seq: a.acked_seq,
+            cancel: a.cancel,
+        }
+    }
+}
+
+impl From<EventsAckDto> for EventsAck {
+    fn from(a: EventsAckDto) -> Self {
+        Self {
+            acked_seq: a.acked_seq,
+            cancel: a.cancel,
+        }
+    }
+}
+
+/// The prompt of a turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptDto {
+    /// The system prompt.
+    #[serde(default)]
+    pub system: String,
+    /// The memory pack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
+    /// The profile's token limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+}
+
+/// What a claim hands a runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDto {
+    /// The run.
+    pub run: RunDto,
+    /// Its ticket.
+    pub ticket: TicketDto,
+    /// Its project.
+    pub project: ProjectDto,
+    /// The messages the agent has not seen.
+    pub messages: Vec<MessageDto>,
+    /// The session to resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The lease.
+    pub lease: LeaseDto,
+    /// The prompt.
+    pub prompt: PromptDto,
+}
+
+impl From<&RunTask> for TaskDto {
+    fn from(t: &RunTask) -> Self {
+        Self {
+            run: RunDto::from(&t.run),
+            ticket: TicketDto::from(&t.ticket),
+            project: ProjectDto::from(&t.project),
+            messages: t.messages.iter().map(MessageDto::from).collect(),
+            session: t.session.clone(),
+            lease: LeaseDto::from(&t.lease),
+            prompt: PromptDto {
+                system: t.prompt.system.clone(),
+                memory: t.prompt.memory.clone(),
+                max_tokens: t.prompt.max_tokens,
+            },
+        }
+    }
+}
+
+impl TryFrom<TaskDto> for RunTask {
+    type Error = DomainError;
+
+    fn try_from(dto: TaskDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            run: dto.run.try_into()?,
+            ticket: dto.ticket.try_into()?,
+            project: dto.project.try_into()?,
+            messages: dto
+                .messages
+                .into_iter()
+                .map(Message::try_from)
+                .collect::<Result<_, _>>()?,
+            session: dto.session,
+            lease: dto.lease.into(),
+            prompt: PromptPack {
+                system: dto.prompt.system,
+                memory: dto.prompt.memory,
+                max_tokens: dto.prompt.max_tokens,
+            },
+        })
+    }
+}
+
+/// The body of `POST /v1/runtime/claim`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimBody {
+    /// How many more runs the runtime can take.
+    pub free_slots: u32,
+}
+
+/// The answer to a heartbeat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeartbeatDto {
+    /// Runs whose lease was renewed.
+    pub renewed: Vec<String>,
+    /// Runs to stop.
+    pub cancel: Vec<String>,
+    /// Runs the runtime lost.
+    pub lost: Vec<String>,
+}
+
+impl From<&HeartbeatReply> for HeartbeatDto {
+    fn from(r: &HeartbeatReply) -> Self {
+        let names = |ids: &[RunId]| ids.iter().map(ToString::to_string).collect();
+        Self {
+            renewed: names(&r.renewed),
+            cancel: names(&r.cancel),
+            lost: names(&r.lost),
+        }
+    }
+}
+
+impl From<HeartbeatDto> for HeartbeatReply {
+    fn from(r: HeartbeatDto) -> Self {
+        let ids = |names: Vec<String>| names.into_iter().map(RunId::new).collect();
+        Self {
+            renewed: ids(r.renewed),
+            cancel: ids(r.cancel),
+            lost: ids(r.lost),
+        }
+    }
+}
+
+/// The body of `POST /v1/runs/{run}/complete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompletionDto {
+    /// `succeeded`, `failed` or `cancelled`.
+    pub status: String,
+    /// The tokens it used.
+    #[serde(default)]
+    pub usage: UsageDto,
+    /// The session it produced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// Why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<FailureDto>,
+    /// What the agent delivered: `done`, `review` or `blocked`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<String>,
+    /// The result for the ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ResultDto>,
+}
+
+impl From<&Completion> for CompletionDto {
+    fn from(c: &Completion) -> Self {
+        Self {
+            status: c.outcome.status.as_str().to_owned(),
+            usage: UsageDto::from(&c.outcome.usage),
+            session: c.outcome.session.clone(),
+            failure: c.outcome.failure.as_ref().map(|f| FailureDto {
+                code: f.code.clone(),
+                text: f.text.clone(),
+            }),
+            delivered: c.delivered.map(|d| {
+                match d {
+                    TicketOutcome::Done => "done",
+                    TicketOutcome::Review => "review",
+                    TicketOutcome::Blocked => "blocked",
+                }
+                .to_owned()
+            }),
+            result: c.result.as_ref().map(|r| ResultDto {
+                summary: r.summary.clone(),
+                pull_requests: r.pull_requests.clone(),
+            }),
+        }
+    }
+}
+
+impl TryFrom<CompletionDto> for Completion {
+    type Error = DomainError;
+
+    fn try_from(dto: CompletionDto) -> Result<Self, DomainError> {
+        let status = RunStatus::parse(&dto.status)?;
+        if !matches!(
+            status,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+        ) {
+            return Err(unknown("completion status", &dto.status));
+        }
+        let delivered = match dto.delivered.as_deref() {
+            None => None,
+            Some("done") => Some(TicketOutcome::Done),
+            Some("review") => Some(TicketOutcome::Review),
+            Some("blocked") => Some(TicketOutcome::Blocked),
+            Some(other) => return Err(unknown("outcome", other)),
+        };
+        Ok(Self {
+            outcome: Outcome {
+                status,
+                usage: dto.usage.into(),
+                session: dto.session,
+                failure: dto.failure.map(|f| Failure {
+                    code: f.code,
+                    text: f.text,
+                }),
+            },
+            delivered,
+            result: dto.result.map(|r| TicketResult {
+                summary: r.summary,
+                pull_requests: r.pull_requests,
+            }),
+        })
+    }
+}
+
+/// The projects and counters of `GET /v1/stats`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectStatsDto {
+    /// The project.
+    pub project: String,
+    /// Its runs.
+    pub runs: u64,
+    /// Runs by state.
+    pub by_status: std::collections::BTreeMap<String, u64>,
+    /// Their tokens.
+    pub usage: UsageDto,
+}
+
+impl From<&super::ProjectStats> for ProjectStatsDto {
+    fn from(s: &super::ProjectStats) -> Self {
+        Self {
+            project: s.project.clone(),
+            runs: s.runs,
+            by_status: s.by_status.clone(),
+            usage: UsageDto::from(&s.usage),
+        }
+    }
+}
+
+/// The body of `POST /v1/projects/{project}/tickets`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateTicketBody {
+    /// The title.
+    pub title: String,
+    /// The description.
+    #[serde(default)]
+    pub description: String,
+    /// Where it came from (`cli` when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// Whether to send it to work now (`backlog` otherwise).
+    #[serde(default)]
+    pub send_to_work: bool,
+}
+
+/// The body of `POST /v1/tickets/{key}/messages` and of the first message of a ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostMessageBody {
+    /// The text.
+    pub text: String,
+    /// A key that makes the post idempotent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_id: Option<String>,
+    /// Where it came from (`chat` when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+/// The body of `POST /v1/projects/{project}/messages`: a message that may create the ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartThreadBody {
+    /// The text.
+    pub text: String,
+    /// A key that makes the post idempotent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_id: Option<String>,
+    /// Where it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+/// The answer to a posted message or a created ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostedDto {
+    /// The ticket.
+    pub ticket: TicketDto,
+    /// The message (absent for a ticket created without one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<MessageDto>,
+    /// The run queued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunDto>,
+    /// Whether the ticket was created.
+    pub created: bool,
+    /// Whether this answer repeats an earlier post.
+    pub replayed: bool,
+}
+
+/// The body of `PATCH /v1/tickets/{key}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveTicketBody {
+    /// The state to move to.
+    pub status: String,
+}
+
+/// The body of `POST /v1/runtimes/register`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterBody {
+    /// The runtime's name.
+    pub name: String,
+    /// Its labels.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// Its providers.
+    pub providers: Vec<String>,
+    /// Its launchers.
+    #[serde(default)]
+    pub launchers: Vec<String>,
+    /// How many runs at once.
+    pub capacity: u32,
+}
+
+/// The answer to a registration.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisteredDto {
+    /// The runtime's id.
+    pub runtime_id: String,
+    /// Its name.
+    pub name: String,
+    /// Its own token, shown once.
+    pub token: String,
+    /// How long a lease lasts.
+    pub lease_ttl_ms: i64,
+    /// How often to send a heartbeat.
+    pub heartbeat_ms: i64,
+    /// The longest a claim waits.
+    pub long_poll_max_ms: u64,
+}
+
+impl std::fmt::Debug for RegisteredDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredDto")
+            .field("runtime_id", &self.runtime_id)
+            .field("name", &self.name)
+            .field("token", &"***")
+            .finish_non_exhaustive()
+    }
+}
+
+/// A runtime of the registry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeDto {
+    /// Its id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Its labels.
+    pub labels: Vec<String>,
+    /// Its providers.
+    pub providers: Vec<String>,
+    /// Its launchers.
+    pub launchers: Vec<String>,
+    /// How many runs at once.
+    pub capacity: u32,
+    /// When it registered.
+    pub registered_at: i64,
+    /// The last time it was heard from.
+    pub last_seen_at: i64,
+    /// Whether it was heard from lately.
+    pub online: bool,
+}
+
+impl From<&super::RuntimeView> for RuntimeDto {
+    fn from(v: &super::RuntimeView) -> Self {
+        Self {
+            id: v.runtime.id.clone(),
+            name: v.runtime.name.clone(),
+            labels: v.runtime.labels.clone(),
+            providers: v.runtime.providers.clone(),
+            launchers: v.runtime.launchers.clone(),
+            capacity: v.runtime.capacity,
+            registered_at: v.runtime.registered_at,
+            last_seen_at: v.runtime.last_seen_at,
+            online: v.online,
+        }
+    }
+}
+
+/// The body of `POST /v1/tokens`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateTokenBody {
+    /// A name for people.
+    pub label: String,
+    /// Whether the token also manages tokens.
+    #[serde(default)]
+    pub admin: bool,
+}
+
+/// The body of `POST /v1/runtimes/tokens`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateRegistrationBody {
+    /// A name for people.
+    pub label: String,
+    /// How long it stays usable, in seconds (an hour when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_seconds: Option<u32>,
+}
+
+/// A token just issued.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenDto {
+    /// Its id.
+    pub id: String,
+    /// Its kind.
+    pub kind: String,
+    /// Its label.
+    pub label: String,
+    /// The secret, shown once.
+    pub token: String,
+    /// When it was issued.
+    pub created_at: i64,
+    /// When it stops working.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
+impl std::fmt::Debug for TokenDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenDto")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("token", &"***")
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<&super::IssuedToken> for TokenDto {
+    fn from(t: &super::IssuedToken) -> Self {
+        Self {
+            id: t.record.id.clone(),
+            kind: t.record.kind.as_str().to_owned(),
+            label: t.record.label.clone(),
+            token: t.secret.clone(),
+            created_at: t.record.created_at,
+            expires_at: t.record.expires_at,
+        }
+    }
+}
+
+impl From<&ClaimRequest> for ClaimBody {
+    fn from(r: &ClaimRequest) -> Self {
+        Self {
+            free_slots: r.free_slots,
+        }
+    }
+}

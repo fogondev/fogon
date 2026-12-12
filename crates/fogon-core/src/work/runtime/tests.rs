@@ -1,0 +1,877 @@
+//! The run executor through its public steps, over the in-memory control plane and the doubles.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)] // test code
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+
+use super::testing::{Script, ScriptedLauncher, StubDriver, StubWorkspace};
+use super::*;
+use crate::work::application::{
+    Completion, EventsAck, HeartbeatReply, NoopQueueWaker, PostMessage, RunTask, WorkError,
+};
+use crate::work::domain::{
+    ClaimRequest, DomainError, EventKind, Origin, Run, RunEvent, RunId, RunStatus, TicketKey,
+    TicketStatus,
+};
+use crate::work::testing::{Harness, block_on};
+
+struct Rig {
+    harness: Harness,
+    executor: RunExecutor,
+    launcher: Arc<ScriptedLauncher>,
+    link: Arc<dyn RuntimeLink>,
+}
+
+fn local_link(harness: &Harness) -> Arc<dyn RuntimeLink> {
+    Arc::new(LocalLink::new(
+        harness.plane.clone(),
+        "local",
+        Arc::new(NoopQueueWaker),
+    ))
+}
+
+fn rig(harness: Harness, scripts: Vec<Script>) -> Rig {
+    let link = local_link(&harness);
+    rig_with(harness, scripts, link, None)
+}
+
+fn rig_with(
+    harness: Harness,
+    scripts: Vec<Script>,
+    link: Arc<dyn RuntimeLink>,
+    refuse: Option<&str>,
+) -> Rig {
+    let launcher = Arc::new(ScriptedLauncher::new(scripts));
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: launcher.clone(),
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: refuse.map(str::to_owned),
+            }),
+            clock: harness.clock.clone(),
+            gateway: None,
+        },
+        ExecutorConfig::default(),
+    );
+    Rig {
+        harness,
+        executor,
+        launcher,
+        link,
+    }
+}
+
+fn post(rig: &Rig, text: &str, ticket: Option<&str>) {
+    block_on(rig.harness.plane.post_message(PostMessage {
+        project: "fogon".to_owned(),
+        ticket: ticket.map(|key| key.parse::<TicketKey>().expect("key")),
+        text: text.to_owned(),
+        submission_id: None,
+        origin: Origin::Chat,
+    }))
+    .expect("post");
+}
+
+fn claim(rig: &Rig) -> RunTask {
+    block_on(rig.link.claim(&ClaimRequest {
+        runtime: "local".to_owned(),
+        free_slots: 1,
+        providers: vec!["claude-code".to_owned()],
+        labels: vec![],
+    }))
+    .expect("claim")
+    .expect("a task")
+}
+
+fn active(begun: Begun) -> ActiveRun {
+    match begun {
+        Begun::Running(active) => *active,
+        Begun::Ended(run) => panic!("the run ended before it ran: {run:?}"),
+    }
+}
+
+/// Reads every line the way the host does, flushing when due, until the run is closed.
+fn drive(active: &mut ActiveRun) -> Finish {
+    loop {
+        while let Some(line) = block_on(active.next_line()) {
+            active.accept(&line);
+            if active.flush_due() {
+                block_on(active.flush()).expect("flush");
+            }
+        }
+        match block_on(active.finish()).expect("finish") {
+            Finish::Relaunched => {}
+            done => return done,
+        }
+    }
+}
+
+fn run_to_end(rig: &Rig) -> Run {
+    let task = claim(rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    match drive(&mut run) {
+        Finish::Completed(run) => *run,
+        other => panic!("not completed: {other:?}"),
+    }
+}
+
+fn events_of(rig: &Rig, run: &RunId) -> Vec<RunEvent> {
+    block_on(rig.harness.plane.run_events(run, 0, 1000)).expect("events")
+}
+
+fn ticket_status(rig: &Rig, key: &str) -> TicketStatus {
+    block_on(rig.harness.plane.ticket(&key.parse().expect("key")))
+        .expect("ticket")
+        .status
+}
+
+#[test]
+fn a_successful_turn_stores_its_events_in_order_and_sends_the_ticket_to_review() {
+    let rig = rig(
+        Harness::new(),
+        vec![Script::ok(&[
+            "session:s-1",
+            "text:working",
+            "usage:42",
+            "text:done",
+        ])],
+    );
+    post(&rig, "fix it", None);
+    let run = run_to_end(&rig);
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert_eq!(run.session_out.as_deref(), Some("s-1"));
+    assert_eq!(run.usage.input_tokens, 42);
+    let events = events_of(&rig, &run.id);
+    let seen: Vec<(u64, EventKind, &str)> = events
+        .iter()
+        .map(|e| (e.seq, e.kind, e.payload.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (1, EventKind::Session, "s-1"),
+            (2, EventKind::Text, "working"),
+            (3, EventKind::Usage, "42"),
+            (4, EventKind::Text, "done"),
+        ]
+    );
+    assert_eq!(ticket_status(&rig, "FOGO-1"), TicketStatus::InReview);
+    let ticket = block_on(rig.harness.plane.ticket(&"FOGO-1".parse().unwrap())).unwrap();
+    assert_eq!(ticket.result.expect("a result").summary, "done");
+}
+
+#[test]
+fn the_second_turn_resumes_the_session_of_the_first() {
+    let rig = rig(
+        Harness::new(),
+        vec![
+            Script::ok(&["session:s-1", "text:one"]),
+            Script::ok(&["session:s-1", "text:two"]),
+        ],
+    );
+    post(&rig, "first", None);
+    run_to_end(&rig);
+    post(&rig, "second", Some("FOGO-1"));
+    run_to_end(&rig);
+    let launched = rig.launcher.launched();
+    assert!(launched[0].args.is_empty(), "the first turn starts fresh");
+    assert_eq!(launched[1].args, vec!["--resume", "s-1"]);
+    assert_eq!(launched[1].stdin.as_deref(), Some("second"));
+}
+
+#[test]
+fn a_missing_session_relaunches_without_resume_and_pins_the_new_one() {
+    let rig = rig(
+        Harness::new(),
+        vec![
+            Script::ok(&["session:old", "text:one"]),
+            Script {
+                lines: vec![
+                    "resume_missing".to_owned(),
+                    "error:no conversation".to_owned(),
+                ],
+                exit: 1,
+                stderr: String::new(),
+            },
+            Script::ok(&["session:new", "text:again"]),
+        ],
+    );
+    post(&rig, "first", None);
+    run_to_end(&rig);
+    post(&rig, "second", Some("FOGO-1"));
+    let run = run_to_end(&rig);
+    let launched = rig.launcher.launched();
+    assert_eq!(launched[1].args, vec!["--resume", "old"]);
+    assert!(launched[2].args.is_empty(), "the relaunch has no --resume");
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert_eq!(run.session_out.as_deref(), Some("new"));
+    let ticket = block_on(rig.harness.plane.ticket(&"FOGO-1".parse().unwrap())).unwrap();
+    assert_eq!(ticket.session.expect("session").id, "new");
+}
+
+#[test]
+fn a_failed_agent_blocks_the_ticket_with_its_reason() {
+    let rig = rig(
+        Harness::new(),
+        vec![Script {
+            lines: vec!["session:s".to_owned()],
+            exit: 3,
+            stderr: "boom".to_owned(),
+        }],
+    );
+    post(&rig, "x", None);
+    let run = run_to_end(&rig);
+    assert_eq!(run.status, RunStatus::Failed);
+    let failure = run.failure.expect("failure");
+    assert_eq!(
+        (failure.code.as_str(), failure.text.as_str()),
+        ("agent_failed", "boom")
+    );
+    assert_eq!(ticket_status(&rig, "FOGO-1"), TicketStatus::Blocked);
+}
+
+#[test]
+fn a_workspace_that_cannot_be_made_fails_the_run_and_launches_nothing() {
+    let harness = Harness::new();
+    let link = local_link(&harness);
+    let rig = rig_with(harness, vec![], link, Some("no disk"));
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let Begun::Ended(run) = block_on(rig.executor.begin(task)).expect("begin") else {
+        panic!("the run should have ended");
+    };
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.failure.expect("failure").code, "workspace_failed");
+    assert_eq!(rig.launcher.launched().len(), 0);
+}
+
+#[test]
+fn a_launch_that_fails_fails_the_run() {
+    let rig = rig(Harness::new(), vec![]);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let Begun::Ended(run) = block_on(rig.executor.begin(task)).expect("begin") else {
+        panic!("the run should have ended");
+    };
+    assert_eq!(run.failure.expect("failure").code, "launch_failed");
+}
+
+#[test]
+fn events_go_out_at_64_or_after_a_second_never_before() {
+    let rig = rig(Harness::new(), vec![Script::ok(&[])]);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    assert!(!run.flush_due(), "nothing buffered");
+    run.accept("text:one");
+    assert!(!run.flush_due(), "one event, no time passed");
+    rig.harness.clock.advance(1_000);
+    assert!(run.flush_due(), "its oldest event is a second old");
+    block_on(run.flush()).expect("flush");
+    assert!(!run.flush_due());
+    for i in 0..63 {
+        run.accept(&format!("text:{i}"));
+    }
+    assert!(!run.flush_due(), "63 events and no time");
+    run.accept("text:64th");
+    assert!(run.flush_due(), "64 events");
+}
+
+/// A link that holds back the first event of the first batch it is given, so the control plane
+/// answers a gap.
+struct GapLink {
+    inner: Arc<dyn RuntimeLink>,
+    dropped: AtomicBool,
+}
+
+#[async_trait]
+impl RuntimeLink for GapLink {
+    async fn claim(&self, r: &ClaimRequest) -> Result<Option<RunTask>, WorkError> {
+        self.inner.claim(r).await
+    }
+    async fn heartbeat(&self) -> Result<HeartbeatReply, WorkError> {
+        self.inner.heartbeat().await
+    }
+    async fn start(&self, run: &RunId) -> Result<Run, WorkError> {
+        self.inner.start(run).await
+    }
+    async fn events(&self, run: &RunId, batch: &[RunEvent]) -> Result<EventsAck, WorkError> {
+        if !self.dropped.swap(true, Ordering::SeqCst) {
+            return self.inner.events(run, &batch[1..]).await;
+        }
+        self.inner.events(run, batch).await
+    }
+    async fn tool(&self, run: &RunId, call: &ToolCall) -> Result<ToolReply, WorkError> {
+        self.inner.tool(run, call).await
+    }
+    async fn complete(&self, run: &RunId, c: Completion) -> Result<Run, WorkError> {
+        self.inner.complete(run, c).await
+    }
+}
+
+#[test]
+fn a_gap_resends_from_the_seq_the_control_plane_expects() {
+    let harness = Harness::new();
+    let link: Arc<dyn RuntimeLink> = Arc::new(GapLink {
+        inner: local_link(&harness),
+        dropped: AtomicBool::new(false),
+    });
+    let rig = rig_with(
+        harness,
+        vec![Script::ok(&["text:a", "text:b", "text:c"])],
+        link,
+        None,
+    );
+    post(&rig, "x", None);
+    let run = run_to_end(&rig);
+    let seqs: Vec<u64> = events_of(&rig, &run.id).iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, vec![1, 2, 3], "nothing lost, nothing out of order");
+}
+
+/// A link that stores the first batch and then insists the control plane expects seq 1.
+struct ForgetfulLink {
+    inner: Arc<dyn RuntimeLink>,
+    calls: std::sync::atomic::AtomicU32,
+}
+
+#[async_trait]
+impl RuntimeLink for ForgetfulLink {
+    async fn claim(&self, r: &ClaimRequest) -> Result<Option<RunTask>, WorkError> {
+        self.inner.claim(r).await
+    }
+    async fn heartbeat(&self) -> Result<HeartbeatReply, WorkError> {
+        self.inner.heartbeat().await
+    }
+    async fn start(&self, run: &RunId) -> Result<Run, WorkError> {
+        self.inner.start(run).await
+    }
+    async fn events(&self, run: &RunId, batch: &[RunEvent]) -> Result<EventsAck, WorkError> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            return self.inner.events(run, batch).await;
+        }
+        Err(WorkError::Domain(DomainError::SeqGap { expected_seq: 1 }))
+    }
+    async fn tool(&self, run: &RunId, call: &ToolCall) -> Result<ToolReply, WorkError> {
+        self.inner.tool(run, call).await
+    }
+    async fn complete(&self, run: &RunId, c: Completion) -> Result<Run, WorkError> {
+        self.inner.complete(run, c).await
+    }
+}
+
+#[test]
+fn a_gap_the_buffer_cannot_fill_is_an_error() {
+    let harness = Harness::new();
+    let link: Arc<dyn RuntimeLink> = Arc::new(ForgetfulLink {
+        inner: local_link(&harness),
+        calls: std::sync::atomic::AtomicU32::new(0),
+    });
+    let rig = rig_with(harness, vec![Script::ok(&[])], link, None);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    run.accept("text:a");
+    run.accept("text:b");
+    block_on(run.flush()).expect("the first batch is stored and forgotten");
+    run.accept("text:c");
+    let error = block_on(run.flush()).expect_err("seq 1 is gone from the buffer");
+    assert!(matches!(error, WorkError::Conflict(_)), "{error:?}");
+}
+
+#[test]
+fn a_cancel_in_a_heartbeat_stops_the_agent_with_the_grace_and_ends_the_run_cancelled() {
+    let rig = rig(Harness::new(), vec![Script::ok(&["text:a", "text:b"])]);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    block_on(rig.harness.plane.cancel_ticket(&"FOGO-1".parse().unwrap())).expect("cancel");
+    let reply = block_on(rig.link.heartbeat()).expect("heartbeat");
+    let signal = run.apply_heartbeat(&reply);
+    assert_eq!(signal, Signal::Stop(StopReason::Cancelled));
+    block_on(run.abort(signal).expect("an abort").run());
+    assert_eq!(rig.launcher.terminations(), vec![Duration::from_secs(10)]);
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Cancelled);
+    assert_eq!(ticket_status(&rig, "FOGO-1"), TicketStatus::Cancelled);
+}
+
+#[test]
+fn a_cancel_in_the_events_reply_stops_the_run_too() {
+    let rig = rig(Harness::new(), vec![Script::ok(&[])]);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    block_on(rig.harness.plane.cancel_ticket(&"FOGO-1".parse().unwrap())).expect("cancel");
+    run.accept("text:a");
+    assert_eq!(
+        block_on(run.flush()).expect("flush"),
+        Signal::Stop(StopReason::Cancelled)
+    );
+}
+
+#[test]
+fn a_lost_lease_kills_the_agent_at_once_and_reports_nothing() {
+    let rig = rig(Harness::new(), vec![Script::ok(&["text:a"])]);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    rig.harness.clock.advance(10 * 60_000);
+    block_on(rig.harness.plane.sweep_leases()).expect("sweep");
+    run.accept("text:late");
+    assert_eq!(block_on(run.flush()).expect("flush"), Signal::LeaseLost);
+    block_on(run.abort(Signal::LeaseLost).expect("an abort").run());
+    assert_eq!(rig.launcher.terminations(), vec![Duration::ZERO]);
+    assert!(matches!(
+        block_on(run.finish()).expect("finish"),
+        Finish::LeaseLost
+    ));
+    let stored = block_on(rig.harness.plane.run(&run.run_id().clone())).expect("run");
+    assert_eq!(
+        stored.status,
+        RunStatus::Lost,
+        "the orchestrator's verdict stands"
+    );
+}
+
+#[test]
+fn a_run_is_cut_at_120_percent_of_its_tokens() {
+    let rig = rig(
+        Harness::new(),
+        vec![Script::ok(&["usage:1200", "usage:1201"])],
+    );
+    post(&rig, "x", None);
+    let mut task = claim(&rig);
+    task.prompt.max_tokens = Some(1_000);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    assert_eq!(
+        run.check_limit(),
+        Signal::Continue,
+        "exactly 120% is still inside"
+    );
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    let signal = run.check_limit();
+    assert_eq!(signal, Signal::Stop(StopReason::TokenLimit));
+    block_on(run.abort(signal).expect("an abort").run());
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    let failure = closed.failure.expect("failure");
+    assert_eq!(failure.code, "limit_exceeded");
+    assert!(failure.text.contains("tokens"), "{}", failure.text);
+}
+
+#[test]
+fn a_run_without_a_token_limit_is_never_cut_for_tokens() {
+    let rig = rig(Harness::new(), vec![Script::ok(&["usage:999999999"])]);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    assert_eq!(run.check_limit(), Signal::Continue);
+}
+
+#[test]
+fn a_run_is_cut_at_120_percent_of_its_minutes() {
+    let harness = Harness::with_profile(|profile| profile.limits_minutes = Some(10));
+    let rig = rig(harness, vec![Script::ok(&["text:a"])]);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    for _ in 0..48 {
+        // Heartbeats keep the lease alive for the whole run.
+        rig.harness.clock.advance(15_000);
+        block_on(rig.link.heartbeat()).expect("heartbeat");
+    }
+    assert_eq!(
+        run.check_limit(),
+        Signal::Continue,
+        "exactly 120% is still inside"
+    );
+    rig.harness.clock.advance(1);
+    block_on(rig.link.heartbeat()).expect("heartbeat");
+    let signal = run.check_limit();
+    assert_eq!(signal, Signal::Stop(StopReason::Limit));
+    block_on(run.abort(signal).expect("an abort").run());
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert_eq!(closed.failure.expect("failure").code, "limit_exceeded");
+}
+
+#[test]
+fn a_flush_error_keeps_the_events_for_the_next_try() {
+    struct Down(Arc<dyn RuntimeLink>, AtomicBool);
+    #[async_trait]
+    impl RuntimeLink for Down {
+        async fn claim(&self, r: &ClaimRequest) -> Result<Option<RunTask>, WorkError> {
+            self.0.claim(r).await
+        }
+        async fn heartbeat(&self) -> Result<HeartbeatReply, WorkError> {
+            self.0.heartbeat().await
+        }
+        async fn start(&self, run: &RunId) -> Result<Run, WorkError> {
+            self.0.start(run).await
+        }
+        async fn events(&self, run: &RunId, batch: &[RunEvent]) -> Result<EventsAck, WorkError> {
+            if self.1.load(Ordering::SeqCst) {
+                return Err(WorkError::Unavailable("down".to_owned()));
+            }
+            self.0.events(run, batch).await
+        }
+        async fn tool(&self, run: &RunId, call: &ToolCall) -> Result<ToolReply, WorkError> {
+            self.0.tool(run, call).await
+        }
+        async fn complete(&self, run: &RunId, c: Completion) -> Result<Run, WorkError> {
+            self.0.complete(run, c).await
+        }
+    }
+    let harness = Harness::new();
+    let down = Arc::new(Down(local_link(&harness), AtomicBool::new(true)));
+    let rig = rig_with(harness, vec![Script::ok(&[])], down.clone(), None);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    run.accept("text:a");
+    run.accept("text:b");
+    assert!(block_on(run.flush()).is_err());
+    down.1.store(false, Ordering::SeqCst);
+    assert_eq!(block_on(run.flush()).expect("flush"), Signal::Continue);
+    let seqs: Vec<u64> = events_of(&rig, run.run_id())
+        .iter()
+        .map(|e| e.seq)
+        .collect();
+    assert_eq!(seqs, vec![1, 2]);
+}
+
+#[test]
+fn events_that_no_longer_fit_stop_the_run() {
+    let rig = rig(Harness::new(), vec![Script::ok(&[])]);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let mut last = Signal::Continue;
+    for _ in 0..=ExecutorConfig::default().max_buffered {
+        last = run.accept("text:a");
+    }
+    assert_eq!(last, Signal::Stop(StopReason::EventsLost));
+}
+
+#[test]
+fn a_run_for_another_provider_is_refused_without_launching() {
+    let harness = Harness::with_profile(|profile| profile.provider = "codex".to_owned());
+    let link = local_link(&harness);
+    let rig = rig_with(harness, vec![Script::ok(&[])], link, None);
+    post(&rig, "x", None);
+    let task = block_on(rig.link.claim(&ClaimRequest {
+        runtime: "local".to_owned(),
+        free_slots: 1,
+        providers: vec!["codex".to_owned()],
+        labels: vec![],
+    }))
+    .unwrap()
+    .unwrap();
+    let Begun::Ended(run) = block_on(rig.executor.begin(task)).unwrap() else {
+        panic!("should end");
+    };
+    assert_eq!(run.failure.unwrap().code, "provider_mismatch");
+    assert_eq!(rig.launcher.launched().len(), 0);
+}
+
+#[test]
+fn the_local_link_hides_runs_of_other_runtimes() {
+    let rig = rig(Harness::new(), vec![Script::ok(&[])]);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let other = LocalLink::new(rig.harness.plane.clone(), "other", Arc::new(NoopQueueWaker));
+    let error = block_on(other.start(&task.run.id)).expect_err("not held");
+    assert!(matches!(error, WorkError::LeaseLost { .. }));
+    let error = block_on(other.tool(
+        &task.run.id,
+        &ToolCall {
+            tool: "get_ticket".to_owned(),
+            arguments: "{}".to_owned(),
+        },
+    ))
+    .expect_err("not held");
+    assert!(matches!(error, WorkError::LeaseLost { .. }));
+    let _ = DomainError::EmptyMessage;
+}
+
+/// A gateway that remembers which runs have an open secret.
+#[derive(Default)]
+struct RecordingGateway {
+    open: std::sync::Mutex<Vec<String>>,
+    ever: std::sync::Mutex<Vec<String>>,
+}
+
+impl ToolGateway for RecordingGateway {
+    fn open(&self, run: &RunId) -> ToolAccess {
+        self.open.lock().unwrap().push(run.to_string());
+        self.ever.lock().unwrap().push(run.to_string());
+        ToolAccess {
+            url: "http://127.0.0.1:1".to_owned(),
+            secret: "s3cret".to_owned(),
+        }
+    }
+
+    fn revoke(&self, run: &RunId) {
+        self.open
+            .lock()
+            .unwrap()
+            .retain(|id| *id != run.to_string());
+    }
+}
+
+#[test]
+fn the_secret_of_a_run_lives_exactly_as_long_as_the_run() {
+    let harness = Harness::new();
+    let gateway = Arc::new(RecordingGateway::default());
+    let link = local_link(&harness);
+    let launcher = Arc::new(ScriptedLauncher::new(vec![Script::ok(&["text:hi"])]));
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher,
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: Some(gateway.clone()),
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher: Arc::new(ScriptedLauncher::default()),
+        link,
+    };
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    assert_eq!(gateway.open.lock().unwrap().len(), 1, "open while it runs");
+    let Finish::Completed(_) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(gateway.open.lock().unwrap().len(), 1, "open until dropped");
+    drop(run);
+    assert!(
+        gateway.open.lock().unwrap().is_empty(),
+        "revoked with the run"
+    );
+    assert_eq!(gateway.ever.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_run_that_never_launched_leaves_no_secret_behind() {
+    let harness = Harness::new();
+    let gateway = Arc::new(RecordingGateway::default());
+    let link = local_link(&harness);
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: Arc::new(ScriptedLauncher::new(vec![])),
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: Some(gateway.clone()),
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher: Arc::new(ScriptedLauncher::default()),
+        link,
+    };
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let Begun::Ended(closed) = block_on(rig.executor.begin(task)).expect("begin") else {
+        panic!("the launch has no script: the run must fail");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert!(gateway.open.lock().unwrap().is_empty());
+}
+
+struct Echo;
+
+#[async_trait]
+impl crate::work::application::ToolHost for Echo {
+    async fn call(&self, run: &Run, call: &ToolCall) -> ToolReply {
+        ToolReply {
+            content: format!("{}:{}:{}", run.id, call.tool, call.arguments),
+            is_error: false,
+        }
+    }
+}
+
+#[test]
+fn a_local_tool_call_reaches_the_tool_host_only_for_a_run_the_runtime_holds() {
+    let harness = Harness::new();
+    let waker = Arc::new(NoopQueueWaker);
+    let link =
+        LocalLink::new(harness.plane.clone(), "local", waker.clone()).with_tools(Arc::new(Echo));
+    let rig = rig_with(harness, vec![Script::ok(&[])], Arc::new(link.clone()), None);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let call = ToolCall {
+        tool: "get_ticket".to_owned(),
+        arguments: "{}".to_owned(),
+    };
+    let reply = block_on(link.tool(&task.run.id, &call)).expect("a reply");
+    assert_eq!(reply.content, format!("{}:get_ticket:{{}}", task.run.id));
+    // Another runtime's link does not hold the run.
+    let stranger =
+        LocalLink::new(rig.harness.plane.clone(), "other", waker).with_tools(Arc::new(Echo));
+    assert!(matches!(
+        block_on(stranger.tool(&task.run.id, &call)),
+        Err(WorkError::LeaseLost { .. })
+    ));
+}
+
+#[test]
+fn a_local_link_without_tools_answers_an_error_the_agent_can_read() {
+    let harness = Harness::new();
+    let link = LocalLink::new(harness.plane.clone(), "local", Arc::new(NoopQueueWaker));
+    let rig = rig_with(harness, vec![Script::ok(&[])], Arc::new(link.clone()), None);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let reply = block_on(link.tool(
+        &task.run.id,
+        &ToolCall {
+            tool: "get_ticket".to_owned(),
+            arguments: "{}".to_owned(),
+        },
+    ))
+    .expect("a reply");
+    assert!(reply.is_error);
+}
+
+/// A link whose `start` fails for a reason that is neither a lease loss nor a retried conflict.
+struct StartFailsLink {
+    inner: Arc<dyn RuntimeLink>,
+}
+
+#[async_trait]
+impl RuntimeLink for StartFailsLink {
+    async fn claim(&self, r: &ClaimRequest) -> Result<Option<RunTask>, WorkError> {
+        self.inner.claim(r).await
+    }
+    async fn heartbeat(&self) -> Result<HeartbeatReply, WorkError> {
+        self.inner.heartbeat().await
+    }
+    async fn start(&self, _run: &RunId) -> Result<Run, WorkError> {
+        Err(WorkError::Corrupt(
+            "a row the schema does not know".to_owned(),
+        ))
+    }
+    async fn events(&self, run: &RunId, batch: &[RunEvent]) -> Result<EventsAck, WorkError> {
+        self.inner.events(run, batch).await
+    }
+    async fn tool(&self, run: &RunId, call: &ToolCall) -> Result<ToolReply, WorkError> {
+        self.inner.tool(run, call).await
+    }
+    async fn complete(&self, run: &RunId, c: Completion) -> Result<Run, WorkError> {
+        self.inner.complete(run, c).await
+    }
+}
+
+#[test]
+fn a_start_that_fails_ends_the_run_failed_instead_of_leaving_it_claimed() {
+    let harness = Harness::new();
+    let link: Arc<dyn RuntimeLink> = Arc::new(StartFailsLink {
+        inner: local_link(&harness),
+    });
+    let rig = rig_with(harness, vec![Script::ok(&["text:hi"])], link, None);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let run_id = task.run.id.clone();
+    let Begun::Ended(closed) = block_on(rig.executor.begin(task)).expect("begin") else {
+        panic!("the run must end failed, not stay claimed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert_eq!(closed.failure.expect("failure").code, "start_failed");
+    assert_eq!(
+        rig.launcher.terminations(),
+        vec![Duration::ZERO],
+        "agent stopped"
+    );
+    let stored = block_on(rig.harness.plane.run(&run_id)).expect("run");
+    assert_eq!(
+        stored.status,
+        RunStatus::Failed,
+        "no claim left until the lease expires"
+    );
+}
+
+/// The run's secret never leaves the runtime in an event, a result or a failure text, even when
+/// the agent prints it.
+#[test]
+fn an_agent_that_prints_the_run_secret_produces_events_without_it() {
+    let harness = Harness::new();
+    let gateway = Arc::new(RecordingGateway::default());
+    let link = local_link(&harness);
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: Arc::new(ScriptedLauncher::new(vec![Script {
+                lines: vec![
+                    "text:the key is s3cret, really".to_owned(),
+                    "error:boom s3cret".to_owned(),
+                ],
+                exit: 1,
+                stderr: "stderr s3cret".to_owned(),
+            }])),
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: Some(gateway),
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher: Arc::new(ScriptedLauncher::default()),
+        link,
+    };
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let Finish::Completed(done) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    let events = events_of(&rig, &done.id);
+    assert_eq!(events.len(), 1);
+    let everything = format!("{events:?}{done:?}");
+    assert!(!everything.contains("s3cret"), "{everything}");
+    assert!(
+        everything.contains("the key is"),
+        "the rest of the text stays"
+    );
+}

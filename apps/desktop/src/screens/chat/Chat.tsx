@@ -37,23 +37,23 @@ const TOP_EDGE = 48;
 /** How close to the bottom (px) the thread still follows new messages. */
 const BOTTOM_EDGE = 120;
 
-/** What the chat says when a request fails; `refused` is the daemon's reason the project has no chat. */
-function chatErrors(refused: string | null | undefined): FogondErrorWords {
+/** What the chat says when a request fails. */
+function chatErrors(): FogondErrorWords {
   return {
     what: "The chat",
     setup: "The chat opens",
     codes: {
       not_allowed: {
         title: "The chat is not available",
-        body: refused ?? "This project has no agent the chat can talk to yet.",
+        body: "This project is not on the orchestrator yet, so there is no agent to talk to.",
       },
       not_found: {
         title: "Fogón does not know this chat",
         body: "Check the project name, or open another chat of the project.",
       },
-      session_missing: {
-        title: "This chat's conversation is gone",
-        body: "Multica no longer has its session. Start a new chat.",
+      conflict: {
+        title: "This chat is closed",
+        body: "Its ticket is done or cancelled. Start a new chat.",
       },
     },
   };
@@ -74,7 +74,6 @@ export function Chat() {
   const connection = useConnectionState();
   // Nothing is asked before the health check passes, and never in setup mode (the shell sends the human to setup).
   const ready = connection.kind === "connected" && !connection.setupMode;
-  const refused = client.health()?.chat?.refused;
   // A project the daemon lists without a chat (not synced yet) says so, instead of asking for a chat it has not.
   const projects = useProjects();
   const entry = projects.data?.projects.find((candidate) => candidate.name === project);
@@ -230,8 +229,8 @@ export function Chat() {
         <EmptyState
           variant="page"
           media={<Ember state="idle" perspective="agent" size={72} />}
-          title={`${project} is not synced to Multica yet`}
-          description="Its chat opens once the sync has created the project and its agent in Multica."
+          title={`${project} is not synced yet`}
+          description="Its chat opens once the sync has created the project and its agent in the orchestrator."
           action={<Button onClick={() => setSyncing(true)}>Review the sync</Button>}
         />
         <SyncDialog open={syncing} onOpenChange={setSyncing} />
@@ -241,7 +240,7 @@ export function Chat() {
     body = (
       <FogondErrorNotice
         error={list.error}
-        words={chatErrors(refused)}
+        words={chatErrors()}
         onRetry={() => void list.refetch()}
       />
     );
@@ -258,7 +257,7 @@ export function Chat() {
     body = (
       <FogondErrorNotice
         error={create.error}
-        words={chatErrors(refused)}
+        words={chatErrors()}
         onRetry={() => create.mutate()}
       />
     );
@@ -299,7 +298,7 @@ export function Chat() {
         {history.isError && !isFetchNextPageError ? (
           <FogondErrorNotice
             error={history.error}
-            words={chatErrors(refused)}
+            words={chatErrors()}
             onRetry={() => void history.refetch()}
           />
         ) : null}
@@ -342,7 +341,7 @@ export function Chat() {
     );
     footer = (
       <>
-        {send.isError ? <FogondErrorNotice error={send.error} words={chatErrors(refused)} /> : null}
+        {send.isError ? <FogondErrorNotice error={send.error} words={chatErrors()} /> : null}
         {chips.length > 0 ? (
           <ul className="flex flex-wrap gap-2" aria-label="Quick replies">
             {chips.map((chip) => (

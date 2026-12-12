@@ -842,13 +842,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
-name = "fogon-agent-cli-emulator"
+name = "fogon-app"
 version = "0.1.0"
 dependencies = [
- "serde",
+ "async-trait",
+ "axum",
+ "brasa-core",
+ "brasa-sqlite",
+ "fogon-brasa",
+ "fogon-claude-code",
+ "fogon-core",
+ "fogon-launcher",
+ "fogon-orchestrator-client",
+ "fogon-orchestrator-http",
+ "fogon-sqlite",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -858,7 +870,9 @@ dependencies = [
  "async-trait",
  "brasa-core",
  "brasa-mcp",
+ "brasa-sqlite",
  "fogon-core",
+ "rmcp",
  "serde",
  "serde_json",
  "tempfile",
@@ -869,6 +883,7 @@ dependencies = [
 name = "fogon-claude-code"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "fogon-core",
  "fogon-yaml",
  "regex",
@@ -881,16 +896,17 @@ dependencies = [
 name = "fogon-cli"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "brasa-cli",
  "clap",
+ "fogon-app",
  "fogon-claude-code",
  "fogon-core",
  "fogon-github",
  "fogon-host-runtime",
  "fogon-keyring",
- "fogon-multica",
- "fogon-multica-emulator",
- "fogon-sandbox",
+ "fogon-launcher",
+ "fogon-orchestrator-client",
  "fogon-sqlite",
  "fogon-yaml",
  "rpassword",
@@ -917,13 +933,14 @@ dependencies = [
  "async-trait",
  "axum",
  "clap",
+ "fogon-app",
  "fogon-claude-code",
  "fogon-core",
  "fogon-github",
  "fogon-host-runtime",
  "fogon-keyring",
- "fogon-multica",
- "fogon-multica-emulator",
+ "fogon-launcher",
+ "fogon-orchestrator-client",
  "fogon-sqlite",
  "fogon-yaml",
  "getrandom 0.4.3",
@@ -970,19 +987,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "fogon-launcher"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "fogon-core",
+ "getrandom 0.4.3",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "fogon-mcp"
 version = "0.1.0"
 dependencies = [
  "brasa-core",
  "brasa-mcp",
- "brasa-sqlite",
  "clap",
- "fogon-brasa",
- "fogon-claude-code",
  "fogon-core",
- "fogon-multica",
- "fogon-multica-emulator",
- "fogon-sqlite",
  "rmcp",
  "serde",
  "serde_json",
@@ -991,11 +1016,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "fogon-multica"
+name = "fogon-orchestrator-client"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "fogon-core",
+ "fogon-orchestrator-http",
+ "fogon-sqlite",
  "reqwest",
  "rustls",
  "serde",
@@ -1006,12 +1034,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "fogon-multica-emulator"
+name = "fogon-orchestrator-http"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "async-trait",
+ "axum",
+ "fogon-core",
+ "fogon-sqlite",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "serde",
+ "serde-saphyr",
  "serde_json",
+ "sha2",
  "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tower",
 ]
 
 [[package]]
@@ -1019,16 +1058,6 @@ name = "fogon-provider-emulator"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "fogon-sandbox"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde-saphyr",
  "serde_json",
  "tempfile",
 ]

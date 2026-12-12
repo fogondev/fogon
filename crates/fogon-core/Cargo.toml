@@ -14,6 +14,10 @@ async-trait.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
+# In-memory doubles and the store conformance suite of `work`, for the tests of other crates.
+[features]
+testing = []
+
 [dev-dependencies]
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

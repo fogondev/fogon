@@ -1,0 +1,27 @@
+[package]
+name = "fogon-launcher"
+description = "Launcher adapters (D120, D125): host and sbx run an agent invocation in isolation; the workspace of a ticket; the sandbox config, shim and memory bridge of D82."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+fogon-core = { path = "../fogon-core" }
+getrandom.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "process", "rt", "sync", "time"] }
+
+[dev-dependencies]
+fogon-core = { path = "../fogon-core", features = ["testing"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

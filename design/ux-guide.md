@@ -33,7 +33,7 @@ Flujo (máximo 3 pantallas antes del chat):
 
 Lo que **no** va en el onboarding: elegir provider por proyecto, permisos, personalidad, memoria. Todo eso tiene valores por defecto razonables y se ajusta después, o se pide en el chat ("cargá siempre la skill de seguridad").
 
-Durante el MVP, la URL y el token de Multica se piden en el paso 2 si el usuario elige un orquestador externo.
+Durante el MVP, la URL y el token del orquestador remoto se piden en el paso 2 si el usuario elige un orquestador externo.
 
 ---
 

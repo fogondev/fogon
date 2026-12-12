@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 19);
+    assert_eq!(applied.len(), 23);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -168,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (20, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (24, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -185,8 +185,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 20,
-            supported: 19
+            found: 24,
+            supported: 23,
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -294,8 +294,7 @@ async fn migration_17_drops_the_role_model_and_keeps_a_v16_database_working() {
     use fogon_core::approval::application::{ApprovalStore, NewRefusal};
     use fogon_core::approval::domain::Kind;
     use fogon_core::factory::application::StateStore;
-    use fogon_core::factory::domain::{NewRuntime, RemoteId, RuntimeKind, StateScope, Timestamp};
-    use fogon_core::metrics::application::MetricsStore;
+    use fogon_core::factory::domain::{NewRuntime, RemoteId, RuntimeKind, StateScope};
 
     let dir = tempfile::tempdir().expect("tempdir");
     let path = db_path(&dir);
@@ -337,9 +336,11 @@ async fn migration_17_drops_the_role_model_and_keeps_a_v16_database_working() {
                 .expect(&sql);
         }
     }
-    let store = SqliteStateStore::open(&path).await.expect("open v17");
+    let store = SqliteStateStore::open_with(&path, &migrations()[..17])
+        .await
+        .expect("open v17");
     let applied = versions(&path).await;
-    assert_eq!(applied.last(), Some(&(19, "add_project_chats".into())));
+    assert_eq!(applied.last(), Some(&(17, "drop_role_model".into())));
     assert_eq!(applied[16], (17, "drop_role_model".into()));
 
     // The role columns and the brigade tables are gone.
@@ -374,12 +375,16 @@ async fn migration_17_drops_the_role_model_and_keeps_a_v16_database_working() {
     let agents = store.agents(&scope).await.expect("agents");
     assert_eq!(agents.len(), 1);
     assert_eq!(agents[0].project, None, "an old agent has no project");
-    let runs = store
-        .runs_between(&scope, Timestamp(0), Timestamp(1000))
+    let run = sqlx::query("SELECT project FROM metric_runs WHERE id = 'r'")
+        .fetch_one(&mut conn)
         .await
-        .expect("runs");
-    assert_eq!((runs.len(), runs[0].project.clone()), (1, None));
-    assert_eq!(runs[0].run.usage[0].tokens.input, 5);
+        .expect("legacy run");
+    assert_eq!(run.get::<Option<String>, _>("project"), None);
+    let usage = sqlx::query("SELECT input_tokens FROM metric_usage WHERE run_id = 'r'")
+        .fetch_one(&mut conn)
+        .await
+        .expect("legacy usage");
+    assert_eq!(usage.get::<i64, _>("input_tokens"), 5);
     let cards = store.cards(&scope, None).await.expect("cards");
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0].station, "developer");
@@ -444,7 +449,9 @@ async fn a_dropping_migration_backs_the_file_up_once_and_the_copy_is_the_old_sch
     }
     assert!(!backup.exists(), "no backup before the migration");
 
-    SqliteStateStore::open(&path).await.expect("migrate to v17");
+    SqliteStateStore::open_with(&path, &migrations()[..17])
+        .await
+        .expect("migrate to v17");
     assert!(backup.exists(), "the copy is next to the database");
     let before = std::fs::read(&backup).expect("read the copy");
 
@@ -473,7 +480,9 @@ async fn a_dropping_migration_backs_the_file_up_once_and_the_copy_is_the_old_sch
     };
 
     // A second open does not touch it, and the migrated database lost the role.
-    SqliteStateStore::open(&path).await.expect("second open");
+    SqliteStateStore::open_with(&path, &migrations()[..17])
+        .await
+        .expect("second open");
     assert_eq!(std::fs::read(&backup).expect("copy"), before);
     let mut live = raw(&path).await;
     let has_role =
@@ -494,4 +503,162 @@ async fn a_new_database_is_not_backed_up() {
         .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
         .collect();
     assert!(names.iter().all(|n| !n.contains(".bak")), "{names:?}");
+}
+
+#[tokio::test]
+async fn migration_20_adds_the_work_tables_and_keeps_every_existing_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    {
+        let v19 = SqliteStateStore::open_with(&path, &migrations()[..19])
+            .await
+            .expect("open v19");
+        let mut conn = raw(&path).await;
+        sqlx::query(
+            "INSERT INTO problems (id, project, kind, summary, key, count, first_seen_at, last_seen_at, status) \
+             VALUES ('p1', 'proj', 'tool', 'boom', 'boom', 1, 1, 1, 'open')",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("insert");
+        drop(conn);
+        drop(v19);
+    }
+    let store = SqliteStateStore::open(&path).await.expect("open v20");
+    let mut conn = raw(&path).await;
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(23, "drop_collected_work".into()))
+    );
+    for table in [
+        "work_projects",
+        "work_tickets",
+        "work_messages",
+        "work_runs",
+        "work_run_events",
+    ] {
+        let count: i64 = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&mut conn)
+            .await
+            .expect(table)
+            .get(0);
+        assert_eq!(count, 0, "{table}");
+    }
+    let kept: i64 = sqlx::query("SELECT count(*) FROM problems")
+        .fetch_one(&mut conn)
+        .await
+        .expect("problems")
+        .get(0);
+    assert_eq!(kept, 1);
+    drop(store);
+}
+
+#[tokio::test]
+async fn migration_22_adds_the_project_config_columns_and_keeps_the_existing_projects() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    {
+        let v21 = SqliteStateStore::open_with(&path, &migrations()[..21])
+            .await
+            .expect("open v21");
+        let mut conn = raw(&path).await;
+        sqlx::query(
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number) \
+             VALUES ('old', 'OLD', 1, 'claude-code', 0, 0)",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("insert");
+        drop(conn);
+        drop(v21);
+    }
+    let store = SqliteStateStore::open(&path).await.expect("open v22");
+    let mut conn = raw(&path).await;
+    let row = sqlx::query(
+        "SELECT limits_tokens, model, effort, system_prompt, repos FROM work_projects WHERE name = 'old'",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .expect("row");
+    assert!(row.get::<Option<i64>, _>(0).is_none());
+    for column in 1..5 {
+        assert!(row.get::<Option<String>, _>(column).is_none());
+    }
+    drop(store);
+}
+
+/// Migration 23 on a database written by the previous build (v22): what the old collector kept is
+/// dropped with a copy of the file first, and the tables the new build reads are untouched.
+#[tokio::test]
+async fn migration_23_drops_the_collected_work_and_keeps_the_rest() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    let backup = dir.path().join("state.db.before-v23.bak");
+    {
+        let v22 = SqliteStateStore::open_with(&path, &migrations()[..22])
+            .await
+            .expect("open v22");
+        drop(v22);
+        let mut conn = raw(&path).await;
+        for sql in [
+            "INSERT INTO metric_issues (id, scope, remote_id, issue_key, remote_project_id, status, updated_at, last_activity_at, collected_at, timeline_truncated) VALUES ('i', 's', 'i1', 'FOGO-1', 'p1', 'in_dev', 1, 1, 1, 0)",
+            "INSERT INTO metric_runs (id, scope, remote_id, remote_issue_id, remote_agent_id, status, created_at, started_at) VALUES ('r', 's', 'run1', 'i1', 'a1', 'completed', 100, 100)",
+            "INSERT INTO metric_usage (id, run_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) VALUES ('u', 'r', 'claude', 'm', 5, 1, 0, 0)",
+            "INSERT INTO chats (scope, project, remote_session_id, agent_id, created_at) VALUES ('s', 'p1', 'c1', 'a1', 1)",
+            "INSERT INTO skill_loads (project, task, skill, loaded_at) VALUES ('p1', 't1', 'security', 1)",
+            "INSERT INTO chat_tasks (scope, remote_session_id, task_id) VALUES ('s', 'c1', 't1')",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+                .execute(&mut conn)
+                .await
+                .expect(sql);
+        }
+    }
+    assert!(!backup.exists(), "no copy before the migration");
+
+    SqliteStateStore::open(&path).await.expect("migrate to v23");
+    let applied = versions(&path).await;
+    assert_eq!(applied.last(), Some(&(23, "drop_collected_work".into())));
+    let mut conn = raw(&path).await;
+    for table in [
+        "metric_issues",
+        "metric_runs",
+        "metric_usage",
+        "metric_status_changes",
+        "chats",
+        "chat_sessions",
+    ] {
+        let found = sqlx::query("SELECT name FROM sqlite_schema WHERE name = ?")
+            .bind(table)
+            .fetch_all(&mut conn)
+            .await
+            .expect("schema");
+        assert!(found.is_empty(), "{table} is still there");
+    }
+    // What the new build reads is still there, rows included.
+    for table in ["skill_loads", "chat_tasks"] {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT 1 FROM {table}")))
+            .fetch_all(&mut conn)
+            .await
+            .expect("table");
+        assert_eq!(rows.len(), 1, "{table}");
+    }
+    // The copy is the v22 database, with the collected rows in it.
+    assert!(backup.exists(), "the copy is next to the database");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&backup)
+            .expect("backup")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "the copy is private");
+    }
+    let mut old = raw(&backup).await;
+    let usage = sqlx::query("SELECT input_tokens FROM metric_usage WHERE id = 'u'")
+        .fetch_one(&mut old)
+        .await
+        .expect("the usage row is in the copy");
+    assert_eq!(usage.get::<i64, _>("input_tokens"), 5);
 }

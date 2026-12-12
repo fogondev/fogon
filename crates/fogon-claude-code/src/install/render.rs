@@ -28,7 +28,6 @@ struct PolicyFile<'a> {
     write: &'a [String],
     deny_write: &'a [String],
     commands: &'a [String],
-    multica: &'a [String],
     network: bool,
     /// Written only for an agent that has the key, so the other policies do not change (FOGO-74).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,7 +46,6 @@ pub(super) fn policy_json(policy: &AgentPolicy, open_commands: bool) -> String {
         write: &policy.write,
         deny_write: &policy.deny_write,
         commands: &policy.commands,
-        multica: &policy.multica,
         network: policy.network,
         git_scope: policy.git_scope.map(GitScope::as_str),
         gh: policy.gh.as_deref(),
@@ -95,9 +93,9 @@ const FOGON_ATTRIBUTION: Attribution = Attribution {
 };
 
 /// D68 (security review G1 and H1-H3 on FOGO-116): Claude Code's OS sandbox around every Bash command and
-/// the processes it starts, `multica` included. The guard sees tool calls; the sandbox confines
+/// the processes it starts. The guard sees tool calls; the sandbox confines
 /// the code an agent runs (`make test`, a pull request's build), which shares the OS user that owns
-/// Brasa's database and Multica's task file. MCP servers and hooks run outside it.
+/// Brasa's database and the run's secrets. MCP servers and hooks run outside it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Sandbox {
@@ -116,8 +114,7 @@ struct SandboxFilesystem {
     /// Writable beyond the working directory and the run's own `TMPDIR`: the shared download
     /// caches of the toolchains. Never `~/.cargo/bin` or anything under `~/.fogon`.
     allow_write: Vec<&'static str>,
-    /// `multica` reads its run's token and server from the environment, not `~/.multica`.
-    deny_read: [&'static str; 5],
+    deny_read: [&'static str; 4],
 }
 
 #[derive(Serialize)]
@@ -126,7 +123,7 @@ struct SandboxNetwork {
     allowed_domains: Vec<String>,
     /// Unlisted hosts fail even in `bypassPermissions`.
     strict_allowlist: bool,
-    /// macOS certificate checks: without them Go tools such as `gh` and `multica` fail TLS.
+    /// macOS certificate checks: without them Go tools such as `gh` fail TLS.
     allow_mach_lookup: [&'static str; 2],
     allow_unix_sockets: Vec<&'static str>,
 }
@@ -174,7 +171,6 @@ fn sandbox(policy: &AgentPolicy, options: &InstallOptions, os_sandbox: bool) -> 
                 "~/.fogon/brasa",
                 "~/.fogon/fogond",
                 "~/.fogon/fogond.json",
-                "~/.multica",
                 "~/.ssh",
             ],
         },
@@ -199,10 +195,6 @@ struct Hooks {
     /// E-002: the turn meter, only for an agent whose policy turns the toggle on.
     #[serde(rename = "PostToolUse", skip_serializing_if = "Vec::is_empty")]
     post_tool_use: Vec<Matcher>,
-    #[serde(rename = "UserPromptSubmit", skip_serializing_if = "Vec::is_empty")]
-    user_prompt_submit: Vec<Matcher>,
-    #[serde(rename = "Stop", skip_serializing_if = "Vec::is_empty")]
-    stop: Vec<Matcher>,
 }
 
 #[derive(Serialize)]
@@ -222,78 +214,18 @@ struct Hook {
     timeout: Option<u32>,
 }
 
-/// A clone of a project repository takes seconds; a slow network gets a few minutes.
-const CLONE_TIMEOUT_SECONDS: u32 = 300;
-
-/// A memory hook reads the run's issue, its wakeups and the local database: seconds at most.
-const PACK_TIMEOUT_SECONDS: u32 = 60;
-
-/// The command Claude Code runs before every turn of the agent (D70), outside its sandbox: it
-/// clones each project repository the run directory lacks. `repos` are plain `https://` URLs.
-pub(super) fn prepare_run_command(guard: &str, repos: &[String]) -> String {
-    repos
-        .iter()
-        .fold(format!("{guard} prepare-run"), |command, url| {
-            command + " --repo '" + url + "'"
-        })
-}
-
-/// The hooks of every turn: the clone of the project repositories (D70), then the context pack
-/// (D64). None when there is neither.
-fn turn_hooks(guard: &str, repos: &[String], pack: Option<String>) -> Vec<Matcher> {
-    let mut hooks = Vec::new();
-    if !repos.is_empty() {
-        hooks.push(Hook {
-            kind: "command",
-            command: prepare_run_command(guard, repos),
-            timeout: Some(CLONE_TIMEOUT_SECONDS),
-        });
-    }
-    if let Some(command) = pack {
-        hooks.push(Hook {
-            kind: "command",
-            command,
-            timeout: Some(PACK_TIMEOUT_SECONDS),
-        });
-    }
-    if hooks.is_empty() {
-        return Vec::new();
-    }
-    vec![Matcher {
-        matcher: None,
-        hooks,
-    }]
-}
-
 /// The turn meter hook (E-002): after every tool call Claude Code runs `fogon turn-meter`, which
 /// adds one line of context. A few files and no network: seconds at most, and it never fails.
 const TURN_METER_TIMEOUT_SECONDS: u32 = 30;
-/// The skill hook opens the state database and writes one row.
-const SKILL_LOADED_TIMEOUT_SECONDS: u32 = 10;
 
 /// The `PostToolUse` hooks of an agent: the turn meter when its toggle is on, else none. The
 /// limits of the agent's profile travel in the command, so the hook needs no file to read them.
-fn post_tool_use_hooks(
-    policy: &AgentPolicy,
-    guard: &str,
-    memory: Option<&MemoryHooks>,
-) -> Vec<Matcher> {
+fn post_tool_use_hooks(policy: &AgentPolicy, guard: &str) -> Vec<Matcher> {
     let mut matchers = Vec::new();
-    // D99: after a `Skill` call or a read of a `SKILL.md`, the skill is noted for the run.
-    if let Some(command) = memory.and_then(|m| m.skill_loaded.clone()) {
-        matchers.push(Matcher {
-            matcher: Some("Skill|Read"),
-            hooks: vec![Hook {
-                kind: "command",
-                command,
-                timeout: Some(SKILL_LOADED_TIMEOUT_SECONDS),
-            }],
-        });
-    }
     if !policy.turn_meter {
         return matchers;
     }
-    let mut command = format!("{guard} turn-meter");
+    let mut command = format!("{} turn-meter", sh_word(guard));
     if let Some(limits) = policy.limits {
         if let Some(tokens) = limits.tokens {
             command = format!("{command} --tokens {tokens}");
@@ -313,9 +245,34 @@ fn post_tool_use_hooks(
     matchers
 }
 
-/// The command Claude Code runs before every tool call of the agent of `station`.
+/// `text` as one shell word: as is when it has only safe characters, else single-quoted.
+pub(crate) fn sh_word(text: &str) -> String {
+    let safe = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-:=@%+".contains(c));
+    if safe {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// The guard hook of a run (D59, D80): a shell command that fails closed. Claude Code treats any
+/// exit code but 2 as non-blocking, so a guard that is missing (exit 127) would let every tool
+/// run; the command exits 2 itself when the program is not executable. Every path is quoted.
+pub(crate) fn guard_hook_command(program: &str, policy_path: &str) -> String {
+    let program = format!("'{}'", program.replace('\'', "'\\''"));
+    let policy = format!("'{}'", policy_path.replace('\'', "'\\''"));
+    format!(
+        "[ -f {program} ] && [ -x {program} ] || {{ echo 'fogon guard missing' >&2; exit 2; }}; exec {program} guard --policy {policy}"
+    )
+}
+
+/// The command Claude Code runs before every tool call of the agent of `station`: the same
+/// fail-closed command as a run's, over the station's installed policy.
 pub(super) fn hook_command(guard: &str, dir: &str, station: &str) -> String {
-    format!("{guard} guard --policy {dir}/stations/{station}/policy.json")
+    guard_hook_command(guard, &format!("{dir}/stations/{station}/policy.json"))
 }
 
 /// Claude Code deny rules for an agent's `deny_write` globs (FOGO-176).
@@ -323,7 +280,7 @@ pub(super) fn hook_command(guard: &str, dir: &str, station: &str) -> String {
 /// A `deny_write` glob is relative to the repository root. Claude Code reads a rule without a `/`
 /// gitignore-style, at any depth, so `Edit(package.json)` would also refuse
 /// `apps/desktop/package.json`. The `*/` prefix anchors the rule one level below the session's
-/// working directory, and (D70) Multica starts the session in the run directory with each checkout
+/// working directory, and (D70) the runtime starts the session in the run directory with each checkout
 /// directly inside it, so `*/g` means "`g` at the root of every checkout". It also makes the OS
 /// sandbox fence subprocess writes there. If that layout changes, this anchor must change in the
 /// same pull request. Only `Edit(...)` is known to take effect; `Write(...)` is kept for safety.
@@ -343,16 +300,13 @@ pub(super) fn settings_json(
     guard: &str,
     (dir, os_sandbox): (&str, bool),
     options: &InstallOptions,
-    memory: Option<&MemoryHooks>,
 ) -> String {
-    let repos = options.repos_of(&policy.station);
     let mut deny: Vec<String> = ALWAYS_DENIED
         .iter()
         .map(|rule| (*rule).to_owned())
         .collect();
     deny.push(format!("Read(/{dir}/claude-oauth-token)"));
     deny.push(format!("Read(/{dir}/github-token)"));
-    deny.push("Read(~/.multica/**)".to_owned());
     deny.push("Read(~/.ssh/**)".to_owned());
     deny.extend(deny_write_rules(&policy.deny_write));
     if !policy.network {
@@ -370,18 +324,7 @@ pub(super) fn settings_json(
                     timeout: None,
                 }],
             }],
-            post_tool_use: post_tool_use_hooks(policy, guard, memory),
-            user_prompt_submit: turn_hooks(guard, repos, memory.map(|m| m.pack.clone())),
-            stop: memory.map_or_else(Vec::new, |m| {
-                vec![Matcher {
-                    matcher: None,
-                    hooks: vec![Hook {
-                        kind: "command",
-                        command: m.reflected.clone(),
-                        timeout: Some(PACK_TIMEOUT_SECONDS),
-                    }],
-                }]
-            }),
+            post_tool_use: post_tool_use_hooks(policy, guard),
         },
         sandbox: sandbox(policy, options, os_sandbox),
         env: GIT_ENV.into_iter().collect(),
@@ -389,72 +332,56 @@ pub(super) fn settings_json(
     })
 }
 
-/// Tokens of an agent's context pack (D64).
-const PACK_BUDGET: u32 = 8_000;
-
-/// The flags of `fogon-mcp` for the agent of `station`: the project (the memory's space), the
-/// agent, memory path and budget the agent cannot choose (ADR 0010), and `--network` when its
-/// policy lets it read outside text (D67): that decides the taint, per project agent.
-fn memory_args(station: &str, project: &str, mcp: &McpSettings, network: bool) -> Vec<String> {
-    let mut args = vec![
-        "--project".to_owned(),
-        project.to_owned(),
-        "--agent".to_owned(),
-        station.to_owned(),
-        "--db".to_owned(),
-        mcp.memory.display().to_string(),
-        "--budget".to_owned(),
-        PACK_BUDGET.to_string(),
-    ];
-    if network {
-        args.push("--network".to_owned());
-    }
-    args
-}
-
-/// `mcp.json` of an agent: starts `fogon-mcp serve` with [`memory_args`]. Passed to the provider
-/// CLI with `--mcp-config`.
-pub(super) fn mcp_json(station: &str, project: &str, mcp: &McpSettings, network: bool) -> String {
-    let mut args = vec!["serve".to_owned()];
-    args.extend(memory_args(station, project, mcp, network));
-    // Only the server writes problem reports (D103); the pack and reflection hooks do not take it.
-    if !mcp.state.as_os_str().is_empty() {
-        args.extend(["--state-db".to_owned(), mcp.state.display().to_string()]);
-    }
+/// The MCP configuration of an agent: the server `fogon-mcp serve`, which relays the work and
+/// memory tools to the runtime's gateway. It takes no flag: the run's gateway and secret come
+/// from the environment the runtime gives the agent. Passed to the provider CLI inline.
+pub(crate) fn agent_mcp_json(server: &str) -> String {
     pretty(&serde_json::json!({
-        "mcpServers": { "fogon-memory": {
-            "command": mcp.server.display().to_string(),
-            "args": args,
+        "mcpServers": { "fogon": {
+            "command": server,
+            "args": ["serve"],
         } }
     }))
 }
 
-/// The memory hooks of an agent with a project, run outside its sandbox: before every turn the
-/// context pack and the reflection wakeup (D64, D71), and when a turn would end the reflection
-/// check (D71). The paths were refused if they need quoting.
-pub(super) struct MemoryHooks {
-    pack: String,
-    reflected: String,
-    /// The `PostToolUse` hook that notes the skills the agent loads (D99); only when the install
-    /// gives a state database.
-    skill_loaded: Option<String>,
+/// `mcp.json` of an installed agent.
+pub(super) fn mcp_json(mcp: &McpSettings) -> String {
+    agent_mcp_json(&mcp.server.display().to_string())
 }
 
-impl MemoryHooks {
-    pub(super) fn new(station: &str, project: &str, mcp: &McpSettings, network: bool) -> Self {
-        let args = memory_args(station, project, mcp, network).join(" ");
-        let server = mcp.server.display();
-        Self {
-            pack: format!("{server} pack {args}"),
-            reflected: format!("{server} reflected {args}"),
-            skill_loaded: (!mcp.state.as_os_str().is_empty()).then(|| {
-                format!(
-                    "{server} skill-loaded --project {project} --state-db {}",
-                    mcp.state.display()
-                )
-            }),
-        }
+/// The settings a run passes inline to the provider (`--settings`): the guard before every tool
+/// call and the turn meter after it, with the deny rules of the policy. Nothing else: the clone
+/// and the memory pack come from the runtime and the orchestrator, and the skill loads from the
+/// stream, so no other hook exists.
+pub(crate) fn run_settings_json(policy: &AgentPolicy, guard: &str, policy_path: &str) -> String {
+    let mut deny: Vec<String> = ALWAYS_DENIED
+        .iter()
+        .map(|rule| (*rule).to_owned())
+        .collect();
+    deny.push("Read(~/.ssh/**)".to_owned());
+    deny.extend(deny_write_rules(&policy.deny_write));
+    if !policy.network {
+        deny.push("WebFetch".to_owned());
+        deny.push("WebSearch".to_owned());
     }
+    pretty(&serde_json::json!({
+        "permissions": { "deny": deny },
+        "hooks": {
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{"type": "command", "command": guard_hook_command(guard, policy_path)}],
+            }],
+            "PostToolUse": post_tool_use_hooks(policy, guard).iter().map(|m| serde_json::json!({
+                "matcher": m.matcher,
+                "hooks": m.hooks.iter().map(|h| serde_json::json!({"type": h.kind, "command": h.command, "timeout": h.timeout})).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        },
+    }))
+}
+
+/// The policy file a run's guard reads.
+pub(crate) fn run_policy_json(policy: &AgentPolicy, open_commands: bool) -> String {
+    policy_json(policy, open_commands)
 }
 
 /// The memory settings of an install, as recorded in the manifest.
@@ -514,7 +441,7 @@ pub(super) struct Manifest {
     /// Absent in manifests written before the memory server: those installs had no `mcp.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) mcp: Option<McpRecord>,
-    /// Absent in manifests written before the sandbox let `multica` reach its server (D68).
+    /// Absent in manifests written before the sandbox let the agent's tools reach the orchestrator (D68).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) orchestrator_host: Option<String>,
     /// Written only when off (D82, a microVM per agent); absent means on, as every install before.
@@ -530,14 +457,12 @@ pub(super) struct Manifest {
     pub(super) project_agents: Vec<ProjectAgentRecord>,
 }
 
-/// One allowed rule as the manifest records it: exactly one of the two keys.
+/// One allowed rule as the manifest records it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AllowRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) command: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) multica: Option<String>,
 }
 
 #[expect(
@@ -577,7 +502,6 @@ mod tests {
             write: Vec::new(),
             deny_write: Vec::new(),
             commands: Vec::new(),
-            multica: Vec::new(),
             network: false,
             git_scope,
             gh,
@@ -635,7 +559,6 @@ mod tests {
             "/opt/fogon/bin/fogon",
             ("/home/x/.fogon", true),
             &options,
-            None,
         )
     }
 
@@ -671,7 +594,7 @@ mod tests {
         let mut policy = policy(None, None);
         policy.turn_meter = true;
         let command = |policy: &AgentPolicy| {
-            post_tool_use_hooks(policy, "/opt/fogon/bin/fogon", None)[0].hooks[0]
+            post_tool_use_hooks(policy, "/opt/fogon/bin/fogon")[0].hooks[0]
                 .command
                 .clone()
         };
@@ -701,49 +624,36 @@ mod tests {
         assert!(text.contains("\"open_commands\": true"), "{text}");
     }
 
+    /// The agent's MCP server is `fogon-mcp serve` with no flag: the run's gateway and secret
+    /// come from its environment, so no memory path or project travels in the config.
     #[test]
-    fn the_memory_server_gets_network_only_when_the_policy_has_it() {
-        let mcp = McpSettings {
-            server: "/bin/fogon-mcp".into(),
-            memory: "/h/memory.db".into(),
-            state: "/h/state.db".into(),
-            projects: std::collections::BTreeMap::from([("shop".to_owned(), "shop".to_owned())]),
-        };
-        let with = mcp_json("shop", "shop", &mcp, true);
-        let without = mcp_json("shop", "shop", &mcp, false);
-        assert!(with.contains("--network"), "{with}");
-        assert!(!without.contains("--network"), "{without}");
-        assert!(without.contains("--agent") && without.contains("shop"));
-        assert!(!with.contains("--role") && !with.contains("--outside-role"));
+    fn the_mcp_config_starts_fogon_mcp_serve_and_nothing_else() {
+        let config: serde_json::Value =
+            serde_json::from_str(&agent_mcp_json("/opt/fogon/bin/fogon-mcp")).unwrap();
+        assert_eq!(
+            config,
+            serde_json::json!({"mcpServers": {"fogon": {
+                "command": "/opt/fogon/bin/fogon-mcp", "args": ["serve"]
+            }}})
+        );
     }
 
-    /// D99: with a state database the agent's settings note the skills it loads, after a `Skill`
-    /// call or a read; without one there is no such hook, and the turn meter stays as it was.
+    /// A run's settings hold the guard and the turn meter and no other hook: no prompt hook,
+    /// no stop hook, no skill hook.
     #[test]
-    fn the_skills_an_agent_loads_are_noted_after_a_skill_call_or_a_read() {
-        let mut mcp = McpSettings {
-            server: "/bin/fogon-mcp".into(),
-            memory: "/h/memory.db".into(),
-            state: "/h/state.db".into(),
-            projects: std::collections::BTreeMap::from([("shop".to_owned(), "shop".to_owned())]),
-        };
-        let hooks = MemoryHooks::new("shop", "shop", &mcp, false);
+    fn a_runs_settings_have_only_the_guard_and_the_turn_meter() {
         let mut policy = policy(None, None);
         policy.turn_meter = true;
-        let matchers = post_tool_use_hooks(&policy, "/opt/fogon/bin/fogon", Some(&hooks));
-        assert_eq!(matchers.len(), 2, "the skill hook and the turn meter");
-        assert_eq!(matchers[0].matcher, Some("Skill|Read"));
+        let text = run_settings_json(&policy, "/opt/fogon/bin/fogon", "/run/policy.json");
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let hooks = value["hooks"].as_object().unwrap();
+        let mut names: Vec<_> = hooks.keys().cloned().collect();
+        names.sort();
+        assert_eq!(names, ["PostToolUse", "PreToolUse"]);
         assert_eq!(
-            matchers[0].hooks[0].command,
-            "/bin/fogon-mcp skill-loaded --project shop --state-db /h/state.db"
+            hooks["PreToolUse"][0]["hooks"][0]["command"],
+            "[ -f '/opt/fogon/bin/fogon' ] && [ -x '/opt/fogon/bin/fogon' ] || { echo 'fogon guard missing' >&2; exit 2; }; exec '/opt/fogon/bin/fogon' guard --policy '/run/policy.json'"
         );
-        assert_eq!(matchers[1].matcher, Some("*"));
-        policy.turn_meter = false;
-        let only = post_tool_use_hooks(&policy, "/opt/fogon/bin/fogon", Some(&hooks));
-        assert_eq!(only.len(), 1);
-        // No state database: no hook.
-        mcp.state = std::path::PathBuf::new();
-        let hooks = MemoryHooks::new("shop", "shop", &mcp, false);
-        assert!(post_tool_use_hooks(&policy, "/opt/fogon/bin/fogon", Some(&hooks)).is_empty());
+        assert!(!text.contains("prepare-run") && !text.contains("skill-loaded"));
     }
 }

@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::collect::CollectSummary;
 use super::report::{Group, UsageReport};
 use crate::factory::domain::Timestamp;
 use crate::metrics::domain::ModelId;
@@ -39,7 +38,6 @@ pub struct StatsDocument {
     by_issue: Vec<Row>,
     by_model: Vec<Row>,
     by_project: Vec<Row>,
-    collection: Row,
     period: Row,
     schema: &'static str,
     subscription_providers: Vec<String>,
@@ -69,33 +67,9 @@ fn show(millis: i64) -> String {
 }
 
 impl StatsDocument {
-    /// The document of `report` for `period` (`[since, until)`). `collection` is what the last
-    /// collection did; `None` when no collection ran (`skipped`).
+    /// The document of `report` for `period` (`[since, until)`).
     #[must_use]
-    pub fn new(
-        period: (Timestamp, Timestamp),
-        collection: Option<&CollectSummary>,
-        report: &UsageReport,
-    ) -> Self {
-        let counters = |s: Option<&CollectSummary>| {
-            row([
-                ("issues_seen", Cell::Number(s.map_or(0, |s| s.issues_seen))),
-                (
-                    "issues_fetched",
-                    Cell::Number(s.map_or(0, |s| s.issues_fetched)),
-                ),
-                ("runs_added", Cell::Number(s.map_or(0, |s| s.runs_added))),
-                (
-                    "runs_updated",
-                    Cell::Number(s.map_or(0, |s| s.runs_updated)),
-                ),
-                (
-                    "status_changes_added",
-                    Cell::Number(s.map_or(0, |s| s.changes_added)),
-                ),
-                ("skipped", Cell::Flag(s.is_none())),
-            ])
-        };
+    pub fn new(period: (Timestamp, Timestamp), report: &UsageReport) -> Self {
         let total = report.total.tokens;
         let text = |value: &str| Cell::Text(value.to_owned());
         Self {
@@ -121,7 +95,6 @@ impl StatsDocument {
                 .iter()
                 .map(|g| group_row(g, vec![("project", text(&g.key))]))
                 .collect(),
-            collection: counters(collection),
             period: row([
                 ("since", Cell::Text(show(period.0.0))),
                 ("until", Cell::Text(show(period.1.0))),

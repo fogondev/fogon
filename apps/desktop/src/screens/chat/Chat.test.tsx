@@ -78,7 +78,6 @@ function mount(setup: Setup = {}) {
       return Response.json({
         contract_version: "2.0.0",
         setup_mode: false,
-        chat: { refused: null },
         ...setup.health,
       });
     }
@@ -356,12 +355,13 @@ describe("the chat screen", () => {
     mount({ chat: error(409, "setup_required") });
     expect(await screen.findByText("Fogón is not set up yet")).toBeTruthy();
     cleanup();
-    mount({
-      chat: error(409, "not_allowed"),
-      health: { chat: { refused: "An agent runs as you." } },
-    });
+    mount({ chat: error(409, "not_allowed") });
     expect(await screen.findByText("The chat is not available")).toBeTruthy();
-    expect(screen.getByText("An agent runs as you.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This project is not on the orchestrator yet, so there is no agent to talk to.",
+      ),
+    ).toBeTruthy();
     cleanup();
     mount({ chat: error(404, "not_found") });
     expect(await screen.findByText("Fogón does not know this chat")).toBeTruthy();
@@ -371,7 +371,7 @@ describe("the chat screen", () => {
     });
     await user.type(await screen.findByRole("textbox", { name: "Message" }), "hi");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    expect(await screen.findByText("Multica did not answer")).toBeTruthy();
+    expect(await screen.findByText("The orchestrator did not answer")).toBeTruthy();
     // The text stays so the human can send it again.
     expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe(
       "hi",
@@ -535,7 +535,6 @@ describe("the chat screen", () => {
             allowable: true,
             runs_code: true,
             runs_code_reason: "project_runner",
-            affects_workflow: false,
             count: 1,
             refused_at: T(5),
             status: "open",

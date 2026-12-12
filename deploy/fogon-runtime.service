@@ -1,0 +1,36 @@
+# A runtime on a Linux server, as a systemd user service (R7). Install:
+#
+#   mkdir -p ~/.config/systemd/user && cp deploy/fogon-runtime.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now fogon-runtime
+#   loginctl enable-linger "$USER"        # keeps it running when nobody is logged in
+#
+# Register it once first (docs/usage/deploy.md): `fogon runtime register ...` stores the runtime's
+# token in the Secret Service of the user session, and the service reads it from there, so the user
+# session needs a running keyring (gnome-keyring, KeePassXC...). The unit runs as a plain user, never
+# as root, and listens on no port. The launcher `docker` needs the user to be in the `docker`
+# group (which is root-equivalent on that machine: use a dedicated user).
+[Unit]
+Description=Fogon runtime
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# `--launcher`, `--image` and the rest come from the registration (~/.fogon/runtime.json) unless given here.
+ExecStart=%h/.local/bin/fogon runtime serve --launcher docker --image fogon-agent:latest --pass-env CLAUDE_CODE_OAUTH_TOKEN
+# The provider credential, as CLAUDE_CODE_OAUTH_TOKEN=..., in a file only this user can read.
+EnvironmentFile=-%h/.config/fogon/runtime.env
+Restart=on-failure
+RestartSec=5
+# The runtime stops its agents on SIGTERM; give them time to end.
+TimeoutStopSec=30
+# Only options a user unit can apply without a user namespace. ProtectSystem=, PrivateTmp= and
+# ReadWritePaths= need one, and Ubuntu 24.04 refuses unprivileged user namespaces by default: the
+# unit would fail to start. The agents run in containers; this process only talks to Docker.
+NoNewPrivileges=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=default.target
