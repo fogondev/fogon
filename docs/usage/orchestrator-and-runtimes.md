@@ -116,7 +116,8 @@ request body or secret is ever kept. A refusal for a workspace the caller does n
 caller's own workspace, never the target's. A runtime's own protocol (claim, heartbeat, the start, events, tools and
 completion of a run) is not audited. The layer is one middleware over the whole router, so a new write route is
 audited without anyone remembering to; a route nobody named is recorded as `unmapped:<METHOD> <path>` (a test fails on
-it).
+it). Only HTTP writes are recorded: the operator token `--init-token` prints is made outside the API and leaves no
+entry. The log has no retention limit yet.
 
 | Route | Needs | What |
 |---|---|---|
