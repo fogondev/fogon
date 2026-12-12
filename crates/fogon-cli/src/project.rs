@@ -66,6 +66,26 @@ fn listed_names(config: &Path) -> Result<Vec<String>, FactorySourceError> {
     }
 }
 
+/// Opens `path` as a project folder, as `fogon project add` does; used by `fogon init --project`.
+pub(crate) fn open_folder(
+    (out, err): (&mut dyn Write, &mut dyn Write),
+    config: &Path,
+    home: Option<&Path>,
+    path: &Path,
+    name: Option<&str>,
+) -> ExitCode {
+    run(
+        out,
+        err,
+        ProjectCommand::Add {
+            path: path.to_path_buf(),
+            name: name.map(str::to_owned),
+        },
+        config,
+        home,
+    )
+}
+
 /// Runs the command; `config` is the factory file in use and `home` the user's home.
 pub(crate) fn run(
     out: &mut dyn Write,

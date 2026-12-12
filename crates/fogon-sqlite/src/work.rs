@@ -266,13 +266,14 @@ fn agent_from(row: &SqliteRow) -> Result<Agent, WorkError> {
         guardrails: guardrails_from(row)?,
         sandbox_image: opt_text(row, "sandbox_image")?,
         mcp_servers: mcp_servers_from(row)?,
+        harness: opt_text(row, "harness")?,
         template: opt_text(row, "template")?,
         created_at: int(row, "created_at")?,
         updated_at: int(row, "updated_at")?,
     })
 }
 
-const AGENT_COLUMNS: [WorkAgents; 24] = [
+const AGENT_COLUMNS: [WorkAgents; 25] = [
     WorkAgents::Workspace,
     WorkAgents::Name,
     WorkAgents::Instructions,
@@ -297,6 +298,7 @@ const AGENT_COLUMNS: [WorkAgents; 24] = [
     WorkAgents::Guardrails,
     WorkAgents::SandboxImage,
     WorkAgents::McpServers,
+    WorkAgents::Harness,
 ];
 
 /// The repositories as the column keeps them: one per line, `*` before the home one.
@@ -975,6 +977,7 @@ fn agent_values(agent: &Agent) -> Vec<(WorkAgents, Expr)> {
             WorkAgents::McpServers,
             mcp_servers_to(&agent.mcp_servers).into(),
         ),
+        (WorkAgents::Harness, agent.harness.clone().into()),
     ]
 }
 

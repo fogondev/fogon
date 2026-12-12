@@ -22,8 +22,8 @@ use fogon_core::work::application::wire::{
 };
 use fogon_core::work::application::{AgentOverrides, ControlPlane, WorkError};
 use fogon_core::work::domain::{
-    Agent, AgentName, DomainError, McpServer, TalkConfig, TalkSettings, WorkspaceName,
-    validate_sandbox_image,
+    Agent, AgentName, DomainError, HostPattern, McpServer, TalkConfig, TalkSettings, WorkspaceName,
+    validate_harness, validate_sandbox_image,
 };
 use fogon_orchestrator_client::UserClient;
 use serde::{Deserialize, Deserializer};
@@ -163,12 +163,27 @@ impl Entry {
             },
             "sandbox": {"image": dto.sandbox.image},
             "mcp_servers": dto.mcp_servers,
+            "egress": {"allow": egress_allow(agent)},
+            "harness": dto.harness,
             "projects": self.projects,
             "default_for": self.default_for,
             "created_at": rfc3339(dto.created_at),
             "updated_at": rfc3339(dto.updated_at),
         })
     }
+}
+
+/// The hosts added to the agent (`guardrails.network.allow`), sorted: the contract's `egress.allow`.
+fn egress_allow(agent: &Agent) -> Vec<String> {
+    let mut hosts: Vec<String> = agent
+        .guardrails
+        .network
+        .allow
+        .iter()
+        .map(|host| host.as_str().to_owned())
+        .collect();
+    hosts.sort();
+    hosts
 }
 
 pub(crate) fn rfc3339(millis: i64) -> Option<String> {
@@ -340,6 +355,13 @@ struct Sandbox {
     image: Option<Option<String>>,
 }
 
+/// The egress of an agent: the hosts added to the ones Fogón computes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Egress {
+    allow: Vec<String>,
+}
+
 /// The body of `POST /v1/agents`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -355,6 +377,7 @@ struct CreateBody {
     talk: Option<Talk>,
     sandbox: Option<Sandbox>,
     mcp_servers: Option<Vec<McpServerDto>>,
+    harness: Option<String>,
 }
 
 /// The body of `POST /v1/agents/{agent}`: what it names changes, the rest stays.
@@ -375,6 +398,11 @@ struct UpdateBody {
     sandbox: Option<Sandbox>,
     /// The whole list: it replaces the agent's servers (an empty one clears them).
     mcp_servers: Option<Vec<McpServerDto>>,
+    /// The whole list of added hosts: it replaces the agent's (an empty one clears them).
+    egress: Option<Egress>,
+    /// Absent keeps the harness, null clears it.
+    #[serde(default, deserialize_with = "nullable")]
+    harness: Option<Option<String>>,
 }
 
 /// The body that names an agent.
@@ -414,10 +442,30 @@ fn checked_image(sandbox: Option<&Sandbox>) -> Result<(), Response> {
     }
 }
 
+fn checked_harness(harness: Option<&str>) -> Result<(), Response> {
+    harness.map_or(Ok(()), |harness| {
+        validate_harness(harness).map_err(|e| invalid_body(&e.to_string()))
+    })
+}
+
 /// The servers of a body as the domain takes them, or the answer that names the bad one.
 fn checked_servers(servers: Option<Vec<McpServerDto>>) -> Result<Option<Vec<McpServer>>, Response> {
     servers
         .map(|servers| mcp_servers_from(servers).map_err(|e| invalid_body(&e.to_string())))
+        .transpose()
+}
+
+/// The hosts of a body as the domain takes them (names or `*.` wildcards), or the answer that
+/// names the bad one.
+fn checked_egress(egress: Option<&Egress>) -> Result<Option<Vec<HostPattern>>, Response> {
+    egress
+        .map(|egress| {
+            egress
+                .allow
+                .iter()
+                .map(|host| HostPattern::new(host).map_err(|e| invalid_body(&e.to_string())))
+                .collect()
+        })
         .transpose()
 }
 
@@ -492,6 +540,7 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
     if let Err(response) = checked_cap(request.max_parallel_runs)
         .and_then(|()| checked_provider(request.provider.as_ref()))
         .and_then(|()| checked_image(request.sandbox.as_ref()))
+        .and_then(|()| checked_harness(request.harness.as_deref()))
     {
         return response;
     }
@@ -520,6 +569,7 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
             .as_ref()
             .and_then(|sandbox| sandbox.image.clone().flatten()),
         mcp_servers,
+        harness: request.harness.clone(),
     };
     let result = async {
         desk.target()
@@ -531,6 +581,22 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
     match result {
         Ok(found) => (StatusCode::CREATED, Json(found.json())).into_response(),
         Err(error) => refusal(&error, desk.remote()),
+    }
+}
+
+/// The talk fields a body names change; the others stay.
+fn apply_talk(agent: &mut Agent, talk: Talk) {
+    if let Some(enabled) = talk.enabled {
+        agent.talk = TalkConfig { enabled };
+    }
+    if let Some(model) = talk.model {
+        agent.talk_settings.model = model;
+    }
+    if let Some(effort) = talk.effort {
+        agent.talk_settings.effort = effort;
+    }
+    if let Some(budget) = talk.budget_tokens {
+        agent.talk_settings.budget_tokens = budget;
     }
 }
 
@@ -555,11 +621,16 @@ pub(crate) async fn update(
     if let Err(response) = checked_cap(request.max_parallel_runs.flatten())
         .and_then(|()| checked_provider(request.provider.as_ref()))
         .and_then(|()| checked_image(request.sandbox.as_ref()))
+        .and_then(|()| checked_harness(request.harness.as_ref().and_then(|h| h.as_deref())))
     {
         return response;
     }
     let mcp_servers = match checked_servers(request.mcp_servers.clone()) {
         Ok(servers) => servers,
+        Err(response) => return response,
+    };
+    let egress = match checked_egress(request.egress.as_ref()) {
+        Ok(egress) => egress,
         Err(response) => return response,
     };
     let desk = engine.agent_desk(&workspace);
@@ -584,24 +655,19 @@ pub(crate) async fn update(
             agent.max_parallel_runs = cap;
         }
         if let Some(talk) = request.talk {
-            if let Some(enabled) = talk.enabled {
-                agent.talk = TalkConfig { enabled };
-            }
-            if let Some(model) = talk.model {
-                agent.talk_settings.model = model;
-            }
-            if let Some(effort) = talk.effort {
-                agent.talk_settings.effort = effort;
-            }
-            if let Some(budget) = talk.budget_tokens {
-                agent.talk_settings.budget_tokens = budget;
-            }
+            apply_talk(&mut agent, talk);
         }
         if let Some(image) = request.sandbox.and_then(|sandbox| sandbox.image) {
             agent.sandbox_image = image;
         }
+        if let Some(harness) = request.harness {
+            agent.harness = harness;
+        }
         if let Some(servers) = mcp_servers {
             agent.mcp_servers = servers;
+        }
+        if let Some(hosts) = egress {
+            agent.guardrails.network.allow = hosts;
         }
         desk.target().edit_agent(&agent).await?;
         entry(&*desk, &name).await

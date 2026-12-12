@@ -461,6 +461,54 @@ fn a_bad_sandbox_image_or_an_update_that_names_nothing_is_refused() {
 }
 
 #[test]
+fn the_harness_is_set_at_creation_changed_cleared_and_shown_without_touching_the_rest() {
+    let rig = Rig::start();
+    assert_eq!(rig.agent(&["create", "plain"]).status.code(), Some(0));
+    let plain = text(&rig.agent(&["show", "plain"]).stdout);
+    assert!(
+        plain.contains("harness: (the profile's, else lean)"),
+        "{plain}"
+    );
+
+    let created = rig.agent(&[
+        "create",
+        "small",
+        "--harness",
+        "guided",
+        "--sandbox-image",
+        "fogon-sandbox:gpu",
+    ]);
+    assert_eq!(created.status.code(), Some(0), "{}", text(&created.stderr));
+    let shown = text(&rig.agent(&["show", "small"]).stdout);
+    assert!(shown.contains("harness: guided"), "{shown}");
+
+    let changed = rig.agent(&["update", "small", "--harness", "lean"]);
+    assert_eq!(changed.status.code(), Some(0), "{}", text(&changed.stderr));
+    let shown = text(&rig.agent(&["show", "small"]).stdout);
+    assert!(shown.contains("harness: lean"), "{shown}");
+    // Naming only the harness leaves the sandbox image (and the rest) as it was.
+    assert!(
+        shown.contains("sandbox image: fogon-sandbox:gpu"),
+        "{shown}"
+    );
+    assert!(shown.contains("template: generic"), "{shown}");
+
+    // And naming only the image leaves the harness.
+    rig.agent(&["update", "small", "--sandbox-image", "team/img:2"]);
+    let shown = text(&rig.agent(&["show", "small"]).stdout);
+    assert!(shown.contains("harness: lean"), "{shown}");
+    assert!(shown.contains("sandbox image: team/img:2"), "{shown}");
+
+    let cleared = rig.agent(&["update", "small", "--clear-harness"]);
+    assert_eq!(cleared.status.code(), Some(0), "{}", text(&cleared.stderr));
+    let shown = text(&rig.agent(&["show", "small"]).stdout);
+    assert!(
+        shown.contains("harness: (the profile's, else lean)"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn mcp_servers_are_added_listed_shown_and_removed_and_fogon_is_always_there() {
     let rig = Rig::start();
     assert_eq!(rig.agent(&["create", "dev"]).status.code(), Some(0));
@@ -568,6 +616,18 @@ fn mcp_servers_are_added_listed_shown_and_removed_and_fogon_is_always_there() {
 }
 
 #[test]
+fn a_bad_harness_or_both_harness_flags_are_a_usage_error() {
+    let rig = Rig::start();
+    let bad = rig.agent(&["create", "bad", "--harness", "heavy"]);
+    assert_eq!(bad.status.code(), Some(2), "{}", text(&bad.stderr));
+    assert_eq!(rig.agent(&["show", "bad"]).status.code(), Some(1));
+    rig.agent(&["create", "ok", "--harness", "guided"]);
+    let both = rig.agent(&["update", "ok", "--harness", "lean", "--clear-harness"]);
+    assert_eq!(both.status.code(), Some(2));
+    assert!(text(&rig.agent(&["show", "ok"]).stdout).contains("harness: guided"));
+}
+
+#[test]
 fn removing_or_declaring_fogon_is_refused_and_a_bad_server_is_refused_before_anything_is_sent() {
     let rig = Rig::start();
     rig.agent(&["create", "dev"]);
@@ -638,5 +698,73 @@ fn removing_or_declaring_fogon_is_refused_and_a_bad_server_is_refused_before_any
     assert_eq!(
         text(&rig.agent(&["mcp", "ls", "dev"]).stdout).trim(),
         "fogon  (always present)"
+    );
+}
+
+#[test]
+fn egress_hosts_are_allowed_listed_shown_and_removed_and_a_bad_one_is_refused() {
+    let rig = Rig::start();
+    assert_eq!(rig.agent(&["create", "dev"]).status.code(), Some(0));
+    let empty = text(&rig.agent(&["egress", "ls", "dev"]).stdout);
+    assert!(empty.contains("no additions"), "{empty}");
+
+    let allowed = rig.agent(&[
+        "egress",
+        "allow",
+        "dev",
+        "Registry.Example.com",
+        "*.cdn.example.org",
+    ]);
+    assert_eq!(allowed.status.code(), Some(0), "{}", text(&allowed.stderr));
+    assert!(
+        text(&allowed.stderr)
+            .contains("allowed registry.example.com, *.cdn.example.org for agent dev")
+    );
+    // Allowing a host twice changes nothing.
+    let again = rig.agent(&["egress", "allow", "dev", "registry.example.com"]);
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+
+    let listed = text(&rig.agent(&["egress", "ls", "dev"]).stdout);
+    assert_eq!(
+        listed.lines().collect::<Vec<_>>(),
+        ["*.cdn.example.org", "registry.example.com"],
+        "sorted, once each"
+    );
+    let shown = text(&rig.agent(&["show", "dev"]).stdout);
+    assert!(
+        shown.contains("egress additions: *.cdn.example.org, registry.example.com"),
+        "{shown}"
+    );
+    // The rest of the agent is written back as it was.
+    assert!(shown.contains("template: generic"), "{shown}");
+
+    let removed = rig.agent(&["egress", "rm", "dev", "registry.example.com"]);
+    assert_eq!(removed.status.code(), Some(0), "{}", text(&removed.stderr));
+    let listed = text(&rig.agent(&["egress", "ls", "dev"]).stdout);
+    assert_eq!(listed.lines().collect::<Vec<_>>(), ["*.cdn.example.org"]);
+    let missing = rig.agent(&["egress", "rm", "dev", "registry.example.com"]);
+    assert_ne!(missing.status.code(), Some(0));
+    assert!(
+        text(&missing.stderr).contains("not on the list"),
+        "{}",
+        text(&missing.stderr)
+    );
+
+    for bad in [
+        "https://evil.example",
+        "host.example:8080",
+        "*.com",
+        "two words",
+        "--all",
+    ] {
+        let refused = rig.agent(&["egress", "allow", "dev", "--", bad]);
+        assert_ne!(refused.status.code(), Some(0), "{bad}");
+        assert!(!text(&refused.stderr).is_empty(), "{bad}");
+    }
+    let still = text(&rig.agent(&["egress", "ls", "dev"]).stdout);
+    assert_eq!(
+        still.lines().collect::<Vec<_>>(),
+        ["*.cdn.example.org"],
+        "nothing bad was kept"
     );
 }

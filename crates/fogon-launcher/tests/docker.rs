@@ -632,6 +632,7 @@ async fn the_docker_launcher_keeps_one_container_per_run_whoever_owns_it() {
         before_start: Some("make setup".to_owned()),
         mcp_installs: vec![],
         image: None,
+        egress: vec![],
     };
     // The same agent in the same project twice: two runs, two containers, no shared state.
     for id in ["run-1", "run-2"] {

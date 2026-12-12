@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use fogon_core::work::runtime::{Invocation, Launcher, RunOwner};
+use fogon_core::work::runtime::{Invocation, Isolation, Launcher, RunOwner};
 use fogon_launcher::config::SandboxConfig;
 use fogon_launcher::sandbox_name::pair_sandbox_name;
 use fogon_launcher::sandbox_pool::{ProcessSbx, SystemClock};
@@ -37,6 +37,11 @@ echo "CALL $*" >> "$D/log"
 case "$1" in
   inspect) [ -e "$D/made/$2" ] && exit 0; exit 1;;
   ls) echo '[]';;
+  policy)
+    case "$2" in
+      log) cat "$D/policy-log" 2>/dev/null || echo '{{}}';;
+      check) if [ -e "$D/open" ]; then echo allowed; else echo 'no matching allow rule (default deny)'; fi;;
+    esac;;
   rm) rm -f "$D/made/$3";;
   create) shift; while [ $# -gt 0 ]; do case "$1" in --name) : > "$D/made/$2"; shift 2;; *) shift;; esac; done;;
   exec)
@@ -94,6 +99,7 @@ fn owner(project: &str) -> RunOwner {
         before_start: None,
         mcp_installs: vec![],
         image: None,
+        egress: vec![],
     }
 }
 
@@ -477,4 +483,70 @@ async fn the_mcp_installs_of_an_agent_run_once_when_its_pair_sandbox_is_made_not
         fogon_core::work::runtime::Launcher::mcp_stdio(&launcher),
         fogon_core::work::runtime::McpStdio::RunAndInstall
     );
+}
+
+#[tokio::test]
+async fn the_pair_sandbox_gets_the_owners_hosts_and_reports_what_was_blocked_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let launcher = launcher(&dir, 4);
+    assert_eq!(launcher.isolation(), Isolation::Reduced, "not probed yet");
+    assert_eq!(launcher.egress_warning(), None);
+    std::fs::write(dir.join("go"), "").unwrap();
+    let mut owner = owner("alpha");
+    owner.egress = vec!["api.anthropic.com".to_owned(), "github.com".to_owned()];
+    finish(
+        launcher
+            .launch_for(&run(&dir, "run-a", "alpha", "S"), &owner)
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        launcher.isolation(),
+        Isolation::Enforced,
+        "default-deny machine"
+    );
+    assert_eq!(launcher.egress_warning(), None);
+    let name = pair_sandbox_name("fogon-", "default", "coder", "alpha");
+    let rules: Vec<String> = calls(&dir)
+        .into_iter()
+        .filter(|c| c.starts_with("policy allow network --sandbox") && !c.contains(":47830"))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            format!("policy allow network --sandbox {name} api.anthropic.com"),
+            format!("policy allow network --sandbox {name} github.com"),
+        ]
+    );
+    std::fs::write(
+        dir.join("policy-log"),
+        r#"{"allowed":[],"blocked":[{"host":"evil.example","proxy_type":"http","rule":"","reason":"No matching allow rule (default deny)","count":2,"first_seen":"a","last_seen":"b"}]}"#,
+    )
+    .unwrap();
+    let blocked = launcher.blocked_hosts(&owner).await;
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0].host, "evil.example");
+    assert_eq!(blocked[0].count, 2);
+    assert!(launcher.blocked_hosts(&owner).await.is_empty(), "once");
+}
+
+#[tokio::test]
+async fn on_a_machine_whose_policy_is_open_the_launcher_is_reduced_and_warns() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let launcher = launcher(&dir, 4);
+    std::fs::write(dir.join("go"), "").unwrap();
+    std::fs::write(dir.join("open"), "").unwrap();
+    finish(
+        launcher
+            .launch_for(&run(&dir, "run-a", "alpha", "S"), &owner("alpha"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(launcher.isolation(), Isolation::Reduced);
+    let warning = launcher.egress_warning().expect("warning");
+    assert!(warning.contains("default deny"), "{warning}");
 }

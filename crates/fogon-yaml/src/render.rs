@@ -86,9 +86,12 @@ pub fn render_factory(draft: &FactoryDraft) -> String {
         }
     }
     allow(&mut out, draft);
-    list_header(&mut out, "projects", draft.projects.len());
-    for project in &draft.projects {
-        project_entry(&mut out, project);
+    // Projects are definitions of the orchestrator (D151): the key is only there for a legacy file.
+    if !draft.projects.is_empty() {
+        list_header(&mut out, "projects", draft.projects.len());
+        for project in &draft.projects {
+            project_entry(&mut out, project);
+        }
     }
     match draft.human.as_ref().map(|human| human.language.as_deref()) {
         Some(Some(language)) => {

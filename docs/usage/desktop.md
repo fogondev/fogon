@@ -10,11 +10,13 @@ provider and model, and the projects each one works on.
   never changed afterwards.
 - Selecting a row opens the editor: instructions, skills (comma separated), provider, model, effort,
   parallel runs (empty means no cap), whether the agent can talk and its sandbox image (empty means the
-  machine's own image; one word with no spaces). Below them, **MCP servers** lists `fogon` (always on, it cannot be removed) and the servers
+  machine's own image; one word with no spaces). **Allowed hosts** are the hosts added to the ones Fogón computes for the agent's sandbox (comma separated names or `*.` wildcards; no URL or port; saved as the whole list). Below them, **MCP servers** lists `fogon` (always on, it cannot be removed) and the servers
   the agent declares, each with its command or URL, the secrets it needs (by name) and the tools it may call; add one with
   its name, **Command** or **URL**, **Secrets** and **Allowed tools** (each tool by name, no wildcard), remove one with its
   button, and **Save changes** sends the whole list. Everything is editable. A new image applies the next time
-  the agent's sandbox is idle: a sandbox with a run in it is kept.
+  the agent's sandbox is idle: a sandbox with a run in it is kept. The editor does not show the agent's
+  harness (`lean` or `guided`) yet: set it with `fogon agent create|update --harness` or `fogon apply`; a save
+  from the editor leaves it as it is.
 - **Delete agent** asks for confirmation. The agent is taken off its projects, its tickets lose their
   agent, and its runs stay in Activity. An agent that is the default of a project cannot be deleted
   until another one is.

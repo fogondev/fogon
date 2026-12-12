@@ -103,3 +103,13 @@ fn the_vm_limits_are_read_and_checked() {
         );
     }
 }
+
+#[test]
+fn strict_egress_is_off_unless_the_file_turns_it_on() {
+    assert!(!SandboxConfig::parse("", &home()).unwrap().strict_egress);
+    assert!(
+        SandboxConfig::parse("strict_egress: true\n", &home())
+            .unwrap()
+            .strict_egress
+    );
+}

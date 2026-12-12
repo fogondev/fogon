@@ -29,6 +29,14 @@ struct FakeSbx {
     listing: Mutex<String>,
     fail_exec: Mutex<bool>,
     fail_rm: Mutex<bool>,
+    /// Hosts the machine's own policy already allows (`sbx policy check network` says so).
+    allowed_already: Mutex<BTreeSet<String>>,
+    /// A host whose `policy allow` is refused.
+    refuse_allow: Mutex<Option<String>>,
+    /// What `sbx policy log` prints.
+    policy_log: Mutex<String>,
+    /// What `sbx policy check` answers for every host, when set.
+    check_answer: Mutex<Option<Result<String, String>>>,
 }
 
 impl FakeSbx {
@@ -67,6 +75,26 @@ impl SbxCli for FakeSbx {
                 }
             }
             Some("ls") => Ok(self.listing.lock().unwrap().clone()),
+            Some("policy") if word(1) == Some("check") => {
+                if let Some(answer) = self.check_answer.lock().unwrap().clone() {
+                    return answer;
+                }
+                let host = args.last().cloned().unwrap_or_default();
+                if self.allowed_already.lock().unwrap().contains(&host) {
+                    Ok("allowed\n".to_owned())
+                } else {
+                    Ok("no matching allow rule (default deny)\n".to_owned())
+                }
+            }
+            Some("policy") if word(1) == Some("allow") => {
+                let host = args.last().cloned().unwrap_or_default();
+                if self.refuse_allow.lock().unwrap().as_deref() == Some(host.as_str()) {
+                    Err(format!("policy refused {host}"))
+                } else {
+                    Ok(String::new())
+                }
+            }
+            Some("policy") if word(1) == Some("log") => Ok(self.policy_log.lock().unwrap().clone()),
             Some("create") => {
                 let at = args.iter().position(|a| a == "--name").unwrap();
                 self.existing.lock().unwrap().insert(args[at + 1].clone());
@@ -142,6 +170,7 @@ fn request(name: &str) -> SandboxRequest {
         },
         before_start: Some("make setup".to_owned()),
         installs: vec![],
+        egress: vec![],
     }
 }
 
@@ -607,4 +636,383 @@ async fn a_failing_install_fails_the_creation_naming_the_server_and_removes_the_
             .iter()
             .any(|c| c.last().map(String::as_str) == Some("npm i -g @acme/mcp"))
     );
+}
+
+// ---- egress (S7, T3.6) ----
+
+fn with_egress(name: &str, hosts: &[&str]) -> SandboxRequest {
+    let mut request = request(name);
+    request.egress = hosts.iter().map(|h| (*h).to_owned()).collect();
+    request
+}
+
+/// The hosts of the `policy allow network --sandbox <name> <host>` calls, in order, leaving out
+/// the pair's own gateway rule.
+fn allowed(rig: &Rig, name: &str) -> Vec<String> {
+    rig.cli
+        .of("policy")
+        .into_iter()
+        .filter(|c| c[1] == "allow" && c[2] == "network" && c[3] == "--sandbox" && c[4] == name)
+        .map(|c| c[5].clone())
+        .filter(|host| host != "localhost:47830")
+        .collect()
+}
+
+#[tokio::test]
+async fn a_new_sandbox_is_given_exactly_the_computed_hosts_and_its_create_is_unchanged() {
+    let plain = rig(4, 15 * MIN);
+    drop(plain.pool.acquire(&request("fogon-a")).await.unwrap());
+    let rig = rig(4, 15 * MIN);
+    let hosts = ["*.npmjs.org", "api.anthropic.com", "github.com"];
+    let _lease = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &hosts))
+        .await
+        .unwrap();
+    assert_eq!(allowed(&rig, "fogon-a"), hosts);
+    assert_eq!(
+        rig.cli.of("create"),
+        plain.cli.of("create"),
+        "the sandbox creation arguments do not change"
+    );
+    // The rules come after the sandbox exists and before anything runs in it.
+    let calls = rig.cli.calls();
+    let create_at = calls.iter().position(|c| c[0] == "create").unwrap();
+    let first_allow = calls
+        .iter()
+        .position(|c| c[0] == "policy" && c[1] == "allow" && c[5] == "api.anthropic.com")
+        .unwrap();
+    let first_exec = calls.iter().position(|c| c[0] == "exec").unwrap();
+    assert!(create_at < first_allow && first_allow < first_exec);
+}
+
+#[tokio::test]
+async fn an_agent_with_no_hosts_gets_no_rule_beyond_the_gateway_one() {
+    let rig = rig(4, 15 * MIN);
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    assert!(allowed(&rig, "fogon-a").is_empty());
+}
+
+#[tokio::test]
+async fn a_host_the_machine_already_allows_is_not_asked_again() {
+    let rig = rig(4, 15 * MIN);
+    rig.cli
+        .allowed_already
+        .lock()
+        .unwrap()
+        .insert("github.com".to_owned());
+    drop(
+        rig.pool
+            .acquire(&with_egress("fogon-a", &["github.com", "crates.io"]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(allowed(&rig, "fogon-a"), ["crates.io"]);
+}
+
+#[tokio::test]
+async fn a_rule_sbx_refuses_fails_closed_the_sandbox_is_removed_and_not_used() {
+    let rig = rig(4, 15 * MIN);
+    *rig.cli.refuse_allow.lock().unwrap() = Some("github.com".to_owned());
+    let error = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["crates.io", "github.com"]))
+        .await
+        .expect_err("refused");
+    assert!(error.0.contains("github.com"), "{error}");
+    assert_eq!(rig.cli.of("rm"), [["rm", "-f", "fogon-a"]]);
+    assert!(rig.pool.running().is_empty());
+    assert!(
+        rig.cli.of("exec").is_empty(),
+        "nothing ran in it: {:?}",
+        rig.cli.of("exec")
+    );
+}
+
+#[tokio::test]
+async fn a_host_that_is_not_a_plain_name_is_refused_before_anything_is_made() {
+    let rig = rig(4, 15 * MIN);
+    for bad in ["--allow-all", "evil.com --x", "https://evil.com", ""] {
+        let error = rig
+            .pool
+            .acquire(&with_egress("fogon-a", &[bad]))
+            .await
+            .expect_err("refused");
+        assert!(error.0.contains("egress"), "{bad}: {error}");
+    }
+    assert!(rig.cli.of("create").is_empty());
+}
+
+#[tokio::test]
+async fn an_added_host_is_applied_to_the_running_sandbox_without_making_it_again() {
+    let rig = rig(4, 15 * MIN);
+    let busy = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["github.com"]))
+        .await
+        .unwrap();
+    rig.cli.clear();
+    let second = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["github.com", "crates.io"]))
+        .await
+        .unwrap();
+    assert_eq!(allowed(&rig, "fogon-a"), ["crates.io"], "only the delta");
+    assert!(rig.cli.of("create").is_empty() && rig.cli.of("rm").is_empty());
+    rig.cli.clear();
+    drop((busy, second));
+    let _third = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["github.com", "crates.io"]))
+        .await
+        .unwrap();
+    assert!(rig.cli.calls().is_empty(), "{:?}", rig.cli.calls());
+}
+
+#[tokio::test]
+async fn a_removed_host_makes_an_idle_sandbox_again_and_waits_for_a_busy_one() {
+    let rig = rig(4, 15 * MIN);
+    let busy = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["github.com", "crates.io"]))
+        .await
+        .unwrap();
+    rig.cli.clear();
+    // A run is in it: it keeps what it has, nothing is removed or made.
+    let second = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["github.com"]))
+        .await
+        .unwrap();
+    assert!(rig.cli.of("create").is_empty() && rig.cli.of("rm").is_empty());
+    drop((busy, second));
+    rig.cli.clear();
+    // Idle: it is removed and made again with exactly the list asked.
+    let _again = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["github.com"]))
+        .await
+        .unwrap();
+    assert_eq!(rig.cli.of("rm"), [["rm", "-f", "fogon-a"]]);
+    assert_eq!(rig.cli.of("create").len(), 1);
+    assert_eq!(allowed(&rig, "fogon-a"), ["github.com"]);
+}
+
+#[tokio::test]
+async fn an_added_host_that_sbx_refuses_fails_the_run_closed_and_leaves_the_sandbox_alone() {
+    let rig = rig(4, 15 * MIN);
+    drop(
+        rig.pool
+            .acquire(&with_egress("fogon-a", &["github.com"]))
+            .await
+            .unwrap(),
+    );
+    *rig.cli.refuse_allow.lock().unwrap() = Some("crates.io".to_owned());
+    let error = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["github.com", "crates.io"]))
+        .await
+        .expect_err("refused");
+    assert!(error.0.contains("crates.io"), "{error}");
+}
+
+#[tokio::test]
+async fn a_sandbox_adopted_after_a_restart_gets_its_allow_rules_asked_again() {
+    let rig = rig(4, 15 * MIN);
+    rig.cli
+        .existing
+        .lock()
+        .unwrap()
+        .insert("fogon-a".to_owned());
+    *rig.cli.listing.lock().unwrap() =
+        r#"[{"name":"fogon-a","workspaces":["/w/fogon-a"]}]"#.to_owned();
+    drop(
+        rig.pool
+            .acquire(&with_egress("fogon-a", &["github.com"]))
+            .await
+            .unwrap(),
+    );
+    assert!(rig.cli.of("create").is_empty());
+    assert_eq!(allowed(&rig, "fogon-a"), ["github.com"]);
+}
+
+const POLICY_LOG: &str = r#"{"allowed":[{"host":"github.com","proxy_type":"http","count":9,"first_seen":"a","last_seen":"b"}],
+"blocked":[
+ {"host":"evil.example","proxy_type":"http","rule":"","reason":"No matching allow rule (default deny)","count":3,"first_seen":"a","last_seen":"b"},
+ {"host":"deny.example","proxy_type":"http","rule":"r1","reason":"Denied by local rule","count":1,"first_seen":"a","last_seen":"b"}]}"#;
+
+#[tokio::test]
+async fn the_blocked_hosts_of_the_policy_log_are_read_once_and_only_what_is_new_after() {
+    let rig = rig(4, 15 * MIN);
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    *rig.cli.policy_log.lock().unwrap() = POLICY_LOG.to_owned();
+    let first = rig.pool.blocked("fogon-a").await;
+    let seen: Vec<(String, String, u64)> = first
+        .iter()
+        .map(|b| (b.host.clone(), b.reason.clone(), b.count))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (
+                "deny.example".to_owned(),
+                "Denied by local rule".to_owned(),
+                1
+            ),
+            (
+                "evil.example".to_owned(),
+                "No matching allow rule (default deny)".to_owned(),
+                3
+            ),
+        ],
+        "sorted by host, allowed hosts left out"
+    );
+    assert_eq!(
+        rig.cli.of("policy").last().unwrap(),
+        &["policy", "log", "fogon-a", "--json"]
+    );
+    assert!(rig.pool.blocked("fogon-a").await.is_empty(), "nothing new");
+    // Three more requests to one host and a new host: only those are reported.
+    *rig.cli.policy_log.lock().unwrap() = POLICY_LOG
+        .replace(r#""host":"evil.example","proxy_type":"http","rule":"","reason":"No matching allow rule (default deny)","count":3"#,
+                 r#""host":"evil.example","proxy_type":"http","rule":"","reason":"No matching allow rule (default deny)","count":5"#)
+        .replace(r#""blocked":["#, r#""blocked":[{"host":"new.example","proxy_type":"http","rule":"","reason":"No matching allow rule (default deny)","count":2,"first_seen":"a","last_seen":"b"},"#);
+    let next: Vec<(String, u64)> = rig
+        .pool
+        .blocked("fogon-a")
+        .await
+        .into_iter()
+        .map(|b| (b.host, b.count))
+        .collect();
+    assert_eq!(
+        next,
+        [
+            ("evil.example".to_owned(), 2),
+            ("new.example".to_owned(), 2)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_policy_log_that_cannot_be_read_reports_nothing() {
+    let rig = rig(4, 15 * MIN);
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    *rig.cli.policy_log.lock().unwrap() = "not json".to_owned();
+    assert!(rig.pool.blocked("fogon-a").await.is_empty());
+}
+
+// ---- the machine's own policy (B1) and adopted sandboxes (B2) ----
+
+const PROBE: &str = "fogon-egress-probe.invalid";
+
+fn probes(rig: &Rig) -> usize {
+    rig.cli
+        .of("policy")
+        .iter()
+        .filter(|c| c[1] == "check" && c.last().map(String::as_str) == Some(PROBE))
+        .count()
+}
+
+#[tokio::test]
+async fn a_default_deny_machine_is_probed_once_and_reports_egress_enforced() {
+    let rig = rig(4, 15 * MIN);
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    drop(rig.pool.acquire(&request("fogon-b")).await.unwrap());
+    assert_eq!(probes(&rig), 1, "once, on first use");
+    assert!(rig.pool.egress_enforced());
+    assert_eq!(rig.pool.egress_warning(), None);
+}
+
+#[tokio::test]
+async fn a_machine_whose_policy_allows_everything_runs_with_a_warning_and_is_not_enforced() {
+    let rig = rig(4, 15 * MIN);
+    rig.cli
+        .allowed_already
+        .lock()
+        .unwrap()
+        .insert(PROBE.to_owned());
+    let _lease = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    assert!(!rig.pool.egress_enforced());
+    let warning = rig.pool.egress_warning().expect("a warning");
+    assert!(
+        warning.contains("default deny") && warning.contains("sbx policy"),
+        "{warning}"
+    );
+}
+
+#[tokio::test]
+async fn a_policy_that_cannot_be_read_is_not_taken_for_enforced() {
+    let rig = rig(4, 15 * MIN);
+    *rig.cli.check_answer.lock().unwrap() = Some(Err("sbx: not logged in".to_owned()));
+    let _lease = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    assert!(!rig.pool.egress_enforced());
+    assert!(rig.pool.egress_warning().is_some());
+}
+
+#[tokio::test]
+async fn a_strict_runtime_refuses_every_run_on_a_machine_that_is_not_default_deny() {
+    let rig = rig(4, 15 * MIN);
+    rig.pool.set_strict(true);
+    rig.cli
+        .allowed_already
+        .lock()
+        .unwrap()
+        .insert(PROBE.to_owned());
+    let error = rig
+        .pool
+        .acquire(&request("fogon-a"))
+        .await
+        .expect_err("refused");
+    assert!(error.0.contains("default deny"), "{error}");
+    assert!(rig.cli.of("create").is_empty());
+    // A default-deny machine is fine under the strict option.
+    let ok = rig_again();
+    ok.pool.set_strict(true);
+    assert!(ok.pool.acquire(&request("fogon-a")).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_adopted_sandbox_is_made_again_the_first_time_it_is_idle_and_allow_errors_are_noted() {
+    let rig = rig(4, 15 * MIN);
+    rig.cli
+        .existing
+        .lock()
+        .unwrap()
+        .insert("fogon-a".to_owned());
+    *rig.cli.listing.lock().unwrap() =
+        r#"[{"name":"fogon-a","workspaces":["/w/fogon-a"]}]"#.to_owned();
+    *rig.cli.refuse_allow.lock().unwrap() = Some("github.com".to_owned());
+    let busy = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["crates.io", "github.com"]))
+        .await
+        .unwrap();
+    assert!(rig.cli.of("create").is_empty(), "adopted, not made");
+    let notes = rig.pool.egress_notes();
+    assert!(notes.iter().any(|n| n.contains("github.com")), "{notes:?}");
+    // With a run in it the sandbox stays.
+    let second = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["crates.io", "github.com"]))
+        .await
+        .unwrap();
+    assert!(rig.cli.of("rm").is_empty());
+    drop((busy, second));
+    // Idle: its rules are unknown (a host may have been taken off while the runtime was down).
+    *rig.cli.refuse_allow.lock().unwrap() = None;
+    let _again = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["crates.io", "github.com"]))
+        .await
+        .unwrap();
+    assert_eq!(rig.cli.of("rm"), [["rm", "-f", "fogon-a"]]);
+    assert_eq!(rig.cli.of("create").len(), 1);
+    assert_eq!(
+        allowed(&rig, "fogon-a")[..2],
+        ["crates.io", "github.com"][..]
+    );
+}
+
+fn rig_again() -> Rig {
+    rig(4, 15 * MIN)
 }

@@ -2026,3 +2026,171 @@ fn a_work_run_still_prepares_its_ticket_directory_and_is_not_a_turn() {
         std::path::Path::new("/work/fogon/FOGO-1")
     );
 }
+
+/// S7, T3.6: the owner of a run carries the allowlist Fogón computed, and what the launcher
+/// refused during the run reaches the run log once.
+mod egress {
+    use super::*;
+    use crate::work::domain::{HostPattern, Repo};
+    use crate::work::runtime::BlockedHost;
+
+    fn configure(rig: &Rig, additions: &[&str], servers: Vec<McpServer>) {
+        let mut project = block_on(rig.harness.plane.projects())
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        project.repos = vec![Repo {
+            url: "https://github.com/acme/shop.git".to_owned(),
+            home: true,
+        }];
+        let agent_name = project.default_agent.clone().unwrap();
+        let workspace = project.workspace.clone();
+        block_on(rig.harness.plane.apply_project(project)).unwrap();
+        let mut agent = block_on(rig.harness.plane.agent(&workspace, &agent_name))
+            .unwrap()
+            .unwrap();
+        agent.mcp_servers = servers;
+        agent.guardrails.network.allow = additions
+            .iter()
+            .map(|host| HostPattern::new(host).unwrap())
+            .collect();
+        block_on(rig.harness.plane.put_agent(agent)).unwrap();
+    }
+
+    fn blocked(host: &str, count: u64) -> BlockedHost {
+        BlockedHost {
+            host: host.to_owned(),
+            reason: "No matching allow rule (default deny)".to_owned(),
+            count,
+        }
+    }
+
+    #[test]
+    fn the_owner_carries_the_provider_the_git_host_the_http_servers_and_the_additions() {
+        let rig = rig(Harness::new(), vec![Script::ok(&["text:done"])]);
+        let search = McpServer {
+            name: "search".to_owned(),
+            transport: McpTransport::Http {
+                url: "https://mcp.example.org/v1".to_owned(),
+            },
+            secrets: Vec::new(),
+            tools: vec!["find".to_owned()],
+        };
+        configure(&rig, &["*.npmjs.org", "extra.example.com"], vec![search]);
+        post(&rig, "work", None);
+        let _ = run_to_end(&rig);
+        assert_eq!(
+            rig.launcher.owners()[0].egress,
+            [
+                "*.npmjs.org",
+                "api.github.com",
+                "api.stub.test",
+                "extra.example.com",
+                "github.com",
+                "mcp.example.org",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_agent_with_no_additions_gets_just_the_computed_list() {
+        let rig = rig(Harness::new(), vec![Script::ok(&["text:done"])]);
+        configure(&rig, &[], Vec::new());
+        post(&rig, "work", None);
+        let _ = run_to_end(&rig);
+        assert_eq!(
+            rig.launcher.owners()[0].egress,
+            ["api.github.com", "api.stub.test", "github.com"]
+        );
+    }
+
+    #[test]
+    fn the_hosts_the_launcher_refused_reach_the_run_log_once_each() {
+        let rig = rig(Harness::new(), vec![Script::ok(&["text:done"])]);
+        let launcher = Arc::new(
+            ScriptedLauncher::new(vec![Script::ok(&["text:done"])]).with_blocked(vec![vec![
+                blocked("evil.example", 3),
+                blocked("say \"hi\".example", 1),
+            ]]),
+        );
+        let mut rig = rig;
+        rig.executor = RunExecutor::new(
+            ExecutorPorts {
+                link: rig.link.clone(),
+                launcher,
+                driver: Arc::new(StubDriver),
+                workspace: Arc::new(StubWorkspace {
+                    dir: "/work/fogon/FOGO-1".into(),
+                    refuse: None,
+                }),
+                clock: rig.harness.clock.clone(),
+                gateway: None,
+            },
+            ExecutorConfig::default(),
+        );
+        post(&rig, "work", None);
+        let run = run_to_end(&rig);
+        let events: Vec<RunEvent> = events_of(&rig, &run.id)
+            .into_iter()
+            .filter(|event| event.kind == EventKind::EgressBlocked)
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0].payload,
+            r#"{"host":"evil.example","reason":"No matching allow rule (default deny)","count":3}"#
+        );
+        assert!(
+            events[1].payload.contains(r#""host":"say \"hi\".example""#),
+            "{}",
+            events[1].payload
+        );
+    }
+
+    #[test]
+    fn a_launcher_whose_machine_does_not_back_the_allowlist_warns_in_the_log_of_every_run() {
+        let mut rig = rig(Harness::new(), vec![]);
+        rig.executor = RunExecutor::new(
+            ExecutorPorts {
+                link: rig.link.clone(),
+                launcher: Arc::new(
+                    ScriptedLauncher::new(vec![Script::ok(&["text:done"])])
+                        .with_warning("sbx policy is not default deny"),
+                ),
+                driver: Arc::new(StubDriver),
+                workspace: Arc::new(StubWorkspace {
+                    dir: "/work/fogon/FOGO-1".into(),
+                    refuse: None,
+                }),
+                clock: rig.harness.clock.clone(),
+                gateway: None,
+            },
+            ExecutorConfig::default(),
+        );
+        post(&rig, "work", None);
+        let run = run_to_end(&rig);
+        let warnings: Vec<String> = events_of(&rig, &run.id)
+            .into_iter()
+            .filter(|event| event.kind == EventKind::Text && event.payload.contains("default deny"))
+            .map(|event| event.payload)
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("egress warning: "),
+            "{}",
+            warnings[0]
+        );
+    }
+
+    #[test]
+    fn a_run_nothing_refused_has_no_egress_event() {
+        let rig = rig(Harness::new(), vec![Script::ok(&["text:done"])]);
+        post(&rig, "work", None);
+        let run = run_to_end(&rig);
+        assert!(
+            events_of(&rig, &run.id)
+                .iter()
+                .all(|event| event.kind != EventKind::EgressBlocked)
+        );
+    }
+}

@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 38);
+    assert_eq!(applied.len(), 39);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -1652,10 +1652,10 @@ async fn migration_39_adds_workspace_tickets_and_keeps_what_was_there() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = db_path(&dir);
     {
-        let v37 = SqliteStateStore::open_with(&path, &migrations()[..37])
+        let v38 = SqliteStateStore::open_with(&path, &migrations()[..38])
             .await
-            .expect("open v37");
-        drop(v37);
+            .expect("open v38");
+        drop(v38);
         let mut conn = raw(&path).await;
         for statement in [
             "INSERT INTO workspaces (name, created_at) VALUES ('default', 1) ON CONFLICT DO NOTHING",

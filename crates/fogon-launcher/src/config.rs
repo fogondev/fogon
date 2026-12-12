@@ -64,6 +64,8 @@ struct Raw {
     max_vms: Option<u32>,
     idle_stop_minutes: Option<u32>,
     #[serde(default)]
+    strict_egress: bool,
+    #[serde(default)]
     pass_env: Vec<String>,
     #[serde(default)]
     network: Vec<String>,
@@ -102,6 +104,9 @@ pub struct SandboxConfig {
     pub max_vms: u32,
     /// Minutes without a run before a microVM is stopped (not removed); 0 never stops it.
     pub idle_stop_minutes: u32,
+    /// Refuse every run when the machine's `sbx` policy is not default-deny (T3.6): without it
+    /// the run goes ahead with a warning in its log and the runtime reports reduced isolation.
+    pub strict_egress: bool,
     /// Extra variable names passed into a run from the launcher's environment.
     pub pass_env: Vec<String>,
     /// Network allow rules for every sandbox.
@@ -214,6 +219,7 @@ impl SandboxConfig {
             git_email: raw.git_email,
             max_vms,
             idle_stop_minutes,
+            strict_egress: raw.strict_egress,
             pass_env: raw.pass_env,
             network: raw.network,
             mounts: raw

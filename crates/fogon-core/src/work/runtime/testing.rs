@@ -13,8 +13,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use super::{
-    Canceller, Decoded, DriverError, Invocation, LaunchError, Launcher, McpStdio, Process,
-    ProcessExit, ProviderDriver, RunOwner, StreamDecoder, StreamEnd, Turn, Workspace,
+    BlockedHost, Canceller, Decoded, DriverError, Invocation, LaunchError, Launcher, McpStdio,
+    Process, ProcessExit, ProviderDriver, RunOwner, StreamDecoder, StreamEnd, Turn, Workspace,
     WorkspaceError,
 };
 use crate::work::domain::{AgentName, ConversationId, EventKind, RunUsage, TicketKey};
@@ -51,6 +51,8 @@ pub struct ScriptedLauncher {
     terminations: Arc<Mutex<Vec<Duration>>>,
     owners: Mutex<Vec<RunOwner>>,
     mcp_stdio: McpStdio,
+    blocked: Mutex<VecDeque<Vec<BlockedHost>>>,
+    warning: Mutex<Option<String>>,
 }
 
 impl ScriptedLauncher {
@@ -68,6 +70,27 @@ impl ScriptedLauncher {
     #[must_use]
     pub fn with_mcp_stdio(mut self, mcp_stdio: McpStdio) -> Self {
         self.mcp_stdio = mcp_stdio;
+        self
+    }
+
+    /// The hosts its egress policy refuses, one list per call of `blocked_hosts` (a launcher
+    /// that reports each refusal once: later calls find the list empty).
+    ///
+    /// # Panics
+    /// Never, short of a poisoned lock.
+    #[must_use]
+    pub fn with_blocked(self, reads: Vec<Vec<BlockedHost>>) -> Self {
+        *self.blocked.lock().unwrap() = reads.into();
+        self
+    }
+
+    /// The warning its `egress_warning` gives.
+    ///
+    /// # Panics
+    /// Never, short of a poisoned lock.
+    #[must_use]
+    pub fn with_warning(self, warning: &str) -> Self {
+        *self.warning.lock().unwrap() = Some(warning.to_owned());
         self
     }
 
@@ -103,6 +126,14 @@ impl ScriptedLauncher {
 impl Launcher for ScriptedLauncher {
     fn mcp_stdio(&self) -> McpStdio {
         self.mcp_stdio
+    }
+
+    fn egress_warning(&self) -> Option<String> {
+        self.warning.lock().unwrap().clone()
+    }
+
+    async fn blocked_hosts(&self, _owner: &RunOwner) -> Vec<BlockedHost> {
+        self.blocked.lock().unwrap().pop_front().unwrap_or_default()
     }
 
     async fn launch_for(
@@ -198,6 +229,10 @@ impl ProviderDriver for StubDriver {
 
     fn capabilities(&self) -> crate::work::runtime::Capabilities {
         crate::work::runtime::Capabilities::ALL
+    }
+
+    fn egress_hosts(&self) -> Vec<String> {
+        vec!["api.stub.test".to_owned()]
     }
 
     fn invocation(&self, turn: &Turn<'_>) -> Result<Invocation, DriverError> {

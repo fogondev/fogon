@@ -462,6 +462,10 @@ pub struct AgentDto {
     /// The MCP servers it declares besides `fogon` (S7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerDto>,
+    /// How much structure its rendered base prompt carries: `lean` or `guided`; absent: the
+    /// legacy profile's, else `lean` (T2.4d).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     /// The template it was created from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
@@ -486,6 +490,7 @@ impl From<&Agent> for AgentDto {
                 image: a.sandbox_image.clone(),
             },
             mcp_servers: a.mcp_servers.iter().map(McpServerDto::from).collect(),
+            harness: a.harness.clone(),
             template: a.template.clone(),
             created_at: a.created_at,
             updated_at: a.updated_at,
@@ -509,6 +514,7 @@ impl TryFrom<AgentDto> for Agent {
             guardrails: dto.guardrails.try_into()?,
             sandbox_image: dto.sandbox.image,
             mcp_servers: mcp_servers_from(dto.mcp_servers)?,
+            harness: dto.harness,
             template: dto.template,
             created_at: dto.created_at,
             updated_at: dto.updated_at,
@@ -1915,6 +1921,9 @@ pub struct CreateAgentBody {
     /// The MCP servers of the agent (the template has none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<Vec<McpServerDto>>,
+    /// The harness of the agent: `lean` or `guided` (the template has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 impl CreateAgentBody {
@@ -1935,6 +1944,7 @@ impl CreateAgentBody {
             talk_settings: self.talk.as_ref().map(TalkDto::settings),
             sandbox_image: self.sandbox.as_ref().and_then(|s| s.image.clone()),
             mcp_servers: self.mcp_servers.clone().map(mcp_servers_from).transpose()?,
+            harness: self.harness.clone(),
             guardrails: self
                 .guardrails
                 .clone()
@@ -1973,6 +1983,9 @@ pub struct PutAgentBody {
     /// The MCP servers it declares besides `fogon`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerDto>,
+    /// How much structure its rendered base prompt carries: `lean` or `guided`; absent clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     /// Ignored.
     #[serde(default, skip_serializing)]
     pub template: Option<String>,
@@ -1999,6 +2012,7 @@ impl PutAgentBody {
         agent.guardrails = self.guardrails.try_into()?;
         agent.sandbox_image = self.sandbox.image;
         agent.mcp_servers = mcp_servers_from(self.mcp_servers)?;
+        agent.harness = self.harness;
         Ok(agent)
     }
 }

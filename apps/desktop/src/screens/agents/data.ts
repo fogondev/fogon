@@ -78,6 +78,25 @@ export function isSandboxImage(value: string): boolean {
   );
 }
 
+/**
+ * Whether `value` is a host the daemon takes as an egress addition: a name (`registry.example.com`) or a `*.` wildcard
+ * with at least two labels after it. No URL, path, port or user; case is folded to lower by the daemon.
+ */
+export function isEgressHost(value: string): boolean {
+  const host = value.toLowerCase();
+  const name = host.startsWith("*.") ? host.slice(2) : host;
+  const labels = name.split(".");
+  if (name === "" || name.length > 253 || (host.startsWith("*.") && labels.length < 2)) {
+    return false;
+  }
+  return labels.every((label) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
+}
+
+/** The hosts of an egress field: split on commas or spaces, lowercased, without empty entries or repeats. */
+export function egressList(text: string): string[] {
+  return [...new Set(words(text).map((host) => host.toLowerCase()))].sort();
+}
+
 /** The path of the agents of `workspace`, or of one of them. */
 export function agentsPath(workspace: string, name?: string): string {
   return buildPath(name === undefined ? ["agents"] : ["agents", name], { workspace });

@@ -318,6 +318,8 @@ pub struct AgentOverrides {
     pub sandbox_image: Option<String>,
     /// MCP servers instead of none (the template has none).
     pub mcp_servers: Option<Vec<McpServer>>,
+    /// Its harness, `lean` or `guided` (the template has none).
+    pub harness: Option<String>,
 }
 
 /// The control plane (D117): the use cases of the orchestrator over its ports.
@@ -538,6 +540,7 @@ impl ControlPlane {
         agent.guardrails = overrides.guardrails.unwrap_or(source.guardrails);
         agent.sandbox_image = overrides.sandbox_image;
         agent.mcp_servers = overrides.mcp_servers.unwrap_or_default();
+        agent.harness = overrides.harness;
         agent.template = Some(source.name);
         self.store.put_agent(&agent).await?;
         Ok(self

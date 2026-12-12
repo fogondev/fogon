@@ -24,7 +24,9 @@ A remote orchestrator needs a user token: `fogon login`, or the variable `FOGON_
 
 ## `fogon init`
 
-Sets the machine up and writes `~/.fogon/factory.yaml` (never with a token), then runs the doctor.
+Sets the machine up and writes `~/.fogon/factory.yaml` (never with a token), then runs the doctor. The file is
+machine config only (D151): the orchestrator, the provider, the memory repository and the usage-data answer.
+Projects and agents are definitions of the orchestrator, not lines of this file.
 
 ```sh
 fogon init                                              # asks; local is the default
@@ -37,6 +39,18 @@ It asks, in order: local or remote (and the URL), the launcher (local only), pro
 the usage-data answer. Every question has a flag; without a terminal a missing answer is a usage error. Without
 `--yes` it only prints the plan. An existing file is kept unless `--replace` (the old one is saved as
 `factory.yaml.bak.<time>`). With the `sbx` launcher and projects, the runtime makes each sandbox on its first run.
+
+`--project <clone>` opens the clone as a project folder, exactly as `fogon project add` does (it must be inside your
+home): it is listed in `~/.fogon/folders.yaml` and its `.fogon/project.yaml` is created when missing. Nothing about it
+is written to `factory.yaml`. Run `fogon sync` afterwards to create the project in the orchestrator.
+
+### Legacy `projects:` and `agent_profiles:`
+
+Older files still list `projects:` and `agent_profiles:`. They are read as before, and every command that loads the file
+prints one warning: `factory.yaml still defines projects and agent_profiles ... Run `fogon export` ...`. Nothing is
+lost: `fogon sync` still converts them into agents and assignments. To migrate, run `fogon export -o fogon.yaml
+--orchestrator <url>` after a sync, keep that file with `fogon apply`, and delete the two keys from `factory.yaml`.
+A project with no profile of its own uses the agent `default`, made from the first entry of `providers:`.
 
 ## `fogon login` and `fogon logout`
 
@@ -117,9 +131,12 @@ failed, 2 on a usage error (a value that is empty or has a line break included).
 fogon agent ls [--project <name>]
 fogon agent show <name>
 fogon agent create <name> [--template generic] [--model <m>] [--effort <e>] [--talk-model <m>] [--talk-effort <e>]
-                   [--talk-budget <tokens>] [--sandbox-image <image>] [--instructions-file <path>]
-fogon agent update <name> (--sandbox-image <image> | --clear-sandbox-image)
+                   [--talk-budget <tokens>] [--sandbox-image <image>] [--harness lean|guided] [--instructions-file <path>]
+fogon agent update <name> (--sandbox-image <image> | --clear-sandbox-image | --harness lean|guided | --clear-harness)...
 fogon agent rm <name>
+fogon agent egress ls <agent>
+fogon agent egress allow <agent> <host>...
+fogon agent egress rm <agent> <host>...
 fogon agent mcp ls <agent>
 fogon agent mcp add <agent> <server> (--command <program> [--arg <a>]... [--install <cmd>] | --url <https-url>)
                    [--secret <NAME>]... [--tool <tool>]... [--replace]
@@ -142,7 +159,10 @@ when left out); `show` prints all three. The same three are `talk.model`, `talk.
 `fogond`'s agent routes (`null` clears one). `--sandbox-image` sets the image the agent's sandboxes start from
 (`sandbox.image`: one word of at most 256 characters with no spaces, control characters or leading `-`; the machine's
 own image when left out, see [`fogon sandbox`](#fogon-sandbox)). `update` changes it later (`--clear-sandbox-image` goes
-back to the machine's) and touches nothing else of the agent; `show` prints it as `sandbox image`. `ls`
+back to the machine's) and touches nothing else of the agent; `show` prints it as `sandbox image`. `--harness` (`lean` or `guided`, D104)
+sets how much structure the base prompt that `fogon sync` renders for the agent's projects carries; without it the
+legacy `agent_profiles` entry's harness applies, else `lean` (`--clear-harness` goes back to that; `show` prints it as
+`harness`). `update` takes the flags it names and keeps the rest. `ls`
 prints one agent per line (name, template, provider, model); with `--project` only the ones assigned to it, the
 project's default marked `(default)`. `assign --default` also makes the agent the project's default, the one that
 takes its tickets unless one names another. `rm` and `unassign` are refused for a project's default agent: make
@@ -152,6 +172,16 @@ A run is queued for one agent and keeps it: `take` on a ticket whose run is stil
 queues a new one for the new agent, while a run that is already claimed or running finishes with the agent that started it
 (`take` is refused until it is over, and the next run is queued for the agent the ticket names by then). The agents'
 `max_parallel_runs` count runs by the agent they were queued for.
+
+### Egress of an agent (S7)
+
+The sandbox of an agent reaches only the hosts Fogón computes (the provider's API, the git host of the project, the
+registries of its stack, its `https` MCP servers) and the ones added to the agent. `egress allow` adds hosts (a name such
+as `registry.example.com`, or `*.example.org` for its subdomains; no URL, no port, lowercased), `egress rm` takes them off
+(a host that is not on the list is an error) and `egress ls` prints the additions, sorted, or `no additions`; `show` prints
+`egress additions:`. They are the agent's `guardrails.network.allow`, so `apply` and `export` carry them. Changing the
+list needs an admin token. A sandbox with a run in it takes a new host at once; see
+[Egress](orchestrator-and-runtimes.md#egress-denied-by-default-in-the-pair-sandbox).
 
 ### MCP servers of an agent (S7)
 
@@ -210,6 +240,16 @@ sync from touching an agent, run `fogon export`, remove the profile from `factor
 `factory.yaml` at the next sync (fogond also applies the projects when it starts), and an agent made in the app whose
 name is a profile's is adopted the same way. The plan lists the agents first, then the projects, then the assignments.
 
+The prompt sync renders for a project is made with the harness of the agent that runs it (`harness`, set with
+`fogon agent`, `fogon apply` or `fogon export`), falling back to the legacy profile's. `base_branch` and
+`done_criteria` come from the repo's `.fogon/project.yaml` at every sync: the repo wins for them (D151).
+
+A project opened from a folder (`fogon project add`) is seeded from its `.fogon/project.yaml` once: its name and
+repositories belong to the orchestrator afterwards. If the file later lists other repositories, the plan warns
+(`lists other repositories`) and keeps the orchestrator's; if it names the project differently, the load warns and the
+name the folder was opened with stays. Sync never overwrites either. Projects `factory.yaml` still lists (legacy) keep
+being applied from the file until you migrate with `fogon export`.
+
 ## `fogon apply` and `fogon export`
 
 The declarative mode (D139): the agents and projects of a workspace as a file you version, and the commands that
@@ -261,6 +301,7 @@ agents:
         args: ["-y", "@acme/mcp"]
         secrets: [ACME_TOKEN]
         tools: [search]     # explicit allow-list, no wildcard
+    harness: "lean"         # optional, lean or guided; absent: the legacy profile's, else lean
     guardrails:             # optional, see guardrails.md
       commands:
         deny: ["git push --force"]
@@ -313,7 +354,9 @@ fogon project add ~/code/shop --name shop   # opens a folder as a project (.fogo
 fogon project remove shop                   # closes it; the folder is untouched
 ```
 
-Run `fogon sync` afterwards. Closing a project never deletes it from the orchestrator.
+Run `fogon sync` afterwards. Closing a project never deletes it from the orchestrator. Neither command writes
+`projects:` or `agent_profiles:` to `factory.yaml` (D151); a project that file still lists (legacy) cannot be closed
+from here.
 
 ## `fogon sandbox`
 

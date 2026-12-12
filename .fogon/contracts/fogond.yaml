@@ -1,3 +1,12 @@
+# T3.6 (egress additions per agent, S7, D144; 2.14.0, additive): `Agent` carries `egress`
+# (`{allow: [host]}`: the hosts added to the ones Fogón computes, sorted, lowercased; empty by default) and `AgentUpdate` takes
+# it as the whole list (`{allow: []}` clears it; absent keeps it). A host is a name (`registry.example.com`) or a `*.` wildcard
+# of at least two labels, no URL, no port: a bad one is `400 invalid_body` and nothing changes.
+#
+# T2.4d (harness per agent, S2, D151; 2.13.0, additive): `Agent` carries `harness` (`lean`, `guided` or null: the legacy
+# profile's, else `lean`), which `createAgent` and `updateAgent` take (null clears it on update; a body without `harness`
+# leaves it). Anything else answers `400 invalid_body`. `fogon sync` renders the base prompt of the agent's projects with it.
+#
 # T3.5 (MCP servers per agent, S7, D144; 2.12.0, additive): `Agent` carries
 # `mcp_servers` (`AgentMcpServer`: the servers it declares besides `fogon`, which is always present and never listed),
 # which `createAgent` and `updateAgent` take (naming the list replaces it, `[]` clears it, a body without it leaves it). A
@@ -114,7 +123,7 @@
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
 #
-# Workspace tickets (S5, T7.1, D142; 2.15.0, additive; 2.13.0 and 2.14.0 belong to other tasks of the same train):
+# Workspace tickets (S5, T7.1, D142; 2.15.0, additive):
 # `GET` and `POST /v1/workspace-tickets` list and create the tickets of the workspace itself (`ACME-N`: the inbox, epics
 # and planning), each with its project children and a state derived from them. A workspace ticket never gets a code run.
 #
@@ -2087,6 +2096,8 @@ components:
         - talk
         - sandbox
         - mcp_servers
+        - egress
+        - harness
         - projects
         - default_for
         - created_at
@@ -2109,6 +2120,8 @@ components:
         talk: { $ref: "#/components/schemas/AgentTalk" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" } }
+        egress: { $ref: "#/components/schemas/AgentEgress" }
+        harness: { $ref: "#/components/schemas/AgentHarness" }
         projects:
           type: array
           description: The projects it is assigned to, by name.
@@ -2119,6 +2132,11 @@ components:
           items: { type: string }
         created_at: { $ref: "#/components/schemas/NullableTimestamp" }
         updated_at: { $ref: "#/components/schemas/NullableTimestamp" }
+
+    AgentHarness:
+      type: [string, "null"]
+      enum: [lean, guided, null]
+      description: How much structure the base prompt of the agent's projects carries; null means the legacy profile's, else `lean`.
 
     AgentTemplate:
       type: object
@@ -2145,6 +2163,18 @@ components:
         talk: { $ref: "#/components/schemas/AgentTalk" }
         sandbox: { $ref: "#/components/schemas/AgentSandboxUpdate" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" }, description: The whole list; it replaces the agent's servers. }
+        harness: { type: string, enum: [lean, guided] }
+
+    AgentEgress:
+      type: object
+      additionalProperties: false
+      required: [allow]
+      description: The hosts an agent may reach besides the ones Fogón computes (provider API, git hosts, registries, `http` MCP servers).
+      properties:
+        allow:
+          type: array
+          maxItems: 200
+          items: { type: string, maxLength: 253, description: "A host name or a `*.domain` wildcard; no URL, no port." }
 
     AgentSandboxUpdate:
       type: object
@@ -2167,6 +2197,8 @@ components:
         talk: { $ref: "#/components/schemas/AgentTalk" }
         sandbox: { $ref: "#/components/schemas/AgentSandboxUpdate" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" }, description: The whole list; it replaces the agent's servers. }
+        egress: { $ref: "#/components/schemas/AgentEgress" }
+        harness: { $ref: "#/components/schemas/AgentHarness" }
 
     WorkspaceTicket:
       type: object

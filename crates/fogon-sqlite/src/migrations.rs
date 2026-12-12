@@ -211,7 +211,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_run_agents(),
         add_agent_sandbox_image(),
         add_agent_mcp_servers(),
-        // Version 38 belongs to T3.6 (egress); T7.1 holds 39.
+        add_agent_harness(),
         add_workspace_tickets(),
     ]
 }
@@ -351,6 +351,21 @@ fn add_agent_mcp_servers() -> Migration {
     }
 }
 
+/// Migration 38: the harness of agents (S2, T2.4d, D151): one nullable text column on
+/// `work_agents` (`lean` or `guided`; null: the legacy profile's, else `lean`). Version 37 is the
+/// MCP servers. Additive: no pre-migration backup, but a build that does not know this migration
+/// refuses the file (`NewerSchema`).
+fn add_agent_harness() -> Migration {
+    Migration {
+        version: 38,
+        name: "add_agent_harness",
+        statements: vec![add_to(
+            WorkAgents::Table,
+            null_text_col(WorkAgents::Harness),
+        )],
+    }
+}
+
 /// Migration 39: workspace tickets (S5, T7.1, D142). `workspaces` gets a nullable `key_prefix` (the
 /// `ACME` of `ACME-3`; null: the workspace takes no tickets yet) and its own `next_number`
 /// counter. `work_workspace_tickets` holds the tickets of a workspace itself, in a table of their
@@ -359,7 +374,7 @@ fn add_agent_mcp_servers() -> Migration {
 /// key of the workspace ticket a project ticket is a child of. No foreign keys, as in migration
 /// 30: the store checks the workspace, the parent and the prefix when it writes. Additive: no
 /// pre-migration backup, but a build that does not know this migration refuses the file
-/// (`NewerSchema`). Version 38 is the egress of T3.6.
+/// (`NewerSchema`).
 fn add_workspace_tickets() -> Migration {
     let mut next_number = big_col(Workspaces::NextNumber);
     next_number.default(0);

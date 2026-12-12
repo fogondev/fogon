@@ -27,11 +27,14 @@ pub enum EventKind {
     Problem,
     /// What `deliver_result` delivered.
     Result,
+    /// A host the sandbox's egress policy refused during the run (S7, T3.6): the payload is JSON,
+    /// `{"host", "reason", "count"}`. The runtime adds it after the run, from the launcher.
+    EgressBlocked,
 }
 
 impl EventKind {
     /// Every kind.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Session,
         Self::Text,
         Self::ToolUse,
@@ -40,6 +43,7 @@ impl EventKind {
         Self::Refusal,
         Self::Problem,
         Self::Result,
+        Self::EgressBlocked,
     ];
 
     /// The name stored.
@@ -54,6 +58,7 @@ impl EventKind {
             Self::Refusal => "refusal",
             Self::Problem => "problem",
             Self::Result => "result",
+            Self::EgressBlocked => "egress_blocked",
         }
     }
 }

@@ -388,6 +388,7 @@ pub(crate) enum WorkAgents {
     Guardrails,
     SandboxImage,
     McpServers,
+    Harness,
 }
 
 #[derive(Iden, Clone, Copy)]

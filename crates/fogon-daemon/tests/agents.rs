@@ -575,3 +575,133 @@ fn an_agent_declares_mcp_servers_that_are_set_replaced_and_cleared_and_fogon_is_
         json!([servers[1].clone()])
     );
 }
+
+#[test]
+fn an_agent_has_egress_additions_that_are_set_replaced_kept_and_cleared() {
+    let (_home, daemon) = started();
+    let plain = daemon
+        .post("/v1/agents", &json!({"name": "dev"}), &[])
+        .json();
+    assert_eq!(plain["egress"], json!({"allow": []}), "none by default");
+
+    let set = daemon.post(
+        "/v1/agents/dev",
+        &json!({"egress": {"allow": ["Registry.Example.com", "*.cdn.example.org"]}}),
+        &[],
+    );
+    assert_eq!(set.status, 200, "{}", set.body);
+    assert_eq!(
+        set.json()["egress"],
+        json!({"allow": ["*.cdn.example.org", "registry.example.com"]}),
+        "lowercased and sorted"
+    );
+    // A body that does not name it leaves it; naming it replaces the whole list.
+    let kept = daemon
+        .post("/v1/agents/dev", &json!({"instructions": "x"}), &[])
+        .json();
+    assert_eq!(kept["egress"]["allow"].as_array().unwrap().len(), 2);
+    let replaced = daemon
+        .post(
+            "/v1/agents/dev",
+            &json!({"egress": {"allow": ["a.example.com"]}}),
+            &[],
+        )
+        .json();
+    assert_eq!(replaced["egress"], json!({"allow": ["a.example.com"]}));
+    let cleared = daemon
+        .post("/v1/agents/dev", &json!({"egress": {"allow": []}}), &[])
+        .json();
+    assert_eq!(cleared["egress"], json!({"allow": []}));
+}
+
+#[test]
+fn a_bad_egress_host_is_refused_and_nothing_changes() {
+    let (_home, daemon) = started();
+    daemon.post("/v1/agents", &json!({"name": "dev"}), &[]);
+    daemon.post(
+        "/v1/agents/dev",
+        &json!({"egress": {"allow": ["ok.example.com"]}}),
+        &[],
+    );
+    for bad in [
+        "https://evil.example/x",
+        "host.example:80",
+        "*.com",
+        "a b",
+        "",
+    ] {
+        let refused = daemon.post(
+            "/v1/agents/dev",
+            &json!({"egress": {"allow": ["fine.example.com", bad]}}),
+            &[],
+        );
+        assert_eq!(refused.status, 400, "{bad}: {}", refused.body);
+    }
+    assert_eq!(
+        daemon.get("/v1/agents/dev", &[]).json()["egress"],
+        json!({"allow": ["ok.example.com"]})
+    );
+}
+
+#[test]
+fn an_agent_has_an_optional_harness_that_is_set_changed_kept_and_cleared() {
+    let (_home, daemon) = started();
+    let plain = daemon
+        .post("/v1/agents", &json!({"name": "plain"}), &[])
+        .json();
+    assert_eq!(
+        plain["harness"],
+        Value::Null,
+        "absent: the profile's, else lean"
+    );
+
+    let made = daemon.post(
+        "/v1/agents",
+        &json!({"name": "small", "harness": "guided"}),
+        &[],
+    );
+    assert_eq!(made.status, 201, "{}", made.body);
+    assert_eq!(made.json()["harness"], "guided");
+
+    // A body that does not name the harness leaves it as it is, sandbox included.
+    let other = daemon
+        .post("/v1/agents/small", &json!({"instructions": "x"}), &[])
+        .json();
+    assert_eq!(other["harness"], "guided");
+    let changed = daemon
+        .post("/v1/agents/small", &json!({"harness": "lean"}), &[])
+        .json();
+    assert_eq!(changed["harness"], "lean");
+    assert_eq!(
+        daemon.get("/v1/agents/small", &[]).json()["harness"],
+        "lean"
+    );
+    let cleared = daemon
+        .post("/v1/agents/small", &json!({"harness": null}), &[])
+        .json();
+    assert_eq!(cleared["harness"], Value::Null);
+}
+
+#[test]
+fn a_harness_that_is_not_lean_or_guided_is_refused_and_nothing_changes() {
+    let (_home, daemon) = started();
+    for bad in ["", "heavy", "Lean"] {
+        let reply = daemon.post("/v1/agents", &json!({"name": "bad", "harness": bad}), &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{bad:?}: {}",
+            reply.body
+        );
+        assert!(reply.body.contains("harness"), "{}", reply.body);
+    }
+    assert_eq!(daemon.get("/v1/agents/bad", &[]).status, 404);
+    daemon.post(
+        "/v1/agents",
+        &json!({"name": "ok", "harness": "guided"}),
+        &[],
+    );
+    let reply = daemon.post("/v1/agents/ok", &json!({"harness": "heavy"}), &[]);
+    assert_eq!((reply.status, reply.code().as_str()), (400, "invalid_body"));
+    assert_eq!(daemon.get("/v1/agents/ok", &[]).json()["harness"], "guided");
+}

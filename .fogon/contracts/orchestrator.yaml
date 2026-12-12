@@ -94,7 +94,8 @@
 # refused `400`. A runtime whose launcher makes a sandbox per agent and project makes it from that image; an edit never
 # touches a sandbox with a run in it, and the next run that finds it idle makes it again from the new image. An older
 # runtime ignores the field. As every edit, `EditAgentBody` is the whole agent: without `sandbox` it clears the image.
-# Workspace tickets (S5, T7.1, D142; 1.16.0, additive; 1.14.0 and 1.15.0 belong to other tasks of the same train): a workspace has an
+#
+# Workspace tickets (S5, T7.1, D142; 1.16.0, additive): a workspace has an
 # optional ticket `key_prefix` (2 to 6 characters of `A-Z0-9`, unique across the workspaces and the projects; set when it is
 # created or with `PATCH /v1/workspaces/{ws}`, and fixed once it has tickets) and its own tickets, `ACME-N`, with their own
 # counter: the inbox, epics and planning. They live under `/v1/workspaces/{ws}/workspace-tickets` (alias
@@ -109,6 +110,21 @@
 # without them it moves along the same table as a project ticket. `Ticket.parent` shows the key of its parent, and a confirmed
 # whole-workspace proposal shows the `parent` it made, together with its project children, in one step. The clients of
 # 1.15 and older ignore every new field.
+#
+# Blocked hosts in the run log (S7, T3.6, D144; 1.15.0, additive): a runtime whose launcher
+# enforces egress (the `sbx` pair sandbox) adds an `egress_blocked` event for each host the sandbox's policy refused during
+# a run. Its `payload` is JSON text `{"host": string, "reason": string, "count": integer}`: `count` is the refusals since
+# the host was last reported, so a host is reported once per run in which it is refused again. An orchestrator older than 1.15.0 refuses an unknown kind, so a
+# runtime asks `/v1/version` once and sends each `egress_blocked` to an older one as a `text` event reading
+# `egress blocked: <json>` (same seq); a reader of 1.15.0 or later should skip a kind it does not know. The allowlist itself is computed on the runtime (provider API, git hosts of the project's repos,
+# registries of the stack, `http` MCP servers, plus the agent's `guardrails.network.allow`); the contract carries no new
+# field for it. A runtime whose launcher cannot enforce egress (`docker`, `host`) lists `reduced-isolation` next to its
+# launcher in `RegisterBody.launchers`.
+#
+# The harness of an agent (S2, T2.4d, D151; 1.14.0, additive): `Agent`, `CreateAgentBody` and `EditAgentBody` carry an optional
+# `harness`, `lean` or `guided`: how much structure the base prompt that `fogon sync` renders for the projects of the agent
+# carries. Absent means the one of the legacy `agent_profiles` entry, else `lean`. Anything else is refused `400`. As every
+# edit, `EditAgentBody` is the whole agent: without `harness` it clears it.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
@@ -2522,6 +2538,10 @@ components:
         url: { type: string, description: "`http`: https, or http for localhost." }
         secrets: { type: array, items: { type: string }, description: Names of secrets the run injects; an `http` server takes one at most. }
         tools: { type: array, items: { type: string }, description: The tools the agent may call (the guard enforces it); none listed allows none. }
+    AgentHarness:
+      type: string
+      enum: [lean, guided]
+      description: "How much structure the base prompt rendered for the agent's projects carries; the legacy profile's, else `lean`, when absent."
 
     Agent:
       type: object
@@ -2537,6 +2557,7 @@ components:
         guardrails: { $ref: "#/components/schemas/Guardrails" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
+        harness: { $ref: "#/components/schemas/AgentHarness" }
         template: { type: string, description: "The template it was created from; an edit never changes it." }
         created_at: { type: integer }
         updated_at: { type: integer }
@@ -2577,6 +2598,7 @@ components:
         guardrails: { $ref: "#/components/schemas/Guardrails" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
+        harness: { $ref: "#/components/schemas/AgentHarness" }
 
     EditAgentBody:
       type: object
@@ -2591,6 +2613,7 @@ components:
         guardrails: { $ref: "#/components/schemas/Guardrails" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
+        harness: { $ref: "#/components/schemas/AgentHarness" }
         template: { type: string, description: "Ignored: an edit never changes the template." }
 
     AgentRef:
@@ -2837,7 +2860,7 @@ components:
         run: { type: string }
         seq: { type: integer, minimum: 1 }
         at: { type: integer }
-        kind: { type: string, enum: [session, text, tool_use, tool_result, usage, refusal, problem, result] }
+        kind: { type: string, enum: [session, text, tool_use, tool_result, usage, refusal, problem, result, egress_blocked] }
         payload: { type: string, maxLength: 16384, x-fogon-untrusted: true }
         truncated: { type: boolean, default: false }
 
@@ -2930,7 +2953,7 @@ components:
         name: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$" }
         labels: { type: array, maxItems: 16, items: { type: string, minLength: 1, maxLength: 64 } }
         providers: { type: array, minItems: 1, maxItems: 8, items: { type: string, minLength: 1, maxLength: 64 } }
-        launchers: { type: array, maxItems: 8, items: { type: string, minLength: 1, maxLength: 64 } }
+        launchers: { type: array, maxItems: 8, items: { type: string, minLength: 1, maxLength: 64 }, description: "How the runtime isolates its agents (`sbx`, `docker`, `host`); `reduced-isolation` is added by a launcher that cannot enforce the egress allowlist (T3.6)." }
         capacity: { type: integer, minimum: 1, maximum: 64 }
         public_key: { type: string, pattern: "^age1[a-z0-9]{58}$", description: "The runtime's public `age` key, which clients encrypt its secrets to (S6)." }
 

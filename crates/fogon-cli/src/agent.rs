@@ -9,7 +9,7 @@ use clap::{ArgGroup, Args, Subcommand};
 use fogon_core::factory::application::CredentialStore;
 use fogon_core::work::application::{AgentOverrides, WorkError};
 use fogon_core::work::domain::{
-    Agent, AgentName, McpServer, McpTransport, SecretName, TalkSettings, TicketKey,
+    Agent, AgentName, HostPattern, McpServer, McpTransport, SecretName, TalkSettings, TicketKey,
     validate_sandbox_image,
 };
 use fogon_orchestrator_client::UserClient;
@@ -45,6 +45,15 @@ pub(crate) enum AgentCommand {
     /// lists the tools the agent may call: any tool not listed is blocked and logged.
     #[command(subcommand)]
     Mcp(McpCommand),
+    /// The hosts an agent may reach besides the ones Fogón computes: list, allow and remove them.
+    ///
+    /// Egress is denied by default in the agent's sandbox. Fogón allows the provider's API, the
+    /// git hosts of the project, the registries of its stack and the hosts of the agent's `http`
+    /// MCP servers; `allow` adds a host (a name like `registry.example.com`, or `*.example.org`
+    /// for its subdomains: no URL, no port) and needs an admin token. A sandbox with a run in it
+    /// takes a new host at once; a host taken off waits until the sandbox is idle.
+    #[command(subcommand)]
+    Egress(EgressCommand),
     /// Remove an agent (needs an admin token); refused while a project has it as its default.
     Rm(NameArgs),
     /// List the templates an agent can be created from: name and description.
@@ -82,6 +91,27 @@ pub(crate) enum McpCommand {
     Add(McpAddArgs),
     /// Remove an MCP server from an agent. `fogon` cannot be removed.
     Rm(McpRmArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum EgressCommand {
+    /// List the hosts added to an agent (the ones Fogón computes are not listed).
+    Ls(NameArgs),
+    /// Allow hosts for an agent.
+    Allow(EgressHostsArgs),
+    /// Take hosts off an agent's additions.
+    Rm(EgressHostsArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct EgressHostsArgs {
+    /// The agent's name.
+    agent: String,
+    /// The hosts: names or `*.domain` wildcards.
+    #[arg(required = true, value_name = "HOST")]
+    hosts: Vec<String>,
+    #[command(flatten)]
+    conn: Conn,
 }
 
 #[derive(Debug, Args)]
@@ -187,6 +217,10 @@ pub(crate) struct CreateArgs {
     /// image when left out.
     #[arg(long, value_name = "IMAGE")]
     sandbox_image: Option<String>,
+    /// How much structure the prompt `fogon sync` renders for its projects carries: `lean` or
+    /// `guided`. Without it, the legacy profile's, else `lean`.
+    #[arg(long, value_name = "HARNESS", value_parser = ["lean", "guided"])]
+    harness: Option<String>,
     /// A file with the agent's instructions, instead of the template's.
     #[arg(long, value_name = "PATH")]
     instructions_file: Option<PathBuf>,
@@ -195,7 +229,7 @@ pub(crate) struct CreateArgs {
 }
 
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("change").required(true).args(["sandbox_image", "clear_sandbox_image"])))]
+#[command(group(ArgGroup::new("change").required(true).multiple(true).args(["sandbox_image", "clear_sandbox_image", "harness", "clear_harness"])))]
 pub(crate) struct UpdateArgs {
     /// The agent's name.
     name: String,
@@ -205,6 +239,12 @@ pub(crate) struct UpdateArgs {
     /// Use the machine's own image again.
     #[arg(long)]
     clear_sandbox_image: bool,
+    /// How much structure the prompt `fogon sync` renders carries: `lean` or `guided`.
+    #[arg(long, value_name = "HARNESS", value_parser = ["lean", "guided"], conflicts_with = "clear_harness")]
+    harness: Option<String>,
+    /// Use the legacy profile's harness again (else `lean`).
+    #[arg(long)]
+    clear_harness: bool,
     #[command(flatten)]
     conn: Conn,
 }
@@ -250,7 +290,33 @@ struct Create {
     effort: Option<String>,
     talk: TalkSettings,
     sandbox_image: Option<String>,
+    harness: Option<String>,
     instructions: Option<String>,
+}
+
+/// What an update does to one optional field of an agent.
+enum Change {
+    Keep,
+    Clear,
+    Set(String),
+}
+
+impl Change {
+    fn of(clear: bool, value: Option<String>) -> Self {
+        match (clear, value) {
+            (true, _) => Self::Clear,
+            (false, Some(value)) => Self::Set(value),
+            (false, None) => Self::Keep,
+        }
+    }
+
+    fn apply(self, field: &mut Option<String>) {
+        match self {
+            Self::Keep => {}
+            Self::Clear => *field = None,
+            Self::Set(value) => *field = Some(value),
+        }
+    }
 }
 
 /// A command with what it names already parsed.
@@ -258,8 +324,19 @@ enum Action {
     Ls(Option<String>),
     Show(AgentName),
     Create(Create),
-    /// The image to set (none: clear it).
-    SetSandboxImage(AgentName, Option<String>),
+    /// What to change of an agent: absent keeps it, `Some(None)` clears it.
+    Update {
+        name: AgentName,
+        sandbox_image: Change,
+        harness: Change,
+    },
+    EgressLs(AgentName),
+    /// Hosts to add (`true`) or take off (`false`).
+    Egress {
+        agent: AgentName,
+        hosts: Vec<HostPattern>,
+        allow: bool,
+    },
     McpLs(AgentName),
     McpAdd {
         agent: AgentName,
@@ -329,6 +406,11 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
         AgentCommand::Ls(args) => (args.conn, Action::Ls(args.project)),
         AgentCommand::Show(args) => (args.conn, Action::Show(name(&args.name)?)),
         AgentCommand::Rm(args) => (args.conn, Action::Rm(name(&args.name)?)),
+        AgentCommand::Egress(EgressCommand::Ls(args)) => {
+            (args.conn, Action::EgressLs(name(&args.name)?))
+        }
+        AgentCommand::Egress(EgressCommand::Allow(args)) => egress_action(args, true, name)?,
+        AgentCommand::Egress(EgressCommand::Rm(args)) => egress_action(args, false, name)?,
         AgentCommand::Mcp(McpCommand::Ls(args)) => (args.conn, Action::McpLs(name(&args.name)?)),
         AgentCommand::Mcp(McpCommand::Rm(args)) => {
             if args.name == FOGON_SERVER {
@@ -390,8 +472,16 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
         }
         AgentCommand::Update(args) => {
             let agent = name(&args.name)?;
-            let image = image(args.sandbox_image)?;
-            (args.conn, Action::SetSandboxImage(agent, image))
+            let sandbox_image = Change::of(args.clear_sandbox_image, image(args.sandbox_image)?);
+            let harness = Change::of(args.clear_harness, args.harness);
+            (
+                args.conn,
+                Action::Update {
+                    name: agent,
+                    sandbox_image,
+                    harness,
+                },
+            )
         }
         AgentCommand::Create(args) => {
             let name = name(&args.name)?;
@@ -415,6 +505,7 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
                         budget_tokens: args.talk_budget,
                     },
                     sandbox_image,
+                    harness: args.harness,
                     instructions,
                 }),
             )
@@ -513,7 +604,32 @@ async fn execute(
             Err(error) => refused(err, &error),
         },
         Action::Create(create) => create_agent(err, client, create).await,
-        Action::SetSandboxImage(name, image) => set_sandbox_image(err, client, &name, image).await,
+        Action::Update {
+            name,
+            sandbox_image,
+            harness,
+        } => update_agent(err, client, &name, sandbox_image, harness).await,
+        Action::EgressLs(name) => match client.agent(&name).await {
+            Ok(agent) => {
+                let hosts = egress_additions(&agent);
+                if hosts.is_empty() {
+                    say(
+                        out,
+                        "no additions: only the hosts Fogón computes are allowed",
+                    );
+                }
+                for host in hosts {
+                    say(out, &host);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => refused(err, &error),
+        },
+        Action::Egress {
+            agent,
+            hosts,
+            allow,
+        } => change_egress(err, client, &agent, &hosts, allow).await,
         Action::McpLs(name) => match client.agent(&name).await {
             Ok(agent) => {
                 say(out, &format!("{FOGON_SERVER}  (always present)"));
@@ -657,6 +773,85 @@ fn describe(server: &McpServer) -> String {
     line
 }
 
+/// The `egress` command of one agent with its hosts checked: a bad one is a usage error before
+/// anything is sent.
+fn egress_action(
+    args: EgressHostsArgs,
+    allow: bool,
+    name: impl Fn(&str) -> Result<AgentName, Problem>,
+) -> Result<(Conn, Action), Problem> {
+    let agent = name(&args.agent)?;
+    let hosts = args
+        .hosts
+        .iter()
+        .map(|host| HostPattern::new(host).map_err(|error| Problem::Usage(error.to_string())))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((
+        args.conn,
+        Action::Egress {
+            agent,
+            hosts,
+            allow,
+        },
+    ))
+}
+
+/// The hosts added to an agent: its own `guardrails.network.allow`, sorted.
+fn egress_additions(agent: &Agent) -> Vec<String> {
+    let mut hosts: Vec<String> = agent
+        .guardrails
+        .network
+        .allow
+        .iter()
+        .map(|host| host.as_str().to_owned())
+        .collect();
+    hosts.sort();
+    hosts
+}
+
+/// Adds hosts to the agent's `guardrails.network.allow` or takes them off; everything else of the
+/// agent is written back as it was.
+async fn change_egress(
+    err: &mut dyn Write,
+    client: &UserClient,
+    name: &AgentName,
+    hosts: &[HostPattern],
+    allow: bool,
+) -> ExitCode {
+    let mut agent = match client.agent(name).await {
+        Ok(agent) => agent,
+        Err(error) => return refused(err, &error),
+    };
+    let list = &mut agent.guardrails.network.allow;
+    if allow {
+        for host in hosts {
+            if !list.contains(host) {
+                list.push(host.clone());
+            }
+        }
+    } else if let Some(missing) = hosts.iter().find(|host| !list.contains(host)) {
+        return failed(
+            err,
+            &format!("{} is not on the list of agent {name}", missing.as_str()),
+        );
+    } else {
+        list.retain(|host| !hosts.contains(host));
+    }
+    match client.edit_agent(&agent).await {
+        Ok(_) => {
+            let names: Vec<&str> = hosts.iter().map(HostPattern::as_str).collect();
+            let verb = if allow { "allowed" } else { "removed" };
+            let to = if allow { "for" } else { "from" };
+            say(
+                err,
+                &format!("{verb} {} {to} agent {name}", names.join(", ")),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => refused(err, &error),
+    }
+}
+
 /// Reads the agent, lets `change` edit its servers, and writes it back; everything else of the
 /// agent is written as it was. `change` answers the line to say, or why it refuses.
 async fn change_servers(
@@ -682,18 +877,21 @@ async fn change_servers(
     }
 }
 
-/// Sets or clears the sandbox image of an agent; everything else of it is written back as it was.
-async fn set_sandbox_image(
+/// Sets or clears the sandbox image and the harness of an agent; what is not named and everything
+/// else of it is written back as it was.
+async fn update_agent(
     err: &mut dyn Write,
     client: &UserClient,
     name: &AgentName,
-    image: Option<String>,
+    image: Change,
+    harness: Change,
 ) -> ExitCode {
     let mut agent = match client.agent(name).await {
         Ok(agent) => agent,
         Err(error) => return refused(err, &error),
     };
-    agent.sandbox_image = image;
+    image.apply(&mut agent.sandbox_image);
+    harness.apply(&mut agent.harness);
     match client.edit_agent(&agent).await {
         Ok(_) => {
             say(err, &format!("updated agent {name}"));
@@ -711,6 +909,7 @@ async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) 
         effort,
         talk,
         sandbox_image,
+        harness,
         instructions,
     } = create;
     // One request: the profile fields go on top of the template's inside the orchestrator.
@@ -720,6 +919,7 @@ async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) 
         effort,
         talk_settings: (talk != TalkSettings::default()).then_some(talk),
         sandbox_image,
+        harness,
         ..AgentOverrides::default()
     };
     let agent = match client.create_agent(&name, Some(&template), overrides).await {
@@ -769,29 +969,24 @@ async fn list(
     ExitCode::SUCCESS
 }
 
-fn show(out: &mut dyn Write, agent: &Agent) {
-    say(out, &format!("name: {}", agent.name));
-    say(out, &format!("workspace: {}", agent.workspace));
+/// The `egress additions:` line of `show`.
+fn say_egress(out: &mut dyn Write, agent: &Agent) {
+    let additions = egress_additions(agent);
     say(
         out,
-        &format!("template: {}", dash(agent.template.as_deref())),
+        &format!(
+            "egress additions: {}",
+            if additions.is_empty() {
+                "(none)".to_owned()
+            } else {
+                additions.join(", ")
+            }
+        ),
     );
-    let profile = &agent.profile;
-    say(out, &format!("provider: {}", profile.provider));
-    for (label, value) in [
-        ("model", &profile.model),
-        ("effort", &profile.effort),
-        ("runtime", &profile.runtime),
-        ("label", &profile.label),
-    ] {
-        if let Some(value) = value {
-            say(out, &format!("{label}: {value}"));
-        }
-    }
-    say(out, &format!("skills: {}", agent.skills.join(", ")));
-    if let Some(max) = agent.max_parallel_runs {
-        say(out, &format!("max_parallel_runs: {max}"));
-    }
+}
+
+/// The talk lines of `show`.
+fn say_talk(out: &mut dyn Write, agent: &Agent) {
     say(
         out,
         &format!(
@@ -825,6 +1020,32 @@ fn show(out: &mut dyn Write, agent: &Agent) {
             }
         ),
     );
+}
+
+fn show(out: &mut dyn Write, agent: &Agent) {
+    say(out, &format!("name: {}", agent.name));
+    say(out, &format!("workspace: {}", agent.workspace));
+    say(
+        out,
+        &format!("template: {}", dash(agent.template.as_deref())),
+    );
+    let profile = &agent.profile;
+    say(out, &format!("provider: {}", profile.provider));
+    for (label, value) in [
+        ("model", &profile.model),
+        ("effort", &profile.effort),
+        ("runtime", &profile.runtime),
+        ("label", &profile.label),
+    ] {
+        if let Some(value) = value {
+            say(out, &format!("{label}: {value}"));
+        }
+    }
+    say(out, &format!("skills: {}", agent.skills.join(", ")));
+    if let Some(max) = agent.max_parallel_runs {
+        say(out, &format!("max_parallel_runs: {max}"));
+    }
+    say_talk(out, agent);
     say(
         out,
         &format!(
@@ -832,10 +1053,21 @@ fn show(out: &mut dyn Write, agent: &Agent) {
             agent.sandbox_image.as_deref().unwrap_or("(the machine's)")
         ),
     );
+    say_egress(out, agent);
     let names: Vec<&str> = std::iter::once(FOGON_SERVER)
         .chain(agent.mcp_servers.iter().map(|s| s.name.as_str()))
         .collect();
     say(out, &format!("mcp servers: {}", names.join(", ")));
+    say(
+        out,
+        &format!(
+            "harness: {}",
+            agent
+                .harness
+                .as_deref()
+                .unwrap_or("(the profile's, else lean)")
+        ),
+    );
     say(out, "instructions:");
     for text in agent.instructions.lines() {
         say(out, &format!("  {text}"));

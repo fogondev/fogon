@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use fogon_core::work::runtime::{Invocation, LaunchError, Launcher, McpStdio, Process, RunOwner};
+use fogon_core::work::runtime::{
+    BlockedHost, Invocation, Isolation, LaunchError, Launcher, McpStdio, Process, RunOwner,
+};
 use tokio::process::Command;
 
 use crate::config::SandboxConfig;
@@ -339,6 +341,7 @@ impl PairSbxLauncher {
                 idle_stop: Duration::from_secs(u64::from(config.idle_stop_minutes) * 60),
             },
         );
+        pool.set_strict(config.strict_egress);
         Self {
             base,
             config,
@@ -399,6 +402,7 @@ impl PairSbxLauncher {
             },
             before_start: owner.before_start.clone(),
             installs: owner.mcp_installs.clone(),
+            egress: owner.egress.clone(),
         })
     }
 }
@@ -407,6 +411,28 @@ impl PairSbxLauncher {
 impl Launcher for PairSbxLauncher {
     fn mcp_stdio(&self) -> McpStdio {
         McpStdio::RunAndInstall
+    }
+
+    /// Enforced only once the machine's own `sbx` policy was found default-deny (the pool probes it
+    /// on the first run): the sandbox gets sandbox-scoped allows on top of that policy, so on a
+    /// machine whose policy is open it enforces nothing.
+    fn isolation(&self) -> Isolation {
+        if self.pool.egress_enforced() {
+            Isolation::Enforced
+        } else {
+            Isolation::Reduced
+        }
+    }
+
+    fn egress_warning(&self) -> Option<String> {
+        self.pool.egress_warning()
+    }
+
+    async fn blocked_hosts(&self, owner: &RunOwner) -> Vec<BlockedHost> {
+        match self.request(owner) {
+            Ok(request) => self.pool.blocked(&request.name).await,
+            Err(_) => Vec::new(),
+        }
     }
 
     /// A run with no owner has no sandbox of its own, so it is refused rather than put in a
