@@ -336,6 +336,9 @@ impl ControlPlane {
             Some(name) => self.store.agent(&project.workspace, name).await?,
             None => None,
         };
+        // The project is written first, so a refused apply (a key prefix taken or changed with
+        // tickets, an unknown workspace) leaves no agent behind and no agent changed.
+        self.store.put_project(&project).await?;
         if let Some(mut agent) = existing {
             agent.profile = project.profile.clone();
             agent.updated_at = now;
@@ -357,8 +360,9 @@ impl ControlPlane {
             );
             self.store.put_agent(&agent).await?;
             project.default_agent = Some(name);
+            self.store.put_project(&project).await?;
         }
-        self.store.put_project(&project).await
+        Ok(())
     }
 
     // ---- agents

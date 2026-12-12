@@ -310,3 +310,57 @@ fn a_project_name_taken_in_another_workspace_is_refused_and_makes_no_agent() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_refused_apply_leaves_no_agent_behind_and_a_retry_makes_exactly_one() {
+    let harness = Harness::new();
+    let taken = Project::new(
+        "shop",
+        KeyPrefix::new("FOGO").expect("prefix"),
+        AgentProfile::new("claude-code"),
+    );
+    let refused = block_on(harness.plane.apply_project(taken));
+    assert!(
+        matches!(refused, Err(WorkError::Conflict(_))),
+        "{refused:?}"
+    );
+    let shop = Project::new(
+        "shop",
+        KeyPrefix::new("SHOP").expect("prefix"),
+        AgentProfile::new("claude-code"),
+    );
+    block_on(harness.plane.apply_project(shop)).expect("apply");
+    let names: Vec<String> = block_on(harness.plane.agents(&WorkspaceName::default()))
+        .expect("list")
+        .into_iter()
+        .map(|agent| agent.name.to_string())
+        .collect();
+    assert_eq!(names, ["fogon-agent", "shop-agent"]);
+    assert_eq!(
+        default_agent_of(&harness, "shop").name.as_str(),
+        "shop-agent"
+    );
+}
+
+#[test]
+fn a_refused_re_apply_leaves_the_default_agent_unchanged() {
+    let harness = Harness::new();
+    let before = default_agent_of(&harness, "fogon");
+    block_on(harness.plane.post_message(PostMessage {
+        project: "fogon".to_owned(),
+        ticket: None,
+        text: "Fix it".to_owned(),
+        submission_id: None,
+        origin: Origin::Chat,
+    }))
+    .expect("ticket");
+    let mut profile = AgentProfile::new("claude-code");
+    profile.model = Some("opus".to_owned());
+    let moved = Project::new("fogon", KeyPrefix::new("FOGN").expect("prefix"), profile);
+    let refused = block_on(harness.plane.apply_project(moved));
+    assert!(
+        matches!(refused, Err(WorkError::Conflict(_))),
+        "{refused:?}"
+    );
+    assert_eq!(default_agent_of(&harness, "fogon"), before);
+}
