@@ -15,6 +15,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use fogon_brasa::MemoryReview;
 use fogon_core::factory::application::{DeclarativeTarget, PlaneTarget};
 use fogon_core::work::application::wire::{AgentDto, AgentTemplateDto, ProfileDto};
 use fogon_core::work::application::{AgentOverrides, ControlPlane, WorkError};
@@ -42,6 +43,12 @@ pub(crate) trait AgentDesk: Send + Sync {
 
     /// Whether the orchestrator is another machine: its failures are `502`, not `500`.
     fn remote(&self) -> bool;
+
+    /// The proposals for the memory of the agents, when this machine holds that memory (D146).
+    /// A remote orchestrator keeps it on its own machine.
+    fn memory(&self) -> Option<Arc<dyn MemoryReview>> {
+        None
+    }
 }
 
 /// A workspace of the control plane inside this process.
@@ -49,15 +56,21 @@ pub(crate) struct LocalDesk {
     plane: ControlPlane,
     workspace: WorkspaceName,
     target: PlaneTarget,
+    memory: Option<Arc<dyn MemoryReview>>,
 }
 
 impl LocalDesk {
-    pub(crate) fn new(plane: ControlPlane, workspace: WorkspaceName) -> Self {
+    pub(crate) fn new(
+        plane: ControlPlane,
+        workspace: WorkspaceName,
+        memory: Option<Arc<dyn MemoryReview>>,
+    ) -> Self {
         let target = PlaneTarget::new(plane.clone(), workspace.clone());
         Self {
             plane,
             workspace,
             target,
+            memory,
         }
     }
 }
@@ -83,6 +96,10 @@ impl AgentDesk for LocalDesk {
 
     fn remote(&self) -> bool {
         false
+    }
+
+    fn memory(&self) -> Option<Arc<dyn MemoryReview>> {
+        self.memory.clone()
     }
 }
 
@@ -233,7 +250,7 @@ fn refusal(error: &WorkError, remote: bool) -> Response {
 }
 
 /// The workspace of the query: `default` when none is named.
-fn workspace_of(params: Params) -> Result<WorkspaceName, Response> {
+pub(crate) fn workspace_of(params: Params) -> Result<WorkspaceName, Response> {
     let named = match params {
         Ok(Query(pairs)) => query::workspace(&pairs),
         Err(_) => Err("the query is not valid"),

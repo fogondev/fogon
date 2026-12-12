@@ -3,7 +3,7 @@
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fakeAgent, mountFogond, polyfillDom, type Sent } from "./fake-fogond.tsx";
+import { fakeAgent, fakeProposal, mountFogond, polyfillDom, type Sent } from "./fake-fogond.tsx";
 
 // The agents screen (S1, S12): the list, "New agent" from a template, the edit panel, the delete with its
 // confirmation, and the workspace the human chose in the sidebar.
@@ -265,5 +265,72 @@ describe("the workspace", () => {
     expect(
       within(screen.getByRole("table", { name: "Agents" })).queryByText("reviewer"),
     ).toBeNull();
+  });
+});
+
+describe("the memory an agent proposed", () => {
+  const PROPOSALS = [
+    fakeProposal(1, "reviewer", "Check the migration plan before anything else."),
+    fakeProposal(2, "reviewer", "Ask for the rollback plan.", { ticket: "DEMO-4" }),
+    fakeProposal(3, "helper", "A note of another agent."),
+    fakeProposal(4, "reviewer", "A note of another workspace.", { workspace: "acme" }),
+  ];
+
+  it("lists what this agent proposed, with the ticket each came from, and nothing else", async () => {
+    const { sent } = mountFogond("/agents/reviewer", { ...SEED, proposals: PROPOSALS });
+    const panel = await screen.findByRole("region", { name: "reviewer" });
+    const list = await within(panel).findByRole("list", { name: "Memory proposals" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("Check the migration plan before anything else.");
+    expect(rows[0]?.textContent).toContain("DEMO-1");
+    expect(rows[1]?.textContent).toContain("DEMO-4");
+    expect(within(panel).queryByText("A note of another agent.")).toBeNull();
+    expect(sent.map((r) => r.path)).toContain(
+      "/v1/agents/reviewer/memory/proposals?workspace=default",
+    );
+  });
+
+  it("approves one proposal: it is sent to the daemon and leaves the list", async () => {
+    const user = userEvent.setup();
+    const { sent } = mountFogond("/agents/reviewer", { ...SEED, proposals: PROPOSALS });
+    const panel = await screen.findByRole("region", { name: "reviewer" });
+    const list = await within(panel).findByRole("list", { name: "Memory proposals" });
+    await user.click(within(list).getAllByRole("button", { name: /Approve/ })[0] as HTMLElement);
+    await waitFor(() =>
+      expect(within(list).queryByText("Check the migration plan before anything else.")).toBeNull(),
+    );
+    expect(writes(sent)).toEqual([
+      {
+        method: "POST",
+        path: "/v1/agents/reviewer/memory/proposals/1/approve?workspace=default",
+        body: {},
+      },
+    ]);
+    expect(within(list).getByText("Ask for the rollback plan.")).toBeTruthy();
+  });
+
+  it("rejects one proposal the same way", async () => {
+    const user = userEvent.setup();
+    const { sent } = mountFogond("/agents/reviewer", { ...SEED, proposals: PROPOSALS });
+    const panel = await screen.findByRole("region", { name: "reviewer" });
+    const list = await within(panel).findByRole("list", { name: "Memory proposals" });
+    await user.click(within(list).getAllByRole("button", { name: /Reject/ })[1] as HTMLElement);
+    await waitFor(() => expect(within(list).queryByText("Ask for the rollback plan.")).toBeNull());
+    expect(writes(sent).map((r) => r.path)).toEqual([
+      "/v1/agents/reviewer/memory/proposals/2/reject?workspace=default",
+    ]);
+  });
+
+  it("says when nothing waits, and when the memory is on another machine", async () => {
+    mountFogond("/agents/helper", { ...SEED, proposals: [] });
+    const panel = await screen.findByRole("region", { name: "helper" });
+    expect(await within(panel).findByText("Nothing waiting for you")).toBeTruthy();
+    cleanup();
+    mountFogond("/agents/helper", { ...SEED, remoteMemory: true });
+    const remote = await screen.findByRole("region", { name: "helper" });
+    expect(
+      await within(remote).findByText(/memory is on the orchestrator's own machine/),
+    ).toBeTruthy();
   });
 });

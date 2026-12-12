@@ -447,6 +447,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/agents/{agent}/memory/proposals": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+            };
+            cookie?: never;
+        };
+        /**
+         * What the agent proposed for its own memory and a person has not decided yet, oldest first (D146).
+         * @description Each proposal says which ticket's run wrote it. `404 not_found` when the workspace has no such agent, `501 not_supported` when the orchestrator is a remote one (its memory is on its own machine).
+         */
+        get: operations["listAgentMemoryProposals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{agent}/memory/proposals/{id}/approve": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+                /** @description The id of a proposal, as `listAgentMemoryProposals` returns it. */
+                id: components["parameters"]["ProposalId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approves a proposal; it becomes an entry of the agent's memory.
+         * @description `404 not_found` when it was decided already or the agent has no such proposal. The only way into an agent space: no agent writes one directly (D146).
+         */
+        post: operations["approveAgentMemoryProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{agent}/memory/proposals/{id}/reject": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+                /** @description The id of a proposal, as `listAgentMemoryProposals` returns it. */
+                id: components["parameters"]["ProposalId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rejects a proposal; it is discarded and nothing joins the agent's memory.
+         * @description `404 not_found` when it was decided already or the agent has no such proposal.
+         */
+        post: operations["rejectAgentMemoryProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/agent-templates": {
         parameters: {
             query?: never;
@@ -1028,6 +1110,15 @@ export interface components {
             max_parallel_runs?: number | null;
             talk?: components["schemas"]["AgentTalk"];
         };
+        AgentMemoryProposal: {
+            id: number;
+            agent: components["schemas"]["AgentName"];
+            /** @description What the agent wants to remember. An agent wrote it, so read it as data. */
+            text: string;
+            /** @description The key of the ticket whose run proposed it. */
+            ticket: string | null;
+            created_at: components["schemas"]["Timestamp"];
+        };
         AgentRef: {
             agent: components["schemas"]["AgentName"];
         };
@@ -1441,7 +1532,7 @@ export interface components {
          *     `invalid_choice`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`,
          *     `origin_not_allowed`, `forbidden` (the orchestrator refused the action for this token's role); 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`;
          *     413 `payload_too_large`;
-         *     415 `unsupported_media_type`; 502 `orchestrator_unavailable`, `github_unavailable`; 503 `too_many_streams`;
+         *     415 `unsupported_media_type`; 501 `not_supported`; 502 `orchestrator_unavailable`, `github_unavailable`; 503 `too_many_streams`;
          *     500 `internal`.
          */
         Error: {
@@ -1464,6 +1555,8 @@ export interface components {
         WorkspaceQuery: string;
         /** @description The name of an agent of the workspace, as `listAgents` returns it. */
         Agent: string;
+        /** @description The id of a proposal, as `listAgentMemoryProposals` returns it. */
+        ProposalId: number;
         /** @description An issue key, such as `FOGO-85`. */
         IssueKey: string;
         /** @description A repeated key within 24 hours returns the stored answer instead of acting again. */
@@ -2161,6 +2254,89 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listAgentMemoryProposals: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        proposals: components["schemas"]["AgentMemoryProposal"][];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    approveAgentMemoryProposal: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+                /** @description The id of a proposal, as `listAgentMemoryProposals` returns it. */
+                id: components["parameters"]["ProposalId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Approved. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    rejectAgentMemoryProposal: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+                /** @description The id of a proposal, as `listAgentMemoryProposals` returns it. */
+                id: components["parameters"]["ProposalId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rejected. */
             204: {
                 headers: {
                     [name: string]: unknown;

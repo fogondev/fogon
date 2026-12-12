@@ -4,7 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use brasa_core::application::ports::{EventQuery, MemoryStore, Quarantined, Query, StoreError};
+use brasa_core::application::ports::{
+    EventQuery, MemoryStore, NewProposal, Proposal, Quarantined, Query, StoreError,
+};
 use brasa_core::domain::{
     AgentId, ArchiveReason, Archived, Entry, EntryId, Event, NewEntry, NewEvent, ProfileId,
     SpaceId, TaskId, Tier, Timestamp,
@@ -537,6 +539,52 @@ impl MemoryStore for SqliteStore {
         .await
         .map_err(|e| db(&e))?;
         found.iter().map(rows::quarantined).collect()
+    }
+
+    async fn add_proposal(&self, proposal: NewProposal) -> Result<Proposal, StoreError> {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO proposals (space, profile, agent, task, text, at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+        )
+        .bind(proposal.space.as_str())
+        .bind(proposal.profile.as_str())
+        .bind(proposal.agent.as_str())
+        .bind(proposal.task.as_ref().map(TaskId::as_str))
+        .bind(&proposal.text)
+        .bind(proposal.at.unix())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| db(&e))?;
+        Ok(Proposal { id, proposal })
+    }
+
+    async fn proposals(&self, space: &SpaceId, max: usize) -> Result<Vec<Proposal>, StoreError> {
+        let found = sqlx::query(
+            "SELECT id, space, profile, agent, task, text, at FROM proposals \
+             WHERE space = ? ORDER BY id LIMIT ?",
+        )
+        .bind(space.as_str())
+        .bind(limit(max))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| db(&e))?;
+        found.iter().map(rows::proposal).collect()
+    }
+
+    async fn take_proposal(
+        &self,
+        space: &SpaceId,
+        id: i64,
+    ) -> Result<Option<Proposal>, StoreError> {
+        let taken = sqlx::query(
+            "DELETE FROM proposals WHERE space = ? AND id = ? \
+             RETURNING id, space, profile, agent, task, text, at",
+        )
+        .bind(space.as_str())
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| db(&e))?;
+        taken.as_ref().map(rows::proposal).transpose()
     }
 }
 

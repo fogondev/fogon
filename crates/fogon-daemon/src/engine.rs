@@ -123,7 +123,11 @@ pub(crate) trait WorkspaceList: Send + Sync {
 }
 
 /// Local mode: the control plane inside this process.
-pub(crate) struct LocalWorkspaces(pub(crate) fogon_core::work::application::ControlPlane);
+pub(crate) struct LocalWorkspaces(
+    pub(crate) fogon_core::work::application::ControlPlane,
+    /// The agents' memory proposals, when this machine has the memory (D146).
+    pub(crate) Option<Arc<dyn fogon_brasa::MemoryReview>>,
+);
 
 #[async_trait::async_trait]
 impl WorkspaceList for LocalWorkspaces {
@@ -140,7 +144,11 @@ impl WorkspaceList for LocalWorkspaces {
     }
 
     fn desk(&self, workspace: &WorkspaceName) -> Box<dyn AgentDesk> {
-        Box::new(LocalDesk::new(self.0.clone(), workspace.clone()))
+        Box::new(LocalDesk::new(
+            self.0.clone(),
+            workspace.clone(),
+            self.1.clone(),
+        ))
     }
 }
 

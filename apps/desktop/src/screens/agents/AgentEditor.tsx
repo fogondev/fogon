@@ -17,7 +17,9 @@ import { useMutation } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { useFogond } from "../../app/connection.tsx";
 import { ErrorText, isForbidden } from "../../app/projects.tsx";
+import { AgentMemory } from "./AgentMemory.tsx";
 import { type Agent, type AgentUpdate, agentsPath, useRefreshAgents } from "./data.ts";
+import { useMemoryProposals } from "./memory.ts";
 
 /** The reasoning efforts an agent can ask for; "Default" leaves it to the provider. */
 const EFFORTS = [
@@ -360,7 +362,16 @@ function AgentEditorFor({
       <Button onClick={() => setDeleting(true)}>Delete agent</Button>
     </div>
   );
-  const body = <AgentForm state={state} />;
+  // What waits for a person comes first; with nothing waiting the memory stays below the fields it does not change.
+  const waiting = useMemoryProposals(workspace, agent.name).data?.length ?? 0;
+  const body = (
+    <div className="flex flex-col gap-8">
+      <AgentForm state={state} />
+      <div className={waiting > 0 ? "order-first" : undefined}>
+        <AgentMemory workspace={workspace} agent={agent.name} />
+      </div>
+    </div>
+  );
   const dialog = deleting ? (
     <DeleteAgentDialog
       agent={agent}

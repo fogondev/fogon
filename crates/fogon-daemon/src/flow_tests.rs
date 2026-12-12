@@ -86,7 +86,7 @@ async fn world() -> World {
         Reach {
             destination: "this machine".to_owned(),
             doctor: DoctorSource::Local,
-            workspaces: Arc::new(LocalWorkspaces(rig.node.control_plane.clone())),
+            workspaces: Arc::new(LocalWorkspaces(rig.node.control_plane.clone(), None)),
         },
         (
             CostRules::from_factory(&factory),

@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureWidths } from "./captures.ts";
-import { Daemon, type GithubWorld, Kitchen, type World } from "./harness.ts";
+import { Daemon, type GithubWorld, Kitchen, LocalKitchen, type World } from "./harness.ts";
 
 // The screens harness of the design loop (odd/tasks/desktop-design-system.md, T1): every route of the app with
 // realistic content from the real `fogond` and the orchestrator, captured in both themes at three window widths
@@ -416,6 +416,39 @@ test("captures the agents screen, its create dialog and edit panel, and the proj
     await capture(page, "project-agents", async () => {
       await expect(rows.getByText("reviewer")).toBeVisible({ timeout: 30_000 });
       await expect(rows.getByText("docs-writer")).toBeVisible();
+    });
+  } finally {
+    kitchen.stop();
+  }
+});
+
+test("captures the agent's memory proposals waiting for a person (D146)", async ({ page }) => {
+  test.setTimeout(300_000);
+  const now = Math.floor(Date.now() / 1000);
+  const kitchen = new LocalKitchen([
+    {
+      text: "Check the migration plan before reviewing anything else in a schema change.",
+      ticket: "FOGO-12",
+      at: now - 3_600,
+    },
+    {
+      text: "Ask for the rollback plan on every migration, and say so in the first comment.",
+      ticket: "FOGO-15",
+      at: now - 900,
+    },
+    { text: "Prefer short commit messages.", ticket: "FOGO-15", at: now - 600 },
+  ]);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await page.goto("/agents/reviewer");
+    const panel = page.getByRole("region", { name: "reviewer" });
+    await capture(page, "agents-memory", async () => {
+      const proposals = panel.getByRole("list", { name: "Memory proposals" });
+      await expect(proposals.getByText("Prefer short commit messages.")).toBeVisible({
+        timeout: 30_000,
+      });
     });
   } finally {
     kitchen.stop();

@@ -11,8 +11,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
-    ArchiveReason, Archived, ContextItem, ContextRequest, Entry, EntryId, Event, EventKind,
-    Evidence, NewEntry, NewEvent, Outcome, ProfileId, SpaceId, TaskId, Tier, Timestamp,
+    AgentId, ArchiveReason, Archived, ContextItem, ContextRequest, Entry, EntryId, Event,
+    EventKind, Evidence, NewEntry, NewEvent, Outcome, ProfileId, SpaceId, TaskId, Tier, Timestamp,
 };
 
 /// A storage failure. The text is for people; Brasa does not branch on it.
@@ -126,6 +126,34 @@ pub struct Quarantined {
     pub at: Timestamp,
 }
 
+/// A proposal for a space's memory that waits for a person (D146): nothing of it is memory
+/// until a person approves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewProposal {
+    /// The memory world it would join.
+    pub space: SpaceId,
+    /// The profile it would teach.
+    pub profile: ProfileId,
+    /// The agent that wrote it.
+    pub agent: AgentId,
+    /// The task it came from.
+    pub task: Option<TaskId>,
+    /// The text.
+    pub text: String,
+    /// When.
+    pub at: Timestamp,
+}
+
+/// A [`NewProposal`] with its identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposal {
+    /// Increasing, never reused inside a store.
+    pub id: i64,
+    /// The proposal.
+    #[serde(flatten)]
+    pub proposal: NewProposal,
+}
+
 /// Where Brasa's memory lives.
 ///
 /// Live entries, archived entries, events and quarantine are separate: agents read live entries
@@ -182,6 +210,17 @@ pub trait MemoryStore: Send + Sync {
         space: &SpaceId,
         limit: usize,
     ) -> Result<Vec<Quarantined>, StoreError>;
+
+    /// Keep a proposal for a person to decide.
+    async fn add_proposal(&self, proposal: NewProposal) -> Result<Proposal, StoreError>;
+
+    /// The pending proposals of `space`, oldest first.
+    async fn proposals(&self, space: &SpaceId, limit: usize) -> Result<Vec<Proposal>, StoreError>;
+
+    /// Removes the pending proposal `id` of `space` and returns it, as one atomic step: of two
+    /// concurrent decisions on the same proposal only one gets it.
+    async fn take_proposal(&self, space: &SpaceId, id: i64)
+    -> Result<Option<Proposal>, StoreError>;
 }
 
 /// The verifiable outcomes of tasks, as the host knows them.

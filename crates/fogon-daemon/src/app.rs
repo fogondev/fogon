@@ -29,6 +29,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::agent_memory;
 use crate::agents;
 use crate::approvals::{Approvals, Failure as ApprovalFailure};
 use crate::chat::{Chat, ChatFailure, SendInvalid, SendRequest, idempotency_key};
@@ -45,7 +46,7 @@ use crate::swap::Swap;
 use crate::sync;
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "2.4.0";
+pub(crate) const CONTRACT_VERSION: &str = "2.5.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [
@@ -127,6 +128,18 @@ pub(crate) fn router(app: Arc<App>) -> Router {
             get(agents::get_one)
                 .post(agents::update)
                 .delete(agents::delete),
+        )
+        .route(
+            "/v1/agents/{agent}/memory/proposals",
+            get(agent_memory::list),
+        )
+        .route(
+            "/v1/agents/{agent}/memory/proposals/{id}/approve",
+            post(agent_memory::approve),
+        )
+        .route(
+            "/v1/agents/{agent}/memory/proposals/{id}/reject",
+            post(agent_memory::reject),
         )
         .route("/v1/agent-templates", get(agents::templates))
         .route("/v1/projects/{project}/agents", post(agents::assign))
