@@ -10,7 +10,7 @@ the same file `fogond` uses. Exit code 0 means done, 1 a failure, 2 a usage erro
 orchestrator:
   mode: local            # the default: the orchestrator runs inside fogond, no server and no login
   runtime:
-    launcher: sbx        # sbx (one Docker sandbox per project) or host
+    launcher: sbx        # sbx (one Docker sandbox per workspace, agent and project) or host
     max_concurrent: 1
 ```
 
@@ -36,7 +36,7 @@ fogon init --project ~/code/shop --memory-repo https://github.com/acme/memory
 It asks, in order: local or remote (and the URL), the launcher (local only), projects, the memory repository and
 the usage-data answer. Every question has a flag; without a terminal a missing answer is a usage error. Without
 `--yes` it only prints the plan. An existing file is kept unless `--replace` (the old one is saved as
-`factory.yaml.bak.<time>`). With the `sbx` launcher and projects, the doctor waits for `fogon sandbox up`.
+`factory.yaml.bak.<time>`). With the `sbx` launcher and projects, the runtime makes each sandbox on its first run.
 
 ## `fogon login` and `fogon logout`
 
@@ -173,9 +173,10 @@ What the file owns, and what it leaves alone:
 
 Prints the host it contacts first, then one line per check: `ok`, `FAIL` or `skip`.
 
-- Local: the orchestrator and its runtime, and for the `sbx` launcher, per project, the sandbox exists and runs,
-  `claude --version` answers inside it, and the network rule for the runtime's gateway (port 47830, `localhost` and
-  `host.docker.internal`) is there. With the `host` launcher it checks the provider CLI of this machine.
+- Local: the orchestrator and its runtime, and for the `sbx` launcher the template image is loaded (`sandboxes`) and
+  every pair sandbox (D149) mounts only its project's folder (`sandbox <name>`; if not, remove it with `sbx rm`). An
+  old per-project sandbox is only a note: remove it with `fogon sandbox down --remove <project>`. Sandboxes are made on
+  the first run, so none existing yet is healthy. With the `host` launcher it checks the provider CLI of this machine.
 - Remote: the orchestrator's version with your token, and that an online runtime runs each provider the profiles use.
 
 ## `fogon project`
@@ -193,20 +194,20 @@ The runtime keeps one Docker Sandboxes microVM per workspace, agent and project 
 `<prefix><workspace>-<agent>-<project>-<hash>`, created on the first run of that pair, stopped after `idle_stop_minutes`
 (default 15) without a run and capped at `max_vms` per runtime (default 4: the least recently used idle one is stopped
 first, and the runtime never claims more runs than it has sandboxes for). Settings live in `~/.fogon/sandbox.yaml` (see
-`sandbox/sandbox.example.yaml`). The commands below still manage the older per-project sandboxes `<prefix><project>`;
-moving them to the per-pair ones is task T3.1b.
+`sandbox/sandbox.example.yaml`). The runtime also adds the gateway rules, the mounts and the GitHub token to each
+sandbox it makes; the commands below only build the template and look at or remove sandboxes.
 
 ```sh
-fogon sandbox build          # builds sandbox/Dockerfile and loads it into sbx (run from the repository root)
-fogon sandbox up [project…]  # creates the sandboxes, mounts ~/.local/share/fogon/work, adds the gateway rules and the GitHub token
-fogon sandbox status
-fogon sandbox down [--remove] [project…]
+fogon sandbox build                       # builds sandbox/Dockerfile and loads it into sbx (run from the repository root)
+fogon sandbox up [project…]               # creates nothing: it says the runtime makes sandboxes on demand (kept so scripts do not break)
+fogon sandbox status                      # the template, the token file and every <prefix>* sandbox
+fogon sandbox down [--remove] [--project <p>…] [name…]
 ```
 
-`up` adds `localhost:47830` and `host.docker.internal:47830` to each sandbox's network policy, for that sandbox
-only, so its agent reaches the runtime's tool gateway. It is safe to run again. Each sandbox mounts only its project's
-folder (`~/.local/share/fogon/work/<project>`); one created before that with a wider mount is refused by `up` and reported by
-`fogon doctor`: recreate it with `fogon sandbox down --remove <project>` and `fogon sandbox up <project>`.
+`status` lists every sandbox whose name starts with the prefix; an old per-project sandbox `<prefix><project>` is
+marked as unused since D149. `down` stops (or, with `--remove`, deletes) every such sandbox, or only those named: a full
+sandbox name, a project name for its old sandbox, or, with `--project <p>`, every sandbox that mounts
+`~/.local/share/fogon/work/<p>`. A name that is not a sandbox is an error and nothing is touched.
 
 ## `fogon stats`
 

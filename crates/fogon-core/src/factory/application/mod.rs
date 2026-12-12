@@ -45,7 +45,7 @@ pub use config_apply::{
 };
 pub use doctor::{
     Check, CheckStatus, DoctorInputs, DoctorReport, OrchestratorAccess, OrchestratorProbe,
-    RuntimeFact, SandboxAccess, SandboxFact, run_doctor, uses_sandboxes,
+    RuntimeFact, SandboxAccess, SandboxFact, SandboxFacts, run_doctor, uses_sandboxes,
 };
 pub use harness::base_prompt;
 pub use init::{
