@@ -13,7 +13,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use fogon_core::factory::application::{DeclAction, PlanAction, SyncError, SyncPlan};
+use fogon_core::factory::application::{ApplyReport, DeclAction, SyncError, SyncPlan};
 use serde_json::{Value, json};
 
 use crate::app::{App, failure, setup_required};
@@ -62,8 +62,18 @@ fn contract_action(action: DeclAction) -> &'static str {
 }
 
 /// An applied change as the contract's `SyncChange`.
-fn applied_json((action, subject): &(PlanAction, String)) -> Value {
-    json!({"action": action.id(), "kind": "project", "target": subject})
+fn applied_json((action, kind, subject): &(DeclAction, &'static str, String)) -> Value {
+    json!({"action": contract_action(*action), "kind": kind, "target": subject})
+}
+
+/// The answer to an apply: what was applied, in order, and why it stopped.
+pub(crate) fn report_json(report: &ApplyReport) -> Value {
+    json!({
+        "applied": report.applied.iter().map(applied_json).collect::<Vec<_>>(),
+        "failed": report.failure.iter()
+            .map(|error| json!({"message": describe(error)}))
+            .collect::<Vec<_>>(),
+    })
 }
 
 /// One line for a failure: the orchestrator's own words are not passed on, only what happened.
@@ -160,20 +170,14 @@ pub(crate) async fn apply(State(app): State<Arc<App>>, body: Bytes) -> Response 
     };
     match engine.sync_apply(&factory, &fingerprint).await {
         Ok(report) => {
-            if !report.changes.is_empty() {
+            if !report.is_empty() {
                 // What the sync created is in the chat roster and the board from now on. A reload
                 // that fails leaves the factory as it was, which the sync did not change.
                 let reloading = app.clone();
                 let _ = tokio::task::spawn_blocking(move || reloading.reload()).await;
                 app.announce_kitchen().await;
             }
-            Json(json!({
-                "applied": report.changes.iter().map(applied_json).collect::<Vec<_>>(),
-                "failed": report.failure.iter()
-                    .map(|error| json!({"message": describe(error)}))
-                    .collect::<Vec<_>>(),
-            }))
-            .into_response()
+            Json(report_json(&report)).into_response()
         }
         Err(SyncError::FingerprintMismatch { .. }) => match engine.sync_plan(&factory).await {
             Ok(current) => {

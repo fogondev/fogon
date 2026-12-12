@@ -201,11 +201,20 @@ pub struct ApplyReport {
     pub changes: Vec<(PlanAction, String)>,
     /// Every change that was applied (agents and assignments too), one line each, in order.
     pub lines: Vec<String>,
+    /// Every change that was applied, in order: what, of which kind (`project`, `agent` or
+    /// `assignment`) and about what.
+    pub applied: Vec<(DeclAction, &'static str, String)>,
     /// Why it stopped, when it did not apply everything.
     pub failure: Option<SyncError>,
 }
 
 impl ApplyReport {
+    /// Nothing was applied: no project, agent or assignment changed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.applied.is_empty()
+    }
+
     /// The applied changes as text, one per line, then a summary.
     #[must_use]
     pub fn render(&self) -> String {
@@ -396,12 +405,14 @@ pub async fn apply_sync(ctx: &SyncContext<'_>, expected: &str) -> Result<ApplyRe
     let mut report = ApplyReport {
         changes: Vec::new(),
         lines: Vec::new(),
+        applied: Vec::new(),
         failure: done.failure.map(|error| match error {
             super::apply::DeclError::Target(error) => SyncError::Target(error),
             other => SyncError::Config(other.to_string()),
         }),
     };
     for (action, kind, subject) in done.done {
+        report.applied.push((action, kind, subject.clone()));
         let verb = AgentChange {
             action,
             kind,

@@ -109,7 +109,9 @@ a default agent keeps it, and sync never renames an agent. While `agent_profiles
 effort and limits of those agents and prints a deprecation note naming them; instructions, skills, `talk` and
 `max_parallel_runs` are the app's, and agents and assignments made in the app are never removed or changed. To stop
 sync from touching an agent, run `fogon export`, remove the profile from `factory.yaml` and keep the file with
-`fogon apply`. The plan lists the agents first, then the projects, then the assignments.
+`fogon apply`. Until then, a provider, model, effort or limit changed on such an agent in the app is set back from
+`factory.yaml` at the next sync (fogond also applies the projects when it starts), and an agent made in the app whose
+name is a profile's is adopted the same way. The plan lists the agents first, then the projects, then the assignments.
 
 ## `fogon apply` and `fogon export`
 
