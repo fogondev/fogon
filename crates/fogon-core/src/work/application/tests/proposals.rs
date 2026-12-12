@@ -202,7 +202,9 @@ fn a_workspace_agent_proposes_children_and_confirming_creates_the_parent_and_the
 }
 
 #[test]
-fn confirming_a_workspace_proposal_without_a_ticket_prefix_creates_nothing() {
+fn confirming_a_workspace_proposal_without_a_ticket_prefix_creates_the_children_alone() {
+    // A workspace without a ticket prefix has no workspace tickets: confirming keeps doing what
+    // it did before workspace tickets (T5.4), the children with no parent.
     let harness = Harness::new();
     let conversation = open_in(&harness, "fogon-agent", None);
     let mut parent = proposal("Split the work");
@@ -218,26 +220,18 @@ fn confirming_a_workspace_proposal_without_a_ticket_prefix_creates_nothing() {
             .propose_ticket(&default(), &conversation.id, parent),
     )
     .expect("propose");
-    let refused = confirm(&harness, &conversation.id, &made.id);
-    assert!(
-        matches!(refused, Err(WorkError::Conflict(_))),
-        "{refused:?}"
-    );
-    assert!(
-        tickets(&harness).is_empty(),
-        "atomic: no child without its parent"
-    );
-    assert!(
+    let confirmed = confirm(&harness, &conversation.id, &made.id).expect("confirmed");
+    assert_eq!(confirmed.proposal.status, ProposalStatus::Confirmed);
+    let made = tickets(&harness);
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0].title, "Do the api part");
+    assert_eq!(made[0].parent, None, "no workspace ticket to hang it from");
+    assert_eq!(
         block_on(harness.store.runs_in(&RunStatus::ALL))
             .expect("runs")
-            .is_empty(),
-        "and no run"
-    );
-    let still = block_on(harness.plane.proposals_in(&default(), &conversation.id)).expect("list");
-    assert_eq!(
-        still[0].proposal.status,
-        ProposalStatus::Pending,
-        "still pending"
+            .len(),
+        1,
+        "and its run"
     );
 }
 

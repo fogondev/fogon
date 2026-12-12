@@ -221,7 +221,15 @@ impl ControlPlane {
         let now = self.clock.now_ms();
         let mut changes = Changes::default();
         let mut made: Vec<(TicketId, RunId)> = Vec::new();
-        let parent = if conversation.project.is_none() {
+        // A workspace proposal hangs its children from a workspace ticket when the workspace takes
+        // tickets (it has a prefix); without one the children are made alone, as before T7.1.
+        let takes_tickets = conversation.project.is_none()
+            && self
+                .store
+                .workspace(&conversation.workspace)
+                .await?
+                .is_some_and(|found| found.key_prefix.is_some());
+        let parent = if takes_tickets {
             let workspace_ticket = TicketId::new(self.ids.next_id());
             changes.new_workspace_tickets.push(NewWorkspaceTicket {
                 id: workspace_ticket.clone(),

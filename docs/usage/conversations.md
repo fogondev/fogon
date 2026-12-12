@@ -179,8 +179,7 @@ Both writes are in the audit trail as `conversation.proposal_confirm` and `conve
 acceptance_criteria[]}`, at most 10, each project one of the workspace's); from a conversation about one project they are
 refused. Confirming a proposal of a whole workspace creates **the workspace ticket (the parent) and one project ticket
 per child, linked to it, in one atomic step** (T7.1, [workspace-tickets.md](workspace-tickets.md)): the parent has no run,
-each child has its own. The workspace needs a ticket key prefix; without one the confirmation is `409 conflict` and nothing
-is created.
+each child has its own. A workspace without a ticket key prefix gets the children alone, with no parent.
 
 ## Deleted agents (D152)
 

@@ -86,8 +86,9 @@ Until workspace agents have a sandbox with read-only clones (T7.3), nothing take
 A whole-workspace conversation's proposal (see [conversations.md](conversations.md)) creates, when a person confirms
 it, **the workspace parent and its project children linked to it, in one atomic step**: the parent from the proposal's
 own title and description (origin `conversation`, no run), each child assigned to the conversation's agent with its run.
-The workspace needs a ticket key prefix first: without one the confirmation is `409 conflict` and **nothing** is created
-(the proposal stays pending). The decided proposal shows the parent's key as `parent`.
+A workspace without a ticket key prefix takes no workspace tickets: there the confirmation creates the children alone,
+with no parent, as before workspace tickets (set a prefix with `fogon workspace key-prefix <name> ACME` to get the
+parent). The decided proposal shows the parent's key as `parent`, when there is one.
 
 ## API
 
