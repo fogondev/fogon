@@ -95,6 +95,11 @@ async fn agents_round_trip_and_list_sorted_per_workspace(store: &impl WorkStore)
     full.skills = vec!["security".to_owned(), "qa".to_owned()];
     full.max_parallel_runs = Some(3);
     full.talk.enabled = true;
+    full.talk_settings = crate::work::domain::TalkSettings {
+        model: Some("sonnet".to_owned()),
+        effort: Some("low".to_owned()),
+        budget_tokens: Some(50_000),
+    };
     full.updated_at = NOW + 5;
     store.put_agent(&full).await.expect("zed");
     store

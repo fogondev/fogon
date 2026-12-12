@@ -18,8 +18,8 @@ use fogon_core::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Conversation,
     ConversationId, ConversationMessage, Failure, Guardrails, KeyPrefix, Lease, Message, MessageId,
     NewConversationMessage, NewMessage, Origin, Project, Repo, Requirements, Run, RunEvent, RunId,
-    RunStatus, RunUsage, TalkConfig, Ticket, TicketId, TicketKey, TicketResult, TicketSession,
-    Workspace, WorkspaceName, agent_of, apply_claim, plan,
+    RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketId, TicketKey, TicketResult,
+    TicketSession, Workspace, WorkspaceName, agent_of, apply_claim, plan,
 };
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
@@ -227,6 +227,13 @@ fn agent_from(row: &SqliteRow) -> Result<Agent, WorkError> {
         talk: TalkConfig {
             enabled: flag(row, "talk_enabled")?,
         },
+        talk_settings: TalkSettings {
+            model: opt_text(row, "talk_model")?,
+            effort: opt_text(row, "talk_effort")?,
+            budget_tokens: opt_int(row, "talk_budget_tokens")?
+                .map(|v| u64::try_from(v).map_err(|e| corrupt(&e)))
+                .transpose()?,
+        },
         guardrails: guardrails_from(row)?,
         template: opt_text(row, "template")?,
         created_at: int(row, "created_at")?,
@@ -234,7 +241,7 @@ fn agent_from(row: &SqliteRow) -> Result<Agent, WorkError> {
     })
 }
 
-const AGENT_COLUMNS: [WorkAgents; 19] = [
+const AGENT_COLUMNS: [WorkAgents; 22] = [
     WorkAgents::Workspace,
     WorkAgents::Name,
     WorkAgents::Instructions,
@@ -250,6 +257,9 @@ const AGENT_COLUMNS: [WorkAgents; 19] = [
     WorkAgents::Skills,
     WorkAgents::MaxParallelRuns,
     WorkAgents::TalkEnabled,
+    WorkAgents::TalkModel,
+    WorkAgents::TalkEffort,
+    WorkAgents::TalkBudgetTokens,
     WorkAgents::Template,
     WorkAgents::CreatedAt,
     WorkAgents::UpdatedAt,
@@ -866,6 +876,18 @@ fn agent_values(agent: &Agent) -> Vec<(WorkAgents, Expr)> {
         (
             WorkAgents::TalkEnabled,
             i64::from(agent.talk.enabled).into(),
+        ),
+        (
+            WorkAgents::TalkModel,
+            agent.talk_settings.model.clone().into(),
+        ),
+        (
+            WorkAgents::TalkEffort,
+            agent.talk_settings.effort.clone().into(),
+        ),
+        (
+            WorkAgents::TalkBudgetTokens,
+            agent.talk_settings.budget_tokens.map(db_u64).into(),
         ),
         (WorkAgents::UpdatedAt, agent.updated_at.into()),
         (

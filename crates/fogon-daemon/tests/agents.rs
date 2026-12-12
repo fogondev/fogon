@@ -163,7 +163,10 @@ fn an_agent_is_created_with_the_overrides_the_body_gives() {
     assert_eq!(agent["profile"]["model"], "opus");
     assert_eq!(agent["profile"]["effort"], "high");
     assert_eq!(agent["max_parallel_runs"], 2);
-    assert_eq!(agent["talk"], json!({"enabled": true}));
+    assert_eq!(
+        agent["talk"],
+        json!({"enabled": true, "model": null, "effort": null, "budget_tokens": null})
+    );
     assert_eq!(agent["template"], "generic");
 }
 
@@ -276,7 +279,7 @@ fn an_edit_changes_what_the_body_names_and_never_the_template() {
     assert_eq!(agent["profile"]["effort"], "low");
     assert_eq!(agent["profile"]["provider"], "claude-code");
     assert_eq!(agent["max_parallel_runs"], 3);
-    assert_eq!(agent["talk"], json!({"enabled": true}));
+    assert_eq!(agent["talk"]["enabled"], true);
     assert_eq!(agent["template"], "generic");
 
     // What the body leaves out stays; a null cap means no cap.

@@ -987,7 +987,7 @@ export interface paths {
         put?: never;
         /**
          * A human message of the conversation, at most 16 KiB.
-         * @description It only appends to the thread: no ticket is created and no run is queued. `400 invalid_body` for an empty text or one over 16 KiB, `409 conflict` when the conversation is closed.
+         * @description It only appends to the thread: no ticket is created and no run is queued. `400 invalid_body` for an empty text or one over 16 KiB, `409 conflict` when the conversation is closed, `409 budget_exhausted` when its turns spent the conversation's token budget (nothing is stored and no turn is queued).
          */
         post: operations["postConversationMessage"];
         delete?: never;
@@ -1163,6 +1163,12 @@ export interface components {
         AgentTalk: {
             /** @description Whether the agent can be talked to. */
             enabled: boolean;
+            /** @description The model of its conversation turns; its own model when null. */
+            model?: string | null;
+            /** @description The reasoning effort of its turns (`low`, `medium`, `high`); its own when null. */
+            effort?: string | null;
+            /** @description The input plus output tokens a conversation with it may spend; 200000 when null. */
+            budget_tokens?: number | null;
         };
         Agent: {
             workspace: string;
@@ -1216,6 +1222,10 @@ export interface components {
             title: string;
             /** @enum {string} */
             status: "open" | "closed";
+            /** @description The input plus output tokens its turns have spent. */
+            spent_tokens: number;
+            /** @description What it may spend: its agent's talk budget, or 200000. */
+            budget_tokens: number;
             created_at: components["schemas"]["Timestamp"];
             updated_at: components["schemas"]["Timestamp"];
         };
@@ -1661,7 +1671,7 @@ export interface components {
          * @description Any error. Status and `code`: 400 `invalid_query`, `invalid_period`, `invalid_role`, `invalid_reason`,
          *     `invalid_comment`, `invalid_title`, `invalid_path`, `invalid_name`, `invalid_token`, `invalid_body`,
          *     `invalid_choice`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`,
-         *     `origin_not_allowed`, `forbidden` (the orchestrator refused the action for this token's role); 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`;
+         *     `origin_not_allowed`, `forbidden` (the orchestrator refused the action for this token's role); 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`, `budget_exhausted`;
          *     413 `payload_too_large`;
          *     415 `unsupported_media_type`; 501 `not_supported`; 502 `orchestrator_unavailable`, `github_unavailable`; 503 `too_many_streams`;
          *     500 `internal`.

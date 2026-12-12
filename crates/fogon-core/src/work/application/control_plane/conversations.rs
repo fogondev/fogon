@@ -7,7 +7,7 @@ use super::{ControlPlane, WorkError};
 use crate::work::application::ports::ConversationFilter;
 use crate::work::domain::{
     AgentName, Author, Conversation, ConversationId, ConversationMessage, ConversationStatus,
-    NewConversationMessage, WorkspaceName, validate_provider_session,
+    DomainError, NewConversationMessage, WorkspaceName, validate_provider_session,
 };
 
 /// What opens a conversation.
@@ -70,6 +70,35 @@ impl ControlPlane {
             self.clock.now_ms(),
         )?;
         self.store.open_conversation(&conversation).await?;
+        self.with_budget(conversation).await
+    }
+
+    /// The conversation with what its turns spent and what it may spend (T5.3): the tokens
+    /// (input plus output; the provider's cache is not the person's to count) of every turn, and
+    /// the `talk.budget_tokens` of its agent or the default. A store keeps neither.
+    pub(super) async fn with_budget(
+        &self,
+        mut conversation: Conversation,
+    ) -> Result<Conversation, WorkError> {
+        let agent = self
+            .store
+            .agent(&conversation.workspace, &conversation.agent)
+            .await?;
+        conversation.budget_tokens = agent
+            .map_or(crate::work::domain::DEFAULT_TALK_BUDGET_TOKENS, |agent| {
+                agent.talk_settings.budget()
+            });
+        conversation.spent_tokens = self
+            .store
+            .turns_of(&conversation.id)
+            .await?
+            .iter()
+            .map(|turn| {
+                turn.usage
+                    .input_tokens
+                    .saturating_add(turn.usage.output_tokens)
+            })
+            .fold(0, u64::saturating_add);
         Ok(conversation)
     }
 
@@ -83,7 +112,11 @@ impl ControlPlane {
         filter: &ConversationFilter,
         limit: u32,
     ) -> Result<Vec<Conversation>, WorkError> {
-        self.store.conversations(workspace, filter, limit).await
+        let mut found = Vec::new();
+        for conversation in self.store.conversations(workspace, filter, limit).await? {
+            found.push(self.with_budget(conversation).await?);
+        }
+        Ok(found)
     }
 
     /// A conversation of `workspace`; one of another answers as if it did not exist.
@@ -96,7 +129,7 @@ impl ControlPlane {
         id: &ConversationId,
     ) -> Result<Conversation, WorkError> {
         match self.store.conversation(id).await? {
-            Some(found) if found.workspace == *workspace => Ok(found),
+            Some(found) if found.workspace == *workspace => self.with_budget(found).await,
             _ => Err(not_found(id)),
         }
     }
@@ -123,7 +156,9 @@ impl ControlPlane {
     /// # Errors
     /// [`WorkError::NotFound`]; [`WorkError::Domain`] for an empty or long text;
     /// [`WorkError::Conflict`] when the conversation is closed, or is about a whole workspace:
-    /// a turn works in a project's checkout, so such a conversation takes no message yet (T7.3).
+    /// a turn works in a project's checkout, so such a conversation takes no message yet (T7.3);
+    /// [`DomainError::BudgetExhausted`] when its turns have spent the token budget: the message
+    /// is not stored and no turn is queued, so no work starts without budget.
     pub async fn post_conversation_message(
         &self,
         workspace: &WorkspaceName,
@@ -138,6 +173,13 @@ impl ControlPlane {
                 "a conversation of the whole workspace cannot take turns yet: open it about a project"
                     .to_owned(),
             ));
+        }
+        if conversation.status == ConversationStatus::Open && conversation.budget_spent() {
+            return Err(DomainError::BudgetExhausted {
+                spent: conversation.spent_tokens,
+                budget: conversation.budget_tokens,
+            }
+            .into());
         }
         let message = self.store.append_conversation_message(message).await?;
         self.queue_turn_for(&conversation).await?;
@@ -178,7 +220,7 @@ impl ControlPlane {
             .close_conversation(id, self.clock.now_ms())
             .await?;
         self.cancel_turns_of(id).await?;
-        Ok(closed)
+        self.with_budget(closed).await
     }
 
     /// The turns of a conversation of `workspace`, oldest first.

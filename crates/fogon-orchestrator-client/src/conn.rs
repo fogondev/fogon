@@ -227,6 +227,13 @@ fn failure(status: StatusCode, body: &[u8], subject: Subject<'_>) -> WorkError {
             Some(expected_seq) => DomainError::SeqGap { expected_seq }.into(),
             None => WorkError::Unavailable("the orchestrator sent an unreadable answer".to_owned()),
         },
+        (409, "budget_exhausted") => match (
+            error["spent_tokens"].as_u64(),
+            error["budget_tokens"].as_u64(),
+        ) {
+            (Some(spent), Some(budget)) => DomainError::BudgetExhausted { spent, budget }.into(),
+            _ => WorkError::Conflict(format!("{code}: {message}")),
+        },
         (404, _) => WorkError::NotFound {
             kind: not_found_kind(error["message"].as_str().unwrap_or("")),
             id: String::new(),

@@ -224,6 +224,86 @@ async fn an_edit_replaces_the_agent_but_never_changes_its_template() {
 }
 
 #[tokio::test]
+async fn talk_model_effort_and_budget_are_created_edited_read_back_and_validated() {
+    let w = world().await;
+    let made = w
+        .call(
+            Method::POST,
+            "/v1/agents",
+            &w.admin,
+            Some(json!({"name": "talker", "talk": {
+                "enabled": true, "model": "sonnet", "effort": "low", "budget_tokens": 5000
+            }})),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
+    assert_eq!(made.body["talk"]["model"], "sonnet");
+    assert_eq!(made.body["talk"]["effort"], "low");
+    assert_eq!(made.body["talk"]["budget_tokens"], 5000);
+
+    // An agent made without them has none (its own model and effort, the default budget).
+    create(&w, "plain").await;
+    let plain = w.call(Method::GET, "/v1/agents/plain", &w.user, None).await;
+    assert!(plain.body["talk"].get("model").is_none_or(Value::is_null));
+    assert!(
+        plain.body["talk"]
+            .get("budget_tokens")
+            .is_none_or(Value::is_null)
+    );
+
+    let edited = w
+        .call(
+            Method::PUT,
+            "/v1/agents/talker",
+            &w.admin,
+            Some(json!({
+                "name": "talker", "profile": {"provider": "claude-code", "model": "opus"},
+                "talk": {"enabled": true, "effort": "high"}
+            })),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{:?}", edited.body);
+    assert_eq!(edited.body["profile"]["model"], "opus");
+    assert!(edited.body["talk"].get("model").is_none_or(Value::is_null));
+    assert_eq!(edited.body["talk"]["effort"], "high");
+
+    for (talk, field) in [
+        (json!({"enabled": true, "effort": "extreme"}), "talk.effort"),
+        (json!({"enabled": true, "model": "has space"}), "talk.model"),
+        (
+            json!({"enabled": true, "budget_tokens": 0}),
+            "talk.budget_tokens",
+        ),
+    ] {
+        let bad = w
+            .call(
+                Method::PUT,
+                "/v1/agents/talker",
+                &w.admin,
+                Some(json!({
+                    "name": "talker", "profile": {"provider": "claude-code"}, "talk": talk
+                })),
+            )
+            .await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{:?}", bad.body);
+        assert!(
+            bad.body["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(field)),
+            "{:?}",
+            bad.body
+        );
+    }
+    let still = w
+        .call(Method::GET, "/v1/agents/talker", &w.user, None)
+        .await;
+    assert_eq!(
+        still.body["talk"]["effort"], "high",
+        "a refused edit changes nothing"
+    );
+}
+
+#[tokio::test]
 async fn a_member_reads_agents_but_cannot_write_them() {
     let w = world().await;
     create(&w, "reviewer").await;

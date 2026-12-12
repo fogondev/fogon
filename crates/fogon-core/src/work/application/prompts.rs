@@ -179,6 +179,7 @@ impl PromptSource for HarnessPromptSource {
             system,
             memory,
             max_tokens,
+            budget_tokens: None,
         })
     }
 }

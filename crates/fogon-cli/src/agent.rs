@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 use fogon_core::factory::application::CredentialStore;
 use fogon_core::work::application::{AgentOverrides, WorkError};
-use fogon_core::work::domain::{Agent, AgentName, TicketKey};
+use fogon_core::work::domain::{Agent, AgentName, TalkSettings, TicketKey};
 use fogon_orchestrator_client::UserClient;
 
 use crate::orchestrator::{client, current_thread, failed, usage};
@@ -94,6 +94,17 @@ pub(crate) struct CreateArgs {
     /// The reasoning effort (low, medium, high), instead of the template's.
     #[arg(long)]
     effort: Option<String>,
+    /// The model its conversation turns run with; the agent's own model when left out.
+    #[arg(long, value_name = "MODEL")]
+    talk_model: Option<String>,
+    /// The reasoning effort of its conversation turns (low, medium, high); the agent's own when
+    /// left out.
+    #[arg(long, value_name = "EFFORT")]
+    talk_effort: Option<String>,
+    /// The tokens (input plus output) a conversation with it may spend, at least 1; 200000 when
+    /// left out. A conversation that spent it takes no more messages.
+    #[arg(long, value_name = "TOKENS", value_parser = clap::value_parser!(u64).range(1..))]
+    talk_budget: Option<u64>,
     /// A file with the agent's instructions, instead of the template's.
     #[arg(long, value_name = "PATH")]
     instructions_file: Option<PathBuf>,
@@ -140,6 +151,7 @@ struct Create {
     template: String,
     model: Option<String>,
     effort: Option<String>,
+    talk: TalkSettings,
     instructions: Option<String>,
 }
 
@@ -221,6 +233,11 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
                     template: args.template,
                     model: args.model,
                     effort: args.effort,
+                    talk: TalkSettings {
+                        model: args.talk_model,
+                        effort: args.talk_effort,
+                        budget_tokens: args.talk_budget,
+                    },
                     instructions,
                 }),
             )
@@ -385,6 +402,7 @@ async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) 
         template,
         model,
         effort,
+        talk,
         instructions,
     } = create;
     // One request: the profile fields go on top of the template's inside the orchestrator.
@@ -392,6 +410,7 @@ async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) 
         instructions,
         model,
         effort,
+        talk_settings: (talk != TalkSettings::default()).then_some(talk),
         ..AgentOverrides::default()
     };
     let agent = match client.create_agent(&name, Some(&template), overrides).await {
@@ -472,6 +491,28 @@ fn show(out: &mut dyn Write, agent: &Agent) {
                 "enabled"
             } else {
                 "disabled"
+            }
+        ),
+    );
+    let talk = &agent.talk_settings;
+    let own = || "(the agent's own)".to_owned();
+    say(
+        out,
+        &format!("talk model: {}", talk.model.clone().unwrap_or_else(own)),
+    );
+    say(
+        out,
+        &format!("talk effort: {}", talk.effort.clone().unwrap_or_else(own)),
+    );
+    say(
+        out,
+        &format!(
+            "talk budget: {} tokens{}",
+            talk.budget(),
+            if talk.budget_tokens.is_none() {
+                " (default)"
+            } else {
+                ""
             }
         ),
     );

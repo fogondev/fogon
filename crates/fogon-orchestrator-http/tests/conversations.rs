@@ -149,6 +149,98 @@ async fn a_member_opens_posts_reads_lists_and_closes() {
 }
 
 #[tokio::test]
+async fn a_conversation_shows_what_it_spent_and_a_spent_one_refuses_messages_with_409() {
+    use fogon_core::work::application::Completion;
+    use fogon_core::work::domain::ClaimRequest;
+    let w = world().await;
+    let token = member(&w).await;
+    let set = w
+        .call(
+            Method::PUT,
+            "/v1/agents/fogon-agent",
+            &w.admin,
+            Some(json!({
+                "name": "fogon-agent", "profile": {"provider": "claude-code"},
+                "talk": {"enabled": true, "budget_tokens": 1000}
+            })),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK, "{:?}", set.body);
+    let opened = open(
+        &w,
+        &token,
+        json!({"agent": "fogon-agent", "project": "fogon"}),
+    )
+    .await;
+    assert_eq!(opened["spent_tokens"], 0);
+    assert_eq!(opened["budget_tokens"], 1000);
+    let id = opened["id"].as_str().expect("id").to_owned();
+    let uri = format!("/v1/conversations/{id}/messages");
+    let one = w
+        .call(Method::POST, &uri, &token, Some(json!({"text": "one"})))
+        .await;
+    assert_eq!(one.status, StatusCode::CREATED);
+
+    // A runtime claims the turn and ends it having spent 1000 tokens: the whole budget.
+    let request = ClaimRequest {
+        runtime: "rt".to_owned(),
+        free_slots: 1,
+        providers: vec!["claude-code".to_owned()],
+        labels: Vec::new(),
+        talk: true,
+    };
+    let task = w
+        .plane
+        .claim_once(&request)
+        .await
+        .expect("claim")
+        .expect("the turn");
+    assert_eq!(task.prompt.budget_tokens, Some(1000));
+    w.plane.start(&task.run.id, "rt").await.expect("start");
+    let mut done = Completion::succeeded();
+    done.outcome.usage.input_tokens = 600;
+    done.outcome.usage.output_tokens = 400;
+    w.plane
+        .complete(&task.run.id, "rt", done)
+        .await
+        .expect("complete");
+
+    let got = w
+        .call(
+            Method::GET,
+            &format!("/v1/conversations/{id}"),
+            &token,
+            None,
+        )
+        .await;
+    assert_eq!(got.body["spent_tokens"], 1000);
+    assert_eq!(got.body["budget_tokens"], 1000);
+    let listed = w.call(Method::GET, "/v1/conversations", &token, None).await;
+    assert_eq!(listed.body["conversations"][0]["spent_tokens"], 1000);
+
+    let refused = w
+        .call(Method::POST, &uri, &token, Some(json!({"text": "two"})))
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
+    assert_eq!(refused.code(), "budget_exhausted");
+    assert_eq!(refused.body["error"]["spent_tokens"], 1000);
+    assert_eq!(refused.body["error"]["budget_tokens"], 1000);
+    let thread = w
+        .call(
+            Method::GET,
+            &format!("/v1/conversations/{id}/messages"),
+            &token,
+            None,
+        )
+        .await;
+    assert_eq!(
+        thread.body["messages"].as_array().unwrap().len(),
+        2,
+        "the refused message was not stored: the person's first and the agent's reply"
+    );
+}
+
+#[tokio::test]
 async fn bad_requests_answer_with_the_documented_codes() {
     let w = world().await;
     let token = member(&w).await;

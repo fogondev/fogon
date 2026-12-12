@@ -20,7 +20,10 @@ mod run;
 mod ticket;
 mod workspace;
 
-pub use agent::{Agent, AgentName, AgentTemplate, DEFAULT_TEMPLATE, TalkConfig};
+pub use agent::{
+    Agent, AgentName, AgentTemplate, DEFAULT_TALK_BUDGET_TOKENS, DEFAULT_TEMPLATE, TalkConfig,
+    TalkSettings,
+};
 pub use claim::{ClaimContext, ClaimRequest, ClaimStamp, agent_of, apply_claim, plan};
 pub use conversation::{
     Conversation, ConversationMessage, ConversationStatus, DEFAULT_CONVERSATION_TITLE,

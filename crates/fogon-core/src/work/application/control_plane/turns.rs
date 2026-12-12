@@ -32,6 +32,11 @@ impl ControlPlane {
         let Some(name) = conversation.project.as_deref() else {
             return Ok(None);
         };
+        // A conversation that spent its budget starts no more work (a message that arrived while
+        // the last turn ran waits in the thread; the person is told when the turn ends).
+        if self.with_budget(conversation.clone()).await?.budget_spent() {
+            return Ok(None);
+        }
         let project = self.project(name).await?;
         let profile = self.profile_of(&project, Some(&conversation.agent)).await?;
         let turn = Run::enqueue_turn(
@@ -102,6 +107,14 @@ impl ControlPlane {
         guardrails.before_done.clear();
         if let Some(agent) = &agent {
             project.profile = agent.profile.clone();
+            // The turns run with the agent's talk model and effort; each unset one keeps the
+            // profile's, which is what its work runs use.
+            if let Some(model) = &agent.talk_settings.model {
+                project.profile.model = Some(model.clone());
+            }
+            if let Some(effort) = &agent.talk_settings.effort {
+                project.profile.effort = Some(effort.clone());
+            }
         }
         project.profile = capped(project.profile, &guardrails);
         run.max_minutes = guardrails.limits.cap_minutes(run.max_minutes);
@@ -135,6 +148,8 @@ impl ControlPlane {
             .await?;
         prompt.system = talk_system(prompt.system);
         prompt.max_tokens = guardrails.limits.cap_tokens(prompt.max_tokens);
+        let budget = self.with_budget(conversation).await?;
+        prompt.budget_tokens = Some(budget.budget_tokens.saturating_sub(budget.spent_tokens));
         Ok(Some(RunTask {
             session: run.session_in.clone(),
             run,
@@ -229,6 +244,9 @@ impl ControlPlane {
                     .filter(|text| !text.trim().is_empty())
                     .unwrap_or_else(|| "(the agent ended the turn without a reply)".to_owned()),
             ),
+            RunStatus::Failed if stopped_for_budget(&held) => {
+                Some(budget_line(&self.with_budget(conversation.clone()).await?))
+            }
             RunStatus::Failed => Some(failure_line(&held)),
             _ => None,
         };
@@ -281,8 +299,12 @@ impl ControlPlane {
             .await?
             .iter()
             .any(|m: &ConversationMessage| m.author == Author::Human);
-        if waiting {
-            self.queue_turn_for(conversation).await?;
+        if waiting && self.queue_turn_for(conversation).await?.is_none() {
+            let spent = self.with_budget(conversation.clone()).await?;
+            // A turn stopped for the budget already said so.
+            if spent.budget_spent() && !stopped_for_budget(ended) {
+                self.say(&conversation.id, &budget_line(&spent)).await?;
+            }
         }
         Ok(())
     }
@@ -363,6 +385,25 @@ impl ControlPlane {
         }
         Ok(())
     }
+}
+
+/// The failure code of a turn the runtime stopped for passing the conversation's token budget.
+pub(crate) const BUDGET_EXHAUSTED: &str = "budget_exhausted";
+
+/// Whether the runtime stopped the turn for passing the budget.
+fn stopped_for_budget(turn: &Run) -> bool {
+    turn.failure
+        .as_ref()
+        .is_some_and(|failure| failure.code == BUDGET_EXHAUSTED)
+}
+
+/// What a person reads when the budget of a conversation is spent: no more turns, and what to do.
+fn budget_line(conversation: &Conversation) -> String {
+    format!(
+        "This conversation spent its token budget ({} of {} tokens), so it takes no more messages. \
+         Open a new conversation, or raise the agent's talk budget.",
+        conversation.spent_tokens, conversation.budget_tokens
+    )
 }
 
 /// What a person reads when a turn did not end well.
