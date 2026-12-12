@@ -62,6 +62,8 @@ impl PullStats for GhForge {
             .map_err(|_| unreadable())?
             .ok_or_else(|| PullStatsError("the pull request does not exist".to_owned()))?;
         let mut files = Vec::new();
+        // Rows, not paths: a rename adds two paths and must not make a cut list look whole.
+        let mut rows_seen: u64 = 0;
         for page in 1..=FILE_PAGES {
             let rows: Vec<FileRow> = self
                 .read(&format!("{base}/files?per_page=100&page={page}"))
@@ -69,6 +71,7 @@ impl PullStats for GhForge {
                 .ok_or_else(unreadable)?;
             let last = rows.len() < 100;
             for row in rows {
+                rows_seen += 1;
                 files.extend(row.previous_filename);
                 files.push(row.filename);
             }
@@ -77,7 +80,7 @@ impl PullStats for GhForge {
             }
         }
         // A list shorter than the count (GitHub cuts it at 3,000) cannot prove a path rule: refuse.
-        if (files.len() as u64) < totals.changed_files {
+        if rows_seen < totals.changed_files {
             return Err(PullStatsError(
                 "the pull request changes too many files to be listed".to_owned(),
             ));

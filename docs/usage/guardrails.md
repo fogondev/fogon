@@ -112,3 +112,10 @@ canonical form), and the claimed task carries the merged result in its `guardrai
   `.fogon/contracts/orchestrator.yaml` (1.5.0, additive).
 - **A template**: a file of `templates/agents/` may carry `guardrails:`; a new agent starts with them unless the
   request brings its own. The bundled `generic` template carries none.
+
+### What the command guard cannot see
+
+The guard reads the commands the agent runs. It cannot read a script the agent writes and then runs, a
+`sh -c '…'` body where interpreters are allowed, or git plumbing that never runs hooks (`git commit-tree` with
+`git update-ref`); the sandbox, the repository's CI and the reviewer are the backstops for those. The pull request
+rules are checked when the PR is linked: a PR that grows afterwards is not checked again.

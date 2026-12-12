@@ -168,7 +168,7 @@ impl PathPattern {
     /// Checks a pattern.
     ///
     /// # Errors
-    /// [`DomainError::Invalid`] when it is empty, over 200 characters, absolute, has a `..` or
+    /// [`DomainError::Invalid`] when it is empty, over 200 characters, absolute, has a `.`, `..` or
     /// empty segment, a backslash or a control character.
     pub fn new(text: &str) -> Result<Self, DomainError> {
         let bad = |why: &str| Err(invalid("path pattern", text, why));
@@ -187,9 +187,10 @@ impl PathPattern {
         let body = text.strip_suffix('/').unwrap_or(text);
         if body
             .split('/')
-            .any(|segment| segment.is_empty() || segment == "..")
+            .any(|segment| segment.is_empty() || segment == ".." || segment == ".")
         {
-            return bad("it has no empty or .. segment");
+            // A `.` segment never matches a path git reports: refuse it rather than never match.
+            return bad("it has no empty, . or .. segment");
         }
         Ok(Self(text.to_owned()))
     }

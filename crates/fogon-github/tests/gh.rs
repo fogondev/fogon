@@ -629,4 +629,17 @@ async fn pull_stats_refuse_what_they_cannot_prove_and_never_run_gh_for_a_bad_url
             .to_string()
             .contains("too many files")
     );
+    // A rename lists two paths in one row: one row of two changed files is still a cut list.
+    let renamed = gh(
+        dir.path(),
+        "case \"$4\" in\nrepos/o/r/pulls/7) echo '{\"additions\":1,\"deletions\":1,\"changed_files\":2}';;\n*) echo '[{\"filename\":\"b\",\"previous_filename\":\"a\"}]';;\nesac",
+    );
+    assert!(
+        renamed
+            .change_of("https://github.com/o/r/pull/7")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("too many files")
+    );
 }

@@ -34,6 +34,12 @@ fn every_spelling_of_no_verify_is_blocked() {
         "SKIP=lint git commit -m x",
         "HUSKY_SKIP_HOOKS=1 git commit -m x",
         "CI=1 HUSKY=0 git commit -m x",
+        // `-m` takes no value in rebase: the next word is an option.
+        "git rebase -m --no-verify develop",
+        "git pull -m --no-verify",
+        // In git am, -n is --no-verify.
+        "git am -n change.patch",
+        "git am -3n change.patch",
     ];
     for role in ROLES {
         for command in blocked {

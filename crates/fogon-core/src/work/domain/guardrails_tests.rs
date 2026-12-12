@@ -131,7 +131,17 @@ fn protected_paths_are_relative_globs_of_the_repository() {
     ] {
         assert!(PathPattern::new(good).is_ok(), "{good}");
     }
-    for bad in ["", "/etc/passwd", "../x", "a/../b", "a//b", "a\\b", "a\nb"] {
+    for bad in [
+        "",
+        "/etc/passwd",
+        "../x",
+        "a/../b",
+        "a//b",
+        "a\\b",
+        "a\nb",
+        "./x",
+        "a/./b",
+    ] {
         rejected(PathPattern::new(bad), "path pattern");
     }
 }

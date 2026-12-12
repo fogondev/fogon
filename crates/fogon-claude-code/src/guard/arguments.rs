@@ -179,7 +179,10 @@ fn short_with_value(sub: &str) -> &'static str {
         "commit" => "mFCct",
         "merge" => "mFsX",
         "push" => "o",
-        _ => "mF",
+        // Any other subcommand: no short option is read as taking the next word, so a word that
+        // looks like an option is always checked (a false block is safer than a skipped hook;
+        // `-m` takes no value in rebase or pull, for one).
+        _ => "",
     }
 }
 
@@ -200,7 +203,7 @@ const LONG_WITH_VALUE: [&str; 12] = [
 ];
 
 /// Blocks `--no-verify` (git accepts any unambiguous abbreviation, so `--no-ver` too) in any git
-/// subcommand, and `-n`, alone or in a cluster, in `git commit`. Words after `--` are paths, and
+/// subcommand, and `-n`, alone or in a cluster, in `git commit` and `git am`. Words after `--` are paths, and
 /// the value of an option that takes one (a commit message) is not an option.
 fn skips_hooks(sub: &str, rest: &[String]) -> Check {
     let takers = short_with_value(sub);
@@ -224,7 +227,8 @@ fn skips_hooks(sub: &str, rest: &[String]) -> Check {
             continue;
         };
         for (at, letter) in cluster.char_indices() {
-            if sub == "commit" && letter == 'n' {
+            // `-n` is --no-verify in git commit and git am (a dry run or else elsewhere).
+            if matches!(sub, "commit" | "am") && letter == 'n' {
                 return block(format!("{SKIPS_HOOKS}: {arg}"));
             }
             if takers.contains(letter) {
