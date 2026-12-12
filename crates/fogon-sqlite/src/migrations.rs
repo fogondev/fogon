@@ -319,8 +319,8 @@ async fn run_agents_from_tickets_and_conversations(
 }
 
 /// Migration 36: the sandbox image of agents (S4, T3.7, D153): one nullable text column on
-/// `work_agents` (null: the machine's image). Additive: no pre-migration backup, but a build that does not know this migration
-/// refuses the file (`NewerSchema`).
+/// `work_agents` (null: the machine's image). Additive: no pre-migration backup, but a build that
+/// does not know this migration refuses the file (`NewerSchema`).
 fn add_agent_sandbox_image() -> Migration {
     Migration {
         version: 36,
