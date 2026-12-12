@@ -117,7 +117,7 @@ Fogón gets its own orchestrator (control plane) and runtimes (execution plane, 
 
 ## Agents platform (D138 to D147)
 
-N user-defined agents per workspace, run isolated and verified. Plan, specs and tasks: `odd/tasks/agents-platform.md`. Blocked: H1 (crypto dependency for secrets, D39) blocks T3.3 and T3.4.
+N user-defined agents per workspace, run isolated and verified. Plan, specs and tasks: `odd/tasks/agents-platform.md`. Secrets use the `age` crate (H1, D39). Delivery: integration branch `feat/agents-platform`, one PR to `develop` per phase.
 
 - [ ] P0 Ground: hide Codex, `sbx` found from the app, provider conformance suite
 - [ ] P1 Workspaces and access
