@@ -52,6 +52,11 @@ where
     the_default_agent_cannot_be_unassigned(&make().await).await;
     deleting_an_agent_removes_its_assignments_and_clears_its_tickets(&make().await).await;
     a_ticket_keeps_the_agent_it_is_written_with(&make().await).await;
+    an_agent_never_runs_more_than_its_maximum_at_once(&make().await).await;
+    the_agent_cap_is_independent_per_agent_and_stacks_with_the_project_cap(&make().await).await;
+    a_capped_agent_never_blocks_the_runs_of_others(&make().await).await;
+    claims_without_agent_caps_behave_as_before(&make().await).await;
+    an_agent_cap_of_zero_is_refused(&make().await).await;
 }
 
 fn agent_named(workspace: &str, name: &str) -> Agent {
@@ -1414,4 +1419,201 @@ async fn a_ticket_keeps_the_agent_it_is_written_with(store: &impl WorkStore) {
         .expect("write");
     let back = store.ticket(&created.id).await.expect("get").expect("some");
     assert_eq!(back.agent, Some(name("qa")));
+}
+
+fn name_of(text: &str) -> AgentName {
+    AgentName::new(text).expect("agent name")
+}
+
+/// Puts the agents (with their caps) and a project whose default agent is the first.
+async fn capped_project(
+    store: &impl WorkStore,
+    project_name: &str,
+    prefix: &str,
+    max_concurrent: u32,
+    agents: &[(&str, Option<u32>)],
+) {
+    for (who, cap) in agents {
+        let mut agent = agent_named("default", who);
+        agent.max_parallel_runs = *cap;
+        store.put_agent(&agent).await.expect("agent");
+    }
+    let mut project = project(project_name, prefix);
+    project.max_concurrent_runs = max_concurrent;
+    project.default_agent = agents.first().map(|(who, _)| name_of(who));
+    store.put_project(&project).await.expect("project");
+    for (who, _) in agents {
+        store
+            .assign_agent(project_name, &name_of(who))
+            .await
+            .expect("assign");
+    }
+}
+
+/// A ticket of the project that names its agent.
+async fn ticket_of(
+    store: &impl WorkStore,
+    id: &str,
+    project: &str,
+    agent: &str,
+    at: i64,
+) -> Ticket {
+    store
+        .commit(Changes {
+            new_tickets: vec![NewTicket {
+                id: TicketId::new(id),
+                project: project.to_owned(),
+                draft: TicketDraft {
+                    title: id.to_owned(),
+                    description: String::new(),
+                    origin: Origin::Api,
+                    status: TicketStatus::Todo,
+                },
+                agent: Some(name_of(agent)),
+                created_at: at,
+            }],
+            ..Changes::default()
+        })
+        .await
+        .expect("open")
+        .tickets
+        .remove(0)
+}
+
+async fn claim_id(store: &impl WorkStore, at: i64) -> Option<String> {
+    store
+        .claim_next(&WorkspaceName::default(), &request("rt"), at, TTL)
+        .await
+        .expect("claim")
+        .map(|claimed| claimed.run.id.as_str().to_owned())
+}
+
+/// An agent with `max_parallel_runs` 1 gets a second run only when the first no longer holds a
+/// live lease: it ended or its lease lapsed (the same notion as the project's cap).
+async fn an_agent_never_runs_more_than_its_maximum_at_once(store: &impl WorkStore) {
+    capped_project(store, "alpha", "ALF", 5, &[("dev", Some(1))]).await;
+    let t1 = ticket_of(store, "t1", "alpha", "dev", NOW).await;
+    let t2 = ticket_of(store, "t2", "alpha", "dev", NOW + 1).await;
+    put_run(store, queued("r1", &t1, NOW)).await;
+    put_run(store, queued("r2", &t2, NOW + 1)).await;
+    assert_eq!(claim_id(store, NOW + 2).await.as_deref(), Some("r1"));
+    assert_eq!(
+        claim_id(store, NOW + 3).await,
+        None,
+        "the project has room but dev is at its maximum of one"
+    );
+    // The first run ends: its slot is free again.
+    let mut first = store
+        .run(&RunId::new("r1"))
+        .await
+        .expect("get")
+        .expect("r1");
+    first.start(NOW + 4).expect("start");
+    first
+        .finish(
+            crate::work::domain::Outcome {
+                status: RunStatus::Succeeded,
+                usage: RunUsage::default(),
+                session: None,
+                failure: None,
+            },
+            NOW + 5,
+        )
+        .expect("finish");
+    store
+        .commit(Changes {
+            runs: vec![first],
+            ..Changes::default()
+        })
+        .await
+        .expect("end r1");
+    assert_eq!(claim_id(store, NOW + 6).await.as_deref(), Some("r2"));
+}
+
+/// Caps are per agent, and the stricter of the agent's and the project's wins.
+async fn the_agent_cap_is_independent_per_agent_and_stacks_with_the_project_cap(
+    store: &impl WorkStore,
+) {
+    // Project cap 2; dev capped at 1, qa at 2, ops uncapped.
+    capped_project(
+        store,
+        "alpha",
+        "ALF",
+        2,
+        &[("dev", Some(1)), ("qa", Some(2)), ("ops", None)],
+    )
+    .await;
+    let d1 = ticket_of(store, "d1", "alpha", "dev", NOW).await;
+    let d2 = ticket_of(store, "d2", "alpha", "dev", NOW + 1).await;
+    let q1 = ticket_of(store, "q1", "alpha", "qa", NOW + 2).await;
+    let o1 = ticket_of(store, "o1", "alpha", "ops", NOW + 3).await;
+    put_run(store, queued("r-d1", &d1, NOW)).await;
+    put_run(store, queued("r-d2", &d2, NOW + 1)).await;
+    put_run(store, queued("r-q1", &q1, NOW + 2)).await;
+    put_run(store, queued("r-o1", &o1, NOW + 3)).await;
+    assert_eq!(claim_id(store, NOW + 9).await.as_deref(), Some("r-d1"));
+    // dev is full, qa is independent of it.
+    assert_eq!(claim_id(store, NOW + 9).await.as_deref(), Some("r-q1"));
+    // The project cap of two is now reached: the agent caps never loosen it.
+    assert_eq!(claim_id(store, NOW + 9).await, None);
+}
+
+/// A run skipped for its agent's cap stays queued and the others are claimed in the same call
+/// order: no head-of-line blocking.
+async fn a_capped_agent_never_blocks_the_runs_of_others(store: &impl WorkStore) {
+    capped_project(store, "alpha", "ALF", 5, &[("dev", Some(1)), ("qa", None)]).await;
+    capped_project(store, "beta", "BET", 5, &[("dev", Some(1))]).await;
+    let d1 = ticket_of(store, "d1", "alpha", "dev", NOW).await;
+    let d2 = ticket_of(store, "d2", "alpha", "dev", NOW + 1).await;
+    let q1 = ticket_of(store, "q1", "alpha", "qa", NOW + 2).await;
+    let b1 = ticket_of(store, "b1", "beta", "dev", NOW + 3).await;
+    put_run(store, queued("r-d1", &d1, NOW)).await;
+    put_run(store, queued("r-d2", &d2, NOW + 1)).await;
+    put_run(store, queued("r-q1", &q1, NOW + 2)).await;
+    put_run(store, queued("r-b1", &b1, NOW + 3)).await;
+    assert_eq!(claim_id(store, NOW + 9).await.as_deref(), Some("r-d1"));
+    assert_eq!(
+        claim_id(store, NOW + 9).await.as_deref(),
+        Some("r-q1"),
+        "r-d2 is older but its agent is full"
+    );
+    // The agent is one per workspace: dev of the other project counts too.
+    assert_eq!(claim_id(store, NOW + 9).await, None);
+    let waiting = store
+        .run(&RunId::new("r-d2"))
+        .await
+        .expect("get")
+        .expect("r-d2");
+    assert_eq!(waiting.status, RunStatus::Queued, "skipped, not dropped");
+}
+
+/// With no agent caps the claim is exactly the project-cap policy.
+async fn claims_without_agent_caps_behave_as_before(store: &impl WorkStore) {
+    capped_project(store, "alpha", "ALF", 2, &[("dev", None), ("qa", None)]).await;
+    let t1 = ticket_of(store, "t1", "alpha", "dev", NOW).await;
+    let t2 = ticket_of(store, "t2", "alpha", "dev", NOW + 1).await;
+    let t3 = ticket_of(store, "t3", "alpha", "qa", NOW + 2).await;
+    put_run(store, queued("r1", &t1, NOW)).await;
+    put_run(store, queued("r2", &t2, NOW + 1)).await;
+    put_run(store, queued("r3", &t3, NOW + 2)).await;
+    assert_eq!(claim_id(store, NOW + 9).await.as_deref(), Some("r1"));
+    assert_eq!(claim_id(store, NOW + 9).await.as_deref(), Some("r2"));
+    assert_eq!(claim_id(store, NOW + 9).await, None, "only the project cap");
+}
+
+/// A cap of zero would starve the agent silently: it is refused when the agent is put.
+async fn an_agent_cap_of_zero_is_refused(store: &impl WorkStore) {
+    let mut agent = agent_named("default", "dev");
+    agent.max_parallel_runs = Some(0);
+    assert!(matches!(
+        store.put_agent(&agent).await,
+        Err(WorkError::Domain(_))
+    ));
+    assert!(
+        store
+            .agents(&WorkspaceName::default())
+            .await
+            .expect("list")
+            .is_empty()
+    );
 }

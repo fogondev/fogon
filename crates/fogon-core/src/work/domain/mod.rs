@@ -19,7 +19,7 @@ mod ticket;
 mod workspace;
 
 pub use agent::{Agent, AgentName, AgentTemplate, DEFAULT_TEMPLATE, TalkConfig};
-pub use claim::{ClaimContext, ClaimRequest, ClaimStamp, apply_claim, plan};
+pub use claim::{ClaimContext, ClaimRequest, ClaimStamp, agent_of, apply_claim, plan};
 pub use error::DomainError;
 pub use event::{Accepted, EventKind, MAX_BATCH_EVENTS, MAX_EVENT_BYTES, RunEvent, accept_events};
 pub use ids::{MessageId, RunId, TicketId};
