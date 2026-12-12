@@ -498,3 +498,74 @@ fn mcp_servers_are_applied_exported_back_changed_and_cleared_by_leaving_them_out
     assert!(dev.mcp_servers.is_empty());
     assert!(!rig.export().contains("mcp_servers"));
 }
+
+const WITH_TRIGGER: &str = r#"schema: 1
+workspace: default
+agents:
+  - name: dev
+    instructions: Build.
+    profile:
+      provider: claude-code
+projects:
+  - name: shop
+    key_prefix: SHOP
+    default_agent: dev
+    agents: [dev]
+triggers:
+  - name: issues
+    source: github
+    agent: dev
+    project: shop
+    repos: [acme/shop]
+    events: [issues.opened]
+    title: "{{repo}} #{{number}}"
+"#;
+
+#[test]
+fn triggers_apply_and_export_without_a_secret_and_a_second_apply_changes_nothing() {
+    let rig = Rig::start();
+    let applied = rig.apply(WITH_TRIGGER, &[]);
+    assert_eq!(applied.status.code(), Some(0), "{}", text(&applied.stderr));
+    assert!(
+        text(&applied.stdout).contains("created trigger issues"),
+        "{}",
+        text(&applied.stdout)
+    );
+    let exported = rig.export();
+    assert!(
+        exported.contains("triggers:") && exported.contains("name: \"issues\""),
+        "{exported}"
+    );
+    assert!(exported.contains("{{repo}} #{{number}}"), "{exported}");
+    assert!(
+        !exported.contains("fgw_") && !exported.contains("secret"),
+        "{exported}"
+    );
+    let again = rig.apply(&exported, &["--dry-run"]);
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+    assert!(
+        text(&again.stdout).contains("No changes"),
+        "{}",
+        text(&again.stdout)
+    );
+    // The secret is the orchestrator's: rotating shows one and the export still has none.
+    let rotated = rig.with("trigger", &["rotate-secret", "issues"]);
+    assert_eq!(rotated.status.code(), Some(0), "{}", text(&rotated.stderr));
+    let secret = text(&rotated.stdout);
+    assert!(secret.starts_with("secret fgw_"), "{secret}");
+    let after = rig.export();
+    assert!(
+        !after.contains(secret.trim_start_matches("secret ").trim()),
+        "{after}"
+    );
+    assert_eq!(after, exported);
+}
+
+#[test]
+fn a_file_without_triggers_still_applies_and_exports_as_before() {
+    let rig = Rig::start();
+    let plain = WITH_TRIGGER.split("triggers:").next().unwrap();
+    let applied = rig.apply(plain, &[]);
+    assert_eq!(applied.status.code(), Some(0), "{}", text(&applied.stderr));
+    assert!(!rig.export().contains("triggers"));
+}

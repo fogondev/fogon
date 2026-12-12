@@ -8,7 +8,8 @@ use crate::work::domain::{
     Agent, AgentName, AgentTemplate, ClaimRequest, Conversation, ConversationId,
     ConversationMessage, KeyPrefix, Message, NewConversationMessage, NewMessage, Project,
     ProposalId, ProposalStatus, PullChange, Run, RunEvent, RunId, RunStatus, Ticket, TicketDraft,
-    TicketId, TicketKey, TicketProposal, TicketStatus, Workspace, WorkspaceName, WorkspaceTicket,
+    TicketId, TicketKey, TicketProposal, TicketStatus, TriggerName, Workspace, WorkspaceName,
+    WorkspaceTicket,
 };
 use crate::work::runtime::{ToolCall, ToolReply};
 
@@ -83,6 +84,25 @@ pub struct Changes {
     pub workspace_tickets: Vec<WorkspaceTicket>,
     /// Children to link to their parent, after every ticket is written.
     pub parents: Vec<ParentLink>,
+    /// Deliveries of a trigger that made a ticket in this same step (S13, T8.1): the same
+    /// delivery of the same trigger twice is a [`WorkError::Conflict`] and nothing is written, so
+    /// a redelivery never makes a second ticket.
+    pub trigger_deliveries: Vec<TriggerDelivery>,
+}
+
+/// The record that a delivery of a trigger made a ticket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerDelivery {
+    /// The workspace of the trigger.
+    pub workspace: WorkspaceName,
+    /// The trigger.
+    pub trigger: TriggerName,
+    /// The delivery id the source gave.
+    pub delivery: String,
+    /// The ticket it made (created in the same step).
+    pub ticket: TicketId,
+    /// When, Unix milliseconds.
+    pub at: i64,
 }
 
 /// A person's decision on a pending proposal.

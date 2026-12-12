@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use fogon_core::factory::application::DeclarativeTarget;
 use fogon_core::work::application::{AgentOverrides, WorkError};
-use fogon_core::work::domain::{Agent, AgentName, Project};
+use fogon_core::work::domain::{Agent, AgentName, Project, Trigger};
 
 use crate::UserClient;
 
@@ -60,6 +60,29 @@ impl DeclarativeTarget for UserClient {
 
     async fn set_default_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError> {
         UserClient::set_default_agent(self, project, agent)
+            .await
+            .map(|_| ())
+    }
+
+    fn keeps_triggers(&self) -> bool {
+        true
+    }
+
+    async fn triggers(&self) -> Result<Vec<Trigger>, WorkError> {
+        let workspace = self.workspace().cloned().unwrap_or_default();
+        match UserClient::triggers(self).await {
+            Ok(found) => found
+                .into_iter()
+                .map(|dto| dto.into_trigger(workspace.clone()).map_err(WorkError::from))
+                .collect(),
+            // An orchestrator from before triggers has no such route: it keeps none.
+            Err(WorkError::NotFound { .. }) => Ok(Vec::new()),
+            Err(other) => Err(other),
+        }
+    }
+
+    async fn put_trigger(&self, trigger: &Trigger) -> Result<(), WorkError> {
+        UserClient::put_trigger(self, &trigger.name, trigger)
             .await
             .map(|_| ())
     }

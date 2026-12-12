@@ -626,3 +626,43 @@ pub(crate) enum WorkConversationTurns {
     Table,
     Conversation,
 }
+
+/// The triggers of agents (migration 40, S13, T8.1): which source and events wake which agent, in
+/// which project. Repositories and events are one entry per line.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkTriggers {
+    Table,
+    Workspace,
+    Name,
+    Source,
+    Agent,
+    Project,
+    Repos,
+    Events,
+    Title,
+    Body,
+    CreatedAt,
+}
+
+/// The secret that signs a trigger's webhook, in a table of its own: no query that lists or
+/// exports a trigger reads it. The orchestrator must hold it as it is to check an HMAC, so it is not
+/// one of the end-to-end encrypted secrets of S6 (the orchestrator cannot read those).
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkTriggerSecrets {
+    Table,
+    Workspace,
+    Name,
+    Secret,
+    UpdatedAt,
+}
+
+/// The deliveries a trigger answered, one row per delivery id: a redelivery finds its ticket here.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkTriggerDeliveries {
+    Table,
+    Workspace,
+    Trigger,
+    Delivery,
+    Ticket,
+    At,
+}

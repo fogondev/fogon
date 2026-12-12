@@ -358,7 +358,9 @@ fn contract() -> Value {
 
 /// The runtime's own protocol: what a runtime does while it works is not audited (heartbeats and
 /// events are not state changes anybody answers for). Every other write is.
-const UNAUDITED: [(&str, &str); 6] = [
+const UNAUDITED: [(&str, &str); 7] = [
+    // GitHub's webhook has no caller to attribute: it proves itself with a signature.
+    ("POST", "/v1/workspaces/{ws}/triggers/{name}/github"),
     ("POST", "/v1/runtime/claim"),
     ("POST", "/v1/runtime/heartbeat"),
     ("POST", "/v1/runs/{run}/start"),

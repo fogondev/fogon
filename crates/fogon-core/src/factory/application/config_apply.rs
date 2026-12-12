@@ -346,6 +346,7 @@ pub async fn plan_sync(ctx: &SyncContext<'_>) -> Result<SyncPlan, SyncError> {
             })
             .collect(),
         projects: declared_projects,
+        triggers: Vec::new(),
     };
     let ordered = plan_declared_with(&declared, ctx.target, ctx.destination, &overlay)
         .await

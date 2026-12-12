@@ -29,6 +29,16 @@
 //!         transport: http
 //!         url: "https://docs.example.com/mcp"
 //!         tools: ["read"]
+//! triggers:                    # optional; wake an agent from GitHub (S13). Never a secret: the
+//!   - name: "issues"           # orchestrator makes the webhook secret, `fogon trigger rotate-secret` shows one
+//!     source: "github"
+//!     agent: "dev"             # assigned to the project below
+//!     project: "shop"
+//!     repos: ["acme/shop"]     # owner/name; none means every repository
+//!     events: ["issues.opened", "pull_request"]
+//!     title: "{{repo}}: {{title}}"
+//!     body: |
+//!       {{event}} by {{sender}}: {{url}}
 //! projects:
 //!   - name: "shop"
 //!     key_prefix: "SHOP"
@@ -52,7 +62,8 @@ use fogon_core::factory::application::{
 };
 use fogon_core::work::domain::{
     AgentName, AgentProfile, KeyPrefix, McpServer, McpTransport, Repo, SecretName, TalkConfig,
-    WorkspaceName, validate_harness, validate_mcp_servers, validate_sandbox_image,
+    Trigger, TriggerName, TriggerSource, WorkspaceName, validate_harness, validate_mcp_servers,
+    validate_sandbox_image,
 };
 use serde::Deserialize;
 
@@ -69,6 +80,25 @@ struct FileDto {
     agents: Vec<AgentDto>,
     #[serde(default)]
     projects: Vec<ProjectDto>,
+    #[serde(default)]
+    triggers: Vec<TriggerYaml>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TriggerYaml {
+    name: String,
+    source: String,
+    agent: String,
+    project: String,
+    #[serde(default)]
+    repos: Vec<String>,
+    #[serde(default)]
+    events: Vec<String>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body: String,
 }
 
 #[derive(Deserialize)]
@@ -335,10 +365,33 @@ pub fn parse_declared(location: &str, text: &str) -> Result<Declared, FactorySou
             })
         })
         .collect::<Result<Vec<_>, FactorySourceError>>()?;
+    let triggers = dto
+        .triggers
+        .into_iter()
+        .map(|trigger| {
+            let bad = |error: fogon_core::work::domain::DomainError| {
+                malformed(location, format!("trigger {}: {error}", trigger.name))
+            };
+            Trigger::new(
+                workspace.clone(),
+                TriggerName::new(&trigger.name).map_err(bad)?,
+                TriggerSource::parse(&trigger.source).map_err(bad)?,
+                agent_name(location, &trigger.agent)?,
+                &trigger.project,
+                &trigger.repos,
+                &trigger.events,
+                &trigger.title,
+                &trigger.body,
+                0,
+            )
+            .map_err(bad)
+        })
+        .collect::<Result<Vec<_>, FactorySourceError>>()?;
     Ok(Declared {
         workspace,
         agents,
         projects,
+        triggers,
     })
 }
 
@@ -545,6 +598,19 @@ pub fn render_declared(declared: &Declared) -> String {
         if let Some(guardrails) = &project.guardrails {
             render_guardrails(&mut out, 4, guardrails, true);
         }
+    }
+    if !declared.triggers.is_empty() {
+        out.push_str("triggers:\n");
+    }
+    for trigger in &declared.triggers {
+        let _ = writeln!(out, "  - name: {}", quoted(trigger.name.as_str()));
+        let _ = writeln!(out, "    source: {}", quoted(trigger.source.as_str()));
+        let _ = writeln!(out, "    agent: {}", quoted(trigger.agent.as_str()));
+        let _ = writeln!(out, "    project: {}", quoted(&trigger.project));
+        put_list(&mut out, 4, "repos", &trigger.repos);
+        put_list(&mut out, 4, "events", &trigger.events);
+        put_text(&mut out, 4, "title", &trigger.title);
+        put_text(&mut out, 4, "body", &trigger.body);
     }
     out
 }

@@ -34,6 +34,7 @@ use crate::schema::{
     WorkTickets, Workspaces,
 };
 use crate::store::SqliteStateStore;
+use crate::triggers;
 use crate::turns;
 use crate::workspace_tickets;
 
@@ -894,6 +895,9 @@ async fn apply(conn: &mut SqliteConnection, changes: Changes) -> Result<Committe
     }
     for link in &changes.parents {
         workspace_tickets::link(conn, link).await?;
+    }
+    for delivery in &changes.trigger_deliveries {
+        triggers::record_delivery(conn, delivery).await?;
     }
     for ticket in &mut committed.tickets {
         if let Some(link) = changes.parents.iter().find(|link| link.child == ticket.id) {

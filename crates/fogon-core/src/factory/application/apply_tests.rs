@@ -12,7 +12,8 @@ use async_trait::async_trait;
 use super::*;
 use crate::work::application::{AgentOverrides, WorkError};
 use crate::work::domain::{
-    Agent, AgentName, AgentProfile, Guardrails, KeyPrefix, Project, Repo, TalkConfig, WorkspaceName,
+    Agent, AgentName, AgentProfile, Guardrails, KeyPrefix, Project, Repo, TalkConfig, Trigger,
+    TriggerName, TriggerSource, WorkspaceName,
 };
 
 #[derive(Default)]
@@ -24,6 +25,9 @@ pub(super) struct State {
     pub(super) writes: Vec<String>,
     /// The write of this project's apply fails.
     pub(super) fail_on: Option<String>,
+    pub(super) triggers: Vec<Trigger>,
+    /// The orchestrator keeps no triggers (one from before them).
+    pub(super) no_triggers: bool,
 }
 
 #[derive(Default)]
@@ -88,11 +92,32 @@ fn file(agents: Vec<DeclaredAgent>, projects: Vec<DeclaredProject>) -> Declared 
         workspace: WorkspaceName::default(),
         agents,
         projects,
+        triggers: Vec::new(),
     }
 }
 
 #[async_trait]
 impl DeclarativeTarget for Fake {
+    fn keeps_triggers(&self) -> bool {
+        !self.0.lock().unwrap().no_triggers
+    }
+
+    async fn triggers(&self) -> Result<Vec<Trigger>, WorkError> {
+        Ok(self.0.lock().unwrap().triggers.clone())
+    }
+
+    async fn put_trigger(&self, trigger: &Trigger) -> Result<(), WorkError> {
+        let mut state = self.0.lock().unwrap();
+        state.writes.push(format!("put_trigger {}", trigger.name));
+        let mut stored = trigger.clone();
+        stored.created_at = 7;
+        match state.triggers.iter_mut().find(|t| t.name == trigger.name) {
+            Some(slot) => *slot = stored,
+            None => state.triggers.push(stored),
+        }
+        Ok(())
+    }
+
     async fn agents(&self) -> Result<Vec<Agent>, WorkError> {
         Ok(self.0.lock().unwrap().agents.clone())
     }
@@ -854,4 +879,102 @@ async fn an_agent_with_no_harness_plans_and_exports_exactly_as_before() {
         .await
         .unwrap();
     assert_eq!(exported.agents[0].harness, None);
+}
+
+fn declared_trigger(text: &str, agent: &str, project: &str) -> Trigger {
+    Trigger::new(
+        WorkspaceName::default(),
+        TriggerName::new(text).unwrap(),
+        TriggerSource::Github,
+        name(agent),
+        project,
+        &["acme/shop".to_owned()],
+        &["issues.opened".to_owned()],
+        "",
+        "",
+        0,
+    )
+    .unwrap()
+}
+
+fn with_trigger() -> Declared {
+    let mut declared = file(
+        vec![declared_agent("dev", "sonnet")],
+        vec![declared_project("shop", "SHOP", "dev", &["dev"])],
+    );
+    declared.triggers = vec![declared_trigger("issues", "dev", "shop")];
+    declared
+}
+
+#[tokio::test]
+async fn a_trigger_is_created_after_the_assignments_updated_when_it_differs_and_exported_as_written()
+ {
+    let fake = Fake::default();
+    let declared = with_trigger();
+    let planned = plan(&declared, &fake).await;
+    let kinds: Vec<_> = planned.changes.iter().map(|c| c.kind).collect();
+    assert_eq!(
+        kinds,
+        ["agent", "project", "trigger"],
+        "{}",
+        planned.render()
+    );
+    assert!(planned.render().contains("Triggers"));
+    apply_declared(&declared, &fake, "test").await.unwrap();
+    assert!(
+        plan(&declared, &fake).await.changes.is_empty(),
+        "a second apply plans nothing"
+    );
+    let exported = export_declared(&WorkspaceName::default(), &fake)
+        .await
+        .unwrap();
+    assert_eq!(
+        exported,
+        declared.clone().canonical(),
+        "no creation time, no secret"
+    );
+
+    let mut changed = declared.clone();
+    changed.triggers[0].events = vec!["issues.opened".to_owned(), "pull_request".to_owned()];
+    let planned = plan(&changed, &fake).await;
+    assert_eq!(planned.changes.len(), 1, "{}", planned.render());
+    assert_eq!(planned.changes[0].action, DeclAction::Update);
+    assert!(planned.changes[0].fields.iter().any(|f| f.name == "events"));
+}
+
+#[tokio::test]
+async fn a_trigger_with_an_unknown_agent_or_project_or_on_an_orchestrator_without_triggers_is_blocked()
+ {
+    let fake = Fake::default();
+    let mut declared = with_trigger();
+    declared
+        .triggers
+        .push(declared_trigger("ghosts", "ghost", "nowhere"));
+    let planned = plan(&declared, &fake).await;
+    assert_eq!(planned.blockers.len(), 2, "{:?}", planned.blockers);
+    assert!(apply_declared(&declared, &fake, "test").await.is_err());
+    assert!(fake.writes().is_empty(), "a blocked plan writes nothing");
+
+    let old = Fake::default();
+    old.0.lock().unwrap().no_triggers = true;
+    let planned = plan(&with_trigger(), &old).await;
+    assert_eq!(planned.blockers, ["this orchestrator keeps no triggers"]);
+    // A file with no triggers is not blocked by it: the old behavior holds.
+    let plain = file(vec![declared_agent("dev", "sonnet")], Vec::new());
+    assert!(plan(&plain, &old).await.blockers.is_empty());
+}
+
+#[tokio::test]
+async fn two_triggers_of_one_name_in_a_file_are_refused() {
+    let mut declared = with_trigger();
+    declared
+        .triggers
+        .push(declared_trigger("issues", "dev", "shop"));
+    let error = plan_declared(&declared, &Fake::default(), "test")
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("trigger issues is listed twice"),
+        "{error}"
+    );
 }

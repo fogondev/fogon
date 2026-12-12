@@ -29,7 +29,7 @@ use super::config_apply::{FieldChange, safe};
 use crate::work::application::{AgentOverrides, WorkError};
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, DEFAULT_MAX_CONCURRENT_RUNS, Guardrails, KeyPrefix, McpServer,
-    McpTransport, Project, Repo, SecretName, TalkConfig, WorkspaceName,
+    McpTransport, Project, Repo, SecretName, TalkConfig, Trigger, WorkspaceName,
 };
 
 /// The version of the file format: `schema: 1`.
@@ -96,6 +96,8 @@ pub struct Declared {
     pub agents: Vec<DeclaredAgent>,
     /// Its projects.
     pub projects: Vec<DeclaredProject>,
+    /// Its triggers (S13): never a secret, which the orchestrator creates and shows once.
+    pub triggers: Vec<Trigger>,
 }
 
 impl Declared {
@@ -105,6 +107,7 @@ impl Declared {
     pub fn canonical(mut self) -> Self {
         self.agents.sort_by(|a, b| a.name.cmp(&b.name));
         self.projects.sort_by(|a, b| a.name.cmp(&b.name));
+        self.triggers.sort_by(|a, b| a.name.cmp(&b.name));
         for project in &mut self.projects {
             project.repos.sort_by(|a, b| a.url.cmp(&b.url));
             if let Some(agents) = &mut project.agents {
@@ -124,6 +127,12 @@ impl Declared {
         for agent in &self.agents {
             if !seen.insert(agent.name.as_str()) {
                 return Err(format!("agent {} is listed twice", agent.name));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for trigger in &self.triggers {
+            if !seen.insert(trigger.name.as_str()) {
+                return Err(format!("trigger {} is listed twice", trigger.name));
             }
         }
         let mut seen = BTreeSet::new();
@@ -214,6 +223,33 @@ pub trait DeclarativeTarget: Send + Sync {
     /// # Errors
     /// [`WorkError::NotFound`] for an unknown project or agent.
     async fn set_default_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError>;
+
+    /// Whether this orchestrator keeps triggers (S13): a file with triggers is blocked on one that
+    /// does not.
+    fn keeps_triggers(&self) -> bool {
+        false
+    }
+
+    /// The triggers of the workspace; none for a target that keeps none.
+    ///
+    /// # Errors
+    /// [`WorkError`] when the orchestrator cannot be read.
+    async fn triggers(&self) -> Result<Vec<Trigger>, WorkError> {
+        Ok(Vec::new())
+    }
+
+    /// Creates a trigger or replaces the configuration of one that exists. A new one gets a
+    /// webhook secret the orchestrator keeps: it is not returned here, `fogon trigger
+    /// rotate-secret` gives one to put in GitHub.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown agent or project; [`WorkError::Conflict`] when the
+    /// agent is not assigned to the project.
+    async fn put_trigger(&self, _trigger: &Trigger) -> Result<(), WorkError> {
+        Err(WorkError::Unavailable(
+            "this orchestrator keeps no triggers".to_owned(),
+        ))
+    }
 }
 
 /// A reference to a target is a target: the code that plans and applies borrows it.
@@ -263,6 +299,18 @@ impl<T: DeclarativeTarget + ?Sized> DeclarativeTarget for &T {
     async fn set_default_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError> {
         (**self).set_default_agent(project, agent).await
     }
+
+    fn keeps_triggers(&self) -> bool {
+        (**self).keeps_triggers()
+    }
+
+    async fn triggers(&self) -> Result<Vec<Trigger>, WorkError> {
+        (**self).triggers().await
+    }
+
+    async fn put_trigger(&self, trigger: &Trigger) -> Result<(), WorkError> {
+        (**self).put_trigger(trigger).await
+    }
 }
 
 /// Why an apply or export failed. Messages are one line and never hold a secret.
@@ -308,6 +356,7 @@ enum Op {
     Assign { project: String, agent: AgentName },
     SetDefault { project: String, agent: AgentName },
     Unassign { project: String, agent: AgentName },
+    PutTrigger(Box<Trigger>),
 }
 
 /// One thing the plan would do.
@@ -315,7 +364,7 @@ enum Op {
 pub struct DeclChange {
     /// What it does.
     pub action: DeclAction,
-    /// The group it is shown under: `agent`, `project` or `assignment`.
+    /// The group it is shown under: `agent`, `project`, `assignment` or `trigger`.
     pub kind: &'static str,
     /// What it is about.
     pub subject: String,
@@ -889,10 +938,57 @@ pub async fn plan_declared_with(
             ));
         }
     }
+    let mut trigger_changes = Vec::new();
+    if !declared.triggers.is_empty() {
+        if target.keeps_triggers() {
+            let live_triggers = target.triggers().await?;
+            for wanted in &declared.triggers {
+                let name = wanted.name.to_string();
+                if !profiles.contains_key(&wanted.agent) {
+                    blockers.push(format!(
+                        "trigger {name} names the agent {}, which is neither in the file nor in the workspace",
+                        wanted.agent
+                    ));
+                }
+                let known_project = declared.projects.iter().any(|p| p.name == wanted.project)
+                    || live_projects.iter().any(|p| p.name == wanted.project);
+                if !known_project {
+                    blockers.push(format!(
+                        "trigger {name} names the project {}, which is neither in the file nor in the workspace",
+                        safe(&wanted.project)
+                    ));
+                }
+                match live_triggers.iter().find(|live| live.name == wanted.name) {
+                    None => trigger_changes.push(change(
+                        DeclAction::Create,
+                        "trigger",
+                        name,
+                        note("events", wanted.events.join(",")),
+                        Op::PutTrigger(Box::new(wanted.clone())),
+                    )),
+                    Some(live) => {
+                        let fields = trigger_differences(live, wanted);
+                        if !fields.is_empty() {
+                            trigger_changes.push(change(
+                                DeclAction::Update,
+                                "trigger",
+                                name,
+                                fields,
+                                Op::PutTrigger(Box::new(wanted.clone())),
+                            ));
+                        }
+                    }
+                }
+            }
+        } else {
+            blockers.push("this orchestrator keeps no triggers".to_owned());
+        }
+    }
     let mut changes = agent_changes;
     changes.extend(project_changes);
     changes.extend(assigns);
     changes.extend(defaults);
+    changes.extend(trigger_changes);
     changes.extend(unassigns);
     let fingerprint = fingerprint(destination, &changes);
     Ok(DeclPlan {
@@ -901,6 +997,31 @@ pub async fn plan_declared_with(
         blockers,
         fingerprint,
     })
+}
+
+/// The fields of a trigger that differ, as `old → new`.
+fn trigger_differences(live: &Trigger, desired: &Trigger) -> Vec<FieldChange> {
+    let mut fields = Vec::new();
+    let mut push = |name: &str, old: String, new: String| {
+        if old != new {
+            fields.push(FieldChange {
+                name: name.to_owned(),
+                detail: format!("{} → {}", safe(&old), safe(&new)),
+            });
+        }
+    };
+    push(
+        "source",
+        live.source.as_str().to_owned(),
+        desired.source.as_str().to_owned(),
+    );
+    push("agent", live.agent.to_string(), desired.agent.to_string());
+    push("project", live.project.clone(), desired.project.clone());
+    push("repos", live.repos.join(","), desired.repos.join(","));
+    push("events", live.events.join(","), desired.events.join(","));
+    push("title", live.title.clone(), desired.title.clone());
+    push("body", live.body.clone(), desired.body.clone());
+    fields
 }
 
 /// Hash of the plan: where it applies and every operation in order. `DefaultHasher::new()` has
@@ -931,6 +1052,7 @@ impl DeclPlan {
             ("agent", "Agents"),
             ("project", "Projects"),
             ("assignment", "Assignments"),
+            ("trigger", "Triggers"),
         ] {
             let group: Vec<&DeclChange> = self
                 .changes
@@ -1097,6 +1219,7 @@ async fn run(op: &Op, target: &dyn DeclarativeTarget) -> Result<(), WorkError> {
         Op::Assign { project, agent } => target.assign_agent(project, agent).await,
         Op::SetDefault { project, agent } => target.set_default_agent(project, agent).await,
         Op::Unassign { project, agent } => target.unassign_agent(project, agent).await,
+        Op::PutTrigger(trigger) => target.put_trigger(trigger).await,
     }
 }
 
@@ -1145,10 +1268,22 @@ pub async fn export_declared(
             guardrails: (!project.guardrails.is_empty()).then_some(project.guardrails),
         });
     }
+    // The file carries no creation time: a trigger exports as the file reads it back.
+    let triggers = target
+        .triggers()
+        .await?
+        .into_iter()
+        .map(|mut trigger| {
+            trigger.created_at = 0;
+            trigger.workspace = workspace.clone();
+            trigger
+        })
+        .collect();
     Ok(Declared {
         workspace: workspace.clone(),
         agents,
         projects,
+        triggers,
     }
     .canonical())
 }

@@ -95,6 +95,8 @@ pub enum Origin {
     Api,
     /// A proposal a person confirmed in a conversation (S9, T5.4).
     Conversation,
+    /// A trigger woke the agent: a signed webhook or a poll of the source (S13, T8.1).
+    Trigger,
 }
 
 impl Origin {
@@ -106,6 +108,7 @@ impl Origin {
             Self::Cli => "cli",
             Self::Api => "api",
             Self::Conversation => "conversation",
+            Self::Trigger => "trigger",
         }
     }
 
@@ -119,6 +122,7 @@ impl Origin {
             "cli" => Ok(Self::Cli),
             "api" => Ok(Self::Api),
             "conversation" => Ok(Self::Conversation),
+            "trigger" => Ok(Self::Trigger),
             other => Err(DomainError::Unknown {
                 kind: "origin",
                 name: crate::shared::domain::quote(other),

@@ -5,14 +5,14 @@ use async_trait::async_trait;
 
 use crate::work::application::{
     Changes, Claimed, Committed, ConversationFilter, NewTicket, NewWorkspaceTicket, TicketFilter,
-    WorkError, WorkStore,
+    TriggerStore, WorkError, WorkStore,
 };
 use crate::work::domain::{
     Agent, AgentName, ClaimContext, ClaimGrant, ClaimRequest, ClaimStamp, Conversation,
     ConversationId, ConversationMessage, ConversationStatus, KeyPrefix, MAX_PENDING_PROPOSALS,
     Message, NewConversationMessage, Project, ProposalId, ProposalStatus, Run, RunEvent, RunId,
-    RunStatus, Ticket, TicketId, TicketKey, TicketProposal, Workspace, WorkspaceName,
-    WorkspaceTicket, apply_claim, plan,
+    RunStatus, Ticket, TicketId, TicketKey, TicketProposal, Trigger, TriggerName, Workspace,
+    WorkspaceName, WorkspaceTicket, apply_claim, plan,
 };
 
 #[derive(Debug, Clone)]
@@ -33,6 +33,9 @@ struct State {
     conversation_messages: Vec<ConversationMessage>,
     proposals: BTreeMap<ProposalId, TicketProposal>,
     turns: BTreeMap<RunId, Run>,
+    triggers: BTreeMap<(WorkspaceName, TriggerName), Trigger>,
+    webhook_secrets: BTreeMap<(WorkspaceName, TriggerName), String>,
+    deliveries: BTreeMap<(WorkspaceName, TriggerName, String), TicketId>,
 }
 
 impl Default for State {
@@ -55,6 +58,9 @@ impl Default for State {
             conversation_messages: Vec::new(),
             proposals: BTreeMap::new(),
             turns: BTreeMap::new(),
+            triggers: BTreeMap::new(),
+            webhook_secrets: BTreeMap::new(),
+            deliveries: BTreeMap::new(),
         }
     }
 }
@@ -174,6 +180,13 @@ impl State {
         }
         for link in changes.parents {
             self.link_parent(&link.child, &link.parent)?;
+        }
+        for delivery in changes.trigger_deliveries {
+            let key = (delivery.workspace, delivery.trigger, delivery.delivery);
+            if self.deliveries.contains_key(&key) {
+                return conflict("the delivery already made a ticket");
+            }
+            self.deliveries.insert(key, delivery.ticket);
         }
         for ticket in &mut committed.tickets {
             if let Some(linked) = self.tickets.get(&ticket.id) {
@@ -1109,6 +1122,113 @@ impl WorkStore for InMemoryWorkStore {
             .range((run.clone(), 0)..=(run.clone(), u64::MAX))
             .next_back()
             .map_or(0, |((_, seq), _)| *seq))
+    }
+}
+
+#[async_trait]
+impl TriggerStore for InMemoryWorkStore {
+    async fn put_trigger(&self, trigger: &Trigger) -> Result<(), WorkError> {
+        self.lock()?.triggers.insert(
+            (trigger.workspace.clone(), trigger.name.clone()),
+            trigger.clone(),
+        );
+        Ok(())
+    }
+
+    async fn trigger(
+        &self,
+        workspace: &WorkspaceName,
+        name: &TriggerName,
+    ) -> Result<Option<Trigger>, WorkError> {
+        Ok(self
+            .lock()?
+            .triggers
+            .get(&(workspace.clone(), name.clone()))
+            .cloned())
+    }
+
+    async fn triggers(&self, workspace: &WorkspaceName) -> Result<Vec<Trigger>, WorkError> {
+        Ok(self
+            .lock()?
+            .triggers
+            .values()
+            .filter(|t| t.workspace == *workspace)
+            .cloned()
+            .collect())
+    }
+
+    async fn delete_trigger(
+        &self,
+        workspace: &WorkspaceName,
+        name: &TriggerName,
+    ) -> Result<bool, WorkError> {
+        let mut state = self.lock()?;
+        let key = (workspace.clone(), name.clone());
+        state.webhook_secrets.remove(&key);
+        state
+            .deliveries
+            .retain(|(w, t, _), _| !(w == workspace && t == name));
+        Ok(state.triggers.remove(&key).is_some())
+    }
+
+    async fn delete_triggers_of_agent(
+        &self,
+        workspace: &WorkspaceName,
+        agent: &AgentName,
+    ) -> Result<u64, WorkError> {
+        let mut state = self.lock()?;
+        let names: Vec<TriggerName> = state
+            .triggers
+            .values()
+            .filter(|t| t.workspace == *workspace && t.agent == *agent)
+            .map(|t| t.name.clone())
+            .collect();
+        for name in &names {
+            let key = (workspace.clone(), name.clone());
+            state.triggers.remove(&key);
+            state.webhook_secrets.remove(&key);
+        }
+        Ok(names.len() as u64)
+    }
+
+    async fn put_webhook_secret(
+        &self,
+        workspace: &WorkspaceName,
+        name: &TriggerName,
+        secret: &str,
+    ) -> Result<(), WorkError> {
+        let mut state = self.lock()?;
+        let key = (workspace.clone(), name.clone());
+        if !state.triggers.contains_key(&key) {
+            return Err(not_found("trigger", name.as_str()));
+        }
+        state.webhook_secrets.insert(key, secret.to_owned());
+        Ok(())
+    }
+
+    async fn webhook_secret(
+        &self,
+        workspace: &WorkspaceName,
+        name: &TriggerName,
+    ) -> Result<Option<String>, WorkError> {
+        Ok(self
+            .lock()?
+            .webhook_secrets
+            .get(&(workspace.clone(), name.clone()))
+            .cloned())
+    }
+
+    async fn delivered(
+        &self,
+        workspace: &WorkspaceName,
+        name: &TriggerName,
+        delivery: &str,
+    ) -> Result<Option<TicketId>, WorkError> {
+        Ok(self
+            .lock()?
+            .deliveries
+            .get(&(workspace.clone(), name.clone(), delivery.to_owned()))
+            .cloned())
     }
 }
 

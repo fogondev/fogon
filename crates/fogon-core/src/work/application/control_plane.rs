@@ -12,15 +12,15 @@ use super::error::WorkError;
 use super::ports::{
     AgentTemplates, Changes, Clock, DomainEvent, EventBus, IdSource, NewTicket, NoAgentTemplates,
     NoPullStats, ParentLink, PromptPack, PromptSource, PullStats, QueueWaker, TicketFilter,
-    WorkStore,
+    TriggerDelivery, WorkStore,
 };
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, AgentTemplate, Author, CancelEffect, ClaimRequest,
     DEFAULT_TEMPLATE, DomainError, EventKind, Expiry, Failure, Guardrails, LEASE_TTL_MS, Lease,
     MAX_ATTEMPTS, McpServer, Message, MessageId, NewMessage, Origin, Outcome, Project, Run,
     RunEvent, RunId, RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketDraft, TicketId,
-    TicketKey, TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events,
-    expiry,
+    TicketKey, TicketResult, TicketSession, TicketStatus, TriggerName, Workspace, WorkspaceName,
+    accept_events, expiry,
 };
 
 /// The agent a run queued now belongs to: the one the ticket names, else the project's default
@@ -1109,6 +1109,56 @@ impl ControlPlane {
         create: CreateTicket,
         parent: Option<&TicketKey>,
     ) -> Result<Posted, WorkError> {
+        self.create_ticket_with(create, parent, None, Vec::new())
+            .await
+    }
+
+    /// Creates a ticket for an agent a trigger names (S13, T8.1) and queues its run, in one step with
+    /// the record of the delivery that made it. The agent must be assigned to the project; its
+    /// maximum of parallel runs applies to the run as to any other.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown project; [`WorkError::Conflict`] when the agent is
+    /// not assigned to the project or the delivery already made a ticket (nothing is written).
+    pub async fn create_triggered_ticket(
+        &self,
+        create: CreateTicket,
+        agent: &AgentName,
+        trigger: &TriggerName,
+        delivery: &str,
+    ) -> Result<Posted, WorkError> {
+        let project = self.project(&create.project).await?;
+        if !self
+            .store
+            .agents_of_project(&project.name)
+            .await?
+            .contains(agent)
+        {
+            return Err(WorkError::Conflict(format!(
+                "the agent {agent} is not assigned to the project {}",
+                project.name
+            )));
+        }
+        let record = TriggerDelivery {
+            workspace: project.workspace.clone(),
+            trigger: trigger.clone(),
+            delivery: delivery.to_owned(),
+            // Set to the new ticket's id below.
+            ticket: TicketId::new(""),
+            at: self.clock.now_ms(),
+        };
+        self.create_ticket_with(create, None, Some(agent), vec![record])
+            .await
+    }
+
+    #[allow(clippy::too_many_lines)] // the one story of a new ticket, with or without a trigger
+    async fn create_ticket_with(
+        &self,
+        create: CreateTicket,
+        parent: Option<&TicketKey>,
+        agent: Option<&AgentName>,
+        deliveries: Vec<TriggerDelivery>,
+    ) -> Result<Posted, WorkError> {
         let project = self.project(&create.project).await?;
         let parent = match parent {
             Some(key) => Some(self.parent_for(&project, key).await?),
@@ -1131,7 +1181,7 @@ impl ControlPlane {
                 origin: create.origin,
                 status,
             },
-            agent: project.default_agent.clone(),
+            agent: agent.cloned().or_else(|| project.default_agent.clone()),
             conversation: None,
             created_at: now,
         });
@@ -1141,7 +1191,11 @@ impl ControlPlane {
                 parent: parent.id,
             });
         }
-        let profile = self.profile_of(&project, None).await?;
+        for mut delivery in deliveries {
+            delivery.ticket = id.clone();
+            changes.trigger_deliveries.push(delivery);
+        }
+        let profile = self.profile_of(&project, agent).await?;
         let run = create.send_to_work.then(|| {
             Run::enqueue(
                 RunId::new(self.ids.next_id()),
@@ -1150,7 +1204,7 @@ impl ControlPlane {
                 &profile,
                 now,
             )
-            .for_agent(snapshot_of(None, &project))
+            .for_agent(snapshot_of(agent, &project))
         });
         changes.new_runs.extend(run.clone());
         let ticket = self

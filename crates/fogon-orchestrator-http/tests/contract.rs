@@ -61,6 +61,7 @@ fn every_operation_names_who_may_call_it_and_has_an_id() {
             [
                 "none",
                 "registration",
+                "signature",
                 "runtime",
                 "user",
                 "admin",
@@ -168,6 +169,9 @@ async fn every_operation_is_served_for_the_kinds_of_token_the_contract_allows_an
     let contract = contract();
     for (method, path, operation) in operations(&contract) {
         let who = operation["x-fogon-who"].as_str().unwrap();
+        if who == "signature" {
+            continue; // proved by the HMAC of its body: covered by the trigger tests
+        }
         let allowed: &[&str] = match who {
             "none" => &["none"],
             "registration" => &["registration"],

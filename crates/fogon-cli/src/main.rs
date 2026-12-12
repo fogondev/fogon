@@ -27,6 +27,7 @@ mod stats;
 mod store;
 mod sync;
 mod ticket;
+mod trigger;
 mod turn_meter;
 mod workspace;
 
@@ -194,6 +195,15 @@ enum Command {
     /// workspace. Exit code 0 when done, 1 when it failed, 2 on a usage error.
     #[command(subcommand)]
     Secret(secret::SecretCommand),
+    /// Create, list and delete the triggers that wake an agent from GitHub (S13, D159).
+    ///
+    /// A trigger turns a GitHub webhook (an issue opened, a pull request, a comment) into a ticket
+    /// for an agent, with its run queued; the agent's maximum of parallel runs applies. The
+    /// orchestrator checks the HMAC signature of each delivery with the trigger's secret, shown
+    /// once when the trigger is created. Writing needs an admin token; `--workspace` picks the
+    /// workspace. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    #[command(subcommand)]
+    Trigger(trigger::TriggerCommand),
     /// Put the agents and projects of a file into a workspace of an orchestrator (D139).
     ///
     /// `-f` names the file (see `fogon export`: `schema: 1`, the workspace, its agents and its
@@ -532,6 +542,7 @@ fn main() -> ExitCode {
             | Command::Agent(_)
             | Command::Ticket(_)
             | Command::Secret(_)
+            | Command::Trigger(_)
             | Command::Audit(_)
             | Command::Apply(_)
             | Command::Export(_)
@@ -601,6 +612,7 @@ fn remote_command(
         Some(Command::Agent(command)) => Some(agent::run(out, err, command, keychain)),
         Some(Command::Ticket(command)) => Some(ticket::run(out, err, command, keychain)),
         Some(Command::Secret(command)) => Some(secret::run(out, err, command, keychain)),
+        Some(Command::Trigger(command)) => Some(trigger::run(out, err, command, keychain)),
         Some(Command::Audit(args)) => Some(audit::run(out, err, &args, keychain)),
         Some(Command::Apply(args)) => Some(apply::run(out, err, &args, keychain)),
         Some(Command::Export(args)) => Some(export::run(out, err, &args, keychain)),
