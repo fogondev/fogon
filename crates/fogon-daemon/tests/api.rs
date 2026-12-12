@@ -716,24 +716,33 @@ fn the_doctor_and_the_setup_read_say_the_orchestrator_is_local_and_never_ask_for
     assert_eq!(orchestrator["detail"], "inside fogond");
 }
 
-/// `fogond`'s doctor gathers the sandbox facts `fogon doctor` does (same code): the sandbox of the
-/// project, `claude` inside it and the gateway rule.
+/// `fogond`'s doctor gathers the sandbox facts `fogon doctor` does (same code): the template and
+/// the mounts of each pair sandbox (D149).
 #[test]
-fn the_doctor_reports_the_sandbox_of_each_project_like_the_cli() {
+fn the_doctor_reports_the_sandboxes_like_the_cli() {
     use std::os::unix::fs::PermissionsExt;
     let home = Home::new();
     let factory = common::FACTORY.replace("launcher: host", "launcher: sbx");
     std::fs::write(home.factory(), factory).unwrap();
     let sbx = home.dir.path().join("sbx");
+    // The settings canonicalize the home folder (macOS temp dirs are symlinks).
+    let work = home
+        .dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join(".local/share/fogon/work");
     std::fs::write(
         &sbx,
-        r#"#!/bin/sh
+        format!(
+            r#"#!/bin/sh
 case "$1" in
-  ls) printf 'NAME AGENT STATUS\nfogon-demo claude running\n' ;;
-  policy) if [ "$3" = --wide ]; then printf 'fogon-demo allow localhost:47830\nfogon-demo allow host.docker.internal:47830\n'; else echo 'local added sandbox:fogon-demo network allow:2'; fi ;;
-  exec) echo '2.1.0 (Claude Code)' ;;
+  ls) printf '[{{"name":"fogon-default-claude-demo-0123456789ab","workspaces":["{}/demo"]}}]\n' ;;
+  template) printf 'REPOSITORY TAG\nfogon-sandbox dev\n' ;;
 esac
 "#,
+            work.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&sbx, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -749,9 +758,8 @@ esac
         .map(|c| c["name"].as_str().unwrap().to_owned())
         .collect();
     for expected in [
-        "sandbox demo",
-        "claude in sandbox demo",
-        "gateway rule demo",
+        "sandboxes",
+        "sandbox fogon-default-claude-demo-0123456789ab",
     ] {
         assert!(
             names.iter().any(|n| n == expected),

@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use async_trait::async_trait;
 use fogon_core::factory::application::{
-    Check, CheckStatus, DoctorInputs, DoctorReport, OrchestratorAccess, OrchestratorProbe,
-    RuntimeFact, SandboxAccess, SandboxFact, run_doctor, uses_sandboxes,
+    CheckStatus, DoctorInputs, DoctorReport, OrchestratorAccess, OrchestratorProbe, RuntimeFact,
+    SandboxAccess, SandboxFacts, run_doctor, uses_sandboxes,
 };
 use fogon_core::factory::domain::{Factory, LauncherKind, OrchestratorMode};
 use fogon_host_runtime::{DEFAULT_TIMEOUT, HostRuntime};
@@ -139,14 +139,14 @@ fn local_report(
     detail: &str,
     home: Option<&Path>,
 ) -> DoctorReport {
-    let (facts, skip) = if uses_sandboxes(factory) {
-        match sandbox_facts(factory, home) {
-            Ok(facts) => (facts, None),
-            Err(reason) => (Vec::new(), Some(reason)),
+    let (facts, skip): (Option<SandboxFacts>, Option<String>) = if uses_sandboxes(factory) {
+        match sandbox_facts(home) {
+            Ok(facts) => (Some(facts), None),
+            Err(reason) => (None, Some(reason)),
         }
     } else {
         (
-            Vec::new(),
+            None,
             Some("the host launcher runs agents without a sandbox".to_owned()),
         )
     };
@@ -158,16 +158,12 @@ fn local_report(
             DEFAULT_TIMEOUT,
         )
     });
-    let sandboxes = match &skip {
-        Some(reason) => SandboxAccess::Skip(reason),
-        None => SandboxAccess::Facts(&facts),
+    let sandboxes = match (&skip, &facts) {
+        (Some(reason), _) => SandboxAccess::Skip(reason),
+        (None, Some(facts)) => SandboxAccess::Facts(facts),
+        (None, None) => SandboxAccess::Skip("sandboxes were not looked at"),
     };
-    let mismatches = if skip.is_none() {
-        sandbox_mount_mismatches(factory, home)
-    } else {
-        Vec::new()
-    };
-    let mut report = runtime.block_on(run_doctor(
+    runtime.block_on(run_doctor(
         factory,
         &DoctorInputs {
             orchestrator: OrchestratorAccess::Local(detail),
@@ -176,48 +172,17 @@ fn local_report(
                 .as_ref()
                 .map(|host| host as &dyn fogon_core::factory::application::RuntimeProvider),
         },
-    ));
-    for mismatch in mismatches {
-        report.checks.push(Check {
-            name: format!("mounts of sandbox {}", mismatch.sandbox),
-            status: CheckStatus::Failed(mismatch.message()),
-        });
-    }
-    report
+    ))
 }
 
-/// The sandboxes that still hold a wider mount than their project's folder.
-fn sandbox_mount_mismatches(
-    factory: &Factory,
-    home: Option<&Path>,
-) -> Vec<fogon_launcher::sandbox_facts::MountMismatch> {
-    let Some(home) = home else {
-        return Vec::new();
-    };
-    let Ok(settings) = SandboxConfig::load(&home.join(".fogon").join("sandbox.yaml"), home) else {
-        return Vec::new();
-    };
-    let projects: Vec<String> = factory
-        .projects()
-        .iter()
-        .map(|project| project.name.as_str().to_owned())
-        .collect();
-    fogon_launcher::sandbox_facts::mount_mismatches(&settings, &projects)
-}
-
-/// What `sbx` says about the sandbox of each project (the launcher crate asks; `fogond`'s doctor
-/// uses the same code). `Err` (the reason) when `sbx` is not there or `sandbox.yaml` is not valid.
-fn sandbox_facts(factory: &Factory, home: Option<&Path>) -> Result<Vec<SandboxFact>, String> {
+/// What `sbx` says about the sandboxes (the launcher crate asks; `fogond`'s doctor uses the same
+/// code). `Err` (the reason) when `sbx` is not there or `sandbox.yaml` is not valid.
+fn sandbox_facts(home: Option<&Path>) -> Result<SandboxFacts, String> {
     let home = home.ok_or("HOME is not set")?;
     let file = home.join(".fogon").join("sandbox.yaml");
     let settings =
         SandboxConfig::load(&file, home).map_err(|error| format!("sandbox.yaml: {error}"))?;
-    let projects: Vec<String> = factory
-        .projects()
-        .iter()
-        .map(|project| project.name.as_str().to_owned())
-        .collect();
-    fogon_launcher::sandbox_facts::sandbox_facts(&settings, &projects)
+    fogon_launcher::sandbox_facts::sandbox_facts(&settings)
 }
 
 fn print_report(out: &mut dyn Write, report: &DoctorReport) {

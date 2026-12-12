@@ -396,20 +396,21 @@ impl Engine {
             DoctorSource::Remote(probe) => OrchestratorAccess::Connect(probe.as_ref()),
         };
         // The same facts `fogon doctor` gathers (one implementation, in the launcher crate).
-        let (facts, skip) = if fogon_core::factory::application::uses_sandboxes(factory) {
-            match sandbox_facts(factory, home).await {
-                Ok(facts) => (facts, None),
-                Err(reason) => (Vec::new(), Some(reason)),
+        let (facts, skip): (
+            Option<fogon_core::factory::application::SandboxFacts>,
+            Option<String>,
+        ) = if fogon_core::factory::application::uses_sandboxes(factory) {
+            match sandbox_facts(home).await {
+                Ok(facts) => (Some(facts), None),
+                Err(reason) => (None, Some(reason)),
             }
         } else {
-            (
-                Vec::new(),
-                Some("the host launcher has no sandbox".to_owned()),
-            )
+            (None, Some("the host launcher has no sandbox".to_owned()))
         };
-        let sandboxes = match &skip {
-            Some(reason) => SandboxAccess::Skip(reason),
-            None => SandboxAccess::Facts(&facts),
+        let sandboxes = match (&skip, &facts) {
+            (Some(reason), _) => SandboxAccess::Skip(reason),
+            (None, Some(facts)) => SandboxAccess::Facts(facts),
+            (None, None) => SandboxAccess::Skip("sandboxes were not looked at"),
         };
         run_doctor(
             factory,
@@ -1039,22 +1040,16 @@ fn board_json(board: &Board, collected_at: Option<Timestamp>) -> Value {
     })
 }
 
-/// What `sbx` says about the sandbox of each project, asked off the async threads.
+/// What `sbx` says about the sandboxes, asked off the async threads.
 async fn sandbox_facts(
-    factory: &Factory,
     home: Option<&std::path::Path>,
-) -> Result<Vec<fogon_core::factory::application::SandboxFact>, String> {
+) -> Result<fogon_core::factory::application::SandboxFacts, String> {
     let home = home.ok_or("HOME is not set")?.to_path_buf();
-    let projects: Vec<String> = factory
-        .projects()
-        .iter()
-        .map(|project| project.name.as_str().to_owned())
-        .collect();
     tokio::task::spawn_blocking(move || {
         let file = home.join(".fogon").join("sandbox.yaml");
         let settings = fogon_launcher::config::SandboxConfig::load(&file, &home)
             .map_err(|error| format!("sandbox.yaml: {error}"))?;
-        fogon_launcher::sandbox_facts::sandbox_facts(&settings, &projects)
+        fogon_launcher::sandbox_facts::sandbox_facts(&settings)
     })
     .await
     .map_err(|error| format!("the sandbox check did not finish: {error}"))?

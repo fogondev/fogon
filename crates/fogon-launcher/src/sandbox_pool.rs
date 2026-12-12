@@ -528,10 +528,14 @@ impl SandboxPool {
     }
 }
 
-/// The sandbox `name` of `listing` (`sbx ls --json`) mounts its project's folder `expected` and no
-/// other folder of the projects (`expected`'s parent) nor one that contains it. Anything it
-/// cannot read is an error: an existing sandbox is adopted only when its mounts are known.
-fn mounts_only_its_project(listing: &str, name: &str, expected: &Path) -> Result<(), String> {
+/// Checks that the sandbox `name` of `listing` (`sbx ls --json`) mounts its project's folder
+/// `expected` and no other folder of the projects (`expected`'s parent) nor one that contains it.
+/// Anything it cannot read is an error: an existing sandbox is adopted only when its mounts are
+/// known.
+///
+/// # Errors
+/// What to tell the person, with the `sbx rm` command that fixes it.
+pub fn mounts_only_its_project(listing: &str, name: &str, expected: &Path) -> Result<(), String> {
     let unreadable = || format!("the mounts of the sandbox {name} could not be read from `sbx ls`");
     let value: serde_json::Value = serde_json::from_str(listing).map_err(|_| unreadable())?;
     let entry = value

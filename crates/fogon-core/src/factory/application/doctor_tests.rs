@@ -160,9 +160,8 @@ async fn no_runtime_offline_runtime_and_another_provider_each_say_what_is_wrong(
     assert!(!other_provider.is_healthy());
 }
 
-fn local(factory: &Factory, facts: &[SandboxFact]) -> DoctorInputs<'static> {
-    let _ = factory;
-    let facts: &'static [SandboxFact] = Box::leak(facts.to_vec().into_boxed_slice());
+fn local(facts: SandboxFacts) -> DoctorInputs<'static> {
+    let facts: &'static SandboxFacts = Box::leak(Box::new(facts));
     DoctorInputs {
         orchestrator: OrchestratorAccess::Local("local, in fogond (state in ~/.fogon/state.db)"),
         sandboxes: SandboxAccess::Facts(facts),
@@ -170,72 +169,61 @@ fn local(factory: &Factory, facts: &[SandboxFact]) -> DoctorInputs<'static> {
     }
 }
 
-fn sandbox(
-    project: &str,
-    name: Option<&str>,
-    running: bool,
-    claude: Result<&str, &str>,
-    rule: bool,
-) -> SandboxFact {
-    SandboxFact {
-        project: project.to_owned(),
-        sandbox: name.map(str::to_owned),
-        running,
-        claude: claude.map(str::to_owned).map_err(str::to_owned),
-        gateway_rule: rule,
+fn facts(template_present: bool, sandboxes: Vec<SandboxFact>) -> SandboxFacts {
+    SandboxFacts {
+        template: "fogon-sandbox:dev".to_owned(),
+        template_present,
+        sandboxes,
     }
 }
 
 #[tokio::test]
-async fn local_mode_checks_the_sandbox_claude_and_the_gateway_rule_of_each_project() {
+async fn local_mode_checks_the_template_and_the_mounts_of_each_pair_sandbox() {
     let factory = factory();
-    let facts = [
-        sandbox("fogon", Some("fogon-fogon"), true, Ok("2.1.0"), true),
-        sandbox(
-            "web",
-            Some("fogon-web"),
-            true,
-            Err("claude: command not found"),
-            false,
-        ),
+    let sandboxes = vec![
+        SandboxFact::Pair {
+            name: "fogon-a-b-c-0123".to_owned(),
+            problem: None,
+        },
+        SandboxFact::Pair {
+            name: "fogon-d-e-f-4567".to_owned(),
+            problem: Some(
+                "mounts two projects: remove it with `sbx rm fogon-d-e-f-4567`".to_owned(),
+            ),
+        },
     ];
-    let report = run_doctor(&factory, &local(&factory, &facts)).await;
+    let report = run_doctor(&factory, &local(facts(true, sandboxes))).await;
     assert_eq!(
         lines(&report),
         [
             "ok   orchestrator: local, in fogond (state in ~/.fogon/state.db)",
             "ok   runtime local: inside fogond, launcher sbx, 1 at once",
-            "ok   sandbox fogon: fogon-fogon, running",
-            "ok   claude in sandbox fogon: 2.1.0",
-            "ok   gateway rule fogon: the agent can reach the runtime's tools",
-            "ok   sandbox web: fogon-web, running",
-            "FAIL claude in sandbox web: claude: command not found",
-            "FAIL gateway rule web: the sandbox has no network rule for the runtime's gateway: run 'fogon sandbox up web'",
+            "ok   sandboxes: template fogon-sandbox:dev; the runtime makes one sandbox per workspace, agent and project on demand",
+            "ok   sandbox fogon-a-b-c-0123: mounts only its project's folder",
+            "FAIL sandbox fogon-d-e-f-4567: mounts two projects: remove it with `sbx rm fogon-d-e-f-4567`",
         ]
     );
 }
 
 #[tokio::test]
-async fn a_project_without_a_sandbox_or_with_a_stopped_one_fails_and_names_the_fix() {
+async fn a_missing_template_fails_and_an_old_sandbox_is_only_a_note() {
     let factory = factory();
-    let facts = [
-        sandbox("fogon", None, false, Err("no sandbox"), false),
-        sandbox("web", Some("fogon-web"), false, Err("stopped"), false),
-    ];
-    let report = run_doctor(&factory, &local(&factory, &facts)).await;
+    let old = vec![SandboxFact::Legacy {
+        name: "fogon-web".to_owned(),
+        project: "web".to_owned(),
+    }];
+    let report = run_doctor(&factory, &local(facts(false, old))).await;
     let text = lines(&report);
     assert_eq!(
         text[2],
-        "FAIL sandbox fogon: the project has no sandbox: run 'fogon sandbox up fogon'"
+        "FAIL sandboxes: the template fogon-sandbox:dev is not loaded: run 'fogon sandbox build'"
     );
+    assert_eq!(text.len(), 3, "{text:?}");
     assert_eq!(
-        text[3],
-        "FAIL sandbox web: fogon-web is stopped: run 'fogon sandbox up web'"
-    );
-    assert_eq!(
-        text.len(),
-        4,
-        "a stopped sandbox is not asked about claude: {text:?}"
+        report.notes,
+        [
+            "fogon-web is no longer used since D149: remove it with `fogon sandbox down --remove web`"
+        ]
     );
 }
 

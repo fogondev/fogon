@@ -1,5 +1,5 @@
-//! `fogon sandbox up/down/status`: one sandbox per project, with the runtime gateway's network rule
-//! for that sandbox only. A fake `sbx` records every call.
+//! `fogon sandbox up/down/status` (D149): the runtime makes the sandboxes on demand; the commands
+//! only look at them and stop or remove them. A fake `sbx` records every call.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
 
@@ -14,7 +14,7 @@ echo "$*" >> "$FAKE_CALLS"
 case " $* " in *" secret "*) cat > "$FAKE_DIR/secret-stdin"; exit 0 ;; esac
 case "$1" in
   inspect) [ -f "$FAKE_DIR/exists-$2" ] || exit 1 ;;
-  ls) if [ "$2" = --json ] && [ -f "$FAKE_DIR/ls.json" ]; then cat "$FAKE_DIR/ls.json"; elif [ "$2" = -q ]; then printf 'fogon-web\nfogon-api\nother\n'; else printf 'NAME AGENT STATUS\nfogon-web claude running\n'; fi ;;
+  ls) if [ "$2" = --json ] && [ -f "$FAKE_DIR/ls.json" ]; then cat "$FAKE_DIR/ls.json"; elif [ "$2" = -q ]; then printf 'fogon-web\nfogon-api\nother\n'; else printf 'NAME AGENT STATUS\nfogon-web claude running\nfogon-default-claude-web-0123456789ab claude running\nother claude running\n'; fi ;;
 esac
 exit 0
 "#;
@@ -74,111 +74,116 @@ fn calls(scene: &Scene) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn up_makes_one_sandbox_per_project_named_with_the_prefix() {
-    let scene = scene(&["web", "api"]);
-    let output = run(&scene, &["up"]);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let calls = calls(&scene);
-    for (name, project, other) in [("fogon-web", "web", "api"), ("fogon-api", "api", "web")] {
-        let create = calls
-            .iter()
-            .find(|call| call.starts_with("create --name ") && call.contains(name))
-            .unwrap_or_else(|| panic!("{calls:?}"));
-        // Only the project's own workspace folder is mounted: another project's checkouts, and
-        // the work folder as a whole, stay out of its sandbox.
-        let work = format!("{}/.local/share/fogon/work", scene.home.display());
-        let words: Vec<&str> = create.split_whitespace().collect();
-        assert!(
-            words.contains(&format!("{work}/{project}").as_str()),
-            "{create}"
-        );
-        assert!(
-            !words.contains(&work.as_str()),
-            "the whole root is mounted: {create}"
-        );
-        assert!(!create.contains(&format!("{work}/{other}")), "{create}");
-        assert!(
-            scene
-                .home
-                .join(".local/share/fogon/work")
-                .join(project)
-                .is_dir()
-        );
-    }
+fn work(scene: &Scene) -> String {
+    format!("{}/.local/share/fogon/work", scene.home.display())
+}
+
+/// Two pair sandboxes (one per project) and an old per-project one.
+fn listing(scene: &Scene) -> String {
+    let work = work(scene);
+    format!(
+        r#"[{{"name":"fogon-default-claude-web-0123456789ab","workspaces":["{work}/web"]}},
+        {{"name":"fogon-default-codex-api-fedcba987654","workspaces":["{work}/api"]}},
+        {{"name":"fogon-web","workspaces":["{work}/web"]}},
+        {{"name":"other","workspaces":["/elsewhere"]}}]"#
+    )
 }
 
 #[test]
-fn each_sandbox_gets_the_gateway_rules_for_itself_only() {
+fn up_only_says_the_runtime_makes_the_sandboxes_on_demand() {
     let scene = scene(&["web", "api"]);
-    run(&scene, &["up", "web"]);
-    let calls = calls(&scene);
-    for rule in ["localhost:47830", "host.docker.internal:47830"] {
-        let wanted = format!("policy allow network --sandbox fogon-web {rule}");
-        assert!(calls.contains(&wanted), "{calls:?}");
-    }
-    assert!(
-        calls.iter().all(|call| !call.contains("fogon-api")),
-        "only the chosen project is touched: {calls:?}"
-    );
-}
-
-#[test]
-fn an_existing_sandbox_is_not_created_again_but_gets_its_rules_back() {
-    let scene = scene(&["web"]);
-    fs::write(scene.home.join("exists-fogon-web"), "").unwrap();
     let output = run(&scene, &["up"]);
     assert_eq!(output.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("exists"));
-    let calls = calls(&scene);
-    assert!(
-        calls.iter().all(|call| !call.starts_with("create ")),
-        "{calls:?}"
-    );
-    assert!(
-        calls
-            .iter()
-            .any(|call| call.starts_with("policy allow network --sandbox fogon-web"))
-    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("on demand"), "{stdout}");
+    assert!(stdout.contains("D149"), "{stdout}");
+    assert_eq!(calls(&scene), Vec::<String>::new(), "up calls no sbx");
+    // Scripts that pass project names keep working.
+    assert_eq!(run(&scene, &["up", "web"]).status.code(), Some(0));
 }
 
 #[test]
-fn the_github_token_goes_through_stdin_and_the_sandboxes_are_left_running() {
+fn status_lists_every_prefixed_sandbox_and_marks_the_old_ones() {
     let scene = scene(&["web"]);
-    let dir = scene.home.join(".fogon/sandbox/secrets");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("github-token"), "ghp_dummy_token\n").unwrap();
-    run(&scene, &["up"]);
+    let output = run(&scene, &["status"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("fogon-default-claude-web-0123456789ab claude running"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("other claude"), "{stdout}");
+    let old = stdout
+        .lines()
+        .find(|line| line.contains("fogon-web claude running"))
+        .unwrap();
+    assert!(old.contains("unused since D149"), "{old}");
+    let pair = stdout
+        .lines()
+        .find(|line| line.contains("0123456789ab"))
+        .unwrap();
+    assert!(!pair.contains("unused"), "{pair}");
+}
+
+#[test]
+fn down_without_names_stops_every_prefixed_sandbox_and_remove_deletes_them() {
+    let scene = scene(&["web"]);
+    fs::write(scene.home.join("ls.json"), listing(&scene)).unwrap();
+    let stopped = run(&scene, &["down"]);
+    assert_eq!(stopped.status.code(), Some(0));
+    let calls_now = calls(&scene);
+    for name in [
+        "fogon-default-claude-web-0123456789ab",
+        "fogon-default-codex-api-fedcba987654",
+        "fogon-web",
+    ] {
+        assert!(calls_now.contains(&format!("stop {name}")), "{calls_now:?}");
+    }
+    assert!(
+        calls_now.iter().all(|c| !c.contains("other")),
+        "{calls_now:?}"
+    );
+    run(&scene, &["down", "--remove", "fogon-web"]);
+    assert!(calls(&scene).contains(&"rm -f fogon-web".to_owned()));
+}
+
+#[test]
+fn down_project_touches_only_the_sandboxes_that_mount_that_projects_folder() {
+    let scene = scene(&["web", "api"]);
+    fs::write(scene.home.join("ls.json"), listing(&scene)).unwrap();
+    let output = run(&scene, &["down", "--project", "web"]);
+    assert_eq!(output.status.code(), Some(0));
+    let calls_now = calls(&scene);
+    let stops: Vec<&String> = calls_now
+        .iter()
+        .filter(|c| c.starts_with("stop "))
+        .collect();
     assert_eq!(
-        fs::read_to_string(scene.home.join("secret-stdin")).unwrap(),
-        "ghp_dummy_token"
-    );
-    let calls = calls(&scene);
-    assert!(
-        calls.iter().all(|call| !call.contains("ghp_dummy_token")),
-        "{calls:?}"
-    );
-    assert!(
-        calls.iter().all(|call| !call.starts_with("stop ")),
-        "{calls:?}"
+        stops,
+        [
+            "stop fogon-default-claude-web-0123456789ab",
+            "stop fogon-web"
+        ],
+        "{calls_now:?}"
     );
 }
 
 #[test]
-fn down_stops_and_remove_deletes_only_the_named_projects() {
-    let scene = scene(&["web", "api"]);
-    let stopped = run(&scene, &["down", "web"]);
-    assert!(String::from_utf8_lossy(&stopped.stdout).contains("stopped fogon-web"));
-    let removed = run(&scene, &["down", "--remove", "api"]);
-    assert!(String::from_utf8_lossy(&removed.stdout).contains("removed fogon-api"));
-    let calls = calls(&scene);
-    assert!(calls.contains(&"stop fogon-web".to_owned()), "{calls:?}");
-    assert!(calls.contains(&"rm -f fogon-api".to_owned()), "{calls:?}");
+fn down_with_a_name_that_is_not_a_sandbox_fails_before_stopping_anything() {
+    let scene = scene(&["web"]);
+    fs::write(scene.home.join("ls.json"), listing(&scene)).unwrap();
+    let output = run(&scene, &["down", "nope"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        calls(&scene)
+            .iter()
+            .all(|c| !c.starts_with("stop ") && !c.starts_with("rm "))
+    );
+    // A project name finds its old per-project sandbox.
+    assert_eq!(
+        run(&scene, &["down", "--remove", "web"]).status.code(),
+        Some(0)
+    );
+    assert!(calls(&scene).contains(&"rm -f fogon-web".to_owned()));
 }
 
 #[test]
@@ -188,49 +193,4 @@ fn the_commands_of_the_old_daemon_glue_are_gone() {
         let output = run(&scene, &[command]);
         assert_eq!(output.status.code(), Some(2), "{command}");
     }
-}
-
-#[test]
-fn a_bad_project_name_is_refused_before_sbx_is_called() {
-    let scene = scene(&["web"]);
-    let output = run(&scene, &["up", "Not A Name"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(calls(&scene), Vec::<String>::new());
-}
-
-#[test]
-fn an_existing_sandbox_with_the_old_wide_mount_is_refused_naming_the_recreate_command() {
-    let scene = scene(&["web"]);
-    fs::write(scene.home.join("exists-fogon-web"), "").unwrap();
-    let work = scene.home.join(".local/share/fogon/work");
-    fs::write(
-        scene.home.join("ls.json"),
-        format!(
-            r#"[{{"name":"fogon-web","workspaces":["{}"]}}]"#,
-            work.display()
-        ),
-    )
-    .unwrap();
-    let output = run(&scene, &["up"]);
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("fogon sandbox down --remove web"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("fogon sandbox up web"), "{stderr}");
-    assert!(
-        calls(&scene).iter().all(|c| !c.starts_with("policy ")),
-        "a refused sandbox gets nothing"
-    );
-    // The project's own folder is what it should hold.
-    fs::write(
-        scene.home.join("ls.json"),
-        format!(
-            r#"[{{"name":"fogon-web","workspaces":["{}/web"]}}]"#,
-            work.display()
-        ),
-    )
-    .unwrap();
-    assert_eq!(run(&scene, &["up"]).status.code(), Some(0));
 }
