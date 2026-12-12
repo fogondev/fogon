@@ -245,3 +245,32 @@ async fn a_finished_run_reaches_the_pass_and_the_activity_and_the_stats() {
     );
     let _ = &w.events;
 }
+
+/// The sync plan names agent changes as such and carries the deprecation of `agent_profiles`
+/// (D139), so the app shows what `fogon sync` shows.
+#[tokio::test]
+async fn the_sync_plan_lists_agent_changes_as_agents_and_carries_the_notes() {
+    let world = world().await;
+    let with_model = FACTORY.replace(
+        "    provider: claude-code\nprojects:",
+        "    provider: claude-code\n    model: opus\nprojects:",
+    );
+    let draft = parse_factory("factory.yaml", &with_model).unwrap();
+    let factory = load_factory(&Draft(draft), &NoEnv).unwrap();
+    let plan = world.engine.sync_plan(&factory).await.unwrap();
+    let body = crate::sync::plan_json(&plan);
+    let kinds: Vec<&str> = body["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"agent"), "{body}");
+    let notes = body["notes"].as_array().expect("notes");
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.as_str().unwrap().contains("deprecated")),
+        "{body}"
+    );
+}

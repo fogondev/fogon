@@ -850,8 +850,11 @@ export interface components {
         SyncChange: {
             /** @enum {string} */
             action: "create" | "update";
-            /** @enum {string} */
-            kind: "project";
+            /**
+             * @description An agent, a project, or an agent assigned to (or made the default of) a project: `<agent> → <project>` (D139).
+             * @enum {string}
+             */
+            kind: "project" | "agent" | "assignment";
             target: string;
         };
         SyncPlan: {
@@ -865,6 +868,8 @@ export interface components {
             })[];
             blockers: string[];
             warnings: string[];
+            /** @description Facts to read before applying, such as the deprecation of `agent_profiles` (D139). */
+            notes?: string[];
         };
         Tokens: {
             input: number;

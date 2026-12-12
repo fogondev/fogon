@@ -16,16 +16,18 @@ use crate::work::domain::{
 };
 
 #[derive(Default)]
-struct State {
-    agents: Vec<Agent>,
-    projects: Vec<Project>,
-    assigned: BTreeMap<String, BTreeSet<AgentName>>,
-    with_tickets: Vec<String>,
-    writes: Vec<String>,
+pub(super) struct State {
+    pub(super) agents: Vec<Agent>,
+    pub(super) projects: Vec<Project>,
+    pub(super) assigned: BTreeMap<String, BTreeSet<AgentName>>,
+    pub(super) with_tickets: Vec<String>,
+    pub(super) writes: Vec<String>,
+    /// The write of this project's apply fails.
+    pub(super) fail_on: Option<String>,
 }
 
 #[derive(Default)]
-struct Fake(Mutex<State>);
+pub(super) struct Fake(pub(super) Mutex<State>);
 
 impl Fake {
     fn writes(&self) -> Vec<String> {
@@ -156,6 +158,9 @@ impl DeclarativeTarget for Fake {
 
     async fn apply_project(&self, project: Project) -> Result<(), WorkError> {
         let mut state = self.0.lock().unwrap();
+        if state.fail_on.as_deref() == Some(project.name.as_str()) {
+            return Err(WorkError::Unavailable("down".to_owned()));
+        }
         state.writes.push(format!("apply_project {}", project.name));
         if let Some(default) = &project.default_agent {
             if let Some(agent) = state.agents.iter_mut().find(|a| &a.name == default) {

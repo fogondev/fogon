@@ -89,8 +89,8 @@ Exit code 0 when done, 1 when it failed, 2 on a usage error.
 
 ## `fogon sync`
 
-Applies `factory.yaml` to the orchestrator: each project with its agent profile, repositories, key prefix and
-limits.
+Applies `factory.yaml` to the orchestrator: each project with its repositories, key prefix and rendered system
+prompt, and the agent of its legacy profile (D139).
 
 ```sh
 fogon sync                          # prints the plan and its fingerprint; changes nothing
@@ -99,7 +99,17 @@ fogon sync --apply <fingerprint>    # applies exactly the plan you reviewed
 
 A plan that changed since you read it is refused, and a fingerprint is only valid for the build that printed it.
 Nothing is ever deleted: a project that the orchestrator has and the file does not is reported and left as it is.
-Local mode writes to the local store; remote mode sends `PUT /v1/projects/<name>` with your token.
+Local mode writes to the local store; remote mode goes through the orchestrator's API with your token, and both run
+the same plan as `fogon apply` (workspace `default`).
+
+Sync converts the legacy definitions (`projects:`, `agent_profiles:` and the folder projects) into agents and
+assignments: one agent per `agent_profiles` entry a project uses, named after the profile (`default` stays `default`;
+other characters become `-`), as the default agent of those projects and assigned to them. A project that already has
+a default agent keeps it, and sync never renames an agent. While `agent_profiles` exist, sync owns the provider, model,
+effort and limits of those agents and prints a deprecation note naming them; instructions, skills, `talk` and
+`max_parallel_runs` are the app's, and agents and assignments made in the app are never removed or changed. To stop
+sync from touching an agent, run `fogon export`, remove the profile from `factory.yaml` and keep the file with
+`fogon apply`. The plan lists the agents first, then the projects, then the assignments.
 
 ## `fogon apply` and `fogon export`
 

@@ -200,6 +200,55 @@ pub trait DeclarativeTarget: Send + Sync {
     async fn set_default_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError>;
 }
 
+/// A reference to a target is a target: the code that plans and applies borrows it.
+#[async_trait]
+impl<T: DeclarativeTarget + ?Sized> DeclarativeTarget for &T {
+    async fn agents(&self) -> Result<Vec<Agent>, WorkError> {
+        (**self).agents().await
+    }
+
+    async fn projects(&self) -> Result<Vec<Project>, WorkError> {
+        (**self).projects().await
+    }
+
+    async fn assigned(&self, project: &str) -> Result<Vec<AgentName>, WorkError> {
+        (**self).assigned(project).await
+    }
+
+    async fn has_tickets(&self, project: &str) -> Result<bool, WorkError> {
+        (**self).has_tickets(project).await
+    }
+
+    async fn create_agent(
+        &self,
+        name: &AgentName,
+        template: Option<&str>,
+        overrides: AgentOverrides,
+    ) -> Result<Agent, WorkError> {
+        (**self).create_agent(name, template, overrides).await
+    }
+
+    async fn edit_agent(&self, agent: &Agent) -> Result<(), WorkError> {
+        (**self).edit_agent(agent).await
+    }
+
+    async fn apply_project(&self, project: Project) -> Result<(), WorkError> {
+        (**self).apply_project(project).await
+    }
+
+    async fn assign_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError> {
+        (**self).assign_agent(project, agent).await
+    }
+
+    async fn unassign_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError> {
+        (**self).unassign_agent(project, agent).await
+    }
+
+    async fn set_default_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError> {
+        (**self).set_default_agent(project, agent).await
+    }
+}
+
 /// Why an apply or export failed. Messages are one line and never hold a secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DeclError {
@@ -278,6 +327,8 @@ pub struct DeclPlan {
 pub struct DeclReport {
     /// What was done, one line each, in order.
     pub applied: Vec<String>,
+    /// The same, as (action, kind, subject), in order.
+    pub done: Vec<(DeclAction, &'static str, String)>,
     /// Why it stopped, when it did not do everything.
     pub failure: Option<DeclError>,
 }
@@ -384,6 +435,44 @@ fn project_differences(live: &Project, desired: &Project) -> Vec<FieldChange> {
     fields
 }
 
+/// The fields of a project's own profile that sync owns and that differ.
+fn profile_differences(live: &Project, desired: &Project) -> Vec<FieldChange> {
+    let mut fields = Vec::new();
+    let mut push = |name: &str, old: String, new: String| {
+        if old != new {
+            fields.push(FieldChange {
+                name: name.to_owned(),
+                detail: format!("{} → {}", safe(&old), safe(&new)),
+            });
+        }
+    };
+    let (a, b) = (&live.profile, &desired.profile);
+    push("provider", a.provider.clone(), b.provider.clone());
+    push("model", show(a.model.as_deref()), show(b.model.as_deref()));
+    push(
+        "effort",
+        show(a.effort.as_deref()),
+        show(b.effort.as_deref()),
+    );
+    push(
+        "limits.minutes",
+        show(a.limits_minutes),
+        show(b.limits_minutes),
+    );
+    push(
+        "limits.tokens",
+        show(a.limits_tokens),
+        show(b.limits_tokens),
+    );
+    if a.system_prompt != b.system_prompt {
+        fields.push(FieldChange {
+            name: "prompt".to_owned(),
+            detail: "the agent's instructions change".to_owned(),
+        });
+    }
+    fields
+}
+
 /// The agent as the file wants it: what exists, with the owned fields of the file. The
 /// profile's system prompt stays what the orchestrator has.
 fn desired_agent(declared: &DeclaredAgent, live: &Agent) -> Agent {
@@ -436,16 +525,39 @@ fn note(name: &str, detail: String) -> Vec<FieldChange> {
     }]
 }
 
+/// What `fogon sync` owns of a project besides what the file says (D133, D139): the rendered
+/// system prompt of each project. A project listed here gets that prompt, and its profile
+/// (provider, model, effort, limits) and prompt are compared with the stored ones, so the plan
+/// shows what sync changes of them. Without an overlay the prompt is the orchestrator's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncOverlay {
+    /// The prompt of each project, by project name.
+    pub prompts: BTreeMap<String, String>,
+}
+
 /// Computes the plan: what applying `declared` would do to the orchestrator.
 ///
 /// # Errors
 /// [`DeclError::Invalid`] for a file that repeats a name; [`DeclError::Target`] when the
 /// orchestrator cannot be read.
-#[allow(clippy::too_many_lines)] // one pass per kind of thing, in the order apply runs them
 pub async fn plan_declared(
     declared: &Declared,
     target: &dyn DeclarativeTarget,
     destination: &str,
+) -> Result<DeclPlan, DeclError> {
+    plan_declared_with(declared, target, destination, &SyncOverlay::default()).await
+}
+
+/// [`plan_declared`] with what sync adds to its projects.
+///
+/// # Errors
+/// As [`plan_declared`].
+#[allow(clippy::too_many_lines)] // one pass per kind of thing, in the order apply runs them
+pub async fn plan_declared_with(
+    declared: &Declared,
+    target: &dyn DeclarativeTarget,
+    destination: &str,
+    overlay: &SyncOverlay,
 ) -> Result<DeclPlan, DeclError> {
     let declared = declared.clone().canonical();
     declared.check().map_err(DeclError::Invalid)?;
@@ -577,6 +689,10 @@ pub async fn plan_declared(
         // A new project has no rendered prompt yet: its default agent keeps its own, so a project
         // that shares the agent never wipes the prompt sync rendered for it (D133).
         desired.profile.system_prompt = prompt.or_else(|| desired.profile.system_prompt.take());
+        let synced = overlay.prompts.get(&wanted.name);
+        if let Some(rendered) = synced {
+            desired.profile.system_prompt = Some(rendered.clone());
+        }
         match live {
             None => {
                 desired.default_agent.clone_from(&wanted.default_agent);
@@ -589,7 +705,10 @@ pub async fn plan_declared(
                 ));
             }
             Some(live) => {
-                let fields = project_differences(live, &desired);
+                let mut fields = project_differences(live, &desired);
+                if synced.is_some() {
+                    fields.extend(profile_differences(live, &desired));
+                }
                 if !fields.is_empty() {
                     project_changes.push(change(
                         DeclAction::Update,
@@ -774,8 +893,15 @@ pub async fn apply_declared(
     if !plan.blockers.is_empty() {
         return Err(DeclError::Blocked(plan.blockers));
     }
+    Ok(execute_plan(plan, target).await)
+}
+
+/// Runs the changes of a plan that was already computed and has no blockers, in order. The first
+/// failure stops it; the report says what was done and why it stopped.
+pub async fn execute_plan(plan: DeclPlan, target: &dyn DeclarativeTarget) -> DeclReport {
     let mut report = DeclReport {
         applied: Vec::new(),
+        done: Vec::new(),
         failure: None,
     };
     for change in plan.changes {
@@ -785,8 +911,11 @@ pub async fn apply_declared(
             break;
         }
         report.applied.push(line);
+        report
+            .done
+            .push((change.action, change.kind, change.subject));
     }
-    Ok(report)
+    report
 }
 
 impl DeclAction {
@@ -802,6 +931,15 @@ impl DeclAction {
 }
 
 impl DeclChange {
+    /// The project a project change would put, as the orchestrator will keep it.
+    #[must_use]
+    pub fn project(&self) -> Option<&Project> {
+        match &self.op {
+            Op::ApplyProject(project) => Some(project),
+            _ => None,
+        }
+    }
+
     fn subject_line(&self) -> String {
         match self.kind {
             "assignment" => self.subject.clone(),

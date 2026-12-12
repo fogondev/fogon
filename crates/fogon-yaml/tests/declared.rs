@@ -105,10 +105,10 @@ fn the_workspace_is_required() {
 fn an_unknown_key_is_refused_at_every_level() {
     for text in [
         "schema: 1\nworkspace: acme\nagnets: []\n",
-        "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile: {provider: claude-code}\n    modle: x\n",
-        "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile: {provider: claude-code, modle: x}\n",
+        "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile: {provider: claude-code}\n    unknown_field: x\n",
+        "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile: {provider: claude-code, unknown_field: x}\n",
         "schema: 1\nworkspace: acme\nprojects:\n  - name: shop\n    key_prefix: SHOP\n    default_agnet: dev\n",
-        "schema: 1\nworkspace: acme\nprojects:\n  - name: shop\n    key_prefix: SHOP\n    repos:\n      - url: x\n        hom: true\n",
+        "schema: 1\nworkspace: acme\nprojects:\n  - name: shop\n    key_prefix: SHOP\n    repos:\n      - url: x\n        unknown_field: true\n",
         // The rendered prompt is not part of the file (D133): sync owns it.
         "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile: {provider: claude-code, system_prompt: x}\n",
     ] {

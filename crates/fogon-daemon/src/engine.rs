@@ -10,9 +10,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fogon_core::chat::control::{ControlApi, ControlEvent};
 use fogon_core::factory::application::{
-    ApplyReport, Clock, ConfigTarget, DoctorInputs, DoctorReport, OrchestratorAccess,
-    OrchestratorProbe, RuntimeFact, SandboxAccess, SkillPack, SyncContext, SyncError, SyncPlan,
-    apply_sync, desired_projects, plan_sync, run_doctor,
+    ApplyReport, Clock, DeclarativeTarget, DoctorInputs, DoctorReport, OrchestratorAccess,
+    OrchestratorProbe, PlaneTarget, RuntimeFact, SandboxAccess, SkillPack, SyncContext, SyncError,
+    SyncPlan, apply_sync, desired_projects, plan_sync, run_doctor,
 };
 use fogon_core::factory::domain::{Factory, StateScope, Timestamp};
 use fogon_core::metrics::application::{
@@ -25,7 +25,7 @@ use fogon_core::metrics::domain::{
 };
 use fogon_core::shared::domain::{Name, format_rfc3339, quote};
 use fogon_core::work::application::{CreateTicket, DomainEvent, WorkError};
-use fogon_core::work::domain::{DEFAULT_WORKSPACE, Origin, TicketStatus};
+use fogon_core::work::domain::{DEFAULT_WORKSPACE, Origin, TicketStatus, WorkspaceName};
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
 
@@ -112,6 +112,10 @@ pub(crate) struct Reach {
 #[async_trait::async_trait]
 pub(crate) trait WorkspaceList: Send + Sync {
     async fn names(&self) -> Result<Vec<String>, WorkError>;
+
+    /// The `default` workspace as the target of a sync (D139): the control plane in this process
+    /// or the remote orchestrator, through the same planning and apply code.
+    fn sync_target(&self) -> Box<dyn DeclarativeTarget + '_>;
 }
 
 /// Local mode: the control plane inside this process.
@@ -126,6 +130,10 @@ impl WorkspaceList for LocalWorkspaces {
             .map(|workspace| workspace.name.to_string())
             .collect())
     }
+
+    fn sync_target(&self) -> Box<dyn DeclarativeTarget + '_> {
+        Box::new(PlaneTarget::new(self.0.clone(), WorkspaceName::default()))
+    }
 }
 
 /// Remote mode: the workspaces the user's token can see.
@@ -136,6 +144,10 @@ impl WorkspaceList for RemoteWorkspaces {
     async fn names(&self) -> Result<Vec<String>, WorkError> {
         let found = self.0.workspaces().await?;
         Ok(found.into_iter().map(|workspace| workspace.name).collect())
+    }
+
+    fn sync_target(&self) -> Box<dyn DeclarativeTarget + '_> {
+        Box::new(&self.0)
     }
 }
 
@@ -176,31 +188,6 @@ impl OrchestratorProbe for RemoteProbe {
                 providers: runtime.providers,
             })
             .collect())
-    }
-}
-
-/// The control port as the target of a sync.
-struct ControlTarget(Arc<dyn ControlApi>);
-
-#[async_trait::async_trait]
-impl ConfigTarget for ControlTarget {
-    async fn projects(&self) -> Result<Vec<fogon_core::work::domain::Project>, WorkError> {
-        self.0.projects().await
-    }
-
-    async fn apply_project(
-        &self,
-        project: fogon_core::work::domain::Project,
-    ) -> Result<(), WorkError> {
-        self.0.apply_project(project).await
-    }
-
-    async fn has_tickets(&self, project: &str) -> Result<bool, WorkError> {
-        let filter = fogon_core::work::application::TicketFilter {
-            project: Some(project.to_owned()),
-            status: None,
-        };
-        Ok(!self.0.tickets(&filter, 1).await?.is_empty())
     }
 }
 
@@ -355,8 +342,8 @@ impl Engine {
 
     /// What `fogon sync` would change in the orchestrator for `factory` (D95). Reads only.
     pub(crate) async fn sync_plan(&self, factory: &Factory) -> Result<SyncPlan, SyncError> {
-        let target = ControlTarget(self.control.clone());
-        plan_sync(&self.sync_context(factory, &target)).await
+        let target = self.reach.workspaces.sync_target();
+        plan_sync(&self.sync_context(factory, &*target)).await
     }
 
     /// Applies the plan whose fingerprint is `expected`, the way `fogon sync --apply` does.
@@ -365,14 +352,14 @@ impl Engine {
         factory: &Factory,
         expected: &str,
     ) -> Result<ApplyReport, SyncError> {
-        let target = ControlTarget(self.control.clone());
-        apply_sync(&self.sync_context(factory, &target), expected).await
+        let target = self.reach.workspaces.sync_target();
+        apply_sync(&self.sync_context(factory, &*target), expected).await
     }
 
     fn sync_context<'a>(
         &'a self,
         factory: &'a Factory,
-        target: &'a ControlTarget,
+        target: &'a dyn DeclarativeTarget,
     ) -> SyncContext<'a> {
         SyncContext {
             factory,

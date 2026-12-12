@@ -11,6 +11,7 @@ mod init_projects;
 mod install;
 mod install_port;
 mod load;
+mod plane_target;
 mod ports;
 mod project_folders;
 mod runtime_port;
@@ -37,10 +38,11 @@ pub(crate) mod test_support;
 pub use agent_policy::{AgentPolicy, agent_policy};
 pub use apply::{
     DECLARED_SCHEMA, DeclAction, DeclChange, DeclError, DeclPlan, DeclReport, DeclarativeTarget,
-    Declared, DeclaredAgent, DeclaredProject, apply_declared, export_declared, plan_declared,
+    Declared, DeclaredAgent, DeclaredProject, SyncOverlay, apply_declared, execute_plan,
+    export_declared, plan_declared, plan_declared_with,
 };
 pub use config_apply::{
-    ApplyReport, ConfigTarget, FieldChange, PlanAction, PlannedChange, SyncContext, SyncError,
+    AgentChange, ApplyReport, FieldChange, PlanAction, PlannedChange, SyncContext, SyncError,
     SyncPlan, apply_sync, desired_projects, plan_sync,
 };
 pub use doctor::{
@@ -69,6 +71,7 @@ pub use install_port::{
     ProjectAgent, check_permissions, install_permissions,
 };
 pub use load::{ConfigIssue, LoadFactoryError, load_factory};
+pub use plane_target::PlaneTarget;
 pub use ports::{Clock, Environment, FactorySource, FactorySourceError, OrchestratorError};
 pub use project_folders::{
     AddFolderError, AddedFolder, FolderContext, FolderProbe, FolderProject, LoadedFactory,

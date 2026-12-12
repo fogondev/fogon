@@ -1,69 +1,34 @@
-//! `fogon sync` as "apply the configuration" (D95, D134): the projects of `factory.yaml` and the
-//! agent profile each one picks go to the orchestrator, the local one or a remote one, through the
-//! same port. The plan, its fingerprint and the confirmation are the ones of D95; what changed is
-//! what there is to plan: projects (with their repositories and key prefix) and the profile of
-//! each project's agent. Nothing here does I/O: the target is a port.
+//! `fogon sync` as "apply the configuration" (D95, D134, D139): the projects of `factory.yaml` and
+//! the agent profile each one picks go to the orchestrator, the local one or a remote one, through
+//! the same port as `fogon apply`. The legacy definitions (`projects:`, `agent_profiles:` and the
+//! folder projects, D94) are converted into the declarative model of [`super::apply`]: one agent
+//! per legacy profile in use, each project with that agent as its default and assigned, and the
+//! plan, its order, its fingerprint and the apply are the ones of `fogon apply`. Nothing here does
+//! I/O: the target is a port.
+//!
+//! What sync owns, while `agent_profiles` exist (D139):
+//!
+//! - of a project: its repositories, key prefix and rendered system prompt (D133).
+//! - of an agent a project uses as its default: the provider, model, effort and limits of the
+//!   legacy profile. Its instructions, skills, `talk` and `max_parallel_runs` are the app's and
+//!   sync never touches them; agents and assignments it did not make are left alone.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::hash::Hasher;
 
-use async_trait::async_trait;
-
+use super::apply::{
+    DeclAction, DeclPlan, DeclarativeTarget, Declared, DeclaredAgent, DeclaredProject, SyncOverlay,
+    execute_plan, plan_declared_with,
+};
 use super::harness::base_prompt;
 use super::skills::{Skill, SkillError, SkillPack};
-use crate::chat::control::ControlApi;
 use crate::factory::domain::{AgentProfile, Factory, Project};
 use crate::shared::domain::quote;
-use crate::work::application::{TicketFilter, WorkError};
+use crate::work::application::WorkError;
 use crate::work::domain::{
-    AgentProfile as WorkProfile, KeyPrefix, Project as WorkProject, Repo as WorkRepo,
+    Agent, AgentName, AgentProfile as WorkProfile, KeyPrefix, Project as WorkProject,
+    Repo as WorkRepo, WorkspaceName,
 };
-
-/// Where the configuration is applied: the projects the orchestrator keeps.
-#[async_trait]
-pub trait ConfigTarget: Send + Sync {
-    /// The projects the orchestrator has.
-    ///
-    /// # Errors
-    /// [`WorkError`] when the orchestrator cannot be read.
-    async fn projects(&self) -> Result<Vec<WorkProject>, WorkError>;
-
-    /// Creates or updates a project.
-    ///
-    /// # Errors
-    /// [`WorkError::Conflict`] when its key prefix is taken or cannot change; [`WorkError`] when
-    /// the orchestrator cannot be written.
-    async fn apply_project(&self, project: WorkProject) -> Result<(), WorkError>;
-
-    /// Whether the project already has tickets: its key prefix is then fixed (`PREFIX-N` keys are
-    /// in use). A target that cannot tell says no and the orchestrator refuses the change itself.
-    ///
-    /// # Errors
-    /// [`WorkError`] when the orchestrator cannot be read.
-    async fn has_tickets(&self, _project: &str) -> Result<bool, WorkError> {
-        Ok(false)
-    }
-}
-
-/// The control port of the app is the target of a sync: local or remote, it is the same.
-#[async_trait]
-impl<T: ControlApi + ?Sized> ConfigTarget for T {
-    async fn projects(&self) -> Result<Vec<WorkProject>, WorkError> {
-        ControlApi::projects(self).await
-    }
-
-    async fn apply_project(&self, project: WorkProject) -> Result<(), WorkError> {
-        ControlApi::apply_project(self, project).await
-    }
-
-    async fn has_tickets(&self, project: &str) -> Result<bool, WorkError> {
-        let filter = TicketFilter {
-            project: Some(project.to_owned()),
-            status: None,
-        };
-        Ok(!ControlApi::tickets(self, &filter, 1).await?.is_empty())
-    }
-}
 
 /// Why a sync use case failed. Messages are one line and never hold a secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -124,7 +89,7 @@ pub struct FieldChange {
     pub detail: String,
 }
 
-/// One thing the plan would do: put a project, with its agent profile, in the orchestrator.
+/// One thing the plan would do to a project: put it, with its agent profile, in the orchestrator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedChange {
     /// What it does.
@@ -151,19 +116,70 @@ impl PlannedChange {
     }
 }
 
+/// One thing the plan would do to an agent or to an assignment of an agent to a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentChange {
+    /// What it does.
+    pub action: DeclAction,
+    /// `agent` or `assignment`.
+    pub kind: &'static str,
+    /// What it is about.
+    pub subject: String,
+    /// For an update, the fields that differ; a short reason otherwise.
+    pub fields: Vec<FieldChange>,
+}
+
+impl AgentChange {
+    /// The verb in the plan's text: `create`, `update`, `assign`, `set` or `unassign`.
+    #[must_use]
+    pub fn verb(&self) -> &'static str {
+        match self.action {
+            DeclAction::Create => "create",
+            DeclAction::Update => "update",
+            DeclAction::Assign => "assign",
+            DeclAction::SetDefault => "set",
+            DeclAction::Unassign => "unassign",
+        }
+    }
+
+    /// The verb and the fields that differ, on one line.
+    #[must_use]
+    pub fn detail(&self) -> String {
+        let mut text = self.verb().to_owned();
+        for field in &self.fields {
+            let _ = write!(text, "; {}: {}", field.name, field.detail);
+        }
+        text
+    }
+}
+
 /// The result of comparing `factory.yaml` with the orchestrator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncPlan {
     /// Where it applies: `this machine` or the remote orchestrator's URL.
     pub destination: String,
-    /// Changes, in the order apply runs them.
+    /// The changes to projects, by name.
     pub changes: Vec<PlannedChange>,
+    /// The changes to agents and to what is assigned to a project, in the order apply runs them.
+    pub agent_changes: Vec<AgentChange>,
     /// Reasons the plan cannot be applied.
     pub blockers: Vec<String>,
     /// Facts that do not block.
     pub warnings: Vec<String>,
+    /// Facts the human should read: the deprecation of `agent_profiles` (D139).
+    pub notes: Vec<String>,
     /// Hash of the plan: 16 lowercase hex digits.
     pub fingerprint: String,
+    /// The whole plan, as `fogon apply` runs it.
+    ordered: DeclPlan,
+}
+
+impl SyncPlan {
+    /// Nothing to apply.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.agent_changes.is_empty()
+    }
 }
 
 /// Everything `plan_sync` reads.
@@ -171,7 +187,7 @@ pub struct SyncContext<'a> {
     /// The validated configuration.
     pub factory: &'a Factory,
     /// The orchestrator.
-    pub target: &'a dyn ConfigTarget,
+    pub target: &'a dyn DeclarativeTarget,
     /// Where it is, for the plan's header.
     pub destination: &'a str,
     /// The skill pack of the build: the `guided` harness profile lists its skills in the prompt.
@@ -183,6 +199,8 @@ pub struct SyncContext<'a> {
 pub struct ApplyReport {
     /// The projects that were applied, in order, with what was done.
     pub changes: Vec<(PlanAction, String)>,
+    /// Every change that was applied (agents and assignments too), one line each, in order.
+    pub lines: Vec<String>,
     /// Why it stopped, when it did not apply everything.
     pub failure: Option<SyncError>,
 }
@@ -192,10 +210,10 @@ impl ApplyReport {
     #[must_use]
     pub fn render(&self) -> String {
         let mut out = String::new();
-        for (action, subject) in &self.changes {
-            let _ = writeln!(out, "{} project {}", action.id(), safe(subject));
+        for line in &self.lines {
+            let _ = writeln!(out, "{line}");
         }
-        let _ = writeln!(out, "Applied {} changes.", self.changes.len());
+        let _ = writeln!(out, "Applied {} changes.", self.lines.len());
         out
     }
 }
@@ -204,56 +222,123 @@ impl ApplyReport {
 ///
 /// # Errors
 /// [`SyncError`] when the skill pack or the orchestrator cannot be read.
+#[allow(clippy::too_many_lines)] // legacy to declarative, then the plan, then its two views
 pub async fn plan_sync(ctx: &SyncContext<'_>) -> Result<SyncPlan, SyncError> {
     let skills = ctx.skills.skills()?;
     let live = ctx.target.projects().await.map_err(SyncError::Target)?;
+    let live_agents = ctx.target.agents().await.map_err(SyncError::Target)?;
     let mut blockers = Vec::new();
     let mut warnings = Vec::new();
     let desired = desired_projects(ctx.factory, &skills, &live, &mut blockers);
-    let mut changes = Vec::new();
+
+    // The legacy definitions as the declarative model: the agents (one per legacy profile in use)
+    // and each project with its default agent.
+    let mut legacy: BTreeMap<AgentName, (WorkProfile, String)> = BTreeMap::new();
+    let mut declared_projects = Vec::new();
+    let mut overlay = SyncOverlay::default();
     for project in desired {
-        match live.iter().find(|existing| existing.name == project.name) {
-            None => changes.push(PlannedChange {
-                action: PlanAction::Create,
-                subject: project.name.clone(),
-                reason: format!(
-                    "key {} · {}",
-                    project.key_prefix.as_str(),
-                    project.profile.provider
-                ),
-                fields: Vec::new(),
-                project,
-            }),
-            Some(existing) => {
-                // The prefix of a project with tickets cannot change: say so in the plan, not
-                // as a conflict halfway through the apply.
-                if existing.key_prefix != project.key_prefix
-                    && ctx
-                        .target
-                        .has_tickets(&project.name)
-                        .await
-                        .map_err(SyncError::Target)?
-                {
-                    blockers.push(format!(
-                        "project {} has tickets, so its key prefix cannot change from {} to {}: set key_prefix back to {} or remove it from factory.yaml",
-                        safe(&project.name),
-                        existing.key_prefix.as_str(),
-                        project.key_prefix.as_str(),
-                        existing.key_prefix.as_str()
-                    ));
-                    continue;
-                }
-                let fields = differences(existing, &project);
-                if !fields.is_empty() {
-                    changes.push(PlannedChange {
-                        action: PlanAction::Update,
-                        subject: project.name.clone(),
-                        reason: "differs from factory.yaml".to_owned(),
-                        fields,
-                        project,
-                    });
-                }
+        let existing = live.iter().find(|other| other.name == project.name);
+        // The prefix of a project with tickets cannot change: say so in the plan, not as a
+        // conflict halfway through the apply.
+        if let Some(existing) = existing
+            && existing.key_prefix != project.key_prefix
+            && ctx
+                .target
+                .has_tickets(&project.name)
+                .await
+                .map_err(SyncError::Target)?
+        {
+            blockers.push(format!(
+                "project {} has tickets, so its key prefix cannot change from {} to {}: set key_prefix back to {} or remove it from factory.yaml",
+                safe(&project.name),
+                existing.key_prefix.as_str(),
+                project.key_prefix.as_str(),
+                existing.key_prefix.as_str()
+            ));
+            continue;
+        }
+        let agent = existing
+            .and_then(|existing| existing.default_agent.clone())
+            .unwrap_or_else(|| legacy_agent_name(&profile_name_of(ctx.factory, &project.name)));
+        let fields = legacy_fields(&project.profile);
+        match legacy.get(&agent) {
+            Some((other, owner)) if *other != fields => {
+                blockers.push(format!(
+                    "agent {agent} is the default agent of projects {} and {}, which use different agent profiles in factory.yaml: give them separate agents with `fogon apply`",
+                    safe(owner),
+                    safe(&project.name)
+                ));
+                continue;
             }
+            Some(_) => {}
+            None => {
+                legacy.insert(agent.clone(), (fields, project.name.clone()));
+            }
+        }
+        overlay.prompts.insert(
+            project.name.clone(),
+            project.profile.system_prompt.clone().unwrap_or_default(),
+        );
+        declared_projects.push(DeclaredProject {
+            name: project.name.clone(),
+            key_prefix: project.key_prefix.clone(),
+            repos: project.repos.clone(),
+            max_concurrent_runs: Some(project.max_concurrent_runs),
+            default_agent: Some(agent),
+            agents: None,
+        });
+    }
+    let declared = Declared {
+        workspace: WorkspaceName::default(),
+        agents: legacy
+            .iter()
+            .map(|(name, (fields, _))| {
+                declared_agent(name, fields, live_agents.iter().find(|a| a.name == *name))
+            })
+            .collect(),
+        projects: declared_projects,
+    };
+    let ordered = plan_declared_with(&declared, ctx.target, ctx.destination, &overlay)
+        .await
+        .map_err(|error| match error {
+            super::apply::DeclError::Target(error) => SyncError::Target(error),
+            other => SyncError::Config(other.to_string()),
+        })?;
+    blockers.extend(ordered.blockers.iter().cloned());
+
+    let mut changes = Vec::new();
+    let mut agent_changes = Vec::new();
+    for change in &ordered.changes {
+        if let Some(project) = change.project() {
+            let (action, reason) = match change.action {
+                DeclAction::Create => (
+                    PlanAction::Create,
+                    format!(
+                        "key {} · {}",
+                        project.key_prefix.as_str(),
+                        project.profile.provider
+                    ),
+                ),
+                _ => (PlanAction::Update, "differs from factory.yaml".to_owned()),
+            };
+            changes.push(PlannedChange {
+                action,
+                subject: change.subject.clone(),
+                reason,
+                fields: if action == PlanAction::Update {
+                    change.fields.clone()
+                } else {
+                    Vec::new()
+                },
+                project: project.clone(),
+            });
+        } else {
+            agent_changes.push(AgentChange {
+                action: change.action,
+                kind: change.kind,
+                subject: change.subject.clone(),
+                fields: change.fields.clone(),
+            });
         }
     }
     for existing in &live {
@@ -269,13 +354,24 @@ pub async fn plan_sync(ctx: &SyncContext<'_>) -> Result<SyncPlan, SyncError> {
             ));
         }
     }
-    let fingerprint = fingerprint(ctx.destination, &changes);
+    let notes = if legacy.is_empty() {
+        Vec::new()
+    } else {
+        let names: Vec<String> = legacy.keys().map(ToString::to_string).collect();
+        vec![format!(
+            "agent_profiles in factory.yaml are deprecated (D139): run `fogon export` and remove them; until then sync overwrites these fields of: {} (provider, model, effort, limits)",
+            names.join(", ")
+        )]
+    };
     Ok(SyncPlan {
         destination: ctx.destination.to_owned(),
         changes,
+        agent_changes,
         blockers,
         warnings,
-        fingerprint,
+        notes,
+        fingerprint: ordered.fingerprint.clone(),
+        ordered,
     })
 }
 
@@ -296,20 +392,118 @@ pub async fn apply_sync(ctx: &SyncContext<'_>, expected: &str) -> Result<ApplyRe
             current: plan.fingerprint,
         });
     }
+    let done = execute_plan(plan.ordered, ctx.target).await;
     let mut report = ApplyReport {
         changes: Vec::new(),
-        failure: None,
+        lines: Vec::new(),
+        failure: done.failure.map(|error| match error {
+            super::apply::DeclError::Target(error) => SyncError::Target(error),
+            other => SyncError::Config(other.to_string()),
+        }),
     };
-    for change in plan.changes {
-        match ctx.target.apply_project(change.project).await {
-            Ok(()) => report.changes.push((change.action, change.subject)),
-            Err(error) => {
-                report.failure = Some(SyncError::Target(error));
-                break;
-            }
+    for (action, kind, subject) in done.done {
+        let verb = AgentChange {
+            action,
+            kind,
+            subject: String::new(),
+            fields: Vec::new(),
+        }
+        .verb();
+        if kind == "project" {
+            let plan_action = if action == DeclAction::Create {
+                PlanAction::Create
+            } else {
+                PlanAction::Update
+            };
+            report
+                .lines
+                .push(format!("{verb} project {}", safe(&subject)));
+            report.changes.push((plan_action, subject));
+        } else if kind == "agent" {
+            report
+                .lines
+                .push(format!("{verb} agent {}", safe(&subject)));
+        } else {
+            report.lines.push(format!("{verb} {}", safe(&subject)));
         }
     }
     Ok(report)
+}
+
+/// The name of the factory profile a project picks.
+fn profile_name_of(factory: &Factory, project: &str) -> String {
+    factory
+        .projects()
+        .iter()
+        .find(|candidate| candidate.name.as_str() == project)
+        .map_or_default(|candidate| candidate.agent_profile.to_string())
+}
+
+/// The agent a legacy profile becomes: its name made valid (lowercase, every other character
+/// turned into `-`, starting with `p-` when it does not begin with a letter, at most 32
+/// characters). A project that already has a default agent keeps it instead.
+fn legacy_agent_name(profile: &str) -> AgentName {
+    let mut name: String = profile
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if !name.starts_with(|c: char| c.is_ascii_lowercase()) {
+        name.insert_str(0, "p-");
+    }
+    name.truncate(32);
+    AgentName::new(&name).unwrap_or_else(|_| {
+        AgentName::new("default").unwrap_or_else(|_| unreachable!("`default` is a valid name"))
+    })
+}
+
+/// The fields of a project's profile that sync owns on its default agent.
+fn legacy_fields(profile: &WorkProfile) -> WorkProfile {
+    let mut fields = WorkProfile::new(&profile.provider);
+    fields.model.clone_from(&profile.model);
+    fields.effort.clone_from(&profile.effort);
+    fields.limits_minutes = profile.limits_minutes;
+    fields.limits_tokens = profile.limits_tokens;
+    fields
+}
+
+/// The agent as sync declares it: what exists with the legacy fields of its profile on top (the
+/// instructions, skills, `talk` and `max_parallel_runs` stay the orchestrator's), or a new agent
+/// of the generic template with only those fields.
+fn declared_agent(name: &AgentName, fields: &WorkProfile, live: Option<&Agent>) -> DeclaredAgent {
+    let mut declared = live.map_or_else(
+        || DeclaredAgent {
+            name: name.clone(),
+            template: None,
+            instructions: String::new(),
+            profile: WorkProfile::new(&fields.provider),
+            skills: Vec::new(),
+            max_parallel_runs: None,
+            talk: crate::work::domain::TalkConfig::default(),
+        },
+        |agent| DeclaredAgent {
+            name: agent.name.clone(),
+            template: agent.template.clone(),
+            instructions: agent.instructions.clone(),
+            profile: agent.profile.clone(),
+            skills: agent.skills.clone(),
+            max_parallel_runs: agent.max_parallel_runs,
+            talk: agent.talk.clone(),
+        },
+    );
+    declared.profile.provider.clone_from(&fields.provider);
+    declared.profile.model.clone_from(&fields.model);
+    declared.profile.effort.clone_from(&fields.effort);
+    declared.profile.limits_minutes = fields.limits_minutes;
+    declared.profile.limits_tokens = fields.limits_tokens;
+    declared.profile.system_prompt = None;
+    declared
 }
 
 /// The projects `factory` wants in the orchestrator, with the prefix, the repositories and the
@@ -431,69 +625,6 @@ fn work_project(
     work
 }
 
-fn show<T: std::fmt::Display>(value: Option<T>) -> String {
-    value.map_or_else(|| "(unset)".to_owned(), |value| value.to_string())
-}
-
-/// The owned fields that differ, as `old → new`.
-fn differences(live: &WorkProject, desired: &WorkProject) -> Vec<FieldChange> {
-    let mut fields = Vec::new();
-    let mut push = |name: &str, old: String, new: String| {
-        if old != new {
-            fields.push(FieldChange {
-                name: name.to_owned(),
-                detail: format!("{} → {}", safe(&old), safe(&new)),
-            });
-        }
-    };
-    push(
-        "key_prefix",
-        live.key_prefix.as_str().to_owned(),
-        desired.key_prefix.as_str().to_owned(),
-    );
-    let repos = |project: &WorkProject| {
-        project
-            .repos
-            .iter()
-            .map(|repo| format!("{}{}", if repo.home { "*" } else { "" }, repo.url))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    push("repos", repos(live), repos(desired));
-    push(
-        "provider",
-        live.profile.provider.clone(),
-        desired.profile.provider.clone(),
-    );
-    push(
-        "model",
-        show(live.profile.model.as_deref()),
-        show(desired.profile.model.as_deref()),
-    );
-    push(
-        "effort",
-        show(live.profile.effort.as_deref()),
-        show(desired.profile.effort.as_deref()),
-    );
-    push(
-        "limits.minutes",
-        show(live.profile.limits_minutes),
-        show(desired.profile.limits_minutes),
-    );
-    push(
-        "limits.tokens",
-        show(live.profile.limits_tokens),
-        show(desired.profile.limits_tokens),
-    );
-    if live.profile.system_prompt != desired.profile.system_prompt {
-        fields.push(FieldChange {
-            name: "prompt".to_owned(),
-            detail: "the agent's instructions change".to_owned(),
-        });
-    }
-    fields
-}
-
 /// Text from outside, safe for a message: as is when it holds nothing a terminal could act on,
 /// quoted otherwise.
 pub(crate) fn safe(text: &str) -> String {
@@ -504,33 +635,16 @@ pub(crate) fn safe(text: &str) -> String {
     if plain { text.to_owned() } else { quote(text) }
 }
 
-/// Hash of the plan's canonical form: where it applies and, for every change in order, its action
-/// and the full project it would put. `DefaultHasher::new()` has fixed keys, so the value is stable
-/// for one Fogón build.
-fn fingerprint(destination: &str, changes: &[PlannedChange]) -> String {
-    let mut hasher = std::hash::DefaultHasher::new();
-    let mut put = |text: &str| {
-        hasher.write(&(text.len() as u64).to_le_bytes());
-        hasher.write(text.as_bytes());
-    };
-    put(destination);
-    for change in changes {
-        put(change.action.id());
-        put(&change.subject);
-        put(&format!("{:?}", change.project));
-    }
-    format!("{:016x}", hasher.finish())
-}
-
 impl SyncPlan {
-    /// The plan as text: the header, one line per change with the fields that differ, then
-    /// blockers, warnings, the counts and the fingerprint.
+    /// The plan as text: the header, the agents, one line per project change with the fields that
+    /// differ, the assignments, then blockers, warnings, notes, the counts and the fingerprint.
     #[must_use]
     pub fn render(&self) -> String {
         let mut out = format!("Orchestrator: {}\n\n", safe(&self.destination));
-        if self.changes.is_empty() && self.blockers.is_empty() {
+        if self.is_empty() && self.blockers.is_empty() {
             out.push_str("No changes. The orchestrator matches factory.yaml.\n");
         }
+        self.render_group(&mut out, "agent", "Agents");
         if !self.changes.is_empty() {
             out.push_str("Projects\n");
         }
@@ -545,6 +659,7 @@ impl SyncPlan {
                 let _ = writeln!(out, "      {}: {}", field.name, field.detail);
             }
         }
+        self.render_group(&mut out, "assignment", "Assignments");
         if !self.blockers.is_empty() {
             out.push_str("\nBlocked:\n");
             for blocker in &self.blockers {
@@ -555,6 +670,12 @@ impl SyncPlan {
             out.push_str("\nWarnings\n");
             for warning in &self.warnings {
                 let _ = writeln!(out, "  ! {warning}");
+            }
+        }
+        if !self.notes.is_empty() {
+            out.push_str("\nNotes\n");
+            for note in &self.notes {
+                let _ = writeln!(out, "  ! {note}");
             }
         }
         out.push('\n');
@@ -570,8 +691,15 @@ impl SyncPlan {
                 self.changes.len() - creates
             );
         }
+        if !self.agent_changes.is_empty() {
+            let _ = writeln!(
+                out,
+                "Agents and assignments: {} changes.",
+                self.agent_changes.len()
+            );
+        }
         if self.blockers.is_empty() {
-            if !self.changes.is_empty() {
+            if !self.is_empty() {
                 let _ = writeln!(out, "Plan fingerprint: {}", self.fingerprint);
                 let _ = writeln!(
                     out,
@@ -583,5 +711,34 @@ impl SyncPlan {
             out.push_str("The plan has blockers: fix them and run 'fogon sync' again.\n");
         }
         out
+    }
+
+    fn render_group(&self, out: &mut String, kind: &str, title: &str) {
+        let group: Vec<&AgentChange> = self
+            .agent_changes
+            .iter()
+            .filter(|change| change.kind == kind)
+            .collect();
+        if group.is_empty() {
+            return;
+        }
+        let _ = writeln!(out, "{title}");
+        for change in group {
+            let symbol = match change.action {
+                DeclAction::Create | DeclAction::Assign => '+',
+                DeclAction::Update | DeclAction::SetDefault => '~',
+                DeclAction::Unassign => '-',
+            };
+            let _ = writeln!(
+                out,
+                "  {symbol} {} {}",
+                change.verb(),
+                safe(&change.subject)
+            );
+            for field in &change.fields {
+                let _ = writeln!(out, "      {}: {}", field.name, field.detail);
+            }
+        }
+        out.push('\n');
     }
 }
