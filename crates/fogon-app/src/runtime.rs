@@ -218,6 +218,10 @@ impl ProviderDriver for ProfileDriver {
         PROVIDER
     }
 
+    fn capabilities(&self) -> fogon_core::work::runtime::Capabilities {
+        ClaudeCodeDriver::new(self.base.clone()).capabilities()
+    }
+
     fn invocation(
         &self,
         turn: &fogon_core::work::runtime::Turn<'_>,
@@ -371,7 +375,8 @@ impl RuntimeHandle {
     }
 }
 
-/// Starts a runtime: the claim loop and the heartbeat.
+/// Starts a runtime: the claim loop and the heartbeat. A provider Fogón does not admit (D147) is
+/// reported and the runtime claims nothing.
 #[must_use]
 pub fn start_runtime(
     link: Arc<dyn RuntimeLink>,
@@ -380,6 +385,15 @@ pub fn start_runtime(
     settings: RuntimeSettings,
 ) -> RuntimeHandle {
     let (stop, stopping) = watch::channel(false);
+    // A provider without every capability the guardrails stand on never runs (D147).
+    if let Err(refused) = fogon_core::work::runtime::admit(parts.driver.as_ref()) {
+        (settings.report)(&refused.0);
+        return RuntimeHandle {
+            stop,
+            tasks: Vec::new(),
+            gateway: None,
+        };
+    }
     let channels: Channels = Arc::default();
     let link: Arc<dyn RuntimeLink> = match parts.repos.clone() {
         Some(workspace) => Arc::new(RepoRecordingLink {
@@ -675,6 +689,87 @@ mod tests {
         args.iter()
             .position(|arg| arg == flag)
             .and_then(|at| args.get(at + 1).cloned())
+    }
+
+    /// The stub driver of a provider that lacks an end hook.
+    struct WithoutEndHook;
+
+    #[allow(clippy::unnecessary_literal_bound)] // the trait's signature
+    impl ProviderDriver for WithoutEndHook {
+        fn provider(&self) -> &str {
+            "claude-code"
+        }
+        fn capabilities(&self) -> fogon_core::work::runtime::Capabilities {
+            fogon_core::work::runtime::Capabilities {
+                end_hook: false,
+                ..fogon_core::work::runtime::Capabilities::ALL
+            }
+        }
+        fn invocation(
+            &self,
+            turn: &Turn<'_>,
+        ) -> Result<fogon_core::work::runtime::Invocation, fogon_core::work::runtime::DriverError>
+        {
+            fogon_core::work::runtime::testing::StubDriver.invocation(turn)
+        }
+        fn decoder(&self) -> Box<dyn fogon_core::work::runtime::StreamDecoder> {
+            fogon_core::work::runtime::testing::StubDriver.decoder()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_runtime_never_claims_for_a_provider_fogon_does_not_admit() {
+        use fogon_core::work::runtime::testing::{ScriptedLauncher, StubWorkspace};
+        let harness = Harness::new();
+        let reported: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let mut settings = RuntimeSettings::new("local");
+        settings.heartbeat_every = Duration::from_millis(20);
+        let sink = reported.clone();
+        settings.report = Arc::new(move |text: &str| sink.lock().unwrap().push(text.to_owned()));
+        let parts = RuntimeParts {
+            launcher: Arc::new(ScriptedLauncher::new(Vec::new())),
+            driver: Arc::new(WithoutEndHook),
+            workspace: Arc::new(StubWorkspace {
+                dir: std::env::temp_dir(),
+                refuse: None,
+            }),
+            gateway: None,
+            repos: None,
+        };
+        let link = Arc::new(LocalLink::new(
+            harness.plane.clone(),
+            "local",
+            Arc::new(NotifyWaker::default()),
+        ));
+        let handle = start_runtime(link, parts, harness.clock.clone(), settings);
+        harness
+            .plane
+            .post_message(PostMessage {
+                project: "fogon".to_owned(),
+                ticket: None,
+                text: "Fix it".to_owned(),
+                submission_id: None,
+                origin: Origin::Chat,
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        handle.stop().await;
+        assert!(
+            harness
+                .plane
+                .claim_once(&claim_request())
+                .await
+                .unwrap()
+                .is_some(),
+            "the run is still waiting"
+        );
+        assert_eq!(
+            *reported.lock().unwrap(),
+            [
+                "the provider claude-code cannot run in Fogón: it lacks an end hook that can reject done"
+            ]
+        );
     }
 
     #[tokio::test]
