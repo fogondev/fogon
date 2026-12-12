@@ -235,6 +235,11 @@ impl OrchestratorProbe for RemoteProbe {
     }
 }
 
+/// How long a read of the orchestrator's projects serves the readers that poll.
+const PROJECTS_FRESH: Duration = Duration::from_secs(2);
+/// How long the readers that poll wait before asking an orchestrator that did not answer again.
+const BACK_OFF: Duration = Duration::from_secs(5);
+
 /// The control port, the state and what they need to answer the board.
 pub(crate) struct Engine {
     control: Arc<dyn ControlApi>,
@@ -253,6 +258,8 @@ pub(crate) struct Engine {
     withdrawn: Mutex<HashSet<String>>,
     /// One read of the orchestrator's projects at a time, so an older read never replaces a newer.
     reading: tokio::sync::Mutex<()>,
+    /// When the projects were last read from the orchestrator, and whether it answered.
+    last_read: Mutex<Option<(Instant, bool)>>,
     /// The last read of the work and when it was taken.
     view: tokio::sync::Mutex<Option<(Instant, Arc<WorkView>)>>,
     /// Something happened since the last read.
@@ -331,6 +338,7 @@ impl Engine {
             projects: Swap::new(Arc::new(seed)),
             withdrawn: Mutex::new(HashSet::new()),
             reading: tokio::sync::Mutex::new(()),
+            last_read: Mutex::new(None),
             view: tokio::sync::Mutex::new(None),
             dirty: AtomicBool::new(true),
             chat,
@@ -417,7 +425,13 @@ impl Engine {
     /// reached the last view stays.
     pub(crate) async fn refresh_projects(&self) -> Arc<ProjectsView> {
         let _one_read = self.reading.lock().await;
-        let Ok(held) = self.control.projects().await else {
+        let held = self.control.projects().await;
+        *self
+            .last_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), held.is_ok()));
+        // The readers keep the last view; those that poll back off (`recent_projects`).
+        let Ok(held) = held else {
             return self.projects.get();
         };
         {
@@ -435,6 +449,23 @@ impl Engine {
             .collect();
         self.show(&factory, ProjectsView::of_orchestrator(&held, &factory));
         self.projects.get()
+    }
+
+    /// The projects for a reader that polls (the kitchen, the chat, the approvals, the list): the
+    /// last view when the orchestrator was read under [`PROJECTS_FRESH`] ago, or failed under [`BACK_OFF`]
+    /// ago, so that polls do not queue round trips on a slow or unreachable orchestrator; else a
+    /// read now. Writes call [`Self::refresh_projects`], which always reads.
+    pub(crate) async fn recent_projects(&self) -> Arc<ProjectsView> {
+        let last = *self
+            .last_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, answered)) = last
+            && at.elapsed() < if answered { PROJECTS_FRESH } else { BACK_OFF }
+        {
+            return self.projects.get();
+        }
+        self.refresh_projects().await
     }
 
     /// Puts the factory's projects on the orchestrator now (what a reload does in the background).
@@ -608,7 +639,7 @@ impl Engine {
     }
 
     async fn metrics(&self) -> Result<WorkMetrics, ServiceError> {
-        self.refresh_projects().await;
+        self.recent_projects().await;
         let view = self.view().await.map_err(|_| ServiceError::State)?;
         Ok(WorkMetrics {
             view,

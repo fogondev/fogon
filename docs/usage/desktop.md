@@ -39,8 +39,9 @@ All of it goes through fogond (`/v1/agents`, `/v1/agent-templates`, `/v1/project
 A project's chat talks to the project's default agent: `GET /v1/chat/{project}` answers its name (the project's own
 name only when it has none yet). Before T2.4e it was always the project's name, so a project that `fogon sync` made now
 shows `<project>-agent` or the agent you made default. Projects, chats and approval stations are read from the
-orchestrator on every call: a project made outside `factory.yaml` shows in the kitchen, the project list, the chat and
-the approvals at once, and one removed there disappears.
+orchestrator: a project made outside `factory.yaml` shows in the kitchen, the project list, the chat and the approvals
+within about two seconds (polls share one read for 2 s; a change through fogond itself shows at once), and one removed
+there disappears. When the orchestrator does not answer, the last projects stay and fogond asks again after 5 s.
 
 An approval card's **Always allow** adds the command to the `allow:` list of `factory.yaml`, under the project's name
 (the project need not be listed in that file). That list is this machine's addition to the local guard's policy; it is

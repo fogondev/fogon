@@ -434,7 +434,7 @@ type Listing = (Vec<Entry>, Vec<String>, HashMap<String, String>);
 async fn listing(app: &Arc<App>, loaded: &Loaded) -> Result<Listing, Response> {
     let internal = |why| failure(StatusCode::INTERNAL_SERVER_ERROR, "internal", why);
     if let (Some(_), Some(engine)) = (&loaded.factory, &app.engine) {
-        let view = engine.refresh_projects().await;
+        let view = engine.recent_projects().await;
         let synced = engine
             .synced()
             .await

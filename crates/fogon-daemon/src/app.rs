@@ -472,7 +472,7 @@ async fn events(
 async fn kitchen(State(app): State<Arc<App>>) -> Response {
     match (app.factory(), &app.engine) {
         (Some(factory), Some(engine)) => {
-            let view = engine.refresh_projects().await;
+            let view = engine.recent_projects().await;
             Json(projects::kitchen(&factory, &view)).into_response()
         }
         _ => failure(
@@ -638,7 +638,7 @@ async fn chat_of(app: &App) -> Result<&Arc<Chat>, Response> {
         ));
     };
     // The roster is what the orchestrator holds now, not what it held at the last event.
-    engine.refresh_projects().await;
+    engine.recent_projects().await;
     Ok(engine.chat())
 }
 
@@ -866,7 +866,7 @@ async fn fire_ticket(
 /// The approval cards, or the `setup_required` answer in setup mode.
 async fn approvals_of(app: &App) -> Result<&Approvals, Response> {
     if let Some(engine) = &app.engine {
-        engine.refresh_projects().await;
+        engine.recent_projects().await;
     }
     app.engine
         .as_ref()

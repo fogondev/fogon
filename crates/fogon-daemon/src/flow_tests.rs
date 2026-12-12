@@ -335,11 +335,21 @@ fn names(view: &crate::view::ProjectsView) -> Vec<&str> {
 struct Hiding {
     inner: Arc<dyn ControlApi>,
     hidden: std::sync::Mutex<Vec<String>>,
+    /// How many times the daemon read the projects.
+    reads: std::sync::atomic::AtomicUsize,
+    /// When set, reading the projects fails as an unreachable orchestrator does.
+    down: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
 impl ControlApi for Hiding {
     async fn projects(&self) -> Result<Vec<fogon_core::work::domain::Project>, WorkError> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(WorkError::Unavailable(
+                "the orchestrator is down".to_owned(),
+            ));
+        }
         let hidden = self.hidden.lock().unwrap().clone();
         let mut all = self.inner.projects().await?;
         all.retain(|project| !hidden.contains(&project.name));
@@ -444,6 +454,8 @@ async fn a_project_removed_in_the_orchestrator_leaves_every_reader() {
         let hiding = Arc::new(Hiding {
             inner: rig.control(),
             hidden: std::sync::Mutex::new(Vec::new()),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+            down: std::sync::atomic::AtomicBool::new(false),
         });
         *slot.lock().unwrap() = Some(hiding.clone());
         hiding
@@ -469,4 +481,48 @@ async fn a_project_removed_in_the_orchestrator_leaves_every_reader() {
         .map(|s| s["agent"].as_str().unwrap())
         .collect();
     assert!(!stations.contains(&"shop"), "{stations:?}");
+}
+
+#[tokio::test]
+async fn readers_close_together_share_one_read_and_a_down_orchestrator_is_not_asked_at_once() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Arc<Hiding>>));
+    let keep = slot.clone();
+    let w = world_over(move |rig| {
+        let hiding = Arc::new(Hiding {
+            inner: rig.control(),
+            hidden: std::sync::Mutex::new(Vec::new()),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+            down: std::sync::atomic::AtomicBool::new(false),
+        });
+        *keep.lock().unwrap() = Some(hiding.clone());
+        hiding
+    })
+    .await;
+    let hiding = slot.lock().unwrap().clone().unwrap();
+    // A write reads the orchestrator now; readers right after it share that read.
+    w.engine.refresh_projects().await;
+    let after_write = hiding.reads.load(SeqCst);
+    for _ in 0..5 {
+        w.engine.recent_projects().await;
+    }
+    assert_eq!(
+        hiding.reads.load(SeqCst),
+        after_write,
+        "polls share the fresh read"
+    );
+
+    // An orchestrator that does not answer is not asked again by every poll.
+    hiding.down.store(true, SeqCst);
+    let before = w.engine.refresh_projects().await;
+    let after_failure = hiding.reads.load(SeqCst);
+    for _ in 0..5 {
+        let view = w.engine.recent_projects().await;
+        assert_eq!(names(&view), names(&before), "the last view stays");
+    }
+    assert_eq!(
+        hiding.reads.load(SeqCst),
+        after_failure,
+        "no read while it is down"
+    );
 }

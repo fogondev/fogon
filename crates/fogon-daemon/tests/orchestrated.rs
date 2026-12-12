@@ -479,6 +479,16 @@ fn shop() -> fogon_core::work::domain::Project {
     project
 }
 
+/// Waits until `check` holds: a change made in the orchestrator reaches the readers that poll
+/// within a couple of seconds (fogond reads the orchestrator's projects at most every 2 s).
+fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while !check() {
+        assert!(std::time::Instant::now() < deadline, "never seen: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_project_made_in_the_orchestrator_is_in_the_kitchen_the_chat_and_the_stations_without_a_restart()
  {
@@ -492,9 +502,12 @@ async fn a_project_made_in_the_orchestrator_is_in_the_kitchen_the_chat_and_the_s
     let gone = daemon.get("/v1/chat/shop", &[]);
     assert_eq!(gone.status, 404, "{}", gone.body);
 
-    // A project nobody wrote in `factory.yaml` (an `apply`, the app, the API) is seen at once.
+    // A project nobody wrote in `factory.yaml` (an `apply`, the app, the API) is seen within
+    // seconds, with no restart.
     orchestrator.user().apply_project(&shop()).await.unwrap();
-    assert_eq!(kitchen_projects(&daemon), ["demo", "shop"]);
+    eventually("shop in the kitchen", || {
+        kitchen_projects(&daemon) == ["demo", "shop"]
+    });
     let kitchen = until_ok(&daemon, None, "/v1/kitchen");
     assert_eq!(
         kitchen["projects"][1]["repos"],
@@ -526,6 +539,9 @@ async fn an_agent_made_in_the_orchestrator_is_the_chat_agent_of_its_project_once
     let home = Home::new();
     let daemon = daemon(&home, &orchestrator);
     orchestrator.user().apply_project(&shop()).await.unwrap();
+    eventually("the chat of shop", || {
+        daemon.get("/v1/chat/shop", &[]).status == 200
+    });
     assert_eq!(
         until_ok(&daemon, None, "/v1/chat/shop")["agent"],
         "shop-agent"
@@ -546,10 +562,9 @@ async fn an_agent_made_in_the_orchestrator_is_the_chat_agent_of_its_project_once
         .set_default_agent("shop", &name)
         .await
         .unwrap();
-    assert_eq!(
-        until_ok(&daemon, None, "/v1/chat/shop")["agent"],
-        "reviewer"
-    );
+    eventually("reviewer as the chat agent of shop", || {
+        until_ok(&daemon, None, "/v1/chat/shop")["agent"] == "reviewer"
+    });
     // A change through fogond's own routes is seen as well.
     let set = daemon.post(
         "/v1/projects/shop/default-agent",
@@ -594,6 +609,9 @@ async fn the_project_list_has_a_project_made_in_the_orchestrator_with_the_same_s
     );
 
     orchestrator.user().apply_project(&shop()).await.unwrap();
+    eventually("shop in the project list", || {
+        names(&until_ok(&daemon, None, "/v1/projects")) == ["demo", "shop"]
+    });
     let after = until_ok(&daemon, None, "/v1/projects");
     assert_eq!(names(&after), ["demo", "shop"]);
     let shop = &after["projects"][1];
