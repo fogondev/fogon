@@ -26,7 +26,8 @@ use crate::schema::{
     Routing, RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes,
     SchemaMigrations, SkillLoads, SyncChanges, SyncRuns, WorkAgentProjects, WorkAgents,
     WorkConversationMessages, WorkConversationTurns, WorkConversations, WorkMessages, WorkProjects,
-    WorkRunEvents, WorkRuns, WorkTicketProposals, WorkTickets, Workflows, Workspaces,
+    WorkRunEvents, WorkRuns, WorkTicketProposals, WorkTickets, WorkWorkspaceTickets, Workflows,
+    Workspaces,
 };
 
 /// One schema statement of a migration.
@@ -210,6 +211,8 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_run_agents(),
         add_agent_sandbox_image(),
         add_agent_mcp_servers(),
+        // Version 38 belongs to T3.6 (egress); T7.1 holds 39.
+        add_workspace_tickets(),
     ]
 }
 
@@ -345,6 +348,75 @@ fn add_agent_mcp_servers() -> Migration {
             WorkAgents::Table,
             null_text_col(WorkAgents::McpServers),
         )],
+    }
+}
+
+/// Migration 39: workspace tickets (S5, T7.1, D142). `workspaces` gets a nullable `key_prefix` (the
+/// `ACME` of `ACME-3`; null: the workspace takes no tickets yet) and its own `next_number`
+/// counter. `work_workspace_tickets` holds the tickets of a workspace itself, in a table of their
+/// own so that nothing that queues, claims or threads a ticket of a project can reach one: a
+/// workspace ticket has no project, no run and no thread. `work_tickets.parent` (nullable) is the
+/// key of the workspace ticket a project ticket is a child of. No foreign keys, as in migration
+/// 30: the store checks the workspace, the parent and the prefix when it writes. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`). Version 38 is the egress of T3.6.
+fn add_workspace_tickets() -> Migration {
+    let mut next_number = big_col(Workspaces::NextNumber);
+    next_number.default(0);
+    Migration {
+        version: 39,
+        name: "add_workspace_tickets",
+        statements: vec![
+            add_to(Workspaces::Table, null_text_col(Workspaces::KeyPrefix)),
+            add_to(Workspaces::Table, next_number),
+            create_index(
+                Index::create()
+                    .name("idx_workspaces_key_prefix")
+                    .table(Workspaces::Table)
+                    .col(Workspaces::KeyPrefix)
+                    .unique()
+                    .take(),
+            ),
+            add_to(WorkTickets::Table, null_text_col(WorkTickets::Parent)),
+            create_index(
+                Index::create()
+                    .name("idx_work_tickets_parent")
+                    .table(WorkTickets::Table)
+                    .col(WorkTickets::Parent)
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(WorkWorkspaceTickets::Table)
+                    .col(text_col(WorkWorkspaceTickets::Id).primary_key())
+                    .col(text_col(WorkWorkspaceTickets::Workspace))
+                    .col(big_col(WorkWorkspaceTickets::Number))
+                    .col(text_col(WorkWorkspaceTickets::Key))
+                    .col(text_col(WorkWorkspaceTickets::Title))
+                    .col(text_col(WorkWorkspaceTickets::Description))
+                    .col(text_col(WorkWorkspaceTickets::Status))
+                    .col(text_col(WorkWorkspaceTickets::Origin))
+                    .col(null_text_col(WorkWorkspaceTickets::Conversation))
+                    .col(big_col(WorkWorkspaceTickets::CreatedAt))
+                    .col(big_col(WorkWorkspaceTickets::UpdatedAt))
+                    .col(big_col(WorkWorkspaceTickets::Rev))
+                    .take(),
+            ),
+            unique_name_index(
+                "idx_work_workspace_tickets_number",
+                WorkWorkspaceTickets::Table,
+                WorkWorkspaceTickets::Workspace,
+                WorkWorkspaceTickets::Number,
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_workspace_tickets_key")
+                    .table(WorkWorkspaceTickets::Table)
+                    .col(WorkWorkspaceTickets::Key)
+                    .unique()
+                    .take(),
+            ),
+        ],
     }
 }
 

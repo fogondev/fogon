@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AuditEntry, AuditOutcome, Completion, EventsAck, HeartbeatReply, PromptPack, ProposalView,
-    RunTask, TicketOutcome,
+    RunTask, TicketOutcome, WorkspaceTicketView,
 };
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimRequest, CommandPattern, CommandRules,
@@ -19,7 +19,7 @@ use crate::work::domain::{
     Guardrails, HostPattern, KeyPrefix, Lease, McpServer, McpTransport, Message, MessageId,
     NetworkRules, Origin, Outcome, PathPattern, PrRules, Project, ProposedTicket, Repo,
     Requirements, Run, RunEvent, RunId, RunStatus, RunUsage, SecretName, TalkConfig, TalkSettings,
-    Ticket, TicketId, TicketResult, TicketSession, TicketStatus, WorkspaceName,
+    Ticket, TicketId, TicketResult, TicketSession, TicketStatus, WorkspaceName, WorkspaceTicket,
     validate_mcp_servers,
 };
 
@@ -653,6 +653,9 @@ pub struct TicketDto {
     /// The conversation whose confirmed proposal made it; absent for any other ticket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// The key of the workspace ticket it is a child of (S5); absent for a ticket with no parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     /// When it was created.
     pub created_at: i64,
     /// When it last changed.
@@ -682,6 +685,7 @@ impl From<&Ticket> for TicketDto {
             origin: t.origin.as_str().to_owned(),
             consumed_messages: t.consumed_messages,
             conversation: t.conversation.as_ref().map(ToString::to_string),
+            parent: t.parent.as_ref().map(ToString::to_string),
             created_at: t.created_at,
             updated_at: t.updated_at,
             rev: t.rev,
@@ -712,11 +716,114 @@ impl TryFrom<TicketDto> for Ticket {
             origin: Origin::parse(&dto.origin)?,
             consumed_messages: dto.consumed_messages,
             conversation: dto.conversation.map(ConversationId::new),
+            parent: dto.parent.as_deref().map(str::parse).transpose()?,
             created_at: dto.created_at,
             updated_at: dto.updated_at,
             rev: dto.rev,
         })
     }
+}
+
+/// A workspace ticket (S5, D142) with its children, on the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceTicketDto {
+    /// Its id.
+    pub id: String,
+    /// Its workspace.
+    pub workspace: String,
+    /// Its key (`ACME-3`).
+    pub key: String,
+    /// Its title.
+    pub title: String,
+    /// Its description.
+    pub description: String,
+    /// Its state: derived from its children when it has any, else the stored one.
+    pub status: String,
+    /// Where it came from (`chat`, `cli`, `api`, `conversation`).
+    pub origin: String,
+    /// The conversation whose confirmed proposal made it; absent for any other ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    /// Its children (project tickets), oldest first.
+    #[serde(default)]
+    pub children: Vec<TicketDto>,
+    /// When it was created.
+    pub created_at: i64,
+    /// When it last changed.
+    pub updated_at: i64,
+    /// Its revision.
+    pub rev: u64,
+}
+
+impl From<&WorkspaceTicketView> for WorkspaceTicketDto {
+    fn from(view: &WorkspaceTicketView) -> Self {
+        let t = &view.ticket;
+        Self {
+            id: t.id.to_string(),
+            workspace: t.workspace.to_string(),
+            key: t.key.to_string(),
+            title: t.title.clone(),
+            description: t.description.clone(),
+            status: view.status.as_str().to_owned(),
+            origin: t.origin.as_str().to_owned(),
+            conversation: t.conversation.as_ref().map(ToString::to_string),
+            children: view.children.iter().map(TicketDto::from).collect(),
+            created_at: t.created_at,
+            updated_at: t.updated_at,
+            rev: t.rev,
+        }
+    }
+}
+
+impl TryFrom<WorkspaceTicketDto> for WorkspaceTicketView {
+    type Error = DomainError;
+
+    fn try_from(dto: WorkspaceTicketDto) -> Result<Self, DomainError> {
+        let status = dto.status.parse::<TicketStatus>()?;
+        Ok(Self {
+            ticket: WorkspaceTicket {
+                id: TicketId::new(dto.id),
+                workspace: WorkspaceName::new(&dto.workspace)?,
+                key: dto.key.parse()?,
+                title: dto.title,
+                description: dto.description,
+                // The wire carries the derived state; the stored one is the server's business.
+                status,
+                origin: Origin::parse(&dto.origin)?,
+                conversation: dto.conversation.map(ConversationId::new),
+                created_at: dto.created_at,
+                updated_at: dto.updated_at,
+                rev: dto.rev,
+            },
+            status,
+            children: dto
+                .children
+                .into_iter()
+                .map(Ticket::try_from)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+/// The body of `POST /v1/workspaces/{ws}/workspace-tickets`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateWorkspaceTicketBody {
+    /// The title.
+    pub title: String,
+    /// The description.
+    #[serde(default)]
+    pub description: String,
+    /// Where it came from (`cli` when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+/// The body of `PATCH /v1/workspaces/{ws}`: the prefix of the workspace's own tickets (`null`
+/// clears it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetWorkspacePrefixBody {
+    /// The prefix, 2 to 6 characters of `A-Z0-9`, or none.
+    pub key_prefix: Option<String>,
 }
 
 /// A message of a thread.
@@ -1357,6 +1464,10 @@ pub struct CreateTicketBody {
     /// Whether to send it to work now (`backlog` otherwise).
     #[serde(default)]
     pub send_to_work: bool,
+    /// The key of the workspace ticket it is a child of (S5); a workspace ticket of its own
+    /// workspace, never a project ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 /// The body of `POST /v1/tickets/{key}/messages` and of the first message of a ticket.
@@ -1599,6 +1710,9 @@ pub struct WorkspaceDto {
     pub name: String,
     /// When it was created, Unix milliseconds.
     pub created_at: i64,
+    /// The prefix of its own tickets (S5); absent until one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_prefix: Option<String>,
 }
 
 impl From<&crate::work::domain::Workspace> for WorkspaceDto {
@@ -1606,6 +1720,10 @@ impl From<&crate::work::domain::Workspace> for WorkspaceDto {
         Self {
             name: workspace.name.to_string(),
             created_at: workspace.created_at,
+            key_prefix: workspace
+                .key_prefix
+                .as_ref()
+                .map(|prefix| prefix.as_str().to_owned()),
         }
     }
 }
@@ -1615,6 +1733,9 @@ impl From<&crate::work::domain::Workspace> for WorkspaceDto {
 pub struct CreateWorkspaceBody {
     /// The new workspace's name.
     pub name: String,
+    /// The prefix of its own tickets (S5); none leaves the workspace without tickets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_prefix: Option<String>,
 }
 
 /// The body of `POST /v1/tokens`.
@@ -2093,6 +2214,10 @@ pub struct ProposalDto {
     pub children: Vec<ProposedChildDto>,
     /// The tickets a confirmation made, in order; empty until then.
     pub tickets: Vec<ProposalTicketDto>,
+    /// The key of the workspace ticket a confirmation of a whole-workspace proposal made as the
+    /// parent of `tickets` (S5); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     /// When it was proposed.
     pub created_at: i64,
     /// When a person decided it.
@@ -2126,6 +2251,7 @@ impl From<&ProposalView> for ProposalDto {
                     key: t.key.to_string(),
                 })
                 .collect(),
+            parent: view.parent.as_ref().map(ToString::to_string),
             created_at: p.created_at,
             decided_at: p.decided_at,
         }

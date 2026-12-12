@@ -16,19 +16,20 @@ use axum::{Json, Router};
 use fogon_core::work::application::wire::{
     AgentDto, AgentRefBody, AgentTemplateDto, AuditEntryDto, ClaimBody, CompletionDto,
     CreateAgentBody, CreateRegistrationBody, CreateTicketBody, CreateTokenBody,
-    CreateWorkspaceBody, EventDto, EventsAckDto, EventsBatchDto, HeartbeatDto, MessageDto,
-    MoveTicketBody, PostMessageBody, PostedDto, ProjectDto, ProjectStatsDto, PutAgentBody,
-    PutKeyBody, PutSecretBody, RegisterBody, RegisteredDto, RunDto, RunSecretDto, RuntimeDto,
-    SecretDto, TaskDto, TicketDto, TokenDto, WorkspaceDto,
+    CreateWorkspaceBody, CreateWorkspaceTicketBody, EventDto, EventsAckDto, EventsBatchDto,
+    HeartbeatDto, MessageDto, MoveTicketBody, PostMessageBody, PostedDto, ProjectDto,
+    ProjectStatsDto, PutAgentBody, PutKeyBody, PutSecretBody, RegisterBody, RegisteredDto, RunDto,
+    RunSecretDto, RuntimeDto, SecretDto, SetWorkspacePrefixBody, TaskDto, TicketDto, TokenDto,
+    WorkspaceDto, WorkspaceTicketDto,
 };
 use fogon_core::work::application::{
     AuditLog, AuditQuery, AuthError, AuthService, Completion, ControlPlane, CreateTicket,
-    NoAuditLog, NoTools, PostMessage, Principal, QueueWaker, RegisterRuntime, SecretService,
-    TicketFilter, TokenKind, ToolHost,
+    CreateWorkspaceTicket, NoAuditLog, NoTools, PostMessage, Principal, QueueWaker,
+    RegisterRuntime, SecretService, TicketFilter, TokenKind, ToolHost,
 };
 use fogon_core::work::domain::{
-    AgentName, ClaimRequest, DEFAULT_WORKSPACE, Origin, Project, RunId, SecretName, SecretScope,
-    TicketKey, TicketStatus, WorkspaceName,
+    AgentName, ClaimRequest, DEFAULT_WORKSPACE, KeyPrefix, Origin, Project, RunId, SecretName,
+    SecretScope, TicketKey, TicketStatus, WorkspaceName,
 };
 use fogon_core::work::runtime::ToolCall;
 use serde::Deserialize;
@@ -47,7 +48,7 @@ use crate::error::ApiError;
 use crate::hub::{EventHub, Logged, Start, Subject};
 
 /// The contract version this server implements (`info.version` of `orchestrator.yaml`).
-pub const CONTRACT_VERSION: &str = "1.13.0";
+pub const CONTRACT_VERSION: &str = "1.16.0";
 
 /// A JSON body of most routes.
 const BODY_MAX: usize = 1024 * 1024;
@@ -193,11 +194,32 @@ fn router(shared: Arc<Shared>) -> Router {
 
 /// The user and admin routes. Each comes twice: namespaced by workspace, and as the alias that
 /// means the caller's own workspace (D140). `Caller` resolves the scope once for every handler.
+#[allow(clippy::too_many_lines)] // one route per line: a table
 fn user_routes() -> Router<Arc<Shared>> {
     Router::new()
         .route(
             "/v1/workspaces",
             get(list_workspaces).post(create_workspace),
+        )
+        .route(
+            "/v1/workspaces/{ws}",
+            axum::routing::patch(set_workspace_prefix),
+        )
+        .route(
+            "/v1/workspace-tickets",
+            post(create_workspace_ticket).get(list_workspace_tickets),
+        )
+        .route(
+            "/v1/workspaces/{ws}/workspace-tickets",
+            post(create_workspace_ticket).get(list_workspace_tickets),
+        )
+        .route(
+            "/v1/workspace-tickets/{key}",
+            get(get_workspace_ticket).patch(move_workspace_ticket),
+        )
+        .route(
+            "/v1/workspaces/{ws}/workspace-tickets/{key}",
+            get(get_workspace_ticket).patch(move_workspace_ticket),
         )
         .route("/v1/projects", get(list_projects))
         .route("/v1/workspaces/{ws}/projects", get(list_projects))
@@ -643,14 +665,99 @@ async fn create_workspace(
     let body: CreateWorkspaceBody = json_body(request, BODY_MAX).await?;
     let name = WorkspaceName::new(&body.name)?;
     caller.audit_subject(name.as_str());
+    let prefix = body.key_prefix.as_deref().map(KeyPrefix::new).transpose()?;
     let existed = shared.plane.workspace(&name).await?.is_some();
-    let workspace = shared.plane.create_workspace(name).await?;
+    let mut workspace = shared.plane.create_workspace(name.clone()).await?;
+    if prefix.is_some() {
+        workspace = shared.plane.set_workspace_key_prefix(&name, prefix).await?;
+    }
     let status = if existed {
         StatusCode::OK
     } else {
         StatusCode::CREATED
     };
     with_status(status, &WorkspaceDto::from(&workspace))
+}
+
+/// `PATCH /v1/workspaces/{ws}`: sets or clears the prefix of the workspace's own tickets (an admin
+/// of the workspace, or the operator).
+async fn set_workspace_prefix(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsAdmin>,
+    request: Request,
+) -> Reply {
+    let body: SetWorkspacePrefixBody = json_body(request, BODY_MAX).await?;
+    let prefix = body.key_prefix.as_deref().map(KeyPrefix::new).transpose()?;
+    let workspace = shared
+        .plane
+        .set_workspace_key_prefix(&caller.workspace, prefix)
+        .await?;
+    ok(&WorkspaceDto::from(&workspace))
+}
+
+async fn create_workspace_ticket(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsUser>,
+    request: Request,
+) -> Reply {
+    let body: CreateWorkspaceTicketBody = json_body(request, TEXT_MAX).await?;
+    let made = shared
+        .plane
+        .create_workspace_ticket(
+            &caller.workspace,
+            CreateWorkspaceTicket {
+                title: body.title,
+                description: body.description,
+                origin: origin_of(body.origin.as_deref(), Origin::Cli)?,
+            },
+        )
+        .await?;
+    with_status(StatusCode::CREATED, &WorkspaceTicketDto::from(&made))
+}
+
+async fn list_workspace_tickets(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsUser>,
+    Q(query): Q<TicketQuery>,
+) -> Reply {
+    let status = query
+        .status
+        .as_deref()
+        .map(str::parse::<TicketStatus>)
+        .transpose()?;
+    let tickets = shared
+        .plane
+        .workspace_tickets_in(&caller.workspace, status, page(query.limit))
+        .await?;
+    ok(&json!({"tickets": tickets.iter().map(WorkspaceTicketDto::from).collect::<Vec<_>>()}))
+}
+
+async fn get_workspace_ticket(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsUser>,
+    P(key): P<String>,
+) -> Reply {
+    let view = shared
+        .plane
+        .workspace_ticket_in(&caller.workspace, &key_of(&key)?)
+        .await?;
+    ok(&WorkspaceTicketDto::from(&view))
+}
+
+async fn move_workspace_ticket(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsUser>,
+    P(key): P<String>,
+    request: Request,
+) -> Reply {
+    let key = key_of(&key)?;
+    let body: MoveTicketBody = json_body(request, BODY_MAX).await?;
+    let to = body.status.parse::<TicketStatus>()?;
+    let view = shared
+        .plane
+        .move_workspace_ticket(&caller.workspace, &key, to)
+        .await?;
+    ok(&WorkspaceTicketDto::from(&view))
 }
 
 async fn list_projects(State(shared): State<Arc<Shared>>, caller: Caller<AsUser>) -> Reply {
@@ -971,15 +1078,19 @@ async fn create_ticket(
 ) -> Reply {
     shared.plane.project_in(&caller.workspace, &project).await?;
     let body: CreateTicketBody = json_body(request, TEXT_MAX).await?;
+    let parent = body.parent.as_deref().map(key_of).transpose()?;
     let made = shared
         .plane
-        .create_ticket(CreateTicket {
-            project,
-            title: body.title,
-            description: body.description,
-            origin: origin_of(body.origin.as_deref(), Origin::Cli)?,
-            send_to_work: body.send_to_work,
-        })
+        .create_ticket_under(
+            CreateTicket {
+                project,
+                title: body.title,
+                description: body.description,
+                origin: origin_of(body.origin.as_deref(), Origin::Cli)?,
+                send_to_work: body.send_to_work,
+            },
+            parent.as_ref(),
+        )
         .await?;
     with_status(StatusCode::CREATED, &posted(&made))
 }

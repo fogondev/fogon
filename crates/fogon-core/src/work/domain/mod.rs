@@ -65,7 +65,7 @@ pub use secret::{
 };
 pub use ticket::{
     MAX_TITLE_CHARS, Origin, Ticket, TicketDraft, TicketResult, TicketSession, TicketStatus,
-    title_from,
+    WorkspaceTicket, derive_parent_status, title_from,
 };
 pub use workspace::{DEFAULT_WORKSPACE, Workspace, WorkspaceName};
 

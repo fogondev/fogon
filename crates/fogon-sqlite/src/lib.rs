@@ -17,6 +17,7 @@ mod store;
 mod turns;
 mod work;
 mod work_auth;
+mod workspace_tickets;
 
 #[cfg(test)]
 mod hardening_tests;

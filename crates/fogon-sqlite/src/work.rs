@@ -19,8 +19,8 @@ use fogon_core::work::domain::{
     ConversationId, ConversationMessage, Failure, Guardrails, KeyPrefix, Lease, McpServer, Message,
     MessageId, NewConversationMessage, NewMessage, Origin, Project, ProposalId, Repo, Requirements,
     Run, RunEvent, RunId, RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketId,
-    TicketKey, TicketProposal, TicketResult, TicketSession, Workspace, WorkspaceName, apply_claim,
-    plan,
+    TicketKey, TicketProposal, TicketResult, TicketSession, Workspace, WorkspaceName,
+    WorkspaceTicket, apply_claim, plan,
 };
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
@@ -35,6 +35,7 @@ use crate::schema::{
 };
 use crate::store::SqliteStateStore;
 use crate::turns;
+use crate::workspace_tickets;
 
 /// The work store on the state database. Cloning it shares the connection.
 #[derive(Debug, Clone)]
@@ -156,6 +157,11 @@ fn workspace_from(row: &SqliteRow) -> Result<Workspace, WorkError> {
     Ok(Workspace::new(
         WorkspaceName::new(&text(row, "name")?).map_err(|e| corrupt(&e))?,
         int(row, "created_at")?,
+    )
+    .with_key_prefix(
+        opt_text(row, "key_prefix")?
+            .map(|prefix| KeyPrefix::new(&prefix).map_err(|e| corrupt(&e)))
+            .transpose()?,
     ))
 }
 
@@ -358,6 +364,9 @@ fn ticket_from(row: &SqliteRow) -> Result<Ticket, WorkError> {
         origin: Origin::parse(&text(row, "origin")?).map_err(|e| corrupt(&e))?,
         consumed_messages: small(row, "consumed_messages")?,
         conversation: opt_text(row, "conversation")?.map(ConversationId::new),
+        parent: opt_text(row, "parent")?
+            .map(|key| key.parse().map_err(|e| corrupt(&e)))
+            .transpose()?,
         created_at: int(row, "created_at")?,
         updated_at: int(row, "updated_at")?,
         rev: big(row, "rev")?,
@@ -452,7 +461,7 @@ fn event_from(row: &SqliteRow) -> Result<RunEvent, WorkError> {
 
 // ---- statements
 
-const TICKET_COLUMNS: [WorkTickets; 18] = [
+const TICKET_COLUMNS: [WorkTickets; 19] = [
     WorkTickets::Id,
     WorkTickets::Project,
     WorkTickets::Number,
@@ -471,6 +480,7 @@ const TICKET_COLUMNS: [WorkTickets; 18] = [
     WorkTickets::Rev,
     WorkTickets::Agent,
     WorkTickets::Conversation,
+    WorkTickets::Parent,
 ];
 
 pub(crate) const RUN_COLUMNS: [WorkRuns; 29] = [
@@ -841,6 +851,11 @@ async fn add_event(conn: &mut SqliteConnection, event: &RunEvent) -> Result<(), 
 
 async fn apply(conn: &mut SqliteConnection, changes: Changes) -> Result<Committed, WorkError> {
     let mut committed = Committed::default();
+    for new in changes.new_workspace_tickets {
+        committed
+            .workspace_tickets
+            .push(workspace_tickets::open(conn, new).await?);
+    }
     for new in changes.new_tickets {
         committed.tickets.push(open_ticket(conn, new).await?);
     }
@@ -863,6 +878,9 @@ async fn apply(conn: &mut SqliteConnection, changes: Changes) -> Result<Committe
     for ticket in &changes.tickets {
         update_ticket(conn, ticket).await?;
     }
+    for ticket in &changes.workspace_tickets {
+        workspace_tickets::update(conn, ticket).await?;
+    }
     for run in &changes.runs {
         update_run(conn, run).await?;
     }
@@ -871,6 +889,16 @@ async fn apply(conn: &mut SqliteConnection, changes: Changes) -> Result<Committe
     }
     for decision in &changes.proposal_decisions {
         proposals::decide_in(conn, decision).await?;
+    }
+    for link in &changes.parents {
+        workspace_tickets::link(conn, link).await?;
+    }
+    for ticket in &mut committed.tickets {
+        if let Some(link) = changes.parents.iter().find(|link| link.child == ticket.id) {
+            ticket.parent = workspace_tickets::by_id(conn, &link.parent)
+                .await?
+                .map(|parent| parent.key);
+        }
     }
     Ok(committed)
 }
@@ -1153,6 +1181,16 @@ async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Resul
             "another project has this key prefix".to_owned(),
         ));
     }
+    let mut workspace_taken = Query::select();
+    workspace_taken
+        .column(Workspaces::Name)
+        .from(Workspaces::Table)
+        .and_where(Expr::col(Workspaces::KeyPrefix).eq(project.key_prefix.as_str()));
+    if !fetch(conn, &workspace_taken).await?.is_empty() {
+        return Err(WorkError::Conflict(
+            "a workspace has this key prefix".to_owned(),
+        ));
+    }
     let mut current = Query::select();
     current
         .columns([WorkProjects::KeyPrefix, WorkProjects::Workspace])
@@ -1350,7 +1388,11 @@ impl WorkStore for SqliteWorkStore {
         let mut conn = self.state.read().await.map_err(from_state)?;
         let mut select = Query::select();
         select
-            .columns([Workspaces::Name, Workspaces::CreatedAt])
+            .columns([
+                Workspaces::Name,
+                Workspaces::CreatedAt,
+                Workspaces::KeyPrefix,
+            ])
             .from(Workspaces::Table)
             .and_where(Expr::col(Workspaces::Name).eq(name.as_str()));
         fetch(&mut conn, &select)
@@ -1360,11 +1402,61 @@ impl WorkStore for SqliteWorkStore {
             .transpose()
     }
 
+    async fn set_workspace_key_prefix(
+        &self,
+        name: &WorkspaceName,
+        prefix: Option<&KeyPrefix>,
+    ) -> Result<(), WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        workspace_tickets::set_prefix(&mut tx, name, prefix).await?;
+        tx.commit().await.map_err(|e| driver(&e))
+    }
+
+    async fn workspace_ticket(&self, id: &TicketId) -> Result<Option<WorkspaceTicket>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        workspace_tickets::by_id(&mut conn, id).await
+    }
+
+    async fn workspace_ticket_by_key(
+        &self,
+        key: &TicketKey,
+    ) -> Result<Option<WorkspaceTicket>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        workspace_tickets::by_key(&mut conn, key).await
+    }
+
+    async fn workspace_tickets(
+        &self,
+        workspace: &WorkspaceName,
+        limit: u32,
+    ) -> Result<Vec<WorkspaceTicket>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        workspace_tickets::list(&mut conn, workspace, limit).await
+    }
+
+    async fn children_of(&self, parent: &TicketKey) -> Result<Vec<Ticket>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        let mut select = select_tickets();
+        select
+            .and_where(Expr::col(WorkTickets::Parent).eq(parent.to_string()))
+            .order_by(WorkTickets::CreatedAt, Order::Asc)
+            .order_by(WorkTickets::Id, Order::Asc);
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(ticket_from)
+            .collect()
+    }
+
     async fn workspaces(&self) -> Result<Vec<Workspace>, WorkError> {
         let mut conn = self.state.read().await.map_err(from_state)?;
         let mut select = Query::select();
         select
-            .columns([Workspaces::Name, Workspaces::CreatedAt])
+            .columns([
+                Workspaces::Name,
+                Workspaces::CreatedAt,
+                Workspaces::KeyPrefix,
+            ])
             .from(Workspaces::Table)
             .order_by(Workspaces::Name, Order::Asc);
         fetch(&mut conn, &select)

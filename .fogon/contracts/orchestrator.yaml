@@ -94,10 +94,25 @@
 # refused `400`. A runtime whose launcher makes a sandbox per agent and project makes it from that image; an edit never
 # touches a sandbox with a run in it, and the next run that finds it idle makes it again from the new image. An older
 # runtime ignores the field. As every edit, `EditAgentBody` is the whole agent: without `sandbox` it clears the image.
+# Workspace tickets (S5, T7.1, D142; 1.16.0, additive; 1.14.0 and 1.15.0 belong to other tasks of the same train): a workspace has an
+# optional ticket `key_prefix` (2 to 6 characters of `A-Z0-9`, unique across the workspaces and the projects; set when it is
+# created or with `PATCH /v1/workspaces/{ws}`, and fixed once it has tickets) and its own tickets, `ACME-N`, with their own
+# counter: the inbox, epics and planning. They live under `/v1/workspaces/{ws}/workspace-tickets` (alias
+# `/v1/workspace-tickets`) and are not project tickets: they have no run, no thread and no agent session, so a request to work
+# on one (a move to `todo`, a message, a run) is `409 conflict` until workspace agents get a read-only sandbox (T7.3), and
+# creating one in a workspace without a prefix is `409`. Two levels only: a project ticket may name a workspace ticket of
+# its own workspace as `parent` when it is created (`CreateTicketBody.parent`); a parent that is a project ticket (a child of a
+# child) is `400`, one of another workspace or one that does not exist is `404`, and a cancelled parent without children takes
+# none. A workspace ticket shows its `children` and a derived `status`: `done` exactly when it has children and every one is
+# done; otherwise `cancelled` when all are cancelled, else `in_progress` if any child is, else `blocked`, `in_review`,
+# `in_progress` (some child done), `todo`, `backlog` in that order. With children its state cannot be set by hand (`409`);
+# without them it moves along the same table as a project ticket. `Ticket.parent` shows the key of its parent, and a confirmed
+# whole-workspace proposal shows the `parent` it made, together with its project children, in one step. The clients of
+# 1.15 and older ignore every new field.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.13.0
+  version: 1.16.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -807,6 +822,180 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Workspace" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspace-tickets:
+    post:
+      tags: [tickets]
+      operationId: createWorkspaceTicket
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Creates a workspace ticket in the backlog, with the next `ACME-N` of the workspace. At most 16 KiB."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateWorkspaceTicketBody" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceTicket" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [tickets]
+      operationId: listWorkspaceTickets
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "The workspace's own tickets (the inbox), newest first, with their children and derived state."
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: "#/components/schemas/TicketStatus" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceTicketList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspace-tickets/{key}:
+    get:
+      tags: [tickets]
+      operationId: getWorkspaceTicket
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "A workspace ticket by key, with its children and derived state."
+      parameters: [{ $ref: "#/components/parameters/Key" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceTicket" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [tickets]
+      operationId: moveWorkspaceTicket
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Moves a workspace ticket without children along the state table."
+      parameters: [{ $ref: "#/components/parameters/Key" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MoveTicketBody" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceTicket" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    patch:
+      tags: [workspaces]
+      operationId: setWorkspaceKeyPrefix
+      x-fogon-who: admin
+      summary: "Sets or clears the prefix of the workspace's own tickets."
+      description: >-
+        `400` for a prefix that is not 2 to 6 characters of `A-Z0-9`; `409` when another workspace or a project has it, or
+        when the workspace has tickets and the prefix would change.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SetWorkspacePrefixBody" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Workspace" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/workspace-tickets:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    post:
+      tags: [tickets]
+      operationId: createWorkspaceTicketInWorkspace
+      x-fogon-who: user
+      summary: "Creates a workspace ticket in the backlog, with the next `ACME-N` of the workspace. At most 16 KiB."
+      description: "`409 conflict` when the workspace has no key prefix yet."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateWorkspaceTicketBody" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceTicket" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [tickets]
+      operationId: listWorkspaceTicketsInWorkspace
+      x-fogon-who: user
+      summary: "The workspace's own tickets (the inbox), newest first, with their children and derived state."
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: "Only those whose state (the derived one for a parent) is this."
+          schema: { $ref: "#/components/schemas/TicketStatus" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceTicketList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/workspace-tickets/{key}:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    get:
+      tags: [tickets]
+      operationId: getWorkspaceTicketInWorkspace
+      x-fogon-who: user
+      summary: "A workspace ticket by key, with its children and derived state."
+      parameters: [{ $ref: "#/components/parameters/Key" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceTicket" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [tickets]
+      operationId: moveWorkspaceTicketInWorkspace
+      x-fogon-who: user
+      summary: "Moves a workspace ticket without children along the state table."
+      description: >-
+        `409 conflict` for a parent with children (its state is theirs) and for `todo` (a workspace ticket has no code run);
+        `409 invalid_transition` for a move the table does not declare.
+      parameters: [{ $ref: "#/components/parameters/Key" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MoveTicketBody" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceTicket" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/workspaces/{ws}/runs/{run}/events:
@@ -2211,6 +2400,44 @@ components:
       properties:
         name: { type: string }
         created_at: { type: integer }
+        key_prefix: { type: string, pattern: "^[A-Z0-9]{2,6}$", description: "The prefix of its own tickets; absent until one is set." }
+
+    SetWorkspacePrefixBody:
+      type: object
+      required: [key_prefix]
+      properties:
+        key_prefix: { type: [string, "null"], pattern: "^[A-Z0-9]{2,6}$", description: "`null` clears it." }
+
+    CreateWorkspaceTicketBody:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1 }
+        description: { type: string }
+        origin: { type: string, enum: [chat, cli, api], default: cli }
+
+    WorkspaceTicket:
+      type: object
+      required: [id, workspace, key, title, description, status, origin, children, created_at, updated_at, rev]
+      properties:
+        id: { type: string }
+        workspace: { type: string }
+        key: { type: string, pattern: "^[A-Z0-9]{2,6}-[0-9]+$" }
+        title: { type: string, maxLength: 120, x-fogon-untrusted: true }
+        description: { type: string, x-fogon-untrusted: true }
+        status: { $ref: "#/components/schemas/TicketStatus" }
+        origin: { type: string, enum: [chat, cli, api, conversation] }
+        conversation: { type: string, description: "The conversation whose confirmed proposal made the ticket; absent for any other ticket." }
+        children: { type: array, items: { $ref: "#/components/schemas/Ticket" }, description: "Its project tickets, oldest first." }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+        rev: { type: integer, minimum: 0 }
+
+    WorkspaceTicketList:
+      type: object
+      required: [tickets]
+      properties:
+        tickets: { type: array, items: { $ref: "#/components/schemas/WorkspaceTicket" } }
 
     WorkspaceList:
       type: object
@@ -2223,6 +2450,7 @@ components:
       required: [name]
       properties:
         name: { type: string, minLength: 1, maxLength: 32 }
+        key_prefix: { type: string, pattern: "^[A-Z0-9]{2,6}$", description: "The prefix of the workspace's own tickets." }
 
     Project:
       type: object
@@ -2406,6 +2634,7 @@ components:
         agent: { type: string, description: "The agent that works on the ticket; a new ticket gets its project's default agent. Absent from an older orchestrator." }
         origin: { type: string, enum: [chat, cli, api, conversation] }
         conversation: { type: string, description: "The conversation whose confirmed proposal made the ticket; absent for any other ticket." }
+        parent: { type: string, pattern: "^[A-Z0-9]{2,6}-[0-9]+$", description: "The key of the workspace ticket it is a child of; absent for a ticket with no parent." }
         consumed_messages: { type: integer, minimum: 0 }
         created_at: { type: integer }
         updated_at: { type: integer }
@@ -2496,6 +2725,7 @@ components:
         ticket: { $ref: "#/components/schemas/ProposedTicket" }
         children: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/ProposedChild" } }
         tickets: { type: array, items: { $ref: "#/components/schemas/ProposalTicket" }, description: "What a confirmation made, in order; empty until then." }
+        parent: { type: string, pattern: "^[A-Z0-9]{2,6}-[0-9]+$", description: "The workspace ticket a confirmation of a whole-workspace proposal made as the parent of `tickets`; absent otherwise." }
         created_at: { type: integer }
         decided_at: { type: integer, description: "When a person confirmed or rejected it." }
 
@@ -2791,6 +3021,7 @@ components:
         description: { type: string }
         origin: { type: string, enum: [chat, cli, api], default: cli }
         send_to_work: { type: boolean, default: false }
+        parent: { type: string, pattern: "^[A-Z0-9]{2,6}-[0-9]+$", description: "The key of a workspace ticket of the project's workspace to make this ticket a child of." }
 
     PostMessageBody:
       type: object

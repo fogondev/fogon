@@ -10,7 +10,7 @@ does changes the project: it can read the checkout, read memory and answer, noth
 
 | Done | Not yet |
 | --- | --- |
-| Open, list, read, post to and close a conversation, in the orchestrator and through `fogond` | A proposal with children creates only the conversation's project ticket (T7.1) |
+| Open, list, read, post to and close a conversation, in the orchestrator and through `fogond` | |
 | A thread numbered from 1, paged by `seq`, with a stored provider session id | A conversation of a whole workspace, which has no project to read (T7.3) |
 | The agent's turn: `--resume`, warm sandbox, the `talk` guard profile, read-only memory tools, the default branch fetched | The talk model, effort and budget in `fogon apply` / `fogon export` files |
 | A talk model and effort for the agent's turns, and a token budget per conversation enforced by the control plane and the runtime (T5.3) | |
@@ -177,8 +177,10 @@ Both writes are in the audit trail as `conversation.proposal_confirm` and `conve
 
 **Children.** Only the agent of a whole workspace may send `children` (`{project, title, description,
 acceptance_criteria[]}`, at most 10, each project one of the workspace's); from a conversation about one project they are
-refused. Until the workflow that links tickets across projects (T7.1) exists, confirming a proposal with children creates
-**only project tickets**, one per child, each queued on its own and unlinked to the others.
+refused. Confirming a proposal of a whole workspace creates **the workspace ticket (the parent) and one project ticket
+per child, linked to it, in one atomic step** (T7.1, [workspace-tickets.md](workspace-tickets.md)): the parent has no run,
+each child has its own. The workspace needs a ticket key prefix; without one the confirmation is `409 conflict` and nothing
+is created.
 
 ## Deleted agents (D152)
 

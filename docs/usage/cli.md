@@ -54,12 +54,26 @@ login is needed and stores nothing.
 ```sh
 fogon workspace create acme --orchestrator <url> [--token-stdin]   # operator token
 fogon workspace ls --orchestrator <url> [--token-stdin]
+fogon workspace create acme --key-prefix ACME --orchestrator <url>           # the prefix of its own tickets
+fogon workspace key-prefix acme (<PREFIX> | --clear) --orchestrator <url>    # an admin of acme, or the operator
 ```
 
 Workspaces group an orchestrator's projects, runtimes and tokens (D140). `create` needs the operator token and is
 refused for any other with a message saying so; `ls` prints one name per line: all of them for the operator, the
 token's own otherwise. `fogon orchestrator token create|revoke` take `--workspace <name>` to act inside one; see
 [orchestrator-and-runtimes.md](orchestrator-and-runtimes.md). Exit code 0 when done, 1 when it failed, 2 on a usage error.
+
+## `fogon ticket`
+
+```sh
+fogon ticket ls (--workspace [<name>] | --project <name>) [--status <s>] [--limit <n>] --orchestrator <url> [--token-stdin]
+fogon ticket create (--workspace [<name>] | --project <name> [--parent <KEY>]) --title <text> [--description <text>] --orchestrator <url>
+```
+
+The tickets of a workspace itself (`ACME-N`: the inbox, epics and planning, never a code run) and of a project
+(`CHK-N`); a project ticket may be the child of a workspace ticket. `ls --workspace` prints each parent with its children
+and the state derived from them. See [workspace-tickets.md](workspace-tickets.md). Exit code 0 when done, 1 when it
+failed, 2 on a usage error.
 
 ## `fogon runtime`
 

@@ -114,13 +114,17 @@
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
 #
+# Workspace tickets (S5, T7.1, D142; 2.15.0, additive; 2.13.0 and 2.14.0 belong to other tasks of the same train):
+# `GET` and `POST /v1/workspace-tickets` list and create the tickets of the workspace itself (`ACME-N`: the inbox, epics
+# and planning), each with its project children and a state derived from them. A workspace ticket never gets a code run.
+#
 # `x-fogon-untrusted: true` marks text that comes from the orchestrator, GitHub or files agents write. Clients render it as
 # text, or as markdown with raw HTML disabled; the daemon already shows hidden and format characters as `<U+XXXX>`.
 # `x-fogon-part` names the sub-issue of the spec's split that implements each operation.
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 2.12.0
+  version: 2.15.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -1449,6 +1453,62 @@ paths:
         "204": { description: Deleted. }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/workspace-tickets:
+    get:
+      tags: [workspace-tickets]
+      operationId: listWorkspaceTickets
+      x-fogon-part: T7.1
+      summary: The tickets of a workspace itself, newest first, with their children and derived state (S5, D142).
+      description: >-
+        `workspace` names the workspace (`default` when it is left out). `status` filters by the state that counts (the
+        derived one for a parent). In setup mode this is `409 setup_required`; `502 orchestrator_unavailable` when a
+        remote orchestrator cannot be read or refuses the token.
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceQuery"
+        - name: status
+          in: query
+          required: false
+          schema: { type: string, enum: [backlog, todo, in_progress, in_review, done, blocked, cancelled] }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceTicketList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [workspace-tickets, writes]
+      operationId: createWorkspaceTicket
+      x-fogon-part: T7.1
+      summary: Creates a ticket in the workspace's own backlog (S5).
+      description: >-
+        It gets the next `ACME-N` of the workspace and no code run, ever. `409 conflict` when the workspace has no ticket
+        key prefix yet; `400 invalid_body` for an empty title or a body that is too long.
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceQuery"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 200 }
+                description: { type: string, maxLength: 8000, default: "" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceTicket" }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/conversations:
     get:
       tags: [conversations]
@@ -2107,6 +2167,35 @@ components:
         talk: { $ref: "#/components/schemas/AgentTalk" }
         sandbox: { $ref: "#/components/schemas/AgentSandboxUpdate" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" }, description: The whole list; it replaces the agent's servers. }
+
+    WorkspaceTicket:
+      type: object
+      required: [key, workspace, title, description, status, origin, children, created_at, updated_at]
+      properties:
+        key: { type: string, pattern: "^[A-Z0-9]{2,6}-[0-9]+$" }
+        workspace: { type: string }
+        title: { type: string, maxLength: 120, x-fogon-untrusted: true }
+        description: { type: string, x-fogon-untrusted: true }
+        status: { type: string, enum: [backlog, todo, in_progress, in_review, done, blocked, cancelled], description: "Derived from its children when it has any: done exactly when every child is done." }
+        origin: { type: string, enum: [chat, cli, api, conversation] }
+        children:
+          type: array
+          items:
+            type: object
+            required: [key, project, title, status]
+            properties:
+              key: { type: string }
+              project: { type: string }
+              title: { type: string, x-fogon-untrusted: true }
+              status: { type: string }
+        created_at: { $ref: "#/components/schemas/Timestamp" }
+        updated_at: { $ref: "#/components/schemas/Timestamp" }
+
+    WorkspaceTicketList:
+      type: object
+      required: [tickets]
+      properties:
+        tickets: { type: array, items: { $ref: "#/components/schemas/WorkspaceTicket" } }
 
     Conversation:
       type: object

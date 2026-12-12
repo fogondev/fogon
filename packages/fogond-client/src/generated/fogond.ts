@@ -974,6 +974,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspace-tickets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The tickets of a workspace itself, newest first, with their children and derived state (S5, D142).
+         * @description `workspace` names the workspace (`default` when it is left out). `status` filters by the state that counts (the derived one for a parent). In setup mode this is `409 setup_required`; `502 orchestrator_unavailable` when a remote orchestrator cannot be read or refuses the token.
+         */
+        get: operations["listWorkspaceTickets"];
+        put?: never;
+        /**
+         * Creates a ticket in the workspace's own backlog (S5).
+         * @description It gets the next `ACME-N` of the workspace and no code run, ever. `409 conflict` when the workspace has no ticket key prefix yet; `400 invalid_body` for an empty title or a body that is too long.
+         */
+        post: operations["createWorkspaceTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/conversations": {
         parameters: {
             query?: never;
@@ -1378,6 +1402,30 @@ export interface components {
             sandbox?: components["schemas"]["AgentSandboxUpdate"];
             /** @description The whole list; it replaces the agent's servers. */
             mcp_servers?: components["schemas"]["AgentMcpServer"][];
+        };
+        WorkspaceTicket: {
+            key: string;
+            workspace: string;
+            title: string;
+            description: string;
+            /**
+             * @description Derived from its children when it has any: done exactly when every child is done.
+             * @enum {string}
+             */
+            status: "backlog" | "todo" | "in_progress" | "in_review" | "done" | "blocked" | "cancelled";
+            /** @enum {string} */
+            origin: "chat" | "cli" | "api" | "conversation";
+            children: {
+                key: string;
+                project: string;
+                title: string;
+                status: string;
+            }[];
+            created_at: components["schemas"]["Timestamp"];
+            updated_at: components["schemas"]["Timestamp"];
+        };
+        WorkspaceTicketList: {
+            tickets: components["schemas"]["WorkspaceTicket"][];
         };
         Conversation: {
             id: string;
@@ -3360,6 +3408,64 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listWorkspaceTickets: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+                status?: "backlog" | "todo" | "in_progress" | "in_review" | "done" | "blocked" | "cancelled";
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceTicketList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    createWorkspaceTicket: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    title: string;
+                    /** @default  */
+                    description?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceTicket"];
+                };
             };
             default: components["responses"]["Error"];
         };
