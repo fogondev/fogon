@@ -1860,3 +1860,67 @@ async fn migration_40_adds_agent_ticket_creation_and_old_rows_read_none() {
         0
     );
 }
+
+/// Migration 41: the triggers of agents (S13, T8.1). What was there stays, the workspace has no
+/// trigger, and a trigger can be written and read back.
+#[tokio::test]
+async fn migration_41_adds_triggers_and_keeps_what_was_there() {
+    use fogon_core::work::application::{TriggerStore, WorkStore};
+    use fogon_core::work::domain::{
+        AgentName, KeyPrefix, TicketKey, Trigger, TriggerName, TriggerSource, WorkspaceName,
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    {
+        let v40 = SqliteStateStore::open_with(&path, &migrations()[..40])
+            .await
+            .expect("open v40");
+        drop(v40);
+        let mut conn = raw(&path).await;
+        for statement in [
+            "INSERT INTO workspaces (name, created_at) VALUES ('default', 1) ON CONFLICT DO NOTHING",
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number, workspace) VALUES ('site', 'SITE', 1, 'claude-code', 0, 1, 'default')",
+            "INSERT INTO work_tickets (id, project, number, key, title, description, status, origin, consumed_messages, created_at, updated_at, rev) VALUES ('t1', 'site', 1, 'SITE-1', 'old', '', 'backlog', 'cli', 0, 1, 1, 0)",
+        ] {
+            sqlx::query(statement)
+                .execute(&mut conn)
+                .await
+                .expect("seed");
+        }
+    }
+    let store = crate::SqliteWorkStore::open(&path).await.expect("migrate");
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(41, "add_triggers".into()))
+    );
+    let kept = store
+        .ticket_by_key(&TicketKey::new(KeyPrefix::new("SITE").expect("prefix"), 1).expect("key"))
+        .await
+        .expect("read")
+        .expect("kept");
+    assert_eq!(kept.title, "old");
+    let default = WorkspaceName::default();
+    assert!(store.triggers(&default).await.expect("list").is_empty());
+    let trigger = Trigger::new(
+        default.clone(),
+        TriggerName::new("issues").expect("name"),
+        TriggerSource::Github,
+        AgentName::new("dev").expect("agent"),
+        "site",
+        &["acme/site".to_owned()],
+        &["issues".to_owned()],
+        "",
+        "",
+        1,
+    )
+    .expect("trigger");
+    store.put_trigger(&trigger).await.expect("write");
+    assert_eq!(
+        store
+            .trigger(&default, &trigger.name)
+            .await
+            .expect("read")
+            .expect("written"),
+        trigger
+    );
+}

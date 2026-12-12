@@ -634,7 +634,7 @@ pub(crate) enum WorkConversationTurns {
     Conversation,
 }
 
-/// The triggers of agents (migration 40, S13, T8.1): which source and events wake which agent, in
+/// The triggers of agents (migration 41, S13, T8.1): which source and events wake which agent, in
 /// which project. Repositories and events are one entry per line.
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum WorkTriggers {

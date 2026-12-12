@@ -61,7 +61,8 @@ fogon orchestrator serve --poll-github 45      # seconds, 30 to 60
 
 Every pass reads the events feed of each repository some trigger lists, with the `gh` of this machine and a
 conditional request (`If-None-Match`), so a quiet repository costs a `304`. The first read of a repository only marks
-where it is: older events never make tickets. GitHub delays that feed (minutes at times) and shows only recent
+where it is: older events never make tickets. That mark lives in memory, so events that happen while the
+orchestrator is stopped are skipped too. GitHub delays that feed (minutes at times) and shows only recent
 activity; for fast, complete delivery use the webhook.
 
 ## Apply and export
@@ -75,7 +76,10 @@ never holds a secret. A trigger that `apply` creates gets a secret the orchestra
 The webhook secret is not an agent secret: the orchestrator must read it to check each signature, so it cannot be
 end-to-end encrypted like those in [secrets.md](secrets.md). It lives in its own table of the state database, in plain
 text, and is never listed, exported or returned after creation. Protect the database file and its backups like a
-token store.
+token store. Encrypting it at rest needs a key store of the orchestrator itself, which is still to be decided.
+
+The text of an event (an issue's title and body, a comment) is written by whoever opened it: the ticket carries it as
+untrusted text, and the agent should treat it as such. Keep the trigger's agent on tight guardrails.
 
 ## Testing note
 

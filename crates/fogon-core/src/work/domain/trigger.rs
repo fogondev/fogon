@@ -318,6 +318,8 @@ fn check_repo(repo: &str) -> Result<(), DomainError> {
     let part = |p: &str| {
         !p.is_empty()
             && p.len() <= 100
+            // `.` and `..` would walk the API path the poller builds.
+            && !p.bytes().all(|b| b == b'.')
             && p.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     };
@@ -378,6 +380,27 @@ mod tests {
             1,
         )
         .expect("trigger")
+    }
+
+    #[test]
+    fn a_repository_part_made_only_of_dots_is_refused() {
+        for repo in ["../x", "acme/..", "./x", "acme/...", "acme/.x/y"] {
+            let made = Trigger::new(
+                WorkspaceName::default(),
+                TriggerName::new("issues").expect("name"),
+                TriggerSource::Github,
+                AgentName::new("dev").expect("agent"),
+                "chk",
+                &[repo.to_owned()],
+                &["issues".to_owned()],
+                "",
+                "",
+                1,
+            );
+            assert!(made.is_err(), "{repo}");
+        }
+        // A name with dots inside is a real repository name.
+        let _ = trigger(&["acme/site.io", "acme/.github"], &["issues"]);
     }
 
     fn event(repo: &str, kind: &str, action: Option<&str>) -> TriggerEvent {
