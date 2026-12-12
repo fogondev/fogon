@@ -236,13 +236,16 @@ impl ControlPlane {
                 created_at: now,
             });
             let profile = self.profile_of(&project, Some(&conversation.agent)).await?;
-            changes.new_runs.push(Run::enqueue(
-                run_id.clone(),
-                ticket_id.clone(),
-                &project.name,
-                &profile,
-                now,
-            ));
+            changes.new_runs.push(
+                Run::enqueue(
+                    run_id.clone(),
+                    ticket_id.clone(),
+                    &project.name,
+                    &profile,
+                    now,
+                )
+                .for_agent(Some(conversation.agent.clone())),
+            );
             made.push((ticket_id, run_id));
         }
         changes.proposal_decisions.push(ProposalDecision {

@@ -91,7 +91,15 @@ async fn conversation(
 fn turn(id: &str, conversation: &str, project: &str, at: i64) -> Run {
     Run::enqueue_turn(
         RunId::new(id),
-        ConversationId::new(conversation),
+        &Conversation::open(
+            ConversationId::new(conversation),
+            ws("default"),
+            AgentName::new("cook").expect("agent"),
+            Some(project.to_owned()),
+            "t",
+            1,
+        )
+        .expect("conversation"),
         project,
         &AgentProfile::new("claude-code"),
         at,
@@ -140,6 +148,13 @@ async fn one_turn_at_a_time_per_conversation(store: &impl WorkStore) {
             .len(),
         1
     );
+    // The turn keeps the agent of its conversation (L51).
+    let kept = store
+        .turn(&RunId::new("t1"))
+        .await
+        .expect("get")
+        .expect("t1");
+    assert_eq!(kept.agent, Some(AgentName::new("cook").expect("agent")));
     let missing = store.queue_turn(&turn("t4", "nope", "alpha", 13)).await;
     assert!(
         matches!(missing, Err(WorkError::NotFound { .. })),

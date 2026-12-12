@@ -19,8 +19,7 @@ use fogon_core::work::domain::{
     ConversationId, ConversationMessage, Failure, Guardrails, KeyPrefix, Lease, Message, MessageId,
     NewConversationMessage, NewMessage, Origin, Project, ProposalId, Repo, Requirements, Run,
     RunEvent, RunId, RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketId, TicketKey,
-    TicketProposal, TicketResult, TicketSession, Workspace, WorkspaceName, agent_of, apply_claim,
-    plan,
+    TicketProposal, TicketResult, TicketSession, Workspace, WorkspaceName, apply_claim, plan,
 };
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
@@ -403,6 +402,10 @@ pub(crate) fn run_from(row: &SqliteRow) -> Result<Run, WorkError> {
         started_at: opt_int(row, "started_at")?,
         finished_at: opt_int(row, "finished_at")?,
         rev: big(row, "rev")?,
+        agent: opt_text(row, "agent")?
+            .map(|name| AgentName::new(&name))
+            .transpose()
+            .map_err(|e| corrupt(&e))?,
         // Only the rows of `work_conversation_turns` have the column.
         conversation: if row.columns().iter().any(|c| c.name() == "conversation") {
             opt_text(row, "conversation")?.map(ConversationId::new)
@@ -446,7 +449,7 @@ const TICKET_COLUMNS: [WorkTickets; 18] = [
     WorkTickets::Conversation,
 ];
 
-pub(crate) const RUN_COLUMNS: [WorkRuns; 28] = [
+pub(crate) const RUN_COLUMNS: [WorkRuns; 29] = [
     WorkRuns::Id,
     WorkRuns::Ticket,
     WorkRuns::Project,
@@ -475,6 +478,7 @@ pub(crate) const RUN_COLUMNS: [WorkRuns; 28] = [
     WorkRuns::StartedAt,
     WorkRuns::FinishedAt,
     WorkRuns::Rev,
+    WorkRuns::Agent,
 ];
 
 fn select_tickets() -> sea_query::SelectStatement {
@@ -562,6 +566,10 @@ pub(crate) fn run_values(run: &Run) -> Vec<(WorkRuns, Expr)> {
         ),
         (WorkRuns::StartedAt, run.started_at.into()),
         (WorkRuns::FinishedAt, run.finished_at.into()),
+        (
+            WorkRuns::Agent,
+            run.agent.as_ref().map(|a| a.as_str().to_owned()).into(),
+        ),
     ]
 }
 
@@ -1251,8 +1259,9 @@ async fn claim_in(
         .collect();
     let mut queued = queued;
     queued.retain(|run| inside.contains(run.project.as_str()));
-    // The agents' caps of this workspace, and whose agent each ticket in play belongs to; read in
-    // the same transaction as the claim, so two claimers never both see room.
+    // The agents' caps of this workspace, read in the same transaction as the claim, so two
+    // claimers never both see room; a run counts for the agent it was queued for, so no ticket is
+    // read per run.
     let mut agents = Query::select();
     agents
         .columns(AGENT_COLUMNS)
@@ -1266,22 +1275,7 @@ async fn claim_in(
         .into_iter()
         .filter_map(|a| a.max_parallel_runs.map(|cap| (a.name, cap)))
         .collect();
-    let mut owners = std::collections::HashMap::new();
-    if !caps.is_empty() {
-        for run in queued.iter().chain(&active) {
-            let Some(project) = all
-                .iter()
-                .find(|p| p.name == run.project && p.workspace == *workspace)
-            else {
-                continue;
-            };
-            let ticket = one_ticket(conn, &run.ticket).await?;
-            if let Some(agent) = agent_of(&ticket, project.default_agent.as_ref()) {
-                owners.insert(ticket.id, agent);
-            }
-        }
-    }
-    let context = ClaimContext::new(limits, &active).with_agent_caps(caps, owners);
+    let context = ClaimContext::new(limits, &active).with_agent_caps(caps);
     // A run whose ticket cannot take the claim is skipped: it never blocks the others.
     let (mut run, mut ticket) = loop {
         let Some(id) = plan(request, &queued, &context) else {

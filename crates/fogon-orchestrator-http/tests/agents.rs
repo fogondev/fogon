@@ -556,7 +556,7 @@ async fn a_ticket_is_given_to_an_agent_of_its_project() {
 }
 
 #[tokio::test]
-async fn a_ticket_with_a_run_that_is_not_over_is_not_reassigned() {
+async fn a_ticket_with_a_run_that_is_claimed_is_not_reassigned() {
     let w = world().await;
     create(&w, "reviewer").await;
     w.call(
@@ -566,8 +566,12 @@ async fn a_ticket_with_a_run_that_is_not_over_is_not_reassigned() {
         None,
     )
     .await;
-    // A first message queues a run.
+    // A first message queues a run; a runtime takes it.
     let key = w.post_first_message("work").await;
+    let (runtime, _) = w.register("mac").await;
+    let claimed = w.claim(&runtime).await;
+    assert_eq!(claimed.status, StatusCode::OK, "{:?}", claimed.body);
+    assert_eq!(claimed.body["run"]["agent"], "fogon-agent");
     let busy = w
         .call(
             Method::PUT,
@@ -578,6 +582,43 @@ async fn a_ticket_with_a_run_that_is_not_over_is_not_reassigned() {
         .await;
     assert_eq!(busy.status, StatusCode::CONFLICT, "{:?}", busy.body);
     assert_eq!(busy.code(), "conflict");
+}
+
+#[tokio::test]
+async fn reassigning_a_ticket_swaps_its_queued_run_for_one_of_the_new_agent() {
+    let w = world().await;
+    create(&w, "reviewer").await;
+    w.call(
+        Method::PUT,
+        "/v1/projects/fogon/agents/reviewer",
+        &w.admin,
+        None,
+    )
+    .await;
+    let key = w.post_first_message("work").await;
+    let path = format!("/v1/tickets/{key}/runs");
+    let before = w.call(Method::GET, &path, &w.user, None).await;
+    assert_eq!(before.status, StatusCode::OK, "{:?}", before.body);
+    assert_eq!(before.body["runs"][0]["agent"], "fogon-agent");
+
+    let moved = w
+        .call(
+            Method::PUT,
+            &format!("/v1/tickets/{key}/agent"),
+            &w.admin,
+            Some(json!({"agent": "reviewer"})),
+        )
+        .await;
+    assert_eq!(moved.status, StatusCode::OK, "{:?}", moved.body);
+    let after = w.call(Method::GET, &path, &w.user, None).await;
+    let list = after.body["runs"].as_array().expect("runs");
+    assert_eq!(list.len(), 2, "{:?}", after.body);
+    let states: Vec<(&str, &str)> = list
+        .iter()
+        .map(|r| (r["status"].as_str().unwrap(), r["agent"].as_str().unwrap()))
+        .collect();
+    assert!(states.contains(&("cancelled", "fogon-agent")), "{states:?}");
+    assert!(states.contains(&("queued", "reviewer")), "{states:?}");
 }
 
 #[tokio::test]

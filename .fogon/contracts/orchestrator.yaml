@@ -76,6 +76,12 @@
 # `409 agent_deleted`, a running turn is cancelled and a new agent with the same name does not take them. 1.10.0 added
 # them: new routes, schemas and fields, so a 1.9 client keeps working.
 #
+# Run agent (S13, L51, D154): a run stores the agent it was queued for (`Run.agent`: the ticket's agent, else the
+# project's default; the conversation's for a turn). The agents' caps, a run's history and its execution read it, so
+# reassigning a ticket cancels its queued run and queues a new one for the new agent, while a run that is claimed or
+# running keeps its agent and the reassignment is refused until it is over. 1.11.0 added the field, optional, so a
+# 1.10 client keeps working.
+#
 # The sandbox image of an agent (S4, T3.7, D153; 1.12.0, additive): `Agent`, `CreateAgentBody` and `EditAgentBody` carry an
 # optional `sandbox` with an `image`, and the claimed `Task` carries `sandbox_image`. Absent means the machine's own image.
 # The image is one word (no whitespace or control characters, not starting with `-`, at most 256 characters); a bad one is
@@ -2534,6 +2540,9 @@ components:
         conversation:
           type: string
           description: The conversation this run is a turn of; absent for the run of a ticket.
+        agent:
+          type: string
+          description: The agent the run was queued for, fixed when it was queued; absent for a run that belongs to no agent.
         project: { type: string }
         attempt: { type: integer, minimum: 1 }
         status: { $ref: "#/components/schemas/RunStatus" }

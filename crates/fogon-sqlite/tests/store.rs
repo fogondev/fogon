@@ -100,7 +100,8 @@ async fn ac1_open_creates_file_and_directory_and_applies_migration_1() {
         .await
         .expect("select");
     assert_eq!(rows.len(), 35);
-    assert_eq!(rows[34].get::<String, _>(1), "add_agent_sandbox_image");
+    assert_eq!(rows[35].get::<String, _>(1), "add_agent_sandbox_image");
+    assert_eq!(rows[34].get::<String, _>(1), "add_run_agents");
     assert_eq!(rows[33].get::<String, _>(1), "add_ticket_proposals");
     assert_eq!(rows[32].get::<String, _>(1), "add_secrets");
     assert_eq!(rows[31].get::<String, _>(1), "add_talk_settings");

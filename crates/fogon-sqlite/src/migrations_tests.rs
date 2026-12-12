@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 35);
+    assert_eq!(applied.len(), 36);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -1455,6 +1455,75 @@ async fn migration_34_adds_proposals_and_the_two_links_and_keeps_what_was_there(
         !old.agent_deleted,
         "a conversation from before is not marked"
     );
+}
+
+/// Migration 35: the agent a run was queued for (L51). A run takes the agent its ticket names, else
+/// the default agent of its project, else none; a turn takes its conversation's agent; what was
+/// there stays.
+#[tokio::test]
+async fn migration_35_backfills_the_agent_of_old_runs_and_turns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    {
+        let v34 = SqliteStateStore::open_with(&path, &migrations()[..34])
+            .await
+            .expect("open v34");
+        drop(v34);
+        let mut conn = raw(&path).await;
+        let run = |id: &str, ticket: &str, project: &str| {
+            format!(
+                "INSERT INTO work_runs (id, ticket, project, attempt, status, required_provider, retry_lost, max_minutes, cancel_requested, messages_to, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, queued_at, rev) \
+                 VALUES ('{id}', '{ticket}', '{project}', 1, 'queued', 'claude-code', 0, 240, 0, 0, 0, 0, 0, 0, 1, 0)"
+            )
+        };
+        let ticket = |id: &str, number: u32, project: &str, agent: &str| {
+            format!(
+                "INSERT INTO work_tickets (id, project, number, key, title, description, status, origin, consumed_messages, created_at, updated_at, rev, agent) \
+                 VALUES ('{id}', '{project}', {number}, '{id}', 't', '', 'todo', 'api', 0, 1, 1, 0, {agent})"
+            )
+        };
+        for sql in [
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number, workspace, default_agent) VALUES ('fogon', 'FOGO', 1, 'claude-code', 0, 1, 'default', 'dev')".to_owned(),
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number, workspace) VALUES ('bare', 'BARE', 1, 'claude-code', 0, 1, 'default')".to_owned(),
+            ticket("t1", 1, "fogon", "'qa'"),
+            ticket("t2", 2, "fogon", "NULL"),
+            ticket("t3", 1, "bare", "NULL"),
+            run("r1", "t1", "fogon"),
+            run("r2", "t2", "fogon"),
+            run("r3", "t3", "bare"),
+            "INSERT INTO work_conversations (id, workspace, agent, project, title, provider_session, status, created_at, updated_at) VALUES ('c1', 'default', 'ops', NULL, 'old', NULL, 'open', 1, 1)".to_owned(),
+            "INSERT INTO work_conversation_turns (id, conversation, project, attempt, status, required_provider, retry_lost, max_minutes, cancel_requested, messages_to, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, queued_at, rev) VALUES ('u1', 'c1', 'fogon', 1, 'queued', 'claude-code', 0, 240, 0, 0, 0, 0, 0, 0, 1, 0)".to_owned(),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+                .execute(&mut conn)
+                .await
+                .expect(&sql);
+        }
+    }
+    let store = crate::SqliteWorkStore::open(&path).await.expect("migrate");
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(36, "add_agent_sandbox_image".into()))
+    );
+    let agent_of = |run: &'static str| {
+        let store = &store;
+        async move {
+            let id = fogon_core::work::domain::RunId::new(run);
+            let read = if run.starts_with('u') {
+                fogon_core::work::application::WorkStore::turn(store, &id).await
+            } else {
+                fogon_core::work::application::WorkStore::run(store, &id).await
+            };
+            read.expect("read")
+                .expect("kept")
+                .agent
+                .map(|a| a.to_string())
+        }
+    };
+    assert_eq!(agent_of("r1").await.as_deref(), Some("qa"), "its ticket's");
+    assert_eq!(agent_of("r2").await.as_deref(), Some("dev"), "the default");
+    assert_eq!(agent_of("r3").await, None, "no agent to find");
+    assert_eq!(agent_of("u1").await.as_deref(), Some("ops"), "the turn's");
 }
 
 /// Migration 36: the nullable `sandbox_image` column of agents; an agent from before reads it as

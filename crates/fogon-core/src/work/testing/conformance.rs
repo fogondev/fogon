@@ -55,6 +55,7 @@ where
     deleting_an_agent_removes_its_assignments_and_clears_its_tickets(&make().await).await;
     a_ticket_keeps_the_agent_it_is_written_with(&make().await).await;
     an_agent_never_runs_more_than_its_maximum_at_once(&make().await).await;
+    a_run_counts_for_the_agent_it_was_queued_for_whatever_its_ticket_says_now(&make().await).await;
     the_agent_cap_is_independent_per_agent_and_stacks_with_the_project_cap(&make().await).await;
     a_capped_agent_never_blocks_the_runs_of_others(&make().await).await;
     claims_without_agent_caps_behave_as_before(&make().await).await;
@@ -466,6 +467,7 @@ fn queued(id: &str, ticket: &Ticket, at: i64) -> Run {
         &AgentProfile::new("claude-code"),
         at,
     )
+    .for_agent(ticket.agent.clone())
 }
 
 async fn put_run(store: &impl WorkStore, run: Run) {
@@ -1631,6 +1633,48 @@ async fn an_agent_never_runs_more_than_its_maximum_at_once(store: &impl WorkStor
         .await
         .expect("end r1");
     assert_eq!(claim_id(store, NOW + 6).await.as_deref(), Some("r2"));
+}
+
+/// A run belongs to the agent it was queued for (L51): moving its ticket to another agent
+/// afterwards neither frees the first agent's slot nor takes the second's, and the store keeps the
+/// agent with the run.
+async fn a_run_counts_for_the_agent_it_was_queued_for_whatever_its_ticket_says_now(
+    store: &impl WorkStore,
+) {
+    capped_project(
+        store,
+        "alpha",
+        "ALF",
+        5,
+        &[("dev", Some(1)), ("qa", Some(1))],
+    )
+    .await;
+    let t1 = ticket_of(store, "t1", "alpha", "dev", NOW).await;
+    let t2 = ticket_of(store, "t2", "alpha", "dev", NOW + 1).await;
+    put_run(store, queued("r1", &t1, NOW)).await;
+    put_run(store, queued("r2", &t2, NOW + 1)).await;
+    let stored = store
+        .run(&RunId::new("r1"))
+        .await
+        .expect("get")
+        .expect("r1");
+    assert_eq!(stored.agent, Some(name_of("dev")), "kept with the run");
+    assert_eq!(claim_id(store, NOW + 2).await.as_deref(), Some("r1"));
+    // The ticket of the waiting run moves to qa behind the run's back: r2 is still dev's.
+    let mut moved = store.ticket(&t2.id).await.expect("get").expect("t2");
+    moved.agent = Some(name_of("qa"));
+    store
+        .commit(Changes {
+            tickets: vec![moved],
+            ..Changes::default()
+        })
+        .await
+        .expect("move");
+    assert_eq!(
+        claim_id(store, NOW + 3).await,
+        None,
+        "dev is at its maximum of one: the run is dev's, not qa's"
+    );
 }
 
 /// Caps are per agent, and the stricter of the agent's and the project's wins.

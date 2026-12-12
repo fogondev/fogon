@@ -30,10 +30,9 @@ pub struct ClaimContext {
     max_by_project: HashMap<String, u32>,
     active_by_project: HashMap<String, u32>,
     active_tickets: HashSet<TicketId>,
-    /// The tickets with an active run, one entry per run (for the agents' counts).
-    active_runs: Vec<TicketId>,
+    /// The active runs of each agent, by the agent each run was queued for (L51).
+    active_by_agent: HashMap<AgentName, u32>,
     max_by_agent: HashMap<AgentName, u32>,
-    agent_of_ticket: HashMap<TicketId, AgentName>,
 }
 
 impl ClaimContext {
@@ -42,51 +41,41 @@ impl ClaimContext {
     pub fn new(max_by_project: HashMap<String, u32>, active: &[Run]) -> Self {
         let mut active_by_project: HashMap<String, u32> = HashMap::new();
         let mut active_tickets = HashSet::new();
-        let mut active_runs = Vec::new();
+        let mut active_by_agent: HashMap<AgentName, u32> = HashMap::new();
         for run in active.iter().filter(|run| run.status.is_active()) {
             *active_by_project.entry(run.project.clone()).or_default() += 1;
             active_tickets.insert(run.ticket.clone());
-            active_runs.push(run.ticket.clone());
+            if let Some(agent) = &run.agent {
+                *active_by_agent.entry(agent.clone()).or_default() += 1;
+            }
         }
         Self {
             max_by_project,
             active_by_project,
             active_tickets,
-            active_runs,
+            active_by_agent,
             max_by_agent: HashMap::new(),
-            agent_of_ticket: HashMap::new(),
         }
     }
 
-    /// Adds the agents' caps (`max_parallel_runs`; an agent with no entry has none) and which agent
-    /// each ticket belongs to. A run, queued or active, counts for the agent its ticket names *now*
-    /// (or the project's default agent): a ticket reassigned while its run is active moves that run
-    /// to the new agent's count from the next claim on. A run whose ticket is not in the map is
-    /// counted for no agent and capped by none.
+    /// Adds the agents' caps (`max_parallel_runs`; an agent with no entry has none). A run counts
+    /// for the agent it was queued for (`Run::agent`, L51): reassigning its ticket afterwards
+    /// moves nothing, and the claim reads no ticket for it. A run with no agent is counted for
+    /// none and capped by none.
     #[must_use]
-    pub fn with_agent_caps(
-        mut self,
-        max_by_agent: HashMap<AgentName, u32>,
-        agent_of_ticket: HashMap<TicketId, AgentName>,
-    ) -> Self {
+    pub fn with_agent_caps(mut self, max_by_agent: HashMap<AgentName, u32>) -> Self {
         self.max_by_agent = max_by_agent;
-        self.agent_of_ticket = agent_of_ticket;
         self
     }
 
-    fn has_agent_room(&self, ticket: &TicketId) -> bool {
-        let Some(agent) = self.agent_of_ticket.get(ticket) else {
+    fn has_agent_room(&self, run: &Run) -> bool {
+        let Some(agent) = &run.agent else {
             return true;
         };
         let Some(limit) = self.max_by_agent.get(agent) else {
             return true;
         };
-        let active = self
-            .active_runs
-            .iter()
-            .filter(|t| self.agent_of_ticket.get(*t) == Some(agent))
-            .count();
-        active < *limit as usize
+        self.active_by_agent.get(agent).copied().unwrap_or(0) < *limit
     }
 
     fn has_room(&self, project: &str) -> bool {
@@ -113,7 +102,7 @@ fn eligible(request: &ClaimRequest, run: &Run, context: &ClaimContext) -> bool {
             .as_ref()
             .is_none_or(|label| request.labels.contains(label))
         && context.has_room(&run.project)
-        && context.has_agent_room(&run.ticket)
+        && context.has_agent_room(run)
         && !context.active_tickets.contains(&run.ticket)
 }
 
