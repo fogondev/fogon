@@ -111,9 +111,29 @@ compares the file with the workspace and calls the agent, project and assignment
 assignments, defaults, unassignments), and export reads them back; `UserClient` implements the core's
 `DeclarativeTarget` port for it.
 
+### Audit (S3)
+
+Every state-changing request records who did it: when, the workspace, the actor (kind, token id and label: a token
+today, a user with a role under SSO later), the `action` (a stable name such as `agent.create`, `ticket.cancel`,
+`token.revoke`, `runtime.register`), the `subject` (an agent, a ticket key, a project, a token id) and the outcome
+(`ok`, or `refused` with the HTTP status). A refused write (403, 404, 409) is recorded too; a read never is, and no
+request body or secret is ever kept. A refusal for a workspace the caller does not belong to is recorded in the
+caller's own workspace, never the target's. A runtime's own protocol (claim, heartbeat, the start, events, tools and
+completion of a run) is not audited. The layer is one middleware over the whole router, so a new write route is
+audited without anyone remembering to; a route nobody named is recorded as `unmapped:<METHOD> <path>` (a test fails on
+it). Only HTTP writes are recorded: the operator token `--init-token` prints is made outside the API and leaves no
+entry. The log has no retention limit yet.
+
+| Route | Needs | What |
+|---|---|---|
+| `GET /audit?limit=&before=` (also `/workspaces/{ws}/audit`) | An admin of that workspace, or the operator | The entries, newest first; `before` is the `id` of the last entry of the previous page |
+
+The operator-level entries (creating a workspace) belong to no workspace: only the operator sees them, in the
+`default` view (`GET /v1/audit`, or `/v1/workspaces/default/audit`). A member gets `403`.  The CLI is `fogon audit [--workspace <ws>] [--limit N]` and the client `UserClient::audit(limit)`.
+
 The Rust client (`fogon-orchestrator-client`) uses the alias paths unless `UserClient::with_workspace(...)` is set;
 `workspaces()` and `create_workspace(name)` call the workspace routes. The contract is
-`.fogon/contracts/orchestrator.yaml` (1.2.0, which added the agents).
+`.fogon/contracts/orchestrator.yaml` (1.3.0, which added the audit; 1.2.0 added the agents).
 
 ## 3. Register and serve the runtime (on the runtime's machine)
 

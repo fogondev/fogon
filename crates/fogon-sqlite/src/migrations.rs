@@ -20,7 +20,7 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 use crate::db::{driver_error, exec, fetch, int, opt_int, opt_text, text};
 use crate::schema::{
-    Agents, ApprovalCards, AuthTokens, ChatSessions, ChatTasks, Chats, MetricComments,
+    Agents, ApprovalCards, AuditLog, AuthTokens, ChatSessions, ChatTasks, Chats, MetricComments,
     MetricGuardRefusals, MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges,
     MetricUsage, OrchRuntimes, Problems, ProjectMembers, Projects, RegistryRepos, Routing,
     RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations,
@@ -199,6 +199,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_workspace_to_auth(),
         add_agents(),
         add_ticket_agents(),
+        add_audit_log(),
     ]
 }
 
@@ -222,6 +223,47 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 28: the audit trail (S3, D140). One row per state-changing request: when, the
+/// workspace (null for an operator-level action), who (kind, id and label of the actor), what
+/// (`action`), on what (`subject`), and how it ended (`outcome` is `ok` or `refused`, with the HTTP
+/// status beside it). It holds no request body and no secret. The id is the cursor of a page (the store takes the next one inside
+/// its write transaction: no `AUTOINCREMENT`; the key is `(id, at)` because no table
+/// uses the rowid as its key); the
+/// index serves the newest-first listing of a workspace. Additive: no pre-migration backup, but a
+/// build that does not know this migration refuses the file (`NewerSchema`).
+fn add_audit_log() -> Migration {
+    Migration {
+        version: 28,
+        name: "add_audit_log",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(AuditLog::Table)
+                    .col(big_col(AuditLog::Id))
+                    .col(big_col(AuditLog::At))
+                    .col(null_text_col(AuditLog::Workspace))
+                    .col(text_col(AuditLog::ActorKind))
+                    .col(text_col(AuditLog::ActorId))
+                    .col(text_col(AuditLog::ActorLabel))
+                    .col(text_col(AuditLog::Action))
+                    .col(text_col(AuditLog::Subject))
+                    .col(text_col(AuditLog::Outcome))
+                    .col(null_big_col(AuditLog::Status))
+                    .primary_key(Index::create().col(AuditLog::Id).col(AuditLog::At))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_audit_log_workspace")
+                    .table(AuditLog::Table)
+                    .col(AuditLog::Workspace)
+                    .col(AuditLog::Id)
+                    .take(),
+            ),
+        ],
     }
 }
 

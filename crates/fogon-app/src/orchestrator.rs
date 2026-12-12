@@ -13,7 +13,7 @@ use brasa_core::domain::Policy;
 use brasa_sqlite::SqliteStore;
 use fogon_brasa::{BrasaTools, WorkTools};
 use fogon_core::work::application::{
-    AuthError, AuthService, Clock, ControlPlane, EmptyPromptSource, HarnessCatalog,
+    AuditLog, AuthError, AuthService, Clock, ControlPlane, EmptyPromptSource, HarnessCatalog,
     HarnessPromptSource, MemoryPacks, NoTools, Ports, PromptSource, TokenKind, ToolHost, WorkError,
 };
 use fogon_orchestrator_http::{EventHub, OrchestratorApi, Sha256Tokens, TokioWaker};
@@ -204,9 +204,11 @@ async fn build_server(
         waker: waker.clone(),
         prompts,
     });
+    let audit: Arc<dyn AuditLog> = store.clone();
     let auth = AuthService::new(store, Arc::new(Sha256Tokens), clock, ids);
     let api = OrchestratorApi::new(control_plane.clone(), auth.clone(), waker, hub.clone())
-        .with_tools(tools);
+        .with_tools(tools)
+        .with_audit_log(audit);
     Ok(OrchestratorServer {
         control_plane,
         auth,

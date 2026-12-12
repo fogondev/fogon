@@ -24,10 +24,17 @@
 # Agents (D138): the agents of a workspace, the templates they are created from, their assignment to projects (and
 # the project's default one) and the agent of a ticket. Reading them is a member's (`user`), writing an admin's
 # (`admin`). 1.2.0 added them: every addition is a new route or schema, so a 1.1 client keeps working.
+#
+# Audit (S3, D140): every state-changing request records who did it (the actor's kind, id and label: a token today, a
+# user with a role under SSO later), in which workspace, what (`action`, a stable name such as `agent.create`), on
+# what (`subject`) and how it ended; a refused write (403, 404, 409...) is recorded too, a read never is, and neither
+# a body nor a secret is kept. A runtime's own protocol (claim, heartbeat, a run's start, events, tools and complete) is
+# not audited. `GET /v1/audit` is an admin's (of the workspace) or the operator's; the operator-level entries (a
+# workspace created) have no workspace and show in the operator's `default` view. 1.3.0 added it.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.2.0
+  version: 1.3.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -72,6 +79,7 @@ tags:
   - name: events
   - name: tokens
   - name: agents
+  - name: audit
 
 paths:
   /v1/health:
@@ -583,6 +591,24 @@ paths:
               schema: { type: string }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/audit:
+    get:
+      tags: [audit]
+      operationId: listAudit
+      x-fogon-who: admin
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "The audit trail of the caller's workspace, newest first."
+      parameters:
+        - { $ref: "#/components/parameters/Before" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuditList" }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/tokens:
     post:
       tags: [tokens]
@@ -993,6 +1019,27 @@ paths:
           content:
             text/event-stream:
               schema: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/audit:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    get:
+      tags: [audit]
+      operationId: listAuditInWorkspace
+      x-fogon-who: admin
+      summary: "The audit trail of the workspace, newest first."
+      description: >-
+        Entries of state-changing requests, refused ones included. For the operator in `default` (the alias too) the
+        operator-level entries come with them. Page with `before` set to the last `id` of the previous page.
+      parameters:
+        - { $ref: "#/components/parameters/Before" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuditList" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/workspaces/{ws}/tokens:
@@ -1473,6 +1520,12 @@ components:
       required: false
       description: Return what comes after this number (a message `seq` or an event `seq`).
       schema: { type: integer, minimum: 0, default: 0 }
+    Before:
+      name: before
+      in: query
+      required: false
+      description: Return what is older than this audit entry `id` (the last one of the previous page).
+      schema: { type: integer, minimum: 1 }
     Limit:
       name: limit
       in: query
@@ -1964,6 +2017,29 @@ components:
       properties:
         label: { type: string, minLength: 1, maxLength: 64 }
         ttl_seconds: { type: integer, minimum: 1, maximum: 604800, default: 3600 }
+
+    AuditEntry:
+      type: object
+      required: [id, at, workspace, actor_kind, actor_id, actor_label, action, subject, outcome]
+      properties:
+        id: { type: integer, description: "Its place in the log: the cursor of a page." }
+        at: { type: integer }
+        workspace: { type: [string, "null"], description: "Null for an operator-level action (a workspace created)." }
+        actor_kind: { type: string, enum: [operator, admin, member, runtime, registration] }
+        actor_id: { type: string, description: "The token's id today." }
+        actor_label: { type: string }
+        action: { type: string, description: "A stable name, such as `agent.create` or `ticket.cancel`." }
+        subject: { type: string, description: "What it acted on: an agent, a ticket key, a project. Never free text of a body." }
+        outcome: { type: string, enum: [ok, refused] }
+        status: { type: integer, description: "The HTTP status of a refused request." }
+
+    AuditList:
+      type: object
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items: { $ref: "#/components/schemas/AuditEntry" }
 
     Token:
       type: object

@@ -37,6 +37,7 @@ fn a_secret_is_shown_once_and_only_its_hash_is_stored() {
         block_on(h.auth.authenticate(&issued.secret)).expect("auth"),
         Principal::User {
             token: issued.record.id,
+            label: "app".into(),
             workspace: WorkspaceName::default(),
         }
     );
@@ -124,6 +125,7 @@ fn a_runtime_token_is_the_runtimes_and_only_reaches_the_runtime_routes() {
         principal,
         Principal::Runtime {
             token: done.token.record.id.clone(),
+            label: done.token.record.label.clone(),
             runtime_id: done.runtime.id.clone(),
             name: "mac".to_owned(),
             workspace: WorkspaceName::default(),
@@ -141,23 +143,30 @@ fn ws(name: &str) -> WorkspaceName {
 
 fn principal_of(role: &str, workspace: &str) -> Principal {
     match role {
-        "operator" => Principal::Operator { token: "o".into() },
+        "operator" => Principal::Operator {
+            token: "o".into(),
+            label: "op".into(),
+        },
         "admin" => Principal::Admin {
             token: "a".into(),
+            label: "ad".into(),
             workspace: ws(workspace),
         },
         "user" => Principal::User {
             token: "u".into(),
+            label: "us".into(),
             workspace: ws(workspace),
         },
         "runtime" => Principal::Runtime {
             token: "t".into(),
+            label: "rt".into(),
             runtime_id: "r".into(),
             name: "mac".into(),
             workspace: ws(workspace),
         },
         _ => Principal::Registration {
             token: "g".into(),
+            label: "rg".into(),
             workspace: ws(workspace),
         },
     }
@@ -246,6 +255,7 @@ fn a_token_records_its_workspace_and_the_default_path_is_unchanged() {
         block_on(h.auth.authenticate(&plain.secret)).expect("auth"),
         Principal::Admin {
             token: plain.record.id.clone(),
+            label: "root".into(),
             workspace: WorkspaceName::default()
         }
     );
@@ -266,6 +276,7 @@ fn a_token_records_its_workspace_and_the_default_path_is_unchanged() {
         block_on(h.auth.authenticate(&admin.secret)).expect("auth"),
         Principal::Admin {
             token: admin.record.id,
+            label: "alpha admin".into(),
             workspace: alpha.clone()
         }
     );
@@ -273,6 +284,7 @@ fn a_token_records_its_workspace_and_the_default_path_is_unchanged() {
         block_on(h.auth.authenticate(&member.secret)).expect("auth"),
         Principal::User {
             token: member.record.id,
+            label: "alpha app".into(),
             workspace: alpha
         }
     );
@@ -287,7 +299,8 @@ fn an_operator_token_has_no_workspace_and_is_never_issued_with_one() {
     assert_eq!(
         block_on(h.auth.authenticate(&operator.secret)).expect("auth"),
         Principal::Operator {
-            token: operator.record.id
+            token: operator.record.id,
+            label: "boot".into(),
         }
     );
     // `issue` without a workspace for the operator kind is the same token.
@@ -348,6 +361,7 @@ fn a_runtime_belongs_to_the_workspace_of_its_registration_token() {
         block_on(h.auth.authenticate(&reg.secret)).expect("auth"),
         Principal::Registration {
             token: reg.record.id.clone(),
+            label: "boot".into(),
             workspace: alpha.clone()
         }
     );

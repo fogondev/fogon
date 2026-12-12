@@ -422,6 +422,22 @@ pub(crate) enum WorkAgentProjects {
     Agent,
 }
 
+/// The audit trail (migration 28): one row per state-changing request, never a body or a secret.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum AuditLog {
+    Table,
+    Id,
+    At,
+    Workspace,
+    ActorKind,
+    ActorId,
+    ActorLabel,
+    Action,
+    Subject,
+    Outcome,
+    Status,
+}
+
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum WorkMessages {
     Table,

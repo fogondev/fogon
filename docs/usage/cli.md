@@ -87,6 +87,18 @@ another one the default first. There is no `ticket` command family yet, so a tic
 project with `take` (refused when the agent is not assigned to the project or the ticket has a run that is not over).
 Exit code 0 when done, 1 when it failed, 2 on a usage error.
 
+## `fogon audit`
+
+```
+fogon audit --orchestrator <url> [--workspace <ws>] [--limit N] [--token-stdin]
+```
+
+Shows who did what in a workspace, newest first, one tab-separated line per state-changing request: time (UTC),
+the label of the token, the action (`agent.create`, `ticket.cancel`...), the subject and the outcome (`ok`, or
+`refused 403`). Refused requests are listed; reads, request bodies and secrets are never recorded. It needs an
+admin token (or the operator's, who also sees the operator-level entries in `default`); a member's gets an error.
+`--limit` is 1 to 500 (the server's default is 100). Exit code 0 when done, 1 when it failed, 2 on a usage error.
+
 ## `fogon sync`
 
 Applies `factory.yaml` to the orchestrator: each project with its agent profile, repositories, key prefix and

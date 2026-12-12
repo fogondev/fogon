@@ -14,15 +14,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use fogon_core::work::application::wire::{
-    AgentDto, AgentRefBody, AgentTemplateDto, ClaimBody, CompletionDto, CreateAgentBody,
-    CreateRegistrationBody, CreateTicketBody, CreateTokenBody, CreateWorkspaceBody, EventDto,
-    EventsAckDto, EventsBatchDto, HeartbeatDto, MessageDto, MoveTicketBody, PostMessageBody,
-    PostedDto, ProjectDto, ProjectStatsDto, PutAgentBody, RegisterBody, RegisteredDto, RunDto,
-    RuntimeDto, TaskDto, TicketDto, TokenDto, WorkspaceDto,
+    AgentDto, AgentRefBody, AgentTemplateDto, AuditEntryDto, ClaimBody, CompletionDto,
+    CreateAgentBody, CreateRegistrationBody, CreateTicketBody, CreateTokenBody,
+    CreateWorkspaceBody, EventDto, EventsAckDto, EventsBatchDto, HeartbeatDto, MessageDto,
+    MoveTicketBody, PostMessageBody, PostedDto, ProjectDto, ProjectStatsDto, PutAgentBody,
+    RegisterBody, RegisteredDto, RunDto, RuntimeDto, TaskDto, TicketDto, TokenDto, WorkspaceDto,
 };
 use fogon_core::work::application::{
-    AuthError, AuthService, Completion, ControlPlane, CreateTicket, NoTools, PostMessage,
-    Principal, QueueWaker, RegisterRuntime, TicketFilter, TokenKind, ToolHost,
+    AuditLog, AuditQuery, AuthError, AuthService, Completion, ControlPlane, CreateTicket,
+    NoAuditLog, NoTools, PostMessage, Principal, QueueWaker, RegisterRuntime, TicketFilter,
+    TokenKind, ToolHost,
 };
 use fogon_core::work::domain::{
     AgentName, ClaimRequest, DEFAULT_WORKSPACE, Origin, Project, RunId, TicketKey, TicketStatus,
@@ -35,6 +36,7 @@ use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::audit::AuditSlot;
 use crate::caller::{
     AsAdmin, AsRuntime, AsUser, Caller, P, PROTOCOL, Q, check_protocol, json_body,
 };
@@ -42,7 +44,7 @@ use crate::error::ApiError;
 use crate::hub::{EventHub, Logged, Start, Subject};
 
 /// The contract version this server implements (`info.version` of `orchestrator.yaml`).
-pub const CONTRACT_VERSION: &str = "1.2.0";
+pub const CONTRACT_VERSION: &str = "1.3.0";
 
 /// A JSON body of most routes.
 const BODY_MAX: usize = 1024 * 1024;
@@ -68,6 +70,7 @@ pub(crate) struct Shared {
     pub(crate) tools: Arc<dyn ToolHost>,
     pub(crate) hub: Arc<EventHub>,
     pub(crate) long_poll_max_ms: u64,
+    pub(crate) audit: Arc<dyn AuditLog>,
 }
 
 /// The orchestrator's HTTP face: the use cases it serves and the hub its streams read.
@@ -94,6 +97,7 @@ impl OrchestratorApi {
                 tools: Arc::new(NoTools),
                 hub,
                 long_poll_max_ms: LONG_POLL_MAX_MS,
+                audit: Arc::new(NoAuditLog),
             }),
         }
     }
@@ -102,6 +106,13 @@ impl OrchestratorApi {
     #[must_use]
     pub fn with_tools(self, tools: Arc<dyn ToolHost>) -> Self {
         self.rebuilt(|shared| shared.tools = tools)
+    }
+
+    /// Keeps the audit trail in `audit`: every state-changing request records who did it (S3).
+    /// Until then nothing is recorded and the audit routes list nothing.
+    #[must_use]
+    pub fn with_audit_log(self, audit: Arc<dyn AuditLog>) -> Self {
+        self.rebuilt(|shared| shared.audit = audit)
     }
 
     /// Caps the long-poll lower than the protocol's 30 s (tests use a short one).
@@ -118,6 +129,7 @@ impl OrchestratorApi {
             tools: self.shared.tools.clone(),
             hub: self.shared.hub.clone(),
             long_poll_max_ms: self.shared.long_poll_max_ms,
+            audit: self.shared.audit.clone(),
         };
         change(&mut shared);
         Self {
@@ -155,6 +167,10 @@ fn router(shared: Arc<Shared>) -> Router {
                 "this route does not take that method",
             )
         })
+        .layer(middleware::from_fn_with_state(
+            shared.clone(),
+            crate::audit::record,
+        ))
         .layer(middleware::map_response(headers))
         .with_state(shared)
 }
@@ -232,6 +248,8 @@ fn user_routes() -> Router<Arc<Shared>> {
         )
         .route("/v1/tokens/{id}", delete(revoke_token))
         .route("/v1/workspaces/{ws}/tokens/{id}", delete(revoke_token))
+        .route("/v1/audit", get(list_audit))
+        .route("/v1/workspaces/{ws}/audit", get(list_audit))
 }
 
 /// The agent routes (D138): agents of a workspace, their templates, their assignment to projects
@@ -327,6 +345,12 @@ fn origin_of(text: Option<&str>, default: Origin) -> Result<Origin, ApiError> {
 }
 
 #[derive(Debug, Deserialize)]
+struct AuditPaging {
+    before: Option<u64>,
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
 struct Paging {
     after: Option<u64>,
     limit: Option<u32>,
@@ -357,6 +381,7 @@ async fn version(headers: HeaderMap) -> Reply {
 
 async fn register(
     State(shared): State<Arc<Shared>>,
+    audit: AuditSlot,
     headers: HeaderMap,
     request: Request,
 ) -> Reply {
@@ -370,7 +395,9 @@ async fn register(
         .ok_or_else(ApiError::unauthorized)?
         .to_owned();
     // Who is asking comes before what they sent: a bad token never gets its body read.
-    let Principal::Registration { .. } = shared.auth.authenticate(&secret).await? else {
+    let principal = shared.auth.authenticate(&secret).await?;
+    audit.identify(&principal);
+    let Principal::Registration { .. } = principal else {
         return Err(ApiError::unauthorized());
     };
     let body: RegisterBody = json_body(request, BODY_MAX).await?;
@@ -387,6 +414,7 @@ async fn register(
             },
         )
         .await?;
+    audit.subject(&registered.runtime.name);
     with_status(
         StatusCode::CREATED,
         &RegisteredDto {
@@ -401,7 +429,8 @@ async fn register(
 }
 
 async fn deregister(State(shared): State<Arc<Shared>>, caller: Caller<AsRuntime>) -> Reply {
-    let (id, _) = caller.runtime()?;
+    let (id, name) = caller.runtime()?;
+    caller.audit_subject(name);
     shared.auth.deregister(&shared.plane, id).await?;
     no_content()
 }
@@ -575,6 +604,7 @@ async fn create_workspace(
     }
     let body: CreateWorkspaceBody = json_body(request, BODY_MAX).await?;
     let name = WorkspaceName::new(&body.name)?;
+    caller.audit_subject(name.as_str());
     let existed = shared.plane.workspace(&name).await?.is_some();
     let workspace = shared.plane.create_workspace(name).await?;
     let status = if existed {
@@ -670,11 +700,13 @@ async fn create_agent(
     request: Request,
 ) -> Reply {
     let body: CreateAgentBody = json_body(request, BODY_MAX).await?;
+    let name = AgentName::new(&body.name)?;
+    caller.audit_subject(name.as_str());
     let made = shared
         .plane
         .create_agent(
             &caller.workspace,
-            AgentName::new(&body.name)?,
+            name,
             body.template.as_deref(),
             body.overrides(),
         )
@@ -1117,6 +1149,7 @@ async fn create_token(
         .auth
         .issue_in(kind, Some(&caller.workspace), &body.label, None)
         .await?;
+    caller.audit_subject(&issued.record.id);
     with_status(StatusCode::CREATED, &TokenDto::from(&issued))
 }
 
@@ -1139,6 +1172,7 @@ async fn create_registration_token(
             Some(i64::from(seconds) * 1000),
         )
         .await?;
+    caller.audit_subject(&issued.record.id);
     with_status(StatusCode::CREATED, &TokenDto::from(&issued))
 }
 
@@ -1149,4 +1183,29 @@ async fn revoke_token(
 ) -> Reply {
     shared.auth.revoke_in(&caller.workspace, &id).await?;
     no_content()
+}
+
+// ---- the audit trail
+
+/// The audit of the route's workspace, newest first: an administrator's own workspace, or any one
+/// for the operator. The operator-level entries (a workspace created) show to the operator in
+/// `default`'s view, the one its alias names.
+async fn list_audit(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsAdmin>,
+    Q(query): Q<AuditPaging>,
+) -> Reply {
+    let with_operator_level = matches!(caller.principal, Principal::Operator { .. })
+        && caller.workspace == WorkspaceName::default();
+    let entries = shared
+        .audit
+        .list(&AuditQuery {
+            workspace: caller.workspace.clone(),
+            with_operator_level,
+            before: query.before,
+            limit: page(query.limit),
+        })
+        .await
+        .map_err(ApiError::from)?;
+    ok(&json!({"entries": entries.iter().map(AuditEntryDto::from).collect::<Vec<_>>()}))
 }

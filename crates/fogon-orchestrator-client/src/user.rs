@@ -2,10 +2,10 @@
 //! `ControlPlane` port of `fogond`.
 
 use fogon_core::work::application::wire::{
-    AgentDto, AgentRefBody, AgentTemplateDto, CreateAgentBody, CreateRegistrationBody,
-    CreateTicketBody, CreateTokenBody, CreateWorkspaceBody, MessageDto, MoveTicketBody,
-    PostMessageBody, PostedDto, ProfileDto, ProjectDto, ProjectStatsDto, PutAgentBody, RunDto,
-    RuntimeDto, TalkDto, TicketDto, TokenDto, WorkspaceDto,
+    AgentDto, AgentRefBody, AgentTemplateDto, AuditEntryDto, CreateAgentBody,
+    CreateRegistrationBody, CreateTicketBody, CreateTokenBody, CreateWorkspaceBody, MessageDto,
+    MoveTicketBody, PostMessageBody, PostedDto, ProfileDto, ProjectDto, ProjectStatsDto,
+    PutAgentBody, RunDto, RuntimeDto, TalkDto, TicketDto, TokenDto, WorkspaceDto,
 };
 use fogon_core::work::application::{AgentOverrides, CreateTicket, PostMessage, Posted, WorkError};
 use fogon_core::work::domain::{
@@ -672,6 +672,25 @@ impl UserClient {
             )
             .await
             .map(|_| ())
+    }
+
+    /// The audit trail of the workspace, newest first, at most `limit` entries (the server's
+    /// default when none): who did what, refused requests included. Needs an admin token (or the
+    /// operator's).
+    ///
+    /// # Errors
+    /// A refusal for a member's token; [`WorkError::Unavailable`] and the like.
+    pub async fn audit(&self, limit: Option<u32>) -> Result<Vec<AuditEntryDto>, WorkError> {
+        #[derive(Deserialize)]
+        struct Entries {
+            entries: Vec<AuditEntryDto>,
+        }
+        let path = match limit {
+            Some(limit) => format!("{}?limit={limit}", self.scoped("/audit")),
+            None => self.scoped("/audit"),
+        };
+        let found: Entries = self.get(&path).await?;
+        Ok(found.entries)
     }
 
     /// Revokes a token by id. Needs an admin token.

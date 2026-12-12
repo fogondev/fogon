@@ -4,6 +4,7 @@
 
 mod agent;
 mod apply;
+mod audit;
 mod build_info;
 mod check;
 mod config;
@@ -190,6 +191,12 @@ enum Command {
     /// same text and `fogon apply -f` of it is a no-op. It goes to standard output unless `-o`
     /// names a file. Needs a member token. Exit code 0 when written, 1 when it failed.
     Export(export::ExportArgs),
+    /// Show who did what in a workspace of an orchestrator (S3, D140).
+    ///
+    /// One line per state-changing request, newest first, refused ones included: time, the label of
+    /// the token, action, subject and outcome. Needs an admin token; `--workspace` picks the
+    /// workspace and `--limit` the page. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    Audit(audit::AuditArgs),
     /// Register this machine as a runtime of an orchestrator and serve it (S5b).
     ///
     /// The runtime connects out to the orchestrator and listens on no port. Its token lives in the
@@ -491,6 +498,7 @@ fn main() -> ExitCode {
             | Command::Orchestrator(_)
             | Command::Workspace(_)
             | Command::Agent(_)
+            | Command::Audit(_)
             | Command::Apply(_)
             | Command::Export(_)
             | Command::Runtime(_),
@@ -556,6 +564,7 @@ fn remote_command(
         }
         Some(Command::Workspace(command)) => Some(workspace::run(out, err, command, keychain)),
         Some(Command::Agent(command)) => Some(agent::run(out, err, command, keychain)),
+        Some(Command::Audit(args)) => Some(audit::run(out, err, &args, keychain)),
         Some(Command::Apply(args)) => Some(apply::run(out, err, &args, keychain)),
         Some(Command::Export(args)) => Some(export::run(out, err, &args, keychain)),
         Some(Command::Runtime(args)) => {

@@ -19,7 +19,8 @@ use fogon_core::work::application::{
 };
 use fogon_core::work::domain::{AgentProfile, KeyPrefix, Project, WorkspaceName};
 use fogon_core::work::testing::{
-    FixedClock, InMemoryAuthStore, InMemoryWorkStore, SequentialIds, StaticAgentTemplates,
+    FixedClock, InMemoryAuditLog, InMemoryAuthStore, InMemoryWorkStore, SequentialIds,
+    StaticAgentTemplates,
 };
 use fogon_orchestrator_http::{EventHub, OrchestratorApi, Sha256Tokens, TokioWaker};
 use http_body_util::BodyExt;
@@ -32,6 +33,7 @@ pub struct World {
     pub plane: ControlPlane,
     pub auth: AuthService,
     pub auth_store: Arc<InMemoryAuthStore>,
+    pub audit_log: Arc<InMemoryAuditLog>,
     pub clock: Arc<FixedClock>,
     pub hub: Arc<EventHub>,
     pub admin: String,
@@ -75,7 +77,9 @@ pub async fn world_with(long_poll_ms: u64) -> World {
         .await
         .expect("operator")
         .secret;
+    let audit_log = Arc::new(InMemoryAuditLog::default());
     let api = OrchestratorApi::new(plane.clone(), auth.clone(), waker, hub.clone())
+        .with_audit_log(audit_log.clone())
         .with_long_poll_ms(long_poll_ms);
     let router = api.router();
     plane
@@ -92,6 +96,7 @@ pub async fn world_with(long_poll_ms: u64) -> World {
         plane,
         auth,
         auth_store,
+        audit_log,
         clock,
         hub,
         admin,
