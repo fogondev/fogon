@@ -21,6 +21,7 @@ fn request(runtime: &str) -> ClaimRequest {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: Vec::new(),
+        talk: false,
     }
 }
 

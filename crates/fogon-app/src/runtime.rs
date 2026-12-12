@@ -13,8 +13,8 @@ use fogon_core::work::application::{Clock, HeartbeatReply};
 use fogon_core::work::domain::{ClaimRequest, HEARTBEAT_MS, RunId};
 use fogon_core::work::runtime::{
     ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, InFlightSecrets, Launcher,
-    ProviderDriver, RedactingLink, RunExecutor, RuntimeLink, SecretOpener, Signal, ToolGateway,
-    Workspace,
+    ProviderDriver, RedactingLink, RunExecutor, RuntimeLink, SecretOpener, Signal, StartGuard,
+    StartInterrupt, ToolGateway, Workspace,
 };
 use fogon_launcher::{
     DockerLauncher, Gateway, GitWorkspace, HostLauncher, PairSbxLauncher, SbxLauncher,
@@ -501,6 +501,7 @@ async fn claim_loop(
             free_slots: 1,
             providers: settings.providers.clone(),
             labels: settings.labels.clone(),
+            talk: true,
         };
         let began = tokio::time::Instant::now();
         let claimed = tokio::select! {
@@ -518,7 +519,16 @@ async fn claim_loop(
                 let stopping = stopping.clone();
                 runs.push(tokio::spawn(async move {
                     let run = task.run.id.clone();
-                    match executor.begin(task).await {
+                    let mut rx = rx;
+                    let started = {
+                        let mut watch = StartWatch {
+                            run: run.clone(),
+                            heartbeats: &mut rx,
+                            shutdown: stopping.clone(),
+                        };
+                        executor.begin_watched(task, &mut watch).await
+                    };
+                    match started {
                         Ok(Begun::Running(active)) => drive(*active, rx, stopping, &report).await,
                         Ok(Begun::Ended(_)) => {}
                         Err(error) => report(&format!("run {run} did not start: {error}")),
@@ -552,6 +562,45 @@ async fn claim_loop(
     }
     for run in runs {
         let _ = run.await;
+    }
+}
+
+/// Watches the `before_start` scripts of a run (they run before its [`ActiveRun`] and its loop
+/// exist): the budget they are given, the cancel and lost-lease news of the heartbeat, and the
+/// runtime's shutdown. The lease is renewed meanwhile by the heartbeat loop, which covers every
+/// run the runtime holds.
+struct StartWatch<'a> {
+    run: fogon_core::work::domain::RunId,
+    heartbeats: &'a mut mpsc::UnboundedReceiver<HeartbeatReply>,
+    shutdown: watch::Receiver<bool>,
+}
+
+#[async_trait::async_trait]
+impl StartGuard for StartWatch<'_> {
+    async fn interrupted(&mut self, within: Duration) -> StartInterrupt {
+        let deadline = sleep(within);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                () = &mut deadline => return StartInterrupt::TimedOut,
+                _ = self.shutdown.changed() => return StartInterrupt::LeaseLost,
+                reply = self.heartbeats.recv() => match reply {
+                    Some(reply) if reply.lost.contains(&self.run) => {
+                        return StartInterrupt::LeaseLost;
+                    }
+                    Some(reply) if reply.cancel.contains(&self.run) => {
+                        return StartInterrupt::Cancelled;
+                    }
+                    // Not renewed: the run left this runtime's leases (a person cancelled it
+                    // while it was only claimed, or it ended elsewhere). Nothing to report.
+                    Some(reply) if !reply.renewed.contains(&self.run) => {
+                        return StartInterrupt::LeaseLost;
+                    }
+                    Some(_) => {}
+                    None => std::future::pending::<()>().await,
+                },
+            }
+        }
     }
 }
 
@@ -660,6 +709,7 @@ mod tests {
             free_slots: 1,
             providers: vec!["claude-code".to_owned()],
             labels: Vec::new(),
+            talk: false,
         }
     }
 
@@ -727,6 +777,104 @@ mod tests {
         fn decoder(&self) -> Box<dyn fogon_core::work::runtime::StreamDecoder> {
             fogon_core::work::runtime::testing::StubDriver.decoder()
         }
+    }
+
+    fn watch_over<'a>(
+        rx: &'a mut mpsc::UnboundedReceiver<HeartbeatReply>,
+        run: &RunTask,
+    ) -> (StartWatch<'a>, watch::Sender<bool>) {
+        let (tx, shutdown) = watch::channel(false);
+        (
+            StartWatch {
+                run: run.run.id.clone(),
+                heartbeats: rx,
+                shutdown,
+            },
+            tx,
+        )
+    }
+
+    async fn within_a_second(
+        guard: &mut StartWatch<'_>,
+        budget: Duration,
+    ) -> Option<StartInterrupt> {
+        tokio::time::timeout(Duration::from_secs(1), guard.interrupted(budget))
+            .await
+            .ok()
+    }
+
+    #[tokio::test]
+    async fn the_watch_over_before_start_times_out_obeys_cancel_and_lost_and_shutdown() {
+        let harness = Harness::new();
+        let task = claimed(&harness).await;
+        let (send, mut rx) = mpsc::unbounded_channel();
+        let (mut guard, shutdown) = watch_over(&mut rx, &task);
+        // The budget ends it.
+        assert_eq!(
+            within_a_second(&mut guard, Duration::from_millis(30)).await,
+            Some(StartInterrupt::TimedOut)
+        );
+        // News of other runs changes nothing; a cancel of this one stops it.
+        let other = HeartbeatReply {
+            renewed: vec![task.run.id.clone()],
+            cancel: vec![fogon_core::work::domain::RunId::new("other".to_owned())],
+            ..HeartbeatReply::default()
+        };
+        send.send(other).unwrap();
+        send.send(HeartbeatReply {
+            cancel: vec![task.run.id.clone()],
+            ..HeartbeatReply::default()
+        })
+        .unwrap();
+        assert_eq!(
+            within_a_second(&mut guard, Duration::from_secs(60)).await,
+            Some(StartInterrupt::Cancelled)
+        );
+        send.send(HeartbeatReply {
+            lost: vec![task.run.id.clone()],
+            ..HeartbeatReply::default()
+        })
+        .unwrap();
+        assert_eq!(
+            within_a_second(&mut guard, Duration::from_secs(60)).await,
+            Some(StartInterrupt::LeaseLost)
+        );
+        // The runtime going down is a lost lease: the script dies and the run is requeued.
+        shutdown.send(true).unwrap();
+        assert_eq!(
+            within_a_second(&mut guard, Duration::from_secs(60)).await,
+            Some(StartInterrupt::LeaseLost)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_person_cancelling_a_run_still_in_before_start_stops_its_script() {
+        // A claimed run that is cancelled leaves the runtime's leases at once: the next heartbeat
+        // does not renew it, and that is what the watch must hear.
+        let harness = Harness::new();
+        let task = claimed(&harness).await;
+        let (send, mut rx) = mpsc::unbounded_channel();
+        let (mut guard, _shutdown) = watch_over(&mut rx, &task);
+        let renewed = harness
+            .plane
+            .heartbeat(&claim_request().runtime)
+            .await
+            .unwrap();
+        assert_eq!(renewed.renewed, vec![task.run.id.clone()]);
+        send.send(renewed).unwrap();
+        harness.plane.cancel_ticket(&task.ticket.key).await.unwrap();
+        send.send(
+            harness
+                .plane
+                .heartbeat(&claim_request().runtime)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            within_a_second(&mut guard, Duration::from_secs(60)).await,
+            Some(StartInterrupt::LeaseLost)
+        );
     }
 
     #[tokio::test]
@@ -800,6 +948,65 @@ mod tests {
         let args = args(&ProfileDriver::new(base), &task);
         assert_eq!(pair(&args, "--model").as_deref(), Some("opus"));
         assert_eq!(pair(&args, "--effort").as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_turn_runs_with_the_talk_model_and_effort_and_falls_back_to_the_agents() {
+        use fogon_core::work::application::OpenConversation;
+        use fogon_core::work::domain::{AgentName, WorkspaceName};
+
+        let harness = Harness::with_profile(|profile| {
+            profile.model = Some("opus".to_owned());
+            profile.effort = Some("high".to_owned());
+        });
+        let workspace = WorkspaceName::default();
+        let name = AgentName::new("fogon-agent").unwrap();
+        let mut agent = harness
+            .plane
+            .agent(&workspace, &name)
+            .await
+            .unwrap()
+            .unwrap();
+        agent.talk_settings.model = Some("sonnet".to_owned());
+        harness.plane.put_agent(agent).await.unwrap();
+        let conversation = harness
+            .plane
+            .open_conversation(
+                &workspace,
+                OpenConversation {
+                    agent: name,
+                    project: Some("fogon".to_owned()),
+                    title: None,
+                },
+            )
+            .await
+            .unwrap();
+        harness
+            .plane
+            .post_conversation_message(&workspace, &conversation.id, "hello")
+            .await
+            .unwrap();
+        let mut request = claim_request();
+        request.talk = true;
+        let task = harness.plane.claim_once(&request).await.unwrap().unwrap();
+        assert!(task.run.is_turn());
+        let base = ClaudeCodeConfig {
+            mcp_config: Some(r#"{"mcpServers":{}}"#.to_owned()),
+            sandbox_files_dir: Some(PathBuf::from("/run/fogon-run-files")),
+            guard: Some(fogon_claude_code::GuardConfig {
+                program: "/opt/fogon/bin/fogon".to_owned(),
+                open_commands: true,
+                stack: Vec::new(),
+            }),
+            ..ClaudeCodeConfig::default()
+        };
+        let args = args(&ProfileDriver::new(base), &task);
+        assert_eq!(pair(&args, "--model").as_deref(), Some("sonnet"));
+        assert_eq!(
+            pair(&args, "--effort").as_deref(),
+            Some("high"),
+            "no talk effort: the agent's own"
+        );
     }
 
     #[tokio::test]

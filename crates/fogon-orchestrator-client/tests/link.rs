@@ -11,12 +11,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fogon_core::work::application::{
-    AgentOverrides, AuthService, Completion, ControlPlane, CreateTicket, EmptyPromptSource, Ports,
-    PostMessage, TokenKind, WorkError,
+    AgentOverrides, AuthService, Completion, ControlPlane, ConversationFilter, CreateTicket,
+    EmptyPromptSource, OpenConversation, Ports, PostMessage, TokenKind, WorkError,
 };
 use fogon_core::work::domain::{
-    AgentName, AgentProfile, ClaimRequest, DomainError, EventKind, KeyPrefix, Origin, Project,
-    RunEvent, RunId, RunStatus, TicketStatus, WorkspaceName,
+    AgentName, AgentProfile, ClaimRequest, CommandPattern, DomainError, EventKind, Guardrails,
+    KeyPrefix, Origin, Project, RunEvent, RunId, RunStatus, TicketStatus, WorkspaceName,
 };
 use fogon_core::work::runtime::RuntimeLink;
 use fogon_core::work::testing::{
@@ -36,6 +36,7 @@ struct Server {
     auth_store: Arc<InMemoryAuthStore>,
     clock: Arc<FixedClock>,
     auth: AuthService,
+    plane: ControlPlane,
 }
 
 async fn serve() -> Server {
@@ -82,6 +83,7 @@ async fn serve() -> Server {
         ))
         .await
         .unwrap();
+    let served = plane.clone();
     let router = OrchestratorApi::new(plane, auth.clone(), waker, hub)
         .with_audit_log(Arc::new(InMemoryAuditLog::default()))
         .with_long_poll_ms(200)
@@ -99,6 +101,7 @@ async fn serve() -> Server {
         auth_store,
         clock,
         auth,
+        plane: served,
     }
 }
 
@@ -133,6 +136,7 @@ fn claim() -> ClaimRequest {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }
 }
 
@@ -267,6 +271,139 @@ async fn the_user_routes_through_the_client() {
     assert_eq!(user.stats().await.unwrap().len(), 1);
     let empty = user.post_message(&say("fogon", "  ")).await.unwrap_err();
     assert_eq!(empty, WorkError::Domain(DomainError::EmptyMessage));
+}
+
+#[tokio::test]
+async fn talk_settings_and_the_budget_travel_through_the_client() {
+    use fogon_core::work::application::Completion;
+    use fogon_core::work::domain::{ClaimRequest, TalkSettings};
+    let s = serve().await;
+    let admin = UserClient::new(&s.url, &s.admin).unwrap();
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    let name = AgentName::new("fogon-agent").unwrap();
+
+    // Created with them, read back, and a bad one is refused by the server.
+    let made = admin
+        .create_agent(
+            &AgentName::new("talker").unwrap(),
+            None,
+            AgentOverrides {
+                talk_settings: Some(TalkSettings {
+                    model: Some("sonnet".to_owned()),
+                    effort: Some("low".to_owned()),
+                    budget_tokens: Some(1_000),
+                }),
+                ..AgentOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.talk_settings.model.as_deref(), Some("sonnet"));
+    assert_eq!(made.talk_settings.budget_tokens, Some(1_000));
+    let mut agent = user.agent(&name).await.unwrap();
+    agent.talk_settings.effort = Some("extreme".to_owned());
+    assert!(admin.edit_agent(&agent).await.is_err());
+    agent.talk_settings = TalkSettings {
+        budget_tokens: Some(1_000),
+        ..TalkSettings::default()
+    };
+    let edited = admin.edit_agent(&agent).await.unwrap();
+    assert_eq!(edited.talk_settings, agent.talk_settings);
+
+    // The conversation shows its budget, and a spent one is refused with the typed error.
+    let opened = user
+        .open_conversation(&OpenConversation {
+            agent: name,
+            project: Some("fogon".to_owned()),
+            title: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!((opened.spent_tokens, opened.budget_tokens), (0, 1_000));
+    user.post_conversation_message(&opened.id, "hello")
+        .await
+        .unwrap();
+    let task = s
+        .plane
+        .claim_once(&ClaimRequest {
+            runtime: "rt".to_owned(),
+            free_slots: 1,
+            providers: vec!["claude-code".to_owned()],
+            labels: Vec::new(),
+            talk: true,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    s.plane.start(&task.run.id, "rt").await.unwrap();
+    let mut done = Completion::succeeded();
+    done.outcome.usage.output_tokens = 1_000;
+    s.plane.complete(&task.run.id, "rt", done).await.unwrap();
+    assert_eq!(
+        user.conversation(&opened.id).await.unwrap().spent_tokens,
+        1_000
+    );
+    assert_eq!(
+        user.post_conversation_message(&opened.id, "more").await,
+        Err(WorkError::Domain(DomainError::BudgetExhausted {
+            spent: 1_000,
+            budget: 1_000
+        }))
+    );
+}
+
+#[tokio::test]
+async fn conversations_go_through_the_client_without_a_ticket() {
+    use fogon_core::work::domain::{Author, ConversationStatus};
+    let s = serve().await;
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    let agent = AgentName::new("fogon-agent").unwrap();
+    let opened = user
+        .open_conversation(&OpenConversation {
+            agent: agent.clone(),
+            project: Some("fogon".to_owned()),
+            title: Some("Pricing".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(opened.title, "Pricing");
+    assert_eq!(opened.status, ConversationStatus::Open);
+    let first = user
+        .post_conversation_message(&opened.id, "hello")
+        .await
+        .unwrap();
+    assert_eq!((first.seq, first.author), (1, Author::Human));
+    user.post_conversation_message(&opened.id, "again")
+        .await
+        .unwrap();
+    let page = user.conversation_messages(&opened.id, 1, 10).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].text, "again");
+    let listed = user
+        .conversations(
+            &ConversationFilter {
+                agent: Some(agent),
+                project: Some("fogon".to_owned()),
+            },
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, opened.id);
+    assert_eq!(user.conversation(&opened.id).await.unwrap().id, opened.id);
+    assert_eq!(user.tickets("fogon", None, 10).await.unwrap(), []);
+    let closed = user.close_conversation(&opened.id).await.unwrap();
+    assert_eq!(closed.status, ConversationStatus::Closed);
+    assert!(matches!(
+        user.post_conversation_message(&opened.id, "late").await,
+        Err(WorkError::Conflict(_))
+    ));
+    assert_eq!(
+        user.post_conversation_message(&opened.id, " ").await,
+        Err(WorkError::Domain(DomainError::EmptyMessage)),
+        "a closed conversation still says the text is empty first"
+    );
 }
 
 #[tokio::test]
@@ -767,4 +904,69 @@ async fn an_agent_with_provider_model_and_effort_is_one_create_request() {
         .map(|e| e.action)
         .collect();
     assert_eq!(actions, ["agent.create"]);
+}
+
+fn denying(text: &str) -> Guardrails {
+    let mut g = Guardrails::default();
+    g.commands.deny = vec![CommandPattern::new(text).unwrap()];
+    g
+}
+
+#[tokio::test]
+async fn guardrails_travel_through_the_client_and_reach_the_claimed_task() {
+    let s = serve().await;
+    let admin = UserClient::new(&s.url, &s.admin).unwrap();
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    let name = |text: &str| AgentName::new(text).unwrap();
+
+    // Created with them, read back, edited, and a bad one is refused by the server.
+    let made = admin
+        .create_agent(
+            &name("careful"),
+            None,
+            AgentOverrides {
+                guardrails: Some(denying("rm -rf")),
+                ..AgentOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.guardrails, denying("rm -rf"));
+    let mut edited = made.clone();
+    edited.guardrails = denying("npm publish");
+    assert_eq!(
+        admin.edit_agent(&edited).await.unwrap().guardrails,
+        denying("npm publish")
+    );
+    assert_eq!(
+        user.agent(&name("careful")).await.unwrap().guardrails,
+        denying("npm publish")
+    );
+    let mut bad = edited.clone();
+    bad.guardrails.limits.minutes = Some(0);
+    let error = admin.edit_agent(&bad).await.unwrap_err().to_string();
+    assert!(error.contains("guardrails.limits.minutes"), "{error}");
+
+    // The project's layer and the agent's reach the runtime in the claimed task.
+    let mut project = user.projects().await.unwrap().remove(0);
+    project.guardrails = denying("git push --force");
+    project.guardrails.limits.minutes = Some(20);
+    admin.apply_project(&project).await.unwrap();
+    admin
+        .set_default_agent("fogon", &name("careful"))
+        .await
+        .unwrap();
+    let link = runtime(&s, "mac").await;
+    user.post_message(&say("fogon", "go")).await.unwrap();
+    let task = link.claim(&claim()).await.unwrap().expect("a task");
+    let denied: Vec<&str> = task
+        .guardrails
+        .commands
+        .deny
+        .iter()
+        .map(CommandPattern::as_str)
+        .collect();
+    assert_eq!(denied, ["git push --force", "npm publish"]);
+    assert_eq!(task.guardrails.limits.minutes, Some(20));
+    assert_eq!(task.run.max_minutes, 20);
 }

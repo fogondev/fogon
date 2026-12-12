@@ -419,6 +419,7 @@ mod tests {
                 free_slots: 1,
                 providers: vec!["claude-code".to_owned()],
                 labels: Vec::new(),
+                talk: false,
             })
             .await
             .unwrap()

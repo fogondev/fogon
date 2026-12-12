@@ -32,12 +32,13 @@ pub use driver::{
     admit,
 };
 pub use executor::{
-    Abort, ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, RunExecutor, Signal,
-    StopReason, ToolGateway,
+    Abort, ActiveRun, Begun, DoneState, ExecutorConfig, ExecutorPorts, Finish,
+    MAX_BEFORE_START_MINUTES, RunExecutor, Signal, StartGuard, StartInterrupt, StopReason,
+    ToolGateway, Unwatched,
 };
 pub use invocation::{Invocation, RunFile};
 pub use launcher::{Canceller, LaunchError, Launcher, Process, ProcessExit, RunOwner};
 pub use link::{RuntimeLink, ToolCall, ToolReply};
 pub use local_link::{CLAIM_WAIT_MS, LocalLink};
 pub use secrets::{InFlightSecrets, RedactingLink, SecretOpener};
-pub use workspace::{Workspace, WorkspaceError, workdir, workdir_for};
+pub use workspace::{Workspace, WorkspaceError, talk_workdir, workdir, workdir_for};

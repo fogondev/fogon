@@ -11,11 +11,12 @@ use async_trait::async_trait;
 use super::testing::{Script, ScriptedLauncher, StubDriver, StubWorkspace};
 use super::*;
 use crate::work::application::{
-    Completion, EventsAck, HeartbeatReply, NoopQueueWaker, PostMessage, RunTask, WorkError,
+    Completion, EventsAck, HeartbeatReply, NoopQueueWaker, OpenConversation, PostMessage, RunTask,
+    WorkError,
 };
 use crate::work::domain::{
-    ClaimRequest, DomainError, EventKind, Origin, Run, RunEvent, RunId, RunStatus, TicketKey,
-    TicketStatus,
+    AgentName, Author, ClaimRequest, DomainError, EventKind, Origin, Run, RunEvent, RunId,
+    RunStatus, TicketKey, TicketStatus, WorkspaceName,
 };
 use crate::work::testing::{Harness, block_on};
 
@@ -85,6 +86,7 @@ fn claim(rig: &Rig) -> RunTask {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: true,
     }))
     .expect("claim")
     .expect("a task")
@@ -528,6 +530,134 @@ fn a_run_is_cut_at_120_percent_of_its_minutes() {
     assert_eq!(closed.failure.expect("failure").code, "limit_exceeded");
 }
 
+/// Applies guardrails to the project of the harness, as an operator would.
+fn guard_project(rig: &Rig, edit: impl FnOnce(&mut crate::work::domain::Guardrails)) {
+    let mut project = block_on(rig.harness.plane.projects())
+        .expect("projects")
+        .remove(0);
+    edit(&mut project.guardrails);
+    block_on(rig.harness.plane.apply_project(project)).expect("apply");
+}
+
+#[test]
+fn a_run_is_cut_at_120_percent_of_the_guardrail_minutes() {
+    // The profile sets no limit (the 240 minute default); the project's guardrails do.
+    let rig = rig(Harness::new(), vec![Script::ok(&["text:a"])]);
+    guard_project(&rig, |g| g.limits.minutes = Some(10));
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    assert_eq!(task.run.max_minutes, 10);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    for _ in 0..48 {
+        rig.harness.clock.advance(15_000);
+        block_on(rig.link.heartbeat()).expect("heartbeat");
+    }
+    assert_eq!(
+        run.check_limit(),
+        Signal::Continue,
+        "exactly 120% is still inside"
+    );
+    rig.harness.clock.advance(1);
+    block_on(rig.link.heartbeat()).expect("heartbeat");
+    let signal = run.check_limit();
+    assert_eq!(signal, Signal::Stop(StopReason::Limit));
+    block_on(run.abort(signal).expect("an abort").run());
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert_eq!(closed.failure.expect("failure").code, "limit_exceeded");
+}
+
+#[test]
+fn a_turn_is_cut_when_it_passes_what_is_left_of_the_conversation_budget() {
+    let rig = rig(
+        Harness::new(),
+        vec![Script::ok(&["usage:500", "usage:501"])],
+    );
+    let mut agent = block_on(rig.harness.plane.agent(
+        &WorkspaceName::default(),
+        &AgentName::new("fogon-agent").expect("agent"),
+    ))
+    .expect("agent")
+    .expect("the default agent");
+    agent.talk_settings.budget_tokens = Some(500);
+    block_on(rig.harness.plane.put_agent(agent)).expect("put");
+    let conversation = block_on(rig.harness.plane.open_conversation(
+        &WorkspaceName::default(),
+        OpenConversation {
+            agent: AgentName::new("fogon-agent").expect("agent"),
+            project: Some("fogon".to_owned()),
+            title: None,
+        },
+    ))
+    .expect("open");
+    block_on(rig.harness.plane.post_conversation_message(
+        &WorkspaceName::default(),
+        &conversation.id,
+        "hello",
+    ))
+    .expect("post");
+    let task = claim(&rig);
+    assert!(task.run.is_turn());
+    assert_eq!(task.prompt.budget_tokens, Some(500));
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    assert_eq!(
+        run.check_limit(),
+        Signal::Continue,
+        "exactly the budget is still inside"
+    );
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    let signal = run.check_limit();
+    assert_eq!(signal, Signal::Stop(StopReason::BudgetExhausted));
+    block_on(run.abort(signal).expect("an abort").run());
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert_eq!(closed.failure.expect("failure").code, "budget_exhausted");
+    let thread = block_on(rig.harness.plane.conversation_messages_in(
+        &WorkspaceName::default(),
+        &conversation.id,
+        0,
+        10,
+    ))
+    .expect("thread");
+    let last = thread.last().expect("a line");
+    assert_eq!(last.author, Author::Agent);
+    assert!(last.text.contains("token budget"), "{}", last.text);
+}
+
+#[test]
+fn a_run_is_cut_at_120_percent_of_the_guardrail_tokens() {
+    // No profile token limit and no prompt source: the guardrails alone put the ceiling.
+    let rig = rig(
+        Harness::new(),
+        vec![Script::ok(&["usage:1200", "usage:1201"])],
+    );
+    guard_project(&rig, |g| g.limits.tokens = Some(1_000));
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    assert_eq!(task.prompt.max_tokens, Some(1_000));
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    assert_eq!(run.check_limit(), Signal::Continue);
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    let signal = run.check_limit();
+    assert_eq!(signal, Signal::Stop(StopReason::TokenLimit));
+    block_on(run.abort(signal).expect("an abort").run());
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert_eq!(closed.failure.expect("failure").code, "limit_exceeded");
+}
+
 #[test]
 fn a_flush_error_keeps_the_events_for_the_next_try() {
     struct Down(Arc<dyn RuntimeLink>, AtomicBool);
@@ -597,6 +727,7 @@ fn a_run_for_another_provider_is_refused_without_launching() {
         free_slots: 1,
         providers: vec!["codex".to_owned()],
         labels: vec![],
+        talk: true,
     }))
     .unwrap()
     .unwrap();
@@ -1220,4 +1351,508 @@ mod secrets {
         assert!(!failure.text.contains("garbage"));
         assert_eq!(rig.launcher.launched().len(), 0);
     }
+}
+
+// ---- before_start and before_done (S8, T4.2)
+
+fn script_of(text: &str) -> Script {
+    Script::ok(&[text])
+}
+
+fn failing(code: i32, output: &str) -> Script {
+    Script {
+        lines: vec![output.to_owned()],
+        exit: code,
+        stderr: String::new(),
+    }
+}
+
+fn guard_scripts(rig: &Rig, start: &[&str], done: &[&str]) {
+    guard_project(rig, |g| {
+        g.before_start = start
+            .iter()
+            .map(|s| crate::work::domain::GuardScript::new(s).expect("script"))
+            .collect();
+        g.before_done = done
+            .iter()
+            .map(|s| crate::work::domain::GuardScript::new(s).expect("script"))
+            .collect();
+    });
+}
+
+#[test]
+fn a_failing_before_start_fails_the_run_before_the_agent_launches_with_the_output() {
+    let rig = rig(
+        Harness::new(),
+        vec![failing(3, "npm ERR! boom"), script_of("text:never")],
+    );
+    guard_scripts(&rig, &["make deps"], &[]);
+    post(&rig, "hello", None);
+    let task = claim(&rig);
+    let Begun::Ended(closed) = block_on(rig.executor.begin(task)).expect("begin") else {
+        panic!("the agent must not start");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    let failure = closed.failure.expect("failure");
+    assert_eq!(failure.code, "before_start_failed");
+    assert!(failure.text.contains("make deps"), "{}", failure.text);
+    assert!(failure.text.contains("npm ERR! boom"), "{}", failure.text);
+    assert!(failure.text.contains('3'), "{}", failure.text);
+    let launched = rig.launcher.launched();
+    assert_eq!(
+        launched.len(),
+        1,
+        "only the script was launched, not the agent"
+    );
+    assert_eq!(launched[0].program, "sh");
+    assert!(launched[0].args.iter().any(|a| a.contains("make deps")));
+    assert_eq!(
+        launched[0].cwd,
+        std::path::PathBuf::from("/work/fogon/FOGO-1")
+    );
+    assert_eq!(
+        rig.launcher.owners().len(),
+        1,
+        "it runs where the run's owner runs"
+    );
+}
+
+#[test]
+fn a_passing_before_start_runs_every_script_in_order_and_then_launches_the_agent() {
+    let rig = rig(
+        Harness::new(),
+        vec![script_of("one"), script_of("two"), script_of("text:hi")],
+    );
+    guard_scripts(&rig, &["make deps", "make seed"], &[]);
+    post(&rig, "hello", None);
+    let run = run_to_end(&rig);
+    assert_eq!(run.status, RunStatus::Succeeded);
+    let launched = rig.launcher.launched();
+    assert_eq!(launched.len(), 3);
+    assert!(launched[0].args.iter().any(|a| a.contains("make deps")));
+    assert!(launched[1].args.iter().any(|a| a.contains("make seed")));
+    assert_eq!(launched[2].program, "stub-agent");
+}
+
+#[test]
+fn a_before_start_failure_never_shows_the_secret_of_the_run() {
+    let harness = Harness::new();
+    let gateway = Arc::new(RecordingGateway::default());
+    let link = local_link(&harness);
+    let launcher = Arc::new(ScriptedLauncher::new(vec![failing(
+        1,
+        "token s3cret leaked",
+    )]));
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: launcher.clone(),
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: Some(gateway.clone()),
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher,
+        link,
+    };
+    guard_scripts(&rig, &["make deps"], &[]);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let Begun::Ended(closed) = block_on(rig.executor.begin(task)).expect("begin") else {
+        panic!("the agent must not start");
+    };
+    let text = closed.failure.expect("failure").text;
+    assert!(!text.contains("s3cret"), "{text}");
+    assert!(text.contains("[redacted]"), "{text}");
+    assert!(
+        gateway.open.lock().unwrap().is_empty(),
+        "the access is revoked"
+    );
+}
+
+#[test]
+fn a_run_without_guardrails_launches_only_the_agent() {
+    let rig = rig(Harness::new(), vec![script_of("text:hi")]);
+    post(&rig, "hello", None);
+    let run = run_to_end(&rig);
+    assert_eq!(run.status, RunStatus::Succeeded);
+    let launched = rig.launcher.launched();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].program, "stub-agent");
+}
+
+/// A gateway that plays what the `Stop` hook reports.
+#[derive(Default)]
+struct DoneGateway {
+    required: std::sync::Mutex<Vec<String>>,
+    state: std::sync::Mutex<Option<DoneState>>,
+}
+
+impl ToolGateway for DoneGateway {
+    fn open(&self, _run: &RunId) -> ToolAccess {
+        ToolAccess {
+            url: "http://127.0.0.1:1".to_owned(),
+            secret: "s3cret".to_owned(),
+        }
+    }
+
+    fn revoke(&self, _run: &RunId) {}
+
+    fn require_before_done(&self, run: &RunId) {
+        self.required.lock().unwrap().push(run.to_string());
+    }
+
+    fn before_done(&self, _run: &RunId) -> DoneState {
+        self.state
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(DoneState::Pending)
+    }
+}
+
+fn done_rig(state: Option<DoneState>, with_gateway: bool) -> (Rig, Arc<DoneGateway>) {
+    let harness = Harness::new();
+    let gateway = Arc::new(DoneGateway::default());
+    *gateway.state.lock().unwrap() = state;
+    let link = local_link(&harness);
+    let launcher = Arc::new(ScriptedLauncher::new(vec![script_of("text:all done")]));
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: launcher.clone(),
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: with_gateway.then(|| gateway.clone() as Arc<dyn ToolGateway>),
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher,
+        link,
+    };
+    (rig, gateway)
+}
+
+#[test]
+fn a_run_whose_before_done_failed_ends_failed_with_the_output() {
+    let (rig, gateway) = done_rig(Some(DoneState::Failed("2 tests failed".to_owned())), true);
+    guard_scripts(&rig, &[], &["make check"]);
+    post(&rig, "hello", None);
+    let run = run_to_end(&rig);
+    assert_eq!(
+        gateway.required.lock().unwrap().len(),
+        1,
+        "required for the run"
+    );
+    assert_eq!(run.status, RunStatus::Failed);
+    let failure = run.failure.expect("failure");
+    assert_eq!(failure.code, "before_done_failed");
+    assert!(failure.text.contains("2 tests failed"), "{}", failure.text);
+    assert_eq!(ticket_status(&rig, "FOGO-1"), TicketStatus::Blocked);
+}
+
+#[test]
+fn a_run_whose_stop_hook_never_reported_cannot_succeed() {
+    let (rig, _gateway) = done_rig(None, true);
+    guard_scripts(&rig, &[], &["make check"]);
+    post(&rig, "hello", None);
+    let run = run_to_end(&rig);
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.failure.expect("failure").code, "before_done_failed");
+}
+
+#[test]
+fn a_run_whose_before_done_passed_succeeds() {
+    let (rig, _gateway) = done_rig(Some(DoneState::Passed), true);
+    guard_scripts(&rig, &[], &["make check"]);
+    post(&rig, "hello", None);
+    let run = run_to_end(&rig);
+    assert_eq!(run.status, RunStatus::Succeeded);
+}
+
+#[test]
+fn before_done_scripts_without_a_gateway_refuse_the_run() {
+    let (rig, _gateway) = done_rig(Some(DoneState::Passed), false);
+    guard_scripts(&rig, &[], &["make check"]);
+    post(&rig, "hello", None);
+    let task = claim(&rig);
+    let Begun::Ended(closed) = block_on(rig.executor.begin(task)).expect("begin") else {
+        panic!("the agent must not start");
+    };
+    assert_eq!(closed.failure.expect("failure").code, "before_done_failed");
+    assert_eq!(rig.launcher.launched().len(), 0);
+}
+
+#[test]
+fn a_run_without_before_done_never_asks_the_gateway() {
+    let (rig, gateway) = done_rig(Some(DoneState::Failed("x".to_owned())), true);
+    post(&rig, "hello", None);
+    let run = run_to_end(&rig);
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert!(gateway.required.lock().unwrap().is_empty());
+}
+
+// ---- the scripts before the agent are bounded, cancellable and lease-aware
+
+/// A process that never speaks (a stand-in for `sleep 99999`): it ends only when stopped. The
+/// double gives up after many polls so a missing watch fails the test instead of hanging it.
+struct Hanging {
+    polls: u32,
+    stopped: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl Process for Hanging {
+    async fn next_line(&mut self) -> Option<String> {
+        std::future::poll_fn(|cx| {
+            self.polls += 1;
+            if self.stopped.load(std::sync::atomic::Ordering::SeqCst) || self.polls > 50 {
+                std::task::Poll::Ready(None)
+            } else {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        })
+        .await
+    }
+
+    async fn wait(&mut self) -> ProcessExit {
+        ProcessExit {
+            code: if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                None
+            } else {
+                Some(0)
+            },
+            stderr_tail: String::new(),
+        }
+    }
+
+    fn canceller(&self) -> Arc<dyn Canceller> {
+        Arc::new(HangingCanceller(self.stopped.clone()))
+    }
+}
+
+struct HangingCanceller(Arc<AtomicBool>);
+
+#[async_trait]
+impl Canceller for HangingCanceller {
+    async fn terminate(&self, _grace: Duration) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
+struct HangingLauncher {
+    stopped: Arc<AtomicBool>,
+    launches: std::sync::atomic::AtomicU32,
+}
+
+#[async_trait]
+impl Launcher for HangingLauncher {
+    async fn launch(&self, _invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
+        self.launches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(Hanging {
+            polls: 0,
+            stopped: self.stopped.clone(),
+        }))
+    }
+}
+
+/// A guard that interrupts at once with `with`, remembering the budget it was given.
+struct Interrupts {
+    with: StartInterrupt,
+    seen: Arc<std::sync::Mutex<Vec<Duration>>>,
+}
+
+#[async_trait]
+impl StartGuard for Interrupts {
+    async fn interrupted(&mut self, within: Duration) -> StartInterrupt {
+        self.seen.lock().unwrap().push(within);
+        self.with
+    }
+}
+
+fn hanging_rig() -> (Rig, Arc<HangingLauncher>) {
+    let harness = Harness::new();
+    let link = local_link(&harness);
+    let launcher = Arc::new(HangingLauncher::default());
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: launcher.clone(),
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: None,
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher: Arc::new(ScriptedLauncher::default()),
+        link,
+    };
+    guard_scripts(&rig, &["sleep 99999"], &[]);
+    post(&rig, "hello", None);
+    (rig, launcher)
+}
+
+#[test]
+fn a_before_start_that_hangs_fails_the_run_at_its_budget_and_kills_the_script() {
+    let (rig, launcher) = hanging_rig();
+    let task = claim(&rig);
+    let minutes = task.run.max_minutes.min(MAX_BEFORE_START_MINUTES);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut guard = Interrupts {
+        with: StartInterrupt::TimedOut,
+        seen: seen.clone(),
+    };
+    let Begun::Ended(closed) =
+        block_on(rig.executor.begin_watched(task, &mut guard)).expect("begin")
+    else {
+        panic!("the agent must not start");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    let failure = closed.failure.expect("failure");
+    assert_eq!(failure.code, "before_start_failed");
+    assert!(failure.text.contains("timed out after"), "{}", failure.text);
+    assert!(failure.text.contains("sleep 99999"), "{}", failure.text);
+    assert!(
+        launcher.stopped.load(Ordering::SeqCst),
+        "the script was terminated"
+    );
+    assert_eq!(
+        launcher.launches.load(Ordering::SeqCst),
+        1,
+        "no agent launched"
+    );
+    assert_eq!(
+        seen.lock().unwrap()[0],
+        Duration::from_secs(u64::from(minutes) * 60)
+    );
+    assert!(minutes <= MAX_BEFORE_START_MINUTES);
+}
+
+#[test]
+fn a_cancel_during_before_start_closes_the_run_cancelled_and_kills_the_script() {
+    let (rig, launcher) = hanging_rig();
+    let task = claim(&rig);
+    let mut guard = Interrupts {
+        with: StartInterrupt::Cancelled,
+        seen: Arc::default(),
+    };
+    let Begun::Ended(closed) =
+        block_on(rig.executor.begin_watched(task, &mut guard)).expect("begin")
+    else {
+        panic!("the agent must not start");
+    };
+    assert_eq!(closed.status, RunStatus::Cancelled);
+    assert!(launcher.stopped.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_lost_lease_during_before_start_kills_the_script_and_reports_nothing() {
+    let (rig, launcher) = hanging_rig();
+    let task = claim(&rig);
+    let mut guard = Interrupts {
+        with: StartInterrupt::LeaseLost,
+        seen: Arc::default(),
+    };
+    let result = block_on(rig.executor.begin_watched(task, &mut guard));
+    assert!(matches!(result, Err(WorkError::LeaseLost { .. })));
+    assert!(launcher.stopped.load(Ordering::SeqCst));
+}
+
+/// T5.2: a conversation turn runs in the directory `prepare_talk` gives, resumes the session the
+/// first turn recorded and its reply lands in the thread; a ticket run next to it is unchanged.
+#[test]
+fn a_conversation_turn_runs_in_the_talk_directory_resumes_and_replies() {
+    use crate::work::application::OpenConversation;
+    use crate::work::domain::{AgentName, WorkspaceName};
+    let rig = rig(
+        Harness::new(),
+        vec![
+            Script::ok(&["session:s1", "text:It syncs."]),
+            Script::ok(&["text:Again."]),
+        ],
+    );
+    let ws = WorkspaceName::default();
+    let conversation = block_on(rig.harness.plane.open_conversation(
+        &ws,
+        OpenConversation {
+            agent: AgentName::new("fogon-agent").unwrap(),
+            project: Some("fogon".to_owned()),
+            title: None,
+        },
+    ))
+    .unwrap();
+    for text in ["how does sync work?", "and failures?"] {
+        block_on(
+            rig.harness
+                .plane
+                .post_conversation_message(&ws, &conversation.id, text),
+        )
+        .unwrap();
+        let run = run_to_end(&rig);
+        assert!(run.is_turn());
+        assert_eq!(run.status, RunStatus::Succeeded);
+    }
+    let launched = rig.launcher.launched();
+    assert_eq!(launched[0].cwd, std::path::Path::new("/work/fogon/FOGO-1"));
+    assert!(!launched[0].args.iter().any(|a| a == "--resume"));
+    assert_eq!(
+        launched[1].args,
+        ["--resume", "s1"],
+        "the second turn resumes"
+    );
+    assert_eq!(launched[1].stdin.as_deref(), Some("and failures?"));
+    let thread = block_on(
+        rig.harness
+            .plane
+            .conversation_messages_in(&ws, &conversation.id, 0, 50),
+    )
+    .unwrap();
+    let agent: Vec<&str> = thread
+        .iter()
+        .filter(|m| m.author != crate::work::domain::Author::Human)
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(agent, ["It syncs.", "Again."]);
+}
+
+/// T5.2: a work run is as before: a ticket, its directory from `prepare_for`, no conversation.
+#[test]
+fn a_work_run_still_prepares_its_ticket_directory_and_is_not_a_turn() {
+    let rig = rig(
+        Harness::new(),
+        vec![Script::ok(&["session:s1", "text:done"])],
+    );
+    post(&rig, "build it", None);
+    let run = run_to_end(&rig);
+    assert!(!run.is_turn());
+    assert!(run.conversation.is_none());
+    assert_eq!(
+        rig.launcher.launched()[0].cwd,
+        std::path::Path::new("/work/fogon/FOGO-1")
+    );
 }

@@ -7,8 +7,10 @@
 
 mod agent;
 mod claim;
+mod conversation;
 mod error;
 mod event;
+mod guardrails;
 mod ids;
 mod key;
 mod lease;
@@ -19,11 +21,22 @@ mod secret;
 mod ticket;
 mod workspace;
 
-pub use agent::{Agent, AgentName, AgentTemplate, DEFAULT_TEMPLATE, TalkConfig};
+pub use agent::{
+    Agent, AgentName, AgentTemplate, DEFAULT_TALK_BUDGET_TOKENS, DEFAULT_TEMPLATE, TalkConfig,
+    TalkSettings,
+};
 pub use claim::{ClaimContext, ClaimRequest, ClaimStamp, agent_of, apply_claim, plan};
+pub use conversation::{
+    Conversation, ConversationMessage, ConversationStatus, DEFAULT_CONVERSATION_TITLE,
+    MAX_CONVERSATION_TITLE_CHARS, NewConversationMessage, validate_provider_session,
+};
 pub use error::DomainError;
 pub use event::{Accepted, EventKind, MAX_BATCH_EVENTS, MAX_EVENT_BYTES, RunEvent, accept_events};
-pub use ids::{MessageId, RunId, TicketId};
+pub use guardrails::{
+    CommandPattern, CommandRules, GuardLimits, GuardScript, Guardrails, HostPattern, MAX_ENTRIES,
+    NetworkRules, PathPattern, PrRules, PullChange,
+};
+pub use ids::{ConversationId, MessageId, RunId, TicketId};
 pub use key::{KeyPrefix, TicketKey};
 pub use lease::{Expiry, HEARTBEAT_MS, LEASE_TTL_MS, MAX_ATTEMPTS, expiry};
 pub use message::{Author, MAX_MESSAGE_BYTES, Message, NewMessage};
@@ -44,5 +57,9 @@ pub use ticket::{
 };
 pub use workspace::{DEFAULT_WORKSPACE, Workspace, WorkspaceName};
 
+#[cfg(test)]
+mod conversation_tests;
+#[cfg(test)]
+mod guardrails_tests;
 #[cfg(test)]
 mod tests;

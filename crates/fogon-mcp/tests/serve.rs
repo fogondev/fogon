@@ -68,7 +68,7 @@ struct Session {
     hello: Value,
 }
 
-fn command(port: u16) -> Command {
+fn command(port: u16, talk: bool) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"));
     command
         .arg("serve")
@@ -76,12 +76,19 @@ fn command(port: u16) -> Command {
         .env("FOGON_GATEWAY_URL", format!("http://127.0.0.1:{port}"))
         .env("FOGON_RUN_SECRET", "s3cret-of-the-run")
         .env("FOGON_RUN_ID", "run-1");
+    if talk {
+        command.env("FOGON_TALK", "1");
+    }
     command
 }
 
 impl Session {
     fn start(port: u16) -> Self {
-        let mut child = command(port)
+        Self::start_as(port, false)
+    }
+
+    fn start_as(port: u16, talk: bool) -> Self {
+        let mut child = command(port, talk)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -188,6 +195,39 @@ fn it_offers_the_work_tools_and_the_memory_tools() {
 }
 
 #[test]
+fn a_conversation_turn_lists_only_the_read_tools_and_relays_nothing_else() {
+    let fake = gateway(200, r#"{"content":"x","is_error":false}"#);
+    let mut session = Session::start_as(fake.port, true);
+    let instructions = session.hello["result"]["instructions"].as_str().unwrap();
+    assert!(!instructions.contains("deliver_result"), "{instructions}");
+    let tools = session.request("tools/list", &json!({}));
+    let mut names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["context_pack", "recall"]);
+    for write in [
+        "remember",
+        "reflect",
+        "consolidate",
+        "deliver_result",
+        "link_pr",
+        "report_problem",
+        "get_ticket",
+    ] {
+        let result = session.call(write, &json!({"summary": "x", "outcome": "done"}));
+        assert_eq!(result["isError"], json!(true), "{write}");
+    }
+    assert!(
+        fake.seen.lock().unwrap().is_empty(),
+        "no write tool reached the gateway"
+    );
+}
+
+#[test]
 fn a_call_goes_to_the_gateway_with_the_run_the_secret_and_the_arguments() {
     let fake = gateway(
         200,
@@ -263,7 +303,7 @@ fn an_unreachable_gateway_is_a_tool_error_not_a_crash() {
 #[test]
 fn without_the_run_environment_it_refuses_to_start_and_names_the_variable() {
     for missing in ["FOGON_GATEWAY_URL", "FOGON_RUN_SECRET", "FOGON_RUN_ID"] {
-        let mut cmd = command(1);
+        let mut cmd = command(1, false);
         cmd.env_remove(missing);
         let output = cmd.stdin(Stdio::null()).output().unwrap();
         assert!(!output.status.success(), "{missing}");
@@ -276,7 +316,7 @@ fn without_the_run_environment_it_refuses_to_start_and_names_the_variable() {
 #[test]
 fn an_unrelated_secret_in_the_environment_never_reaches_stdout() {
     let fake = gateway(200, r#"{"content":"x","is_error":false}"#);
-    let mut cmd = command(fake.port);
+    let mut cmd = command(fake.port, false);
     cmd.env("UNRELATED_TOKEN", "tok_leak");
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -286,4 +326,34 @@ fn an_unrelated_secret_in_the_environment_never_reaches_stdout() {
     drop(child.stdin.take());
     let output = child.wait_with_output().unwrap();
     assert!(!String::from_utf8_lossy(&output.stdout).contains("tok_leak"));
+}
+
+#[test]
+fn the_memory_tools_offer_a_scope_and_the_call_relays_it_untouched() {
+    let fake = gateway(200, r#"{"content":"proposed","is_error":false}"#);
+    let mut session = Session::start(fake.port);
+    let tools = session.request("tools/list", &json!({}));
+    let remember = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "remember")
+        .unwrap()
+        .clone();
+    let scope = &remember["inputSchema"]["properties"]["scope"];
+    assert_eq!(scope["default"], "project", "{scope}");
+    assert!(
+        remember["inputSchema"].to_string().contains("\"agent\""),
+        "{remember}"
+    );
+    // The agent names a scope, never a space: the gateway fixes the space of the run.
+    session.call(
+        "remember",
+        &json!({"task": "FOGO-1", "text": "a note for later", "scope": "agent"}),
+    );
+    let seen = fake.seen.lock().unwrap();
+    assert_eq!(seen[0].0, "POST /tools/remember HTTP/1.1");
+    let sent: Value = serde_json::from_str(&seen[0].2).unwrap();
+    assert_eq!(sent["scope"], "agent");
+    assert!(sent.get("space").is_none(), "{sent}");
 }

@@ -473,6 +473,7 @@ fn a_runtime_only_claims_the_runs_of_its_own_workspace() {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     };
     let default = WorkspaceName::new(DEFAULT_WORKSPACE).expect("default");
     assert!(
@@ -511,6 +512,7 @@ fn deregistering_revokes_the_token_and_requeues_the_claimed_runs() {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }))
     .expect("claim")
     .expect("task");
@@ -550,6 +552,7 @@ fn deregistering_a_running_run_loses_it_and_blocks_the_ticket() {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }))
     .expect("claim")
     .expect("task");

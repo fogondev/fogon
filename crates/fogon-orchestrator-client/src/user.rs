@@ -2,16 +2,21 @@
 //! `ControlPlane` port of `fogond`.
 
 use fogon_core::work::application::wire::{
-    AgentDto, AgentRefBody, AgentTemplateDto, AuditEntryDto, CreateAgentBody,
-    CreateRegistrationBody, CreateTicketBody, CreateTokenBody, CreateWorkspaceBody, MessageDto,
-    MoveTicketBody, PostMessageBody, PostedDto, ProfileDto, ProjectDto, ProjectStatsDto,
-    PutAgentBody, PutSecretBody, RunDto, RuntimeDto, SecretDto, TalkDto, TicketDto, TokenDto,
-    WorkspaceDto,
+    AgentDto, AgentRefBody, AgentTemplateDto, AuditEntryDto, ConversationDto,
+    ConversationMessageDto, CreateAgentBody, CreateRegistrationBody, CreateTicketBody,
+    CreateTokenBody, CreateWorkspaceBody, GuardrailsDto, MessageDto, MoveTicketBody,
+    OpenConversationBody, PostConversationMessageBody, PostMessageBody, PostedDto, ProfileDto,
+    ProjectDto, ProjectStatsDto, PutAgentBody, PutSecretBody, RunDto, RuntimeDto, SecretDto,
+    TalkDto, TicketDto, TokenDto, WorkspaceDto,
 };
-use fogon_core::work::application::{AgentOverrides, CreateTicket, PostMessage, Posted, WorkError};
+use fogon_core::work::application::{
+    AgentOverrides, ConversationFilter, CreateTicket, OpenConversation, PostMessage, Posted,
+    WorkError,
+};
 use fogon_core::work::domain::{
-    Agent, AgentName, DomainError, Message, Project, Run, RunEvent, RunId, SecretName, SecretScope,
-    Ticket, TicketKey, TicketStatus, WorkspaceName,
+    Agent, AgentName, Conversation, ConversationId, ConversationMessage, DomainError, Message,
+    Project, Run, RunEvent, RunId, SecretName, SecretScope, Ticket, TicketKey, TicketStatus,
+    WorkspaceName,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -75,6 +80,16 @@ struct Tickets {
 #[derive(Deserialize)]
 struct Messages {
     messages: Vec<MessageDto>,
+}
+
+#[derive(Deserialize)]
+struct Conversations {
+    conversations: Vec<ConversationDto>,
+}
+
+#[derive(Deserialize)]
+struct ConversationMessages {
+    messages: Vec<ConversationMessageDto>,
 }
 
 #[derive(Deserialize)]
@@ -381,6 +396,126 @@ impl UserClient {
             .collect::<Result<_, _>>()?)
     }
 
+    /// Opens a conversation with an agent (S9): it creates no ticket and no run.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an agent or project that is not in the workspace;
+    /// [`WorkError::Conflict`] for an agent not assigned to the project.
+    pub async fn open_conversation(
+        &self,
+        request: &OpenConversation,
+    ) -> Result<Conversation, WorkError> {
+        let body = OpenConversationBody {
+            agent: request.agent.to_string(),
+            project: request.project.clone(),
+            title: request.title.clone(),
+        };
+        let dto: ConversationDto = self
+            .send(Method::POST, &self.scoped("/conversations"), &body)
+            .await?;
+        Ok(Conversation::try_from(dto)?)
+    }
+
+    /// The conversations of the workspace, most recently updated first.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn conversations(
+        &self,
+        filter: &ConversationFilter,
+        limit: u32,
+    ) -> Result<Vec<Conversation>, WorkError> {
+        let mut path = self.scoped(&format!("/conversations?limit={limit}"));
+        if let Some(agent) = &filter.agent {
+            path.push_str("&agent=");
+            path.push_str(agent.as_str());
+        }
+        if let Some(project) = &filter.project {
+            path.push_str("&project=");
+            path.push_str(project);
+        }
+        let found: Conversations = self.get(&path).await?;
+        Ok(found
+            .conversations
+            .into_iter()
+            .map(Conversation::try_from)
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// A conversation by id.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn conversation(&self, id: &ConversationId) -> Result<Conversation, WorkError> {
+        let dto: ConversationDto = self
+            .get(&self.scoped(&format!("/conversations/{id}")))
+            .await?;
+        Ok(Conversation::try_from(dto)?)
+    }
+
+    /// The messages of a conversation after `after`, in order.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn conversation_messages(
+        &self,
+        id: &ConversationId,
+        after: u32,
+        limit: u32,
+    ) -> Result<Vec<ConversationMessage>, WorkError> {
+        let found: ConversationMessages = self
+            .get(&self.scoped(&format!(
+                "/conversations/{id}/messages?after={after}&limit={limit}"
+            )))
+            .await?;
+        Ok(found
+            .messages
+            .into_iter()
+            .map(ConversationMessage::try_from)
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Posts a human message to a conversation: it only appends to the thread.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`]; [`WorkError::Domain`] for an empty or too long text;
+    /// [`WorkError::Conflict`] when the conversation is closed.
+    pub async fn post_conversation_message(
+        &self,
+        id: &ConversationId,
+        text: &str,
+    ) -> Result<ConversationMessage, WorkError> {
+        let body = PostConversationMessageBody {
+            text: text.to_owned(),
+        };
+        let dto: ConversationMessageDto = self
+            .send(
+                Method::POST,
+                &self.scoped(&format!("/conversations/{id}/messages")),
+                &body,
+            )
+            .await?;
+        Ok(ConversationMessage::try_from(dto)?)
+    }
+
+    /// Closes a conversation; closing a closed one changes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn close_conversation(&self, id: &ConversationId) -> Result<Conversation, WorkError> {
+        let dto: ConversationDto = self
+            .conn
+            .json(
+                Method::POST,
+                &self.scoped(&format!("/conversations/{id}/close")),
+                None::<&()>,
+                Wait::Request,
+                Subject::default(),
+            )
+            .await?;
+        Ok(Conversation::try_from(dto)?)
+    }
+
     /// The runs of a ticket, oldest first.
     ///
     /// # Errors
@@ -523,9 +658,15 @@ impl UserClient {
             effort: overrides.effort,
             skills: overrides.skills,
             max_parallel_runs: overrides.max_parallel_runs,
-            talk: overrides.talk.map(|talk| TalkDto {
-                enabled: talk.enabled,
-            }),
+            talk: if overrides.talk.is_some() || overrides.talk_settings.is_some() {
+                Some(TalkDto::of(
+                    &overrides.talk.unwrap_or_default(),
+                    &overrides.talk_settings.unwrap_or_default(),
+                ))
+            } else {
+                None
+            },
+            guardrails: overrides.guardrails.as_ref().map(GuardrailsDto::from),
         };
         let dto: AgentDto = self
             .send(Method::POST, &self.scoped("/agents"), &body)
@@ -544,9 +685,8 @@ impl UserClient {
             profile: ProfileDto::from(&agent.profile),
             skills: agent.skills.clone(),
             max_parallel_runs: agent.max_parallel_runs,
-            talk: TalkDto {
-                enabled: agent.talk.enabled,
-            },
+            talk: TalkDto::of(&agent.talk, &agent.talk_settings),
+            guardrails: GuardrailsDto::from(&agent.guardrails),
             template: None,
         };
         let dto: AgentDto = self

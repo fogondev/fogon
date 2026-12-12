@@ -10,25 +10,29 @@ use std::path::Path;
 use async_trait::async_trait;
 use fogon_core::factory::application::StateError;
 use fogon_core::shared::domain::quote;
+use fogon_core::work::application::wire::GuardrailsDto;
 use fogon_core::work::application::{
-    Changes, Claimed, Committed, NewTicket, TicketFilter, WorkError, WorkStore,
+    Changes, Claimed, Committed, ConversationFilter, NewTicket, TicketFilter, WorkError, WorkStore,
 };
 use fogon_core::work::domain::{
-    Agent, AgentName, AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Failure,
-    KeyPrefix, Lease, Message, MessageId, NewMessage, Origin, Project, Repo, Requirements, Run,
-    RunEvent, RunId, RunStatus, RunUsage, TalkConfig, Ticket, TicketId, TicketKey, TicketResult,
+    Agent, AgentName, AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Conversation,
+    ConversationId, ConversationMessage, Failure, Guardrails, KeyPrefix, Lease, Message, MessageId,
+    NewConversationMessage, NewMessage, Origin, Project, Repo, Requirements, Run, RunEvent, RunId,
+    RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketId, TicketKey, TicketResult,
     TicketSession, Workspace, WorkspaceName, agent_of, apply_claim, plan,
 };
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::sqlite::SqliteRow;
-use sqlx::{AssertSqlSafe, Row, SqliteConnection};
+use sqlx::{AssertSqlSafe, Column, Row, SqliteConnection};
 
+use crate::conversations;
 use crate::schema::{
     WorkAgentProjects, WorkAgents, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns,
     WorkTickets, Workspaces,
 };
 use crate::store::SqliteStateStore;
+use crate::turns;
 
 /// The work store on the state database. Cloning it shares the connection.
 #[derive(Debug, Clone)]
@@ -133,11 +137,11 @@ pub(crate) fn flag(row: &SqliteRow, column: &str) -> Result<bool, WorkError> {
     Ok(int(row, column)? != 0)
 }
 
-fn db_u64(value: u64) -> i64 {
+pub(crate) fn db_u64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-fn not_found(kind: &'static str, id: &str) -> WorkError {
+pub(crate) fn not_found(kind: &'static str, id: &str) -> WorkError {
     WorkError::NotFound {
         kind,
         id: quote(id),
@@ -164,7 +168,27 @@ fn project_from(row: &SqliteRow) -> Result<Project, WorkError> {
         default_agent: opt_text(row, "default_agent")?
             .map(|name| AgentName::new(&name).map_err(|e| corrupt(&e)))
             .transpose()?,
+        guardrails: guardrails_from(row)?,
     })
+}
+
+/// The guardrails column of a project or an agent: JSON in the wire shape, null for none.
+fn guardrails_from(row: &SqliteRow) -> Result<Guardrails, WorkError> {
+    opt_text(row, "guardrails")?.map_or_else(
+        || Ok(Guardrails::default()),
+        |text| {
+            let dto: GuardrailsDto = serde_json::from_str(&text).map_err(|e| corrupt(&e))?;
+            Guardrails::try_from(dto).map_err(|e| corrupt(&e))
+        },
+    )
+}
+
+/// What the guardrails column keeps: null for none.
+fn guardrails_to(guardrails: &Guardrails) -> Option<String> {
+    if guardrails.is_empty() {
+        return None;
+    }
+    serde_json::to_string(&GuardrailsDto::from(guardrails)).ok()
 }
 
 /// The profile columns a project and an agent share.
@@ -203,13 +227,21 @@ fn agent_from(row: &SqliteRow) -> Result<Agent, WorkError> {
         talk: TalkConfig {
             enabled: flag(row, "talk_enabled")?,
         },
+        talk_settings: TalkSettings {
+            model: opt_text(row, "talk_model")?,
+            effort: opt_text(row, "talk_effort")?,
+            budget_tokens: opt_int(row, "talk_budget_tokens")?
+                .map(|v| u64::try_from(v).map_err(|e| corrupt(&e)))
+                .transpose()?,
+        },
+        guardrails: guardrails_from(row)?,
         template: opt_text(row, "template")?,
         created_at: int(row, "created_at")?,
         updated_at: int(row, "updated_at")?,
     })
 }
 
-const AGENT_COLUMNS: [WorkAgents; 18] = [
+const AGENT_COLUMNS: [WorkAgents; 22] = [
     WorkAgents::Workspace,
     WorkAgents::Name,
     WorkAgents::Instructions,
@@ -225,9 +257,13 @@ const AGENT_COLUMNS: [WorkAgents; 18] = [
     WorkAgents::Skills,
     WorkAgents::MaxParallelRuns,
     WorkAgents::TalkEnabled,
+    WorkAgents::TalkModel,
+    WorkAgents::TalkEffort,
+    WorkAgents::TalkBudgetTokens,
     WorkAgents::Template,
     WorkAgents::CreatedAt,
     WorkAgents::UpdatedAt,
+    WorkAgents::Guardrails,
 ];
 
 /// The repositories as the column keeps them: one per line, `*` before the home one.
@@ -312,7 +348,7 @@ fn message_from(row: &SqliteRow) -> Result<Message, WorkError> {
     })
 }
 
-fn run_from(row: &SqliteRow) -> Result<Run, WorkError> {
+pub(crate) fn run_from(row: &SqliteRow) -> Result<Run, WorkError> {
     let lease = match (
         opt_text(row, "lease_runtime")?,
         opt_int(row, "lease_expires_at")?,
@@ -362,6 +398,12 @@ fn run_from(row: &SqliteRow) -> Result<Run, WorkError> {
         started_at: opt_int(row, "started_at")?,
         finished_at: opt_int(row, "finished_at")?,
         rev: big(row, "rev")?,
+        // Only the rows of `work_conversation_turns` have the column.
+        conversation: if row.columns().iter().any(|c| c.name() == "conversation") {
+            opt_text(row, "conversation")?.map(ConversationId::new)
+        } else {
+            None
+        },
     })
 }
 
@@ -398,7 +440,7 @@ const TICKET_COLUMNS: [WorkTickets; 17] = [
     WorkTickets::Agent,
 ];
 
-const RUN_COLUMNS: [WorkRuns; 28] = [
+pub(crate) const RUN_COLUMNS: [WorkRuns; 28] = [
     WorkRuns::Id,
     WorkRuns::Ticket,
     WorkRuns::Project,
@@ -468,7 +510,7 @@ fn ticket_values(ticket: &Ticket) -> Vec<(WorkTickets, Expr)> {
     ]
 }
 
-fn run_values(run: &Run) -> Vec<(WorkRuns, Expr)> {
+pub(crate) fn run_values(run: &Run) -> Vec<(WorkRuns, Expr)> {
     let lease = run.lease.as_ref();
     let failure = run.failure.as_ref();
     vec![
@@ -835,7 +877,23 @@ fn agent_values(agent: &Agent) -> Vec<(WorkAgents, Expr)> {
             WorkAgents::TalkEnabled,
             i64::from(agent.talk.enabled).into(),
         ),
+        (
+            WorkAgents::TalkModel,
+            agent.talk_settings.model.clone().into(),
+        ),
+        (
+            WorkAgents::TalkEffort,
+            agent.talk_settings.effort.clone().into(),
+        ),
+        (
+            WorkAgents::TalkBudgetTokens,
+            agent.talk_settings.budget_tokens.map(db_u64).into(),
+        ),
         (WorkAgents::UpdatedAt, agent.updated_at.into()),
+        (
+            WorkAgents::Guardrails,
+            guardrails_to(&agent.guardrails).into(),
+        ),
     ]
 }
 
@@ -1017,6 +1075,7 @@ async fn unassign_agent_in(
 
 #[allow(clippy::too_many_lines)] // one flat upsert of the project's columns
 async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Result<(), WorkError> {
+    project.validate()?;
     let mut known = Query::select();
     known
         .column(Workspaces::Name)
@@ -1089,6 +1148,10 @@ async fn put_project_in(conn: &mut SqliteConnection, project: &Project) -> Resul
             project.profile.system_prompt.clone().into(),
         ),
         (WorkProjects::Repos, repos_to(&project.repos).into()),
+        (
+            WorkProjects::Guardrails,
+            guardrails_to(&project.guardrails).into(),
+        ),
         (
             WorkProjects::DefaultAgent,
             project
@@ -1508,6 +1571,70 @@ impl WorkStore for SqliteWorkStore {
             .transpose()
     }
 
+    async fn open_conversation(&self, conversation: &Conversation) -> Result<(), WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        conversations::open_in(&mut tx, conversation).await?;
+        tx.commit().await.map_err(|e| driver(&e))
+    }
+
+    async fn conversation(&self, id: &ConversationId) -> Result<Option<Conversation>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        conversations::get_in(&mut conn, id).await
+    }
+
+    async fn conversations(
+        &self,
+        workspace: &WorkspaceName,
+        filter: &ConversationFilter,
+        limit: u32,
+    ) -> Result<Vec<Conversation>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        conversations::list_in(&mut conn, workspace, filter, limit).await
+    }
+
+    async fn append_conversation_message(
+        &self,
+        message: NewConversationMessage,
+    ) -> Result<ConversationMessage, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let stored = conversations::append_in(&mut tx, message).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(stored)
+    }
+
+    async fn conversation_messages(
+        &self,
+        id: &ConversationId,
+        after: u32,
+        limit: u32,
+    ) -> Result<Vec<ConversationMessage>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        conversations::messages_in(&mut conn, id, after, limit).await
+    }
+
+    async fn set_conversation_session(
+        &self,
+        id: &ConversationId,
+        session: &str,
+        now: i64,
+    ) -> Result<Conversation, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let updated = conversations::set_session_in(&mut tx, id, session, now).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(updated)
+    }
+
+    async fn close_conversation(
+        &self,
+        id: &ConversationId,
+        now: i64,
+    ) -> Result<Conversation, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let closed = conversations::close_in(&mut tx, id, now).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(closed)
+    }
+
     async fn run(&self, id: &RunId) -> Result<Option<Run>, WorkError> {
         let mut conn = self.state.read().await.map_err(from_state)?;
         let mut select = select_runs();
@@ -1517,6 +1644,47 @@ impl WorkStore for SqliteWorkStore {
             .first()
             .map(run_from)
             .transpose()
+    }
+
+    async fn queue_turn(&self, turn: &Run) -> Result<bool, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let queued = turns::queue_in(&mut tx, turn).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(queued)
+    }
+
+    async fn turn(&self, id: &RunId) -> Result<Option<Run>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        turns::get_in(&mut conn, id).await
+    }
+
+    async fn turns_of(&self, conversation: &ConversationId) -> Result<Vec<Run>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        turns::of_conversation(&mut conn, conversation).await
+    }
+
+    async fn turns_in(&self, statuses: &[RunStatus]) -> Result<Vec<Run>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        turns::in_states(&mut conn, statuses).await
+    }
+
+    async fn commit_turn(&self, turn: &Run) -> Result<(), WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        turns::commit_in(&mut tx, turn).await?;
+        tx.commit().await.map_err(|e| driver(&e))
+    }
+
+    async fn claim_next_turn(
+        &self,
+        workspace: &WorkspaceName,
+        request: &ClaimRequest,
+        now: i64,
+        lease_ttl_ms: i64,
+    ) -> Result<Option<Run>, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let claimed = turns::claim_in(&mut tx, workspace, request, now, lease_ttl_ms).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(claimed)
     }
 
     async fn runs_of_ticket(&self, ticket: &TicketId) -> Result<Vec<Run>, WorkError> {
@@ -1599,7 +1767,7 @@ impl WorkStore for SqliteWorkStore {
     }
 }
 
-const PROJECT_COLUMNS: [WorkProjects; 15] = [
+const PROJECT_COLUMNS: [WorkProjects; 16] = [
     WorkProjects::Name,
     WorkProjects::Workspace,
     WorkProjects::KeyPrefix,
@@ -1615,6 +1783,7 @@ const PROJECT_COLUMNS: [WorkProjects; 15] = [
     WorkProjects::SystemPrompt,
     WorkProjects::Repos,
     WorkProjects::DefaultAgent,
+    WorkProjects::Guardrails,
 ];
 
 const MESSAGE_COLUMNS: [WorkMessages; 8] = [

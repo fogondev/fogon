@@ -389,6 +389,7 @@ async fn every_write_route_of_the_contract_records_an_entry() {
                 .replace("{runtime}", "nope")
                 .replace("{run}", "run-1")
                 .replace("{tool}", "tool")
+                .replace("{conversation}", "nope")
                 .replace("{id}", "nope");
             let before = entries(&w).len();
             let reply = w

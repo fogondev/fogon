@@ -1,16 +1,20 @@
 use std::sync::Arc;
 
+mod conversations;
+mod turns;
+pub use conversations::OpenConversation;
+
 use super::error::WorkError;
 use super::ports::{
     AgentTemplates, Changes, Clock, DomainEvent, EventBus, IdSource, NewTicket, NoAgentTemplates,
-    PromptPack, PromptSource, QueueWaker, TicketFilter, WorkStore,
+    NoPullStats, PromptPack, PromptSource, PullStats, QueueWaker, TicketFilter, WorkStore,
 };
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, AgentTemplate, Author, CancelEffect, ClaimRequest,
-    DEFAULT_TEMPLATE, DomainError, EventKind, Expiry, Failure, LEASE_TTL_MS, Lease, MAX_ATTEMPTS,
-    Message, MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent, RunId, RunStatus,
-    RunUsage, TalkConfig, Ticket, TicketDraft, TicketId, TicketKey, TicketResult, TicketSession,
-    TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
+    DEFAULT_TEMPLATE, DomainError, EventKind, Expiry, Failure, Guardrails, LEASE_TTL_MS, Lease,
+    MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent, RunId,
+    RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketDraft, TicketId, TicketKey,
+    TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
 };
 
 /// How many times a use case reads and writes again after a conflicting writer got in between.
@@ -174,6 +178,29 @@ pub struct RunTask {
     pub lease: Lease,
     /// The prompt pack (R4 fills it).
     pub prompt: PromptPack,
+    /// The guardrails of the run (S8): the project's layer merged with its agent's
+    /// ([`Guardrails::layered`]), as they were when it was claimed. The `limits` are already
+    /// folded into `run.max_minutes`, `prompt.max_tokens` and the project's profile; `commands`
+    /// and `network` are for the guard and the egress policy.
+    pub guardrails: Guardrails,
+}
+
+/// The guardrails of a run: the project's layer merged with its agent's (S8).
+fn effective_guardrails(project: &Project, agent: Option<&Agent>) -> Guardrails {
+    agent.map_or_else(
+        || project.guardrails.clone(),
+        |agent| Guardrails::layered(&project.guardrails, &agent.guardrails),
+    )
+}
+
+/// The profile with the ceilings of the guardrails folded into its limits, so the watchdog and the
+/// runtime enforce them as they enforce the profile's own.
+fn capped(mut profile: AgentProfile, guardrails: &Guardrails) -> AgentProfile {
+    if guardrails.limits.minutes.is_some() {
+        profile.limits_minutes = Some(guardrails.limits.cap_minutes(profile.max_minutes()));
+    }
+    profile.limits_tokens = guardrails.limits.cap_tokens(profile.limits_tokens);
+    profile
 }
 
 /// The answer to a heartbeat.
@@ -267,6 +294,10 @@ pub struct AgentOverrides {
     pub max_parallel_runs: Option<u32>,
     /// How it talks, instead of the template's.
     pub talk: Option<TalkConfig>,
+    /// The model, effort and budget of its conversations (the template has none).
+    pub talk_settings: Option<TalkSettings>,
+    /// Guardrails instead of the template's.
+    pub guardrails: Option<Guardrails>,
 }
 
 /// The control plane (D117): the use cases of the orchestrator over its ports.
@@ -279,6 +310,7 @@ pub struct ControlPlane {
     waker: Arc<dyn QueueWaker>,
     prompts: Arc<dyn PromptSource>,
     templates: Arc<dyn AgentTemplates>,
+    pull_stats: Arc<dyn PullStats>,
 }
 
 impl ControlPlane {
@@ -301,7 +333,16 @@ impl ControlPlane {
             waker,
             prompts,
             templates: Arc::new(NoAgentTemplates),
+            pull_stats: Arc::new(NoPullStats),
         }
+    }
+
+    /// Where the size of a pull request is read to judge it against the `pr` guardrails; without
+    /// one, a run under `pr` rules cannot link a pull request.
+    #[must_use]
+    pub fn with_pull_stats(mut self, stats: Arc<dyn PullStats>) -> Self {
+        self.pull_stats = stats;
+        self
     }
 
     /// The catalog agents are created from; without one, every creation is refused.
@@ -473,6 +514,8 @@ impl ControlPlane {
         agent.skills = overrides.skills.unwrap_or(source.skills);
         agent.max_parallel_runs = overrides.max_parallel_runs.or(source.max_parallel_runs);
         agent.talk = overrides.talk.unwrap_or(source.talk);
+        agent.talk_settings = overrides.talk_settings.unwrap_or_default();
+        agent.guardrails = overrides.guardrails.unwrap_or(source.guardrails);
         agent.template = Some(source.name);
         self.store.put_agent(&agent).await?;
         Ok(self
@@ -771,10 +814,10 @@ impl ControlPlane {
         project: &Project,
         named: Option<&AgentName>,
     ) -> Result<AgentProfile, WorkError> {
-        Ok(self
-            .agent_for(project, named)
-            .await?
-            .map_or_else(|| project.profile.clone(), |agent| agent.profile))
+        let agent = self.agent_for(project, named).await?;
+        let guardrails = effective_guardrails(project, agent.as_ref());
+        let profile = agent.map_or_else(|| project.profile.clone(), |agent| agent.profile);
+        Ok(capped(profile, &guardrails))
     }
 
     // ---- tickets and messages
@@ -1172,6 +1215,14 @@ impl ControlPlane {
         workspace: &WorkspaceName,
         request: &ClaimRequest,
     ) -> Result<Option<RunTask>, WorkError> {
+        // A person is waiting on a conversation's turn: it goes before the queue of tickets. Only
+        // a runtime that talks gets one: an older one would run it as a ticket's work.
+        if request.free_slots > 0
+            && request.talk
+            && let Some(task) = self.claim_turn(workspace, request).await?
+        {
+            return Ok(Some(task));
+        }
         let now = self.clock.now_ms();
         let Some(claimed) = self
             .store
@@ -1185,11 +1236,16 @@ impl ControlPlane {
         let agent = self
             .agent_for(&project, claimed.ticket.agent.as_ref())
             .await?;
+        let guardrails = effective_guardrails(&project, agent.as_ref());
         if let Some(agent) = &agent {
             project.profile = agent.profile.clone();
         }
-        let lease = claimed
-            .run
+        // The ceilings of the guardrails bind the run the way the profile's do: through the
+        // limits the runtime already enforces (S8).
+        project.profile = capped(project.profile, &guardrails);
+        let mut run = claimed.run;
+        run.max_minutes = guardrails.limits.cap_minutes(run.max_minutes);
+        let lease = run
             .lease
             .clone()
             .ok_or_else(|| WorkError::Corrupt("a claimed run has no lease".to_owned()))?;
@@ -1202,26 +1258,28 @@ impl ControlPlane {
             )
             .await?
             .into_iter()
-            .filter(|message| message.seq <= claimed.run.messages_to)
+            .filter(|message| message.seq <= run.messages_to)
             .collect();
-        let prompt = self
+        let mut prompt = self
             .prompts
             .pack_for(&claimed.ticket, &project, agent.as_ref(), &messages)
             .await?;
+        prompt.max_tokens = guardrails.limits.cap_tokens(prompt.max_tokens);
         self.bus.publish(DomainEvent::TicketStatusChanged {
             ticket: claimed.ticket.key.clone(),
             from: TicketStatus::Todo,
             to: TicketStatus::InProgress,
         });
         Ok(Some(RunTask {
-            session: claimed.run.session_in.clone(),
-            run: claimed.run,
+            session: run.session_in.clone(),
+            run,
             ticket: claimed.ticket,
             project,
             agent: agent.map(|agent| agent.name),
             messages,
             lease,
             prompt,
+            guardrails,
         }))
     }
 
@@ -1247,7 +1305,10 @@ impl ControlPlane {
         let lost = || WorkError::LeaseLost {
             run: run.to_string(),
         };
-        let found = self.store.run(run).await?.ok_or_else(lost)?;
+        let found = match self.store.run(run).await? {
+            Some(found) => found,
+            None => self.store.turn(run).await?.ok_or_else(lost)?,
+        };
         if found.holds(runtime, self.clock.now_ms()) {
             Ok(found)
         } else {
@@ -1281,6 +1342,7 @@ impl ControlPlane {
             changes.runs.push(run);
         }
         self.store.commit(changes).await?;
+        self.heartbeat_turns(runtime, now, &mut reply).await?;
         Ok(reply)
     }
 
@@ -1294,6 +1356,9 @@ impl ControlPlane {
 
     async fn start_once(&self, run: &RunId, runtime: &str) -> Result<Run, WorkError> {
         let mut held = self.held(run, runtime).await?;
+        if held.is_turn() {
+            return self.start_turn(held).await;
+        }
         let mut ticket = self.required_ticket_by_id(&held.ticket).await?;
         held.start(self.clock.now_ms())?;
         ticket.consumed_messages = ticket.consumed_messages.max(held.messages_to);
@@ -1332,7 +1397,11 @@ impl ControlPlane {
         runtime: &str,
         batch: &[RunEvent],
     ) -> Result<EventsAck, WorkError> {
-        let mut held = self.held(run, runtime).await?;
+        let held = self.held(run, runtime).await?;
+        if held.is_turn() {
+            return self.turn_events(held, batch).await;
+        }
+        let mut held = held;
         let last = self.store.last_event_seq(run).await?;
         // The run in the path decides: whatever run an event names, it belongs to this one.
         let batch: Vec<RunEvent> = batch
@@ -1401,6 +1470,9 @@ impl ControlPlane {
         completion: Completion,
     ) -> Result<Run, WorkError> {
         let mut held = self.held(run, runtime).await?;
+        if held.is_turn() {
+            return self.complete_turn(held, completion).await;
+        }
         let now = self.clock.now_ms();
         let mut ticket = self.required_ticket_by_id(&held.ticket).await?;
         let session = completion.outcome.session.clone();
@@ -1556,8 +1628,13 @@ impl ControlPlane {
 
     /// `link_pr`: records a pull request the agent opened on the ticket's result.
     ///
+    /// With `pr` guardrails (S8, T4.3) the pull request is read first: one over `max_lines` or
+    /// touching a protected path is not linked, the agent gets the reason as the tool's error, which the runtime records in the run's events as
+    /// the tool's result. A pull request that cannot be read is not linked either.
+    ///
     /// # Errors
-    /// [`WorkError::Domain`] for a URL that is not http(s) or when the ticket has too many.
+    /// [`WorkError::Domain`] for a URL that is not http(s) or when the ticket has too many;
+    /// [`WorkError::Forbidden`] for a pull request the guardrails refuse.
     pub async fn link_pull_request(&self, run: &Run, url: &str) -> Result<Ticket, WorkError> {
         if !is_pull_request_url(url) {
             return Err(
@@ -1565,6 +1642,13 @@ impl ControlPlane {
             );
         }
         let mut ticket = self.required_ticket_by_id(&run.ticket).await?;
+        let known = ticket
+            .result
+            .as_ref()
+            .is_some_and(|r| r.pull_requests.iter().any(|known| known == url));
+        if !known {
+            self.check_pull_request_rules(run, &ticket, url).await?;
+        }
         let result = ticket.result.get_or_insert_with(TicketResult::default);
         if !result.pull_requests.iter().any(|known| known == url) {
             if result.pull_requests.len() >= MAX_PULL_REQUESTS {
@@ -1583,6 +1667,47 @@ impl ControlPlane {
             })
             .await?;
         self.required_ticket_by_id(&ticket.id).await
+    }
+
+    /// The `pr` rules of the run's effective guardrails against the pull request at `url`.
+    async fn check_pull_request_rules(
+        &self,
+        run: &Run,
+        ticket: &Ticket,
+        url: &str,
+    ) -> Result<(), WorkError> {
+        let project = self.project(&run.project).await?;
+        let agent = self.agent_for(&project, ticket.agent.as_ref()).await?;
+        let rules = effective_guardrails(&project, agent.as_ref()).pr;
+        if rules.is_empty() {
+            return Ok(());
+        }
+        // The rules are the project's: a pull request opened on another repository would dodge them.
+        let own = github_repo_of_pull(url).filter(|pull| {
+            project
+                .repos
+                .iter()
+                .filter_map(|repo| github_repo_of_remote(&repo.url))
+                .any(|mine| mine == *pull)
+        });
+        if own.is_none() {
+            let named = github_repo_of_pull(url)
+                .map_or_else(|| url.to_owned(), |(o, r)| format!("{o}/{r}"));
+            return Err(WorkError::Forbidden(format!(
+                "pull request not linked: {named} is not a repository of the project, so guardrails.pr cannot be checked"
+            )));
+        }
+        let why = match self.pull_stats.change_of(url).await {
+            Ok(change) => rules.violations(&change).join("; and "),
+            // Fail closed: a rule that cannot be checked is not a rule that passed.
+            Err(e) => format!("its size cannot be checked against guardrails.pr ({e})"),
+        };
+        if why.is_empty() {
+            return Ok(());
+        }
+        Err(WorkError::Forbidden(format!(
+            "pull request not linked: {why}"
+        )))
     }
 
     // ---- the sweep
@@ -1628,6 +1753,7 @@ impl ControlPlane {
                 self.bus.publish(event);
             }
         }
+        self.sweep_turns(None, &mut report).await?;
         if !report.requeued.is_empty() || !report.retried.is_empty() {
             self.waker.wake();
         }
@@ -1711,6 +1837,7 @@ impl ControlPlane {
                 self.bus.publish(event);
             }
         }
+        self.sweep_turns(Some(runtime), &mut report).await?;
         if !report.requeued.is_empty() || !report.retried.is_empty() {
             self.waker.wake();
         }
@@ -1884,13 +2011,14 @@ impl ControlPlane {
     }
 
     async fn required_run(&self, id: &RunId) -> Result<Run, WorkError> {
-        self.store
-            .run(id)
-            .await?
-            .ok_or_else(|| WorkError::NotFound {
-                kind: "run",
-                id: id.to_string(),
-            })
+        let found = match self.store.run(id).await? {
+            Some(found) => Some(found),
+            None => self.store.turn(id).await?,
+        };
+        found.ok_or_else(|| WorkError::NotFound {
+            kind: "run",
+            id: id.to_string(),
+        })
     }
 
     /// A ticket by key.
@@ -1956,4 +2084,27 @@ impl ControlPlane {
     ) -> Result<Vec<RunEvent>, WorkError> {
         self.store.events(run, after, limit).await
     }
+}
+
+/// `(owner, repo)` of a `https://github.com/<owner>/<repo>/pull/<n>` URL, lowercased.
+fn github_repo_of_pull(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("https://github.com/")?;
+    let mut parts = rest.split('/');
+    let (owner, repo, pull, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    (pull == "pull" && !number.is_empty() && !owner.is_empty() && !repo.is_empty())
+        .then(|| (owner.to_lowercase(), repo.to_lowercase()))
+}
+
+/// `(owner, repo)` of a GitHub remote (`https://github.com/o/r(.git)` or `git@github.com:o/r(.git)`),
+/// lowercased; `None` for any other host.
+fn github_repo_of_remote(remote: &str) -> Option<(String, String)> {
+    let path = remote
+        .strip_prefix("https://github.com/")
+        .or_else(|| remote.strip_prefix("git@github.com:"))
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))?;
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, repo) = path.split_once('/')?;
+    (!owner.is_empty() && !repo.is_empty() && !repo.contains('/'))
+        .then(|| (owner.to_lowercase(), repo.to_lowercase()))
 }

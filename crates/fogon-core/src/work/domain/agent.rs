@@ -1,6 +1,7 @@
 use std::fmt;
 
 use super::error::DomainError;
+use super::guardrails::Guardrails;
 use super::project::AgentProfile;
 use super::workspace::{MAX_NAME_CHARS, WorkspaceName, is_valid_name};
 
@@ -88,6 +89,75 @@ pub struct TalkConfig {
     pub enabled: bool,
 }
 
+/// The most characters of a model id.
+const MAX_MODEL: usize = 100;
+
+/// The token budget of a conversation when its agent sets none (S9): input plus output tokens of
+/// all its turns.
+pub const DEFAULT_TALK_BUDGET_TOKENS: u64 = 200_000;
+
+/// What a conversation turn of an agent runs with and may spend (S9, D145): the `talk` model and
+/// effort replace the agent's own for turns (each unset falls back to the profile's), and the
+/// budget caps what a whole conversation spends. It lives apart from [`TalkConfig`] so a
+/// declarative file that carries only `enabled` leaves it as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TalkSettings {
+    /// The model of the turns; the agent's own when absent.
+    pub model: Option<String>,
+    /// The reasoning effort of the turns (`low`, `medium`, `high`); the agent's own when absent.
+    pub effort: Option<String>,
+    /// The tokens (input plus output) a conversation may spend over all its turns;
+    /// [`DEFAULT_TALK_BUDGET_TOKENS`] when absent.
+    pub budget_tokens: Option<u64>,
+}
+
+impl TalkSettings {
+    /// The budget of a conversation of the agent.
+    #[must_use]
+    pub fn budget(&self) -> u64 {
+        self.budget_tokens.unwrap_or(DEFAULT_TALK_BUDGET_TOKENS)
+    }
+
+    /// Checks what a store must not keep: a model id of letters, digits and `- _ . : / [ ]`, an
+    /// effort of `low`, `medium` or `high` (the rules of the agent's own model and effort in the
+    /// configuration file), and a budget of at least one token.
+    ///
+    /// # Errors
+    /// [`DomainError::Invalid`] naming the field.
+    pub fn validate(&self) -> Result<(), DomainError> {
+        if let Some(model) = &self.model {
+            let trimmed = model.trim();
+            let valid = !trimmed.is_empty()
+                && trimmed == model
+                && trimmed.chars().count() <= MAX_MODEL
+                && trimmed.chars().all(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, '-' | '_' | '.' | ':' | '/' | '[' | ']')
+                });
+            if !valid {
+                return Err(DomainError::Invalid(format!(
+                    "talk.model {} is not a model id (letters, digits and - _ . : / [ ], at most {MAX_MODEL} characters)",
+                    crate::shared::domain::quote(model)
+                )));
+            }
+        }
+        if let Some(effort) = &self.effort
+            && !matches!(effort.as_str(), "low" | "medium" | "high")
+        {
+            return Err(DomainError::Invalid(format!(
+                "talk.effort {} is not one of: low, medium, high",
+                crate::shared::domain::quote(effort)
+            )));
+        }
+        if self.budget_tokens == Some(0) {
+            return Err(DomainError::Invalid(
+                "talk.budget_tokens must be at least 1 (leave it out for the default)".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// An agent of a workspace: who works on the tickets of the projects it is assigned to (D138).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
@@ -105,6 +175,10 @@ pub struct Agent {
     pub max_parallel_runs: Option<u32>,
     /// How it talks.
     pub talk: TalkConfig,
+    /// The model, effort and budget of its conversations.
+    pub talk_settings: TalkSettings,
+    /// What the platform enforces around its runs (S8); the project's layer merges with it.
+    pub guardrails: Guardrails,
     /// The template it was created from; an edit never changes it.
     pub template: Option<String>,
     /// When it was created, Unix milliseconds.
@@ -125,6 +199,8 @@ impl Agent {
             skills: Vec::new(),
             max_parallel_runs: None,
             talk: TalkConfig::default(),
+            talk_settings: TalkSettings::default(),
+            guardrails: Guardrails::default(),
             template: None,
             created_at: now,
             updated_at: now,
@@ -135,14 +211,16 @@ impl Agent {
     ///
     /// # Errors
     /// [`DomainError::Invalid`] when `max_parallel_runs` is zero: an agent that may never run is
-    /// better off deleted, and `None` is how to say no cap.
+    /// better off deleted, and `None` is how to say no cap; when its talk settings or guardrails
+    /// are not valid.
     pub fn validate(&self) -> Result<(), DomainError> {
         if self.max_parallel_runs == Some(0) {
             return Err(DomainError::Invalid(
                 "max_parallel_runs must be at least 1 (leave it out for no cap)".to_owned(),
             ));
         }
-        Ok(())
+        self.talk_settings.validate()?;
+        self.guardrails.validate()
     }
 }
 
@@ -168,4 +246,6 @@ pub struct AgentTemplate {
     pub talk: TalkConfig,
     /// The runs of it that may be active at once.
     pub max_parallel_runs: Option<u32>,
+    /// The guardrails a new agent starts with.
+    pub guardrails: Guardrails,
 }

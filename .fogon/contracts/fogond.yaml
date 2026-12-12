@@ -1,3 +1,19 @@
+# T5.3 (talk settings and the token budget, S9, D145; 2.7.0, additive): `AgentTalk` also carries `model`, `effort` and
+# `budget_tokens` (null when unset: the agent's own model and effort, and the default budget of 200000 tokens), which
+# `createAgent` and `updateAgent` take (null clears one). `Conversation` shows `spent_tokens` and `budget_tokens`: the
+# input plus output tokens its turns have spent and what it may spend. `postConversationMessage` answers
+# `409 budget_exhausted` once the budget is spent: nothing is stored and no turn is queued.
+# T5.1 (conversations, S9, D145; 2.6.0, additive): `listConversations`, `openConversation`, `getConversation`,
+# `listConversationMessages`, `postConversationMessage` and `closeConversation` are new, with the schemas `Conversation`,
+# `ConversationList`, `ConversationMessage`, `ConversationMessageList`, `ConversationOpen` and `ConversationPost`. A
+# conversation is not a ticket (it replaces D119's chat-as-ticket for talking with an agent): it belongs to a workspace
+# and an agent, optionally to one project the agent is assigned to, and has its own numbered thread. Posting only
+# appends to the thread: no ticket and no run (the turn that answers comes later). The desktop chat of a project keeps
+# working as before (`/v1/chat/...`).
+# T6.3 (agent memory in the desktop, S10, D146; 2.5.0, additive): `listAgentMemoryProposals`, `approveAgentMemoryProposal`
+# and `rejectAgentMemoryProposal` are new, with the schema `AgentMemoryProposal`, and the error `501 not_supported`
+# (a remote orchestrator keeps the memory on its own machine). What an agent writes with `scope: agent` waits there until
+# a person approves it; approving is the only way into an agent space.
 # T2.5 (agents in the desktop, S1, S12, D138; 2.3.0, additive): `listAgents`, `createAgent`, `getAgent`, `updateAgent`,
 # `deleteAgent`, `listAgentTemplates`, `assignAgent`, `unassignAgent` and `setDefaultAgent` are new, with the schemas
 # `Agent`, `AgentTemplate`, `AgentCreate`, `AgentUpdate` and `AgentRef`. Writes use `POST` and `DELETE` only (the
@@ -75,7 +91,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 2.4.0
+  version: 2.7.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -103,6 +119,7 @@ tags:
   - name: pass
   - name: writes
   - name: chat
+  - name: conversations
   - name: approvals
   - name: problems
   - name: events
@@ -716,6 +733,64 @@ paths:
         "204": { description: Deleted. }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/agents/{agent}/memory/proposals:
+    parameters:
+      - $ref: "#/components/parameters/Agent"
+      - $ref: "#/components/parameters/WorkspaceQuery"
+    get:
+      tags: [agents]
+      operationId: listAgentMemoryProposals
+      x-fogon-part: AG1
+      summary: What the agent proposed for its own memory and a person has not decided yet, oldest first (D146).
+      description: >-
+        Each proposal says which ticket's run wrote it. `404 not_found` when the workspace has no such agent,
+        `501 not_supported` when the orchestrator is a remote one (its memory is on its own machine).
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [proposals]
+                properties:
+                  proposals:
+                    type: array
+                    items: { $ref: "#/components/schemas/AgentMemoryProposal" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/agents/{agent}/memory/proposals/{id}/approve:
+    parameters:
+      - $ref: "#/components/parameters/Agent"
+      - $ref: "#/components/parameters/WorkspaceQuery"
+      - $ref: "#/components/parameters/ProposalId"
+    post:
+      tags: [agents, writes]
+      operationId: approveAgentMemoryProposal
+      x-fogon-part: AG1
+      summary: Approves a proposal; it becomes an entry of the agent's memory.
+      description: >-
+        `404 not_found` when it was decided already or the agent has no such proposal. The only way into
+        an agent space: no agent writes one directly (D146).
+      responses:
+        "204": { description: Approved. }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/agents/{agent}/memory/proposals/{id}/reject:
+    parameters:
+      - $ref: "#/components/parameters/Agent"
+      - $ref: "#/components/parameters/WorkspaceQuery"
+      - $ref: "#/components/parameters/ProposalId"
+    post:
+      tags: [agents, writes]
+      operationId: rejectAgentMemoryProposal
+      x-fogon-part: AG1
+      summary: Rejects a proposal; it is discarded and nothing joins the agent's memory.
+      description: "`404 not_found` when it was decided already or the agent has no such proposal."
+      responses:
+        "204": { description: Rejected. }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/agent-templates:
     get:
       tags: [agents]
@@ -1275,6 +1350,145 @@ paths:
         "503": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/conversations:
+    get:
+      tags: [conversations]
+      operationId: listConversations
+      x-fogon-part: T5.1
+      summary: The conversations of a workspace, the most recently updated first (S9, D145).
+      description: >-
+        `workspace` names the workspace (`default` when it is left out); a name that is not a workspace name is
+        `400 invalid_query`, like a bad `agent` or `limit`. In setup mode this is `409 setup_required`;
+        `502 orchestrator_unavailable` when a remote orchestrator cannot be read or refuses the token.
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceQuery"
+        - name: agent
+          in: query
+          required: false
+          description: Only this agent's conversations.
+          schema: { type: string, minLength: 1, maxLength: 32, pattern: "^[a-z][a-z0-9-]*$" }
+        - name: project
+          in: query
+          required: false
+          description: Only conversations about this project.
+          schema: { type: string, minLength: 1, maxLength: 64 }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [conversations, writes]
+      operationId: openConversation
+      x-fogon-part: T5.1
+      summary: Opens a conversation with an agent of the workspace (S9).
+      description: >-
+        It creates no ticket and no run. `404 not_found` for an agent that is not in the workspace or a project that is
+        not one of it, `409 conflict` when the agent is not assigned to the project, `400 invalid_name` for an agent
+        name that is not valid, `400 invalid_body` for anything else the body gets wrong (an unknown member, a title over
+        120 characters).
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceQuery"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConversationOpen" }
+      responses:
+        "201":
+          description: Opened.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/conversations/{conversation}:
+    parameters:
+      - $ref: "#/components/parameters/Conversation"
+      - $ref: "#/components/parameters/WorkspaceQuery"
+    get:
+      tags: [conversations]
+      operationId: getConversation
+      x-fogon-part: T5.1
+      summary: One conversation. `404 not_found` for one that is not in the workspace.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/conversations/{conversation}/messages:
+    parameters:
+      - $ref: "#/components/parameters/Conversation"
+      - $ref: "#/components/parameters/WorkspaceQuery"
+    get:
+      tags: [conversations]
+      operationId: listConversationMessages
+      x-fogon-part: T5.1
+      summary: The thread after `after` (a message `seq`), in order.
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationMessageList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [conversations, writes]
+      operationId: postConversationMessage
+      x-fogon-part: T5.1
+      summary: A human message of the conversation, at most 16 KiB.
+      description: >-
+        It only appends to the thread: no ticket is created and no run is queued. `400 invalid_body` for an empty text
+        or one over 16 KiB, `409 conflict` when the conversation is closed, `409 budget_exhausted` when its turns spent
+        the conversation's token budget (nothing is stored and no turn is queued).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConversationPost" }
+      responses:
+        "201":
+          description: Posted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationMessage" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/conversations/{conversation}/close:
+    parameters:
+      - $ref: "#/components/parameters/Conversation"
+      - $ref: "#/components/parameters/WorkspaceQuery"
+    post:
+      tags: [conversations, writes]
+      operationId: closeConversation
+      x-fogon-part: T5.1
+      summary: Closes a conversation; it stays readable and takes no more messages. Closing a closed one changes nothing.
+      responses:
+        "200":
+          description: Closed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
 components:
   securitySchemes:
     bearer:
@@ -1319,6 +1533,18 @@ components:
       required: true
       description: The name of an agent of the workspace, as `listAgents` returns it.
       schema: { type: string, minLength: 1, maxLength: 64 }
+    Conversation:
+      name: conversation
+      in: path
+      required: true
+      description: The id of a conversation, as `listConversations` returns it.
+      schema: { type: string, minLength: 1, maxLength: 64 }
+    ProposalId:
+      name: id
+      in: path
+      required: true
+      description: The id of a proposal, as `listAgentMemoryProposals` returns it.
+      schema: { type: integer, minimum: 1 }
     IssueKey:
       name: key
       in: path
@@ -1338,9 +1564,9 @@ components:
         Any error. Status and `code`: 400 `invalid_query`, `invalid_period`, `invalid_role`, `invalid_reason`,
         `invalid_comment`, `invalid_title`, `invalid_path`, `invalid_name`, `invalid_token`, `invalid_body`,
         `invalid_choice`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`,
-        `origin_not_allowed`, `forbidden` (the orchestrator refused the action for this token's role); 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`;
+        `origin_not_allowed`, `forbidden` (the orchestrator refused the action for this token's role); 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`, `budget_exhausted`;
         413 `payload_too_large`;
-        415 `unsupported_media_type`; 502 `orchestrator_unavailable`, `github_unavailable`; 503 `too_many_streams`;
+        415 `unsupported_media_type`; 501 `not_supported`; 502 `orchestrator_unavailable`, `github_unavailable`; 503 `too_many_streams`;
         500 `internal`.
       content:
         application/json:
@@ -1590,6 +1816,16 @@ components:
       required: [enabled]
       properties:
         enabled: { type: boolean, description: Whether the agent can be talked to. }
+        model:
+          type: [string, "null"]
+          description: The model of its conversation turns; its own model when null.
+        effort:
+          type: [string, "null"]
+          description: The reasoning effort of its turns (`low`, `medium`, `high`); its own when null.
+        budget_tokens:
+          type: [integer, "null"]
+          minimum: 1
+          description: The input plus output tokens a conversation with it may spend; 200000 when null.
 
     Agent:
       type: object
@@ -1670,6 +1906,75 @@ components:
         effort: { type: [string, "null"] }
         max_parallel_runs: { type: [integer, "null"], minimum: 1 }
         talk: { $ref: "#/components/schemas/AgentTalk" }
+
+    Conversation:
+      type: object
+      required: [id, workspace, agent, project, title, status, spent_tokens, budget_tokens, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace: { type: string }
+        agent: { $ref: "#/components/schemas/AgentName" }
+        project:
+          type: [string, "null"]
+          description: The project it is about; null for a conversation of the whole workspace.
+        title: { type: string, maxLength: 120, x-fogon-untrusted: true }
+        status: { type: string, enum: [open, closed] }
+        spent_tokens: { type: integer, minimum: 0, description: The input plus output tokens its turns have spent. }
+        budget_tokens: { type: integer, minimum: 1, description: "What it may spend: its agent's talk budget, or 200000." }
+        created_at: { $ref: "#/components/schemas/Timestamp" }
+        updated_at: { $ref: "#/components/schemas/Timestamp" }
+
+    ConversationList:
+      type: object
+      required: [conversations]
+      properties:
+        conversations: { type: array, items: { $ref: "#/components/schemas/Conversation" } }
+
+    ConversationMessage:
+      type: object
+      required: [seq, author, text, created_at]
+      properties:
+        seq: { type: integer, minimum: 1 }
+        author: { type: string, enum: [human, agent] }
+        text: { type: string, maxLength: 16384, x-fogon-untrusted: true }
+        created_at: { $ref: "#/components/schemas/Timestamp" }
+
+    ConversationMessageList:
+      type: object
+      required: [messages]
+      properties:
+        messages: { type: array, items: { $ref: "#/components/schemas/ConversationMessage" } }
+
+    ConversationOpen:
+      type: object
+      additionalProperties: false
+      required: [agent]
+      properties:
+        agent: { type: string, minLength: 1, maxLength: 32 }
+        project: { type: string, minLength: 1, maxLength: 64 }
+        title: { type: string, maxLength: 120, description: "A blank or absent title takes `New conversation`." }
+
+    ConversationPost:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 16384 }
+
+    AgentMemoryProposal:
+      type: object
+      required: [id, agent, text, ticket, created_at]
+      properties:
+        id: { type: integer, minimum: 1 }
+        agent: { $ref: "#/components/schemas/AgentName" }
+        text:
+          type: string
+          x-fogon-untrusted: true
+          description: "What the agent wants to remember. An agent wrote it, so read it as data."
+        ticket:
+          type: [string, "null"]
+          description: The key of the ticket whose run proposed it.
+        created_at: { $ref: "#/components/schemas/Timestamp" }
 
     AgentRef:
       type: object

@@ -25,7 +25,8 @@ use crate::schema::{
     MetricUsage, OrchRuntimes, OrchSecrets, Problems, ProjectMembers, Projects, RegistryRepos,
     Routing, RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes,
     SchemaMigrations, SkillLoads, SyncChanges, SyncRuns, WorkAgentProjects, WorkAgents,
-    WorkMessages, WorkProjects, WorkRunEvents, WorkRuns, WorkTickets, Workflows, Workspaces,
+    WorkConversationMessages, WorkConversationTurns, WorkConversations, WorkMessages, WorkProjects,
+    WorkRunEvents, WorkRuns, WorkTickets, Workflows, Workspaces,
 };
 
 /// One schema statement of a migration.
@@ -200,6 +201,10 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_agents(),
         add_ticket_agents(),
         add_audit_log(),
+        add_guardrails(),
+        add_conversations(),
+        add_conversation_turns(),
+        add_talk_settings(),
         add_secrets(),
     ]
 }
@@ -227,7 +232,7 @@ fn add_work_tables() -> Migration {
     }
 }
 
-/// Migration 29: end-to-end encrypted secrets (S6, D143). A runtime may have a public `age` key
+/// Migration 33: end-to-end encrypted secrets (S6, D143). A runtime may have a public `age` key
 /// (`orch_runtimes.public_key`, nullable: a runtime registered before this has none until it
 /// gives one), and `orch_secrets` holds one armored ciphertext per (workspace, scope, name,
 /// runtime), the scope being `agent:<name>` or `project:<name>`. No plaintext column exists.
@@ -235,7 +240,7 @@ fn add_work_tables() -> Migration {
 /// file (`NewerSchema`).
 fn add_secrets() -> Migration {
     Migration {
-        version: 29,
+        version: 33,
         name: "add_secrets",
         statements: vec![
             add_to(OrchRuntimes::Table, null_text_col(OrchRuntimes::PublicKey)),
@@ -258,6 +263,172 @@ fn add_secrets() -> Migration {
                     )
                     .take(),
             ),
+        ],
+    }
+}
+
+/// Migration 32: the talk settings of agents (S9, T5.3): the model and effort of the conversation
+/// turns and the token budget of a conversation, three nullable columns on `work_agents` (null:
+/// the agent's own model and effort, and the default budget). Additive: no pre-migration backup,
+/// but a build that does not know this migration refuses the file (`NewerSchema`).
+fn add_talk_settings() -> Migration {
+    Migration {
+        version: 32,
+        name: "add_talk_settings",
+        statements: vec![
+            add_to(WorkAgents::Table, null_text_col(WorkAgents::TalkModel)),
+            add_to(WorkAgents::Table, null_text_col(WorkAgents::TalkEffort)),
+            add_to(
+                WorkAgents::Table,
+                null_big_col(WorkAgents::TalkBudgetTokens),
+            ),
+        ],
+    }
+}
+
+/// Migration 31: the turns of conversations (S9, T5.2). `work_conversation_turns` has the columns of
+/// `work_runs` except `ticket`, plus the `conversation` each turn answers: a turn is a run of a
+/// conversation, kept apart from the runs of tickets so their counts and queue are untouched. No
+/// foreign keys, as in migrations 27 and 30: the store checks the conversation when it queues a
+/// turn. The queue index serves the claim; the conversation index serves "is a turn active".
+/// Additive: no pre-migration backup, but a build that does not know this migration refuses the
+/// file (`NewerSchema`).
+fn add_conversation_turns() -> Migration {
+    let table = || sea_query::Alias::new("work_conversation_turns");
+    let alias = sea_query::Alias::new;
+    let mut create = Table::create();
+    create.table(table());
+    // `t` text, `b` big integer; an `n` after it is nullable.
+    for (name, kind) in [
+        ("id", "t"),
+        ("conversation", "t"),
+        ("project", "t"),
+        ("attempt", "b"),
+        ("status", "t"),
+        ("required_provider", "t"),
+        ("required_runtime", "tn"),
+        ("required_label", "tn"),
+        ("retry_lost", "b"),
+        ("max_minutes", "b"),
+        ("runtime", "tn"),
+        ("lease_runtime", "tn"),
+        ("lease_expires_at", "bn"),
+        ("lease_heartbeat_at", "bn"),
+        ("cancel_requested", "b"),
+        ("session_in", "tn"),
+        ("session_out", "tn"),
+        ("messages_to", "b"),
+        ("input_tokens", "b"),
+        ("output_tokens", "b"),
+        ("cache_read_tokens", "b"),
+        ("cache_creation_tokens", "b"),
+        ("failure_code", "tn"),
+        ("failure_text", "tn"),
+        ("queued_at", "b"),
+        ("started_at", "bn"),
+        ("finished_at", "bn"),
+        ("rev", "b"),
+    ] {
+        create.col(match kind {
+            "t" => text_col(alias(name)),
+            "tn" => null_text_col(alias(name)),
+            "b" => big_col(alias(name)),
+            _ => null_big_col(alias(name)),
+        });
+    }
+    create.primary_key(Index::create().col(alias("id")));
+    Migration {
+        version: 31,
+        name: "add_conversation_turns",
+        statements: vec![
+            create_table(create.take()),
+            create_index(
+                Index::create()
+                    .name("idx_work_conversation_turns_queue")
+                    .table(table())
+                    .col(alias("status"))
+                    .col(alias("queued_at"))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_conversation_turns_conversation")
+                    .table(WorkConversationTurns::Table)
+                    .col(WorkConversationTurns::Conversation)
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// Migration 30: conversations (S9, D145), their own entity and not a ticket. `work_conversations`
+/// holds one row per conversation: its workspace, its agent, its project (null for a conversation
+/// of the whole workspace), its title, the provider session its turns resume (null until the
+/// first turn), whether it is `open` or `closed`, and when it was created and last touched.
+/// `work_conversation_messages` is its thread, keyed by `(conversation, seq)`. No foreign keys, as
+/// in migration 27: the store checks that the agent and the project are in the workspace when it
+/// opens the conversation. The index serves the newest-first listing of a workspace. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`).
+fn add_conversations() -> Migration {
+    Migration {
+        version: 30,
+        name: "add_conversations",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(WorkConversations::Table)
+                    .col(text_col(WorkConversations::Id))
+                    .col(text_col(WorkConversations::Workspace))
+                    .col(text_col(WorkConversations::Agent))
+                    .col(null_text_col(WorkConversations::Project))
+                    .col(text_col(WorkConversations::Title))
+                    .col(null_text_col(WorkConversations::ProviderSession))
+                    .col(text_col(WorkConversations::Status))
+                    .col(big_col(WorkConversations::CreatedAt))
+                    .col(big_col(WorkConversations::UpdatedAt))
+                    .primary_key(Index::create().col(WorkConversations::Id))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_conversations_workspace")
+                    .table(WorkConversations::Table)
+                    .col(WorkConversations::Workspace)
+                    .col(WorkConversations::UpdatedAt)
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(WorkConversationMessages::Table)
+                    .col(text_col(WorkConversationMessages::Conversation))
+                    .col(big_col(WorkConversationMessages::Seq))
+                    .col(text_col(WorkConversationMessages::Author))
+                    .col(text_col(WorkConversationMessages::Text))
+                    .col(big_col(WorkConversationMessages::At))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkConversationMessages::Conversation)
+                            .col(WorkConversationMessages::Seq),
+                    )
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// Migration 29: the guardrails of agents and projects (S8, T4.1). One nullable JSON text column on
+/// each of `work_agents` and `work_projects` (null: no guardrails), written and read through the
+/// wire shape of `fogon-core` so the stored text is validated like any request. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`).
+fn add_guardrails() -> Migration {
+    Migration {
+        version: 29,
+        name: "add_guardrails",
+        statements: vec![
+            add_to(WorkAgents::Table, null_text_col(WorkAgents::Guardrails)),
+            add_to(WorkProjects::Table, null_text_col(WorkProjects::Guardrails)),
         ],
     }
 }

@@ -7,11 +7,13 @@ pub mod audit_conformance;
 mod auth;
 pub mod auth_conformance;
 pub mod conformance;
+pub mod conversation_conformance;
 mod doubles;
 pub mod driver_conformance;
 mod memory;
 mod secrets;
 pub mod secrets_conformance;
+pub mod turn_conformance;
 
 pub use audit::InMemoryAuditLog;
 pub use auth::{AuthHarness, InMemoryAuthStore, PlainCrypto};

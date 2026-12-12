@@ -1131,6 +1131,8 @@ dependencies = [
  "fogon-brasa",
  "fogon-claude-code",
  "fogon-core",
+ "fogon-github",
+ "fogon-host-runtime",
  "fogon-launcher",
  "fogon-orchestrator-client",
  "fogon-orchestrator-http",
@@ -1156,6 +1158,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -1212,8 +1215,11 @@ version = "2026.12.0"
 dependencies = [
  "async-trait",
  "axum",
+ "brasa-core",
+ "brasa-sqlite",
  "clap",
  "fogon-app",
+ "fogon-brasa",
  "fogon-claude-code",
  "fogon-core",
  "fogon-github",
@@ -1352,6 +1358,7 @@ dependencies = [
  "fogon-core",
  "sea-query",
  "sea-query-sqlx",
+ "serde_json",
  "sqlx",
  "tempfile",
  "thiserror 2.0.21",

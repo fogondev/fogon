@@ -16,7 +16,7 @@ use super::{
     Canceller, Decoded, DriverError, Invocation, LaunchError, Launcher, Process, ProcessExit,
     ProviderDriver, RunOwner, StreamDecoder, StreamEnd, Turn, Workspace, WorkspaceError,
 };
-use crate::work::domain::{EventKind, RunUsage, TicketKey};
+use crate::work::domain::{AgentName, ConversationId, EventKind, RunUsage, TicketKey};
 
 /// What one scripted process does: prints its lines, then exits with `exit`.
 #[derive(Debug, Clone)]
@@ -279,6 +279,18 @@ impl Workspace for StubWorkspace {
         &self,
         _project: &str,
         _ticket: &TicketKey,
+    ) -> Result<PathBuf, WorkspaceError> {
+        match &self.refuse {
+            Some(reason) => Err(WorkspaceError(reason.clone())),
+            None => Ok(self.dir.clone()),
+        }
+    }
+
+    async fn prepare_talk(
+        &self,
+        _project: &str,
+        _agent: Option<&AgentName>,
+        _conversation: &ConversationId,
     ) -> Result<PathBuf, WorkspaceError> {
         match &self.refuse {
             Some(reason) => Err(WorkspaceError(reason.clone())),

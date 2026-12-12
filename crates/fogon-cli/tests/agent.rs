@@ -106,6 +106,49 @@ fn an_agent_is_created_from_the_generic_template_listed_and_shown() {
 }
 
 #[test]
+fn talk_model_effort_and_budget_are_set_at_creation_and_shown() {
+    let rig = Rig::start();
+    let created = rig.agent(&[
+        "create",
+        "talker",
+        "--model",
+        "opus",
+        "--talk-model",
+        "sonnet",
+        "--talk-effort",
+        "low",
+        "--talk-budget",
+        "50000",
+    ]);
+    assert_eq!(created.status.code(), Some(0), "{}", text(&created.stderr));
+    let shown = text(&rig.agent(&["show", "talker"]).stdout);
+    assert!(shown.contains("model: opus"), "{shown}");
+    assert!(shown.contains("talk model: sonnet"), "{shown}");
+    assert!(shown.contains("talk effort: low"), "{shown}");
+    assert!(shown.contains("talk budget: 50000 tokens"), "{shown}");
+
+    // Unset: the agent's own, and the default budget says so.
+    rig.agent(&["create", "plain"]);
+    let plain = text(&rig.agent(&["show", "plain"]).stdout);
+    assert!(plain.contains("talk model: (the agent's own)"), "{plain}");
+    assert!(plain.contains("talk effort: (the agent's own)"), "{plain}");
+    assert!(
+        plain.contains("talk budget: 200000 tokens (default)"),
+        "{plain}"
+    );
+
+    let bad = rig.agent(&["create", "bad", "--talk-effort", "extreme"]);
+    assert_eq!(bad.status.code(), Some(1), "{}", text(&bad.stderr));
+    assert!(
+        text(&bad.stderr).contains("talk.effort"),
+        "{}",
+        text(&bad.stderr)
+    );
+    let zero = rig.agent(&["create", "zero", "--talk-budget", "0"]);
+    assert_eq!(zero.status.code(), Some(2), "{}", text(&zero.stderr));
+}
+
+#[test]
 fn model_effort_and_instructions_replace_what_the_template_gives() {
     let rig = Rig::start();
     let dir = tempfile::tempdir().unwrap();

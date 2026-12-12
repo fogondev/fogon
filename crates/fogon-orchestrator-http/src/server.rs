@@ -37,6 +37,8 @@ use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::ReceiverStream;
 
+mod conversations;
+
 use crate::audit::AuditSlot;
 use crate::caller::{
     AsAdmin, AsRuntime, AsUser, Caller, P, PROTOCOL, Q, check_protocol, json_body,
@@ -45,7 +47,7 @@ use crate::error::ApiError;
 use crate::hub::{EventHub, Logged, Start, Subject};
 
 /// The contract version this server implements (`info.version` of `orchestrator.yaml`).
-pub const CONTRACT_VERSION: &str = "1.5.0";
+pub const CONTRACT_VERSION: &str = "1.9.0";
 
 /// A JSON body of most routes.
 const BODY_MAX: usize = 1024 * 1024;
@@ -205,6 +207,7 @@ fn user_routes() -> Router<Arc<Shared>> {
             axum::routing::put(apply_project),
         )
         .merge(agent_routes())
+        .merge(conversations::routes())
         .route("/v1/runtimes", get(list_runtimes))
         .route("/v1/workspaces/{ws}/runtimes", get(list_runtimes))
         .route("/v1/runtimes/{runtime}", delete(revoke_runtime))
@@ -492,6 +495,7 @@ async fn claim(
         free_slots: body.free_slots.min(record.capacity),
         providers: record.providers,
         labels: record.labels,
+        talk: body.talk,
     };
     if claim.free_slots == 0 {
         return no_content();
@@ -822,7 +826,7 @@ async fn create_agent(
             &caller.workspace,
             name,
             body.template.as_deref(),
-            body.overrides(),
+            body.overrides()?,
         )
         .await?;
     with_status(StatusCode::CREATED, &AgentDto::from(&made))

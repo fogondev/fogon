@@ -12,6 +12,7 @@ mod credentials;
 mod doctor;
 mod export;
 mod guard;
+mod hook;
 mod init;
 mod init_project;
 mod login;
@@ -123,6 +124,9 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         policy: Option<PathBuf>,
     },
+    /// Hooks of the agent run by Claude Code, never by a person.
+    #[command(subcommand, hide = true)]
+    Hook(hook::HookCommand),
     /// The `PostToolUse` hook of the turn meter (E-002, toggle `turn_meter`): reads the hook event on
     /// stdin and prints the JSON that adds one line of context after the tool call: its number,
     /// the tokens used so far and the time since the run started, all read from the session
@@ -505,6 +509,7 @@ fn main() -> ExitCode {
         Some(
             Command::Sandbox(_)
             | Command::TurnMeter { .. }
+            | Command::Hook(_)
             | Command::Check(_)
             | Command::Orchestrator(_)
             | Command::Workspace(_)
@@ -545,6 +550,7 @@ fn before_keychain(cli: &mut Cli, config: &Path, home: Option<&Path>) -> Option<
     match cli.command.take() {
         Some(Command::Sandbox(args)) => Some(sandbox::run(out, err, args, config, home)),
         Some(Command::Check(args)) => Some(check::run(out, err, &args)),
+        Some(Command::Hook(command)) => Some(hook::run(&mut std::io::stderr(), command)),
         Some(Command::TurnMeter { tokens, minutes }) => Some(turn_meter::run(
             out,
             &mut std::io::stdin().lock(),

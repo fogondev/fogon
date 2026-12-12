@@ -113,6 +113,20 @@ pub(crate) const MIGRATIONS: &[&[&str]] = &[
         SELECT RAISE (ABORT, 'the event log is append-only');
     END",
     ],
+    // D146: what an agent proposes for an agent space waits here until a person decides. It is
+    // not memory: no tier, no search index, nothing an agent reads.
+    &[
+        "CREATE TABLE IF NOT EXISTS proposals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        space TEXT NOT NULL,
+        profile TEXT NOT NULL,
+        agent TEXT NOT NULL,
+        task TEXT,
+        text TEXT NOT NULL,
+        at INTEGER NOT NULL
+    ) STRICT",
+        "CREATE INDEX IF NOT EXISTS proposals_space ON proposals (space)",
+    ],
 ];
 
 /// The schema version this build writes.

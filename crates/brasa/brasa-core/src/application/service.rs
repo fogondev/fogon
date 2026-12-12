@@ -1,11 +1,12 @@
 //! The use cases.
 
 use super::ports::{
-    Clock, ContextSource, EventQuery, EvidenceProvider, MemoryStore, Quarantined, Query,
+    Clock, ContextSource, EventQuery, EvidenceProvider, MemoryStore, NewProposal, Proposal,
+    Quarantined, Query,
 };
 use super::requests::{
     BrasaError, CloseReport, CloseTask, Consolidate, Consolidated, Lesson, LessonFate, LessonLink,
-    Note, Recall, SweepReport,
+    Note, Propose, Recall, SweepReport,
 };
 use crate::domain::rules::{self, check_consolidation, merged_evidence};
 use crate::domain::{
@@ -23,6 +24,8 @@ const SEARCH_HITS: usize = 20;
 const MIN_ENTRY_CHARS: usize = 10;
 /// The actor name of Brasa's own rules in the event log.
 const RULES: &str = "brasa";
+/// The most proposals a space holds while they wait for a person.
+pub(super) const MAX_PENDING: usize = 50;
 /// The actor name of a person in the event log.
 pub(super) const HUMAN: &str = "human";
 
@@ -1099,6 +1102,144 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
             None,
             HUMAN,
             format!("contradictions resolved: {reason}"),
+        )
+        .await
+    }
+
+    /// An agent proposes an entry for a space only a person writes. Nothing of it is memory
+    /// until [`Brasa::approve`]: no entry, no pack, no search sees it.
+    ///
+    /// # Errors
+    /// [`BrasaError::Tainted`] when the run read untrusted text (nothing is kept, not even the
+    /// proposal), [`BrasaError::Rejected`] when the text is refused, [`BrasaError::Limit`] when
+    /// the space already holds the most proposals one space may hold (50), or a storage error.
+    pub async fn propose(&self, propose: Propose) -> Result<i64, BrasaError> {
+        if propose.tainted {
+            return Err(BrasaError::Tainted("propose for this memory"));
+        }
+        let text = match validate_text(&propose.text, self.limits()) {
+            Ok(text) => text,
+            Err(rejection) => {
+                self.log(
+                    &propose.space,
+                    EventKind::Rejected,
+                    None,
+                    Some(&propose.task),
+                    propose.agent.as_str(),
+                    format!("proposal refused: {rejection}"),
+                )
+                .await?;
+                return Err(rejection.into());
+            }
+        };
+        if self
+            .store
+            .proposals(&propose.space, MAX_PENDING)
+            .await?
+            .len()
+            >= MAX_PENDING
+        {
+            return Err(BrasaError::Limit(format!(
+                "{MAX_PENDING} proposals wait for a person already; they decide before more come"
+            )));
+        }
+        let kept = self
+            .store
+            .add_proposal(NewProposal {
+                space: propose.space.clone(),
+                profile: propose.profile,
+                agent: propose.agent.clone(),
+                task: Some(propose.task.clone()),
+                text,
+                at: self.clock.now(),
+            })
+            .await?;
+        self.log(
+            &propose.space,
+            EventKind::Proposed,
+            None,
+            Some(&propose.task),
+            propose.agent.as_str(),
+            format!("proposal {}", kept.id),
+        )
+        .await?;
+        Ok(kept.id)
+    }
+
+    /// The proposals of `space` that wait for a person, oldest first.
+    ///
+    /// # Errors
+    /// A storage error.
+    pub async fn proposals(&self, space: &SpaceId) -> Result<Vec<Proposal>, BrasaError> {
+        Ok(self.store.proposals(space, MAX_PENDING).await?)
+    }
+
+    /// A person approves a proposal: it becomes a pinned semantic entry of the space, so it never
+    /// expires and every pack of the space carries it (a person's word is the promotion rule).
+    ///
+    /// # Errors
+    /// [`BrasaError::NotFound`] when no such proposal waits in `space` (it was decided already),
+    /// or a storage error.
+    pub async fn approve(&self, space: &SpaceId, id: i64) -> Result<EntryId, BrasaError> {
+        let Some(taken) = self.store.take_proposal(space, id).await? else {
+            return Err(BrasaError::NotFound(format!("proposal {id}")));
+        };
+        let proposal = taken.proposal.clone();
+        let now = self.clock.now();
+        let inserted = self
+            .store
+            .insert(NewEntry {
+                space: proposal.space.clone(),
+                profile: proposal.profile,
+                tier: Tier::Semantic,
+                text: proposal.text,
+                provenance: Provenance {
+                    agent: Some(proposal.agent),
+                    task: proposal.task.clone(),
+                    tainted: false,
+                },
+                evidence: Vec::new(),
+                supersedes: Vec::new(),
+                created_at: now,
+                valid_until: None,
+            })
+            .await;
+        let entry = match inserted {
+            Ok(entry) => entry,
+            Err(error) => {
+                // Not decided after all: the person can try again.
+                let _ = self.store.add_proposal(taken.proposal).await;
+                return Err(error.into());
+            }
+        };
+        self.pin(space, &entry.id, true).await?;
+        self.log(
+            space,
+            EventKind::Approved,
+            Some(&entry.id),
+            proposal.task.as_ref(),
+            HUMAN,
+            format!("proposal {id}"),
+        )
+        .await?;
+        Ok(entry.id)
+    }
+
+    /// A person rejects a proposal: it is discarded and nothing joins memory.
+    ///
+    /// # Errors
+    /// [`BrasaError::NotFound`] when no such proposal waits in `space`, or a storage error.
+    pub async fn reject(&self, space: &SpaceId, id: i64) -> Result<(), BrasaError> {
+        let Some(taken) = self.store.take_proposal(space, id).await? else {
+            return Err(BrasaError::NotFound(format!("proposal {id}")));
+        };
+        self.log(
+            space,
+            EventKind::Declined,
+            None,
+            taken.proposal.task.as_ref(),
+            HUMAN,
+            format!("proposal {id}"),
         )
         .await
     }

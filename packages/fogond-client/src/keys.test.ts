@@ -24,6 +24,21 @@ describe("the agents' keys", () => {
     expect(keys.agentTemplates("acme")).toEqual(["fogond", "agent-templates", "acme"]);
   });
 
+  it("keeps the proposals of an agent apart from its fields and from another workspace's", () => {
+    expect(keys.agentMemory("acme", "reviewer")).toEqual([
+      "fogond",
+      "agent-memory",
+      "acme",
+      "reviewer",
+    ]);
+    expect(keys.agentMemory("acme", "reviewer")).not.toEqual(
+      keys.agentMemory("default", "reviewer"),
+    );
+    expect(buildPath(["agents", "reviewer", "memory", "proposals", "7", "approve"])).toBe(
+      "/v1/agents/reviewer/memory/proposals/7/approve",
+    );
+  });
+
   it("builds the agent paths with the workspace in the query and the names encoded", () => {
     expect(buildPath(["agents"], { workspace: "acme" })).toBe("/v1/agents?workspace=acme");
     expect(buildPath(["agents", "reviewer"])).toBe("/v1/agents/reviewer");

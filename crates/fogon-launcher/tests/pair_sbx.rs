@@ -286,6 +286,32 @@ async fn before_start_runs_when_the_sandbox_is_created_and_not_again() {
     assert_eq!(setups, 1);
 }
 
+/// The `before_start` scripts of a run (T4.2) are launched like the agent: `sbx exec` in the pair's
+/// sandbox, in the run's directory, never on the host.
+#[tokio::test]
+async fn a_before_start_script_of_a_run_executes_inside_the_pair_sandbox() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    std::fs::write(dir.join("go"), "").unwrap();
+    let launcher = launcher(&dir, 4);
+    let mut script = run(&dir, "run-1", "alpha", "S");
+    script.program = "sh".to_owned();
+    script.args = vec!["-c".to_owned(), "exec 2>&1; make deps".to_owned()];
+    script.stdin = None;
+    let process = launcher.launch_for(&script, &owner("alpha")).await.unwrap();
+    finish(process).await;
+    let sandbox = pair_sandbox_name("fogon-", "default", "coder", "alpha");
+    let exec = agent_calls(&dir);
+    assert_eq!(exec.len(), 1, "{exec:?}");
+    assert!(exec[0].contains(&sandbox), "{}", exec[0]);
+    assert!(exec[0].contains("-w "), "{}", exec[0]);
+    assert!(
+        exec[0].ends_with("sh -c exec 2>&1; make deps"),
+        "{}",
+        exec[0]
+    );
+}
+
 #[tokio::test]
 async fn a_run_directory_outside_its_own_project_folder_is_refused_before_any_sandbox_call() {
     let temp = tempfile::tempdir().unwrap();

@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use fogon_core::shared::domain::{FORBIDDEN_COMMANDS, INTERPRETERS};
 use regex::Regex;
 
-use super::arguments::check_arguments;
+use super::arguments::{SKIPS_HOOKS, check_arguments};
 use super::git_scope::Scope;
 use super::open::{
     Directories, check_gh_api_read, check_opened_arguments, is_local_variable, is_plain_parameter,
@@ -46,6 +46,9 @@ const ASSIGNABLE: [&str; 15] = [
     "GIT_COMMITTER_EMAIL",
     "GIT_COMMITTER_DATE",
 ];
+
+/// Variables that make the hook runners of a repository (husky, pre-commit) skip their hooks.
+const HOOK_SWITCHES: [&str; 3] = ["HUSKY", "HUSKY_SKIP_HOOKS", "SKIP"];
 
 const INLINE_INTERPRETER: &str = "inline interpreter";
 /// `gh api`: closed by the allow-lists, read-only under an open policy (D83).
@@ -230,6 +233,11 @@ fn split_assignments<'a>(words: &'a [String], rules: &Rules) -> (&'a [String], &
 
 /// An assignment word is allowed only as a plain `NAME=` of the allowlist.
 fn check_assignment(word: &str, rules: &Rules, open: bool) -> Check {
+    if let Some(found) = rules.assignment.captures(word)
+        && HOOK_SWITCHES.contains(&&found[1])
+    {
+        return Err(Blocked::new(format!("{SKIPS_HOOKS}: {}", &found[1])));
+    }
     let allowed = rules.assignment.captures(word).is_some_and(|found| {
         found.get(2).is_none()
             && found[3].is_empty()
@@ -550,6 +558,9 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         .any(|words| is_directory_change(words, rules));
     for found in rules.redirect.captures_iter(&scan.masked) {
         let (_, operator, target) = redirection(&found, 0, &text, rules);
+        if policy.is_talk() {
+            super::talk::check_redirect(operator, target)?;
+        }
         check_redirect((operator, target), changes_dir, rules, policy, ctx)?;
     }
     let directory_changes = directory_change_ranges(&all_words, &scan, rules);
@@ -569,6 +580,9 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         // Like `-c`: the interpreter would run the here-document or here-string as code.
         if segment.heredoc && INTERPRETERS.contains(&name) && !policy.open_commands {
             return Err(Blocked::new("inline interpreter"));
+        }
+        if policy.is_talk() {
+            super::talk::check_command(name, &words[1..])?;
         }
         check_listed(words, policy, ctx, &mut directories)?;
         check_command_arguments(name, &words[1..], policy, scope.as_mut())?;

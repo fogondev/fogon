@@ -3,11 +3,13 @@
 //! Driving adapter (D26). Part C1 of the local API: the server, its security envelope, `health`
 //! and `kitchen` (ADR 0015).
 
+mod agent_memory;
 mod agents;
 mod app;
 mod approvals;
 mod chat;
 mod connection;
+mod conversations;
 mod engine;
 mod events;
 mod factory_file;
@@ -335,7 +337,11 @@ async fn orchestration(
     let node = build_local_wired(state_path, parts, settings, &wiring)
         .await
         .map_err(|error| error.to_string())?;
-    let workspaces = Arc::new(LocalWorkspaces(node.control_plane.clone()));
+    // The proposals for agent memory are reviewed in the app (D146): fogond opens the same file.
+    let review = fogon_brasa::open_review(&memory.join("memory.db"))
+        .await
+        .map_err(|error| format!("the memory database: {error}"))?;
+    let workspaces = Arc::new(LocalWorkspaces(node.control_plane.clone(), Some(review)));
     Ok(Orchestration {
         control: Arc::new(node.control.clone()),
         node: Some(node),

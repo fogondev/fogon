@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fogon_core::shared::domain::check_repo_url;
-use fogon_core::work::domain::{AgentName, TicketKey};
-use fogon_core::work::runtime::{Workspace, WorkspaceError, workdir_for};
+use fogon_core::work::domain::{AgentName, ConversationId, TicketKey};
+use fogon_core::work::runtime::{Workspace, WorkspaceError, talk_workdir, workdir_for};
 
 /// A staging copy this much older belongs to no running clone (CISO Q3).
 const STALE_AFTER: Duration = Duration::from_secs(600);
@@ -131,6 +131,49 @@ fn clone(url: &str, into: &Path, git_env: &[(String, String)]) -> Result<(), Str
     }
 }
 
+/// Puts the checkout at `clone_dir` on the default branch of its origin, fetched now: the
+/// conversation reads what is on the default branch today. Git runs with the repository's hooks,
+/// file-system monitor and external transports switched off at command-line scope, so nothing in
+/// the checkout's own configuration runs.
+fn refresh_default_branch(clone_dir: &Path, git_env: &[(String, String)]) -> Result<(), String> {
+    let git = |args: &[&str]| -> Result<(), String> {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "protocol.ext.allow=never",
+            ])
+            .arg("-C")
+            .arg(clone_dir)
+            .args(args)
+            .envs(git_env.iter().map(|(k, v)| (k, v)))
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let reason = String::from_utf8_lossy(&output.stderr);
+            Err(reason.lines().last().unwrap_or("git failed").to_owned())
+        }
+    };
+    git(&["fetch", "--quiet", "--prune", "origin"])?;
+    // The remote's default branch can move: ask which it is now; keep the last answer when the
+    // remote does not say.
+    let _ = git(&["remote", "set-head", "origin", "--auto"]);
+    git(&[
+        "checkout",
+        "--quiet",
+        "--force",
+        "--detach",
+        "refs/remotes/origin/HEAD",
+    ])
+}
+
 /// The runtime's workspace: `<root>/work/<project>/<KEY>/`, with the project's repositories
 /// cloned into it.
 #[derive(Debug, Clone)]
@@ -180,6 +223,57 @@ impl GitWorkspace {
     #[must_use]
     pub fn staging(&self) -> PathBuf {
         self.root.join(".staging")
+    }
+
+    /// The directory of a conversation: every repository of the project cloned when missing and
+    /// then fetched, with its default branch checked out (never a ticket's branch).
+    fn prepare_talk_blocking(
+        &self,
+        project: &str,
+        agent: Option<&AgentName>,
+        conversation: &ConversationId,
+    ) -> Result<PathBuf, String> {
+        let plain = |name: &str| {
+            !name.is_empty()
+                && !name.starts_with('.')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        };
+        if !plain(project) || !plain(conversation.as_str()) {
+            return Err(format!("{project:?} is not a plain project name"));
+        }
+        let dir = talk_workdir(&self.root, project, agent, conversation);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create {}: {}", dir.display(), e.kind()))?;
+        let dir = dir
+            .canonicalize()
+            .map_err(|e| format!("cannot resolve {}: {}", dir.display(), e.kind()))?;
+        let staging = self.staging();
+        private_dir(&staging)?;
+        let staging = staging
+            .canonicalize()
+            .map_err(|e| format!("cannot resolve {}: {}", staging.display(), e.kind()))?;
+        let mut notes = Vec::new();
+        for url in self.repos_of(project) {
+            let step = clone_missing(&dir, &staging, &url, &self.git_env).and_then(|_| {
+                let target = dir.join(clone_name(&url)?);
+                // A link where the clone goes is something else's: it is left alone.
+                if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
+                    refresh_default_branch(&target, &self.git_env)
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(reason) = step {
+                notes.push(format!("{url} not ready: {reason}"));
+            }
+        }
+        if notes.is_empty() {
+            Ok(dir)
+        } else {
+            Err(notes.join("; "))
+        }
     }
 
     fn prepare_blocking(
@@ -265,6 +359,23 @@ impl Workspace for GitWorkspace {
         let (project, agent, ticket) = (project.to_owned(), agent.cloned(), ticket.clone());
         tokio::task::spawn_blocking(move || {
             this.prepare_blocking(&project, agent.as_ref(), &ticket)
+        })
+        .await
+        .map_err(|e| WorkspaceError(e.to_string()))?
+        .map_err(WorkspaceError)
+    }
+
+    async fn prepare_talk(
+        &self,
+        project: &str,
+        agent: Option<&AgentName>,
+        conversation: &ConversationId,
+    ) -> Result<PathBuf, WorkspaceError> {
+        let this = self.clone();
+        let (project, agent, conversation) =
+            (project.to_owned(), agent.cloned(), conversation.clone());
+        tokio::task::spawn_blocking(move || {
+            this.prepare_talk_blocking(&project, agent.as_ref(), &conversation)
         })
         .await
         .map_err(|e| WorkspaceError(e.to_string()))?

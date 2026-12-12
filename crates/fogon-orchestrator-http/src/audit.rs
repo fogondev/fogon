@@ -31,7 +31,7 @@ const UNAUDITED: [(&str, &str); 6] = [
 ];
 
 /// The stable action of each write, by method and route (with the workspace prefix left out).
-const ACTIONS: [(&str, &str, &str); 19] = [
+const ACTIONS: [(&str, &str, &str); 22] = [
     ("POST", "/v1/workspaces", "workspace.create"),
     ("PUT", "/v1/projects/{project}", "project.apply"),
     ("POST", "/v1/projects/{project}/tickets", "ticket.create"),
@@ -60,6 +60,17 @@ const ACTIONS: [(&str, &str, &str); 19] = [
     ),
     ("PUT", "/v1/secrets/{scope}/{name}", "secret.put"),
     ("DELETE", "/v1/secrets/{scope}/{name}", "secret.delete"),
+    ("POST", "/v1/conversations", "conversation.open"),
+    (
+        "POST",
+        "/v1/conversations/{conversation}/messages",
+        "conversation.message",
+    ),
+    (
+        "POST",
+        "/v1/conversations/{conversation}/close",
+        "conversation.close",
+    ),
     ("POST", "/v1/tokens", "token.create"),
     ("DELETE", "/v1/tokens/{id}", "token.revoke"),
     ("DELETE", "/v1/runtimes/{runtime}", "runtime.revoke"),

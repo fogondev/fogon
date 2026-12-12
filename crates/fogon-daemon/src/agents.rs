@@ -15,10 +15,13 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use fogon_brasa::MemoryReview;
 use fogon_core::factory::application::{DeclarativeTarget, PlaneTarget};
 use fogon_core::work::application::wire::{AgentDto, AgentTemplateDto, ProfileDto};
 use fogon_core::work::application::{AgentOverrides, ControlPlane, WorkError};
-use fogon_core::work::domain::{Agent, AgentName, TalkConfig, WorkspaceName};
+use fogon_core::work::domain::{
+    Agent, AgentName, DomainError, TalkConfig, TalkSettings, WorkspaceName,
+};
 use fogon_orchestrator_client::UserClient;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -42,6 +45,12 @@ pub(crate) trait AgentDesk: Send + Sync {
 
     /// Whether the orchestrator is another machine: its failures are `502`, not `500`.
     fn remote(&self) -> bool;
+
+    /// The proposals for the memory of the agents, when this machine holds that memory (D146).
+    /// A remote orchestrator keeps it on its own machine.
+    fn memory(&self) -> Option<Arc<dyn MemoryReview>> {
+        None
+    }
 }
 
 /// A workspace of the control plane inside this process.
@@ -49,15 +58,21 @@ pub(crate) struct LocalDesk {
     plane: ControlPlane,
     workspace: WorkspaceName,
     target: PlaneTarget,
+    memory: Option<Arc<dyn MemoryReview>>,
 }
 
 impl LocalDesk {
-    pub(crate) fn new(plane: ControlPlane, workspace: WorkspaceName) -> Self {
+    pub(crate) fn new(
+        plane: ControlPlane,
+        workspace: WorkspaceName,
+        memory: Option<Arc<dyn MemoryReview>>,
+    ) -> Self {
         let target = PlaneTarget::new(plane.clone(), workspace.clone());
         Self {
             plane,
             workspace,
             target,
+            memory,
         }
     }
 }
@@ -83,6 +98,10 @@ impl AgentDesk for LocalDesk {
 
     fn remote(&self) -> bool {
         false
+    }
+
+    fn memory(&self) -> Option<Arc<dyn MemoryReview>> {
+        self.memory.clone()
     }
 }
 
@@ -133,7 +152,12 @@ impl Entry {
                 "effort": profile.effort,
             },
             "max_parallel_runs": dto.max_parallel_runs,
-            "talk": {"enabled": dto.talk.enabled},
+            "talk": {
+                "enabled": dto.talk.enabled,
+                "model": dto.talk.model,
+                "effort": dto.talk.effort,
+                "budget_tokens": dto.talk.budget_tokens,
+            },
             "projects": self.projects,
             "default_for": self.default_for,
             "created_at": rfc3339(dto.created_at),
@@ -142,7 +166,7 @@ impl Entry {
     }
 }
 
-fn rfc3339(millis: i64) -> Option<String> {
+pub(crate) fn rfc3339(millis: i64) -> Option<String> {
     fogon_core::shared::domain::format_rfc3339(millis)
 }
 
@@ -195,13 +219,16 @@ async fn entry(desk: &dyn AgentDesk, name: &AgentName) -> Result<Entry, WorkErro
 }
 
 /// The answer to an orchestrator failure, in the contract's codes.
-fn refusal(error: &WorkError, remote: bool) -> Response {
+pub(crate) fn refusal(error: &WorkError, remote: bool) -> Response {
     match error {
         WorkError::NotFound { kind, .. } => failure(
             StatusCode::NOT_FOUND,
             "not_found",
             &format!("no such {kind}"),
         ),
+        WorkError::Domain(why @ DomainError::BudgetExhausted { .. }) => {
+            failure(StatusCode::CONFLICT, "budget_exhausted", &why.to_string())
+        }
         WorkError::Domain(why) => {
             failure(StatusCode::BAD_REQUEST, "invalid_body", &why.to_string())
         }
@@ -233,7 +260,7 @@ fn refusal(error: &WorkError, remote: bool) -> Response {
 }
 
 /// The workspace of the query: `default` when none is named.
-fn workspace_of(params: Params) -> Result<WorkspaceName, Response> {
+pub(crate) fn workspace_of(params: Params) -> Result<WorkspaceName, Response> {
     let named = match params {
         Ok(Query(pairs)) => query::workspace(&pairs),
         Err(_) => Err("the query is not valid"),
@@ -274,8 +301,26 @@ where
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::option_option)] // absent keeps the value, null clears it
 struct Talk {
-    enabled: bool,
+    enabled: Option<bool>,
+    #[serde(default, deserialize_with = "nullable")]
+    model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable")]
+    effort: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable")]
+    budget_tokens: Option<Option<u64>>,
+}
+
+impl Talk {
+    /// The settings a new agent starts with: what the body names, the rest unset.
+    fn settings(&self) -> TalkSettings {
+        TalkSettings {
+            model: self.model.clone().flatten(),
+            effort: self.effort.clone().flatten(),
+            budget_tokens: self.budget_tokens.flatten(),
+        }
+    }
 }
 
 /// The body of `POST /v1/agents`.
@@ -317,7 +362,7 @@ struct AgentRef {
     agent: String,
 }
 
-fn parse<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Response> {
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Response> {
     serde_json::from_slice(body)
         .map_err(|_| invalid_body("the body is not the JSON object this route takes"))
 }
@@ -341,7 +386,7 @@ fn checked_provider(provider: Option<&String>) -> Result<(), Response> {
 }
 
 /// The engine, or the answer when there is none (setup mode).
-fn engine_of(app: &App) -> Result<&Arc<Engine>, Response> {
+pub(crate) fn engine_of(app: &App) -> Result<&Arc<Engine>, Response> {
     app.engine.as_ref().ok_or_else(setup_required)
 }
 
@@ -422,9 +467,13 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
         model: request.model.clone(),
         effort: request.effort.clone(),
         max_parallel_runs: request.max_parallel_runs,
-        talk: request.talk.as_ref().map(|talk| TalkConfig {
-            enabled: talk.enabled,
-        }),
+        talk: request
+            .talk
+            .as_ref()
+            .and_then(|talk| talk.enabled)
+            .map(|enabled| TalkConfig { enabled }),
+        talk_settings: request.talk.as_ref().map(Talk::settings),
+        guardrails: None,
     };
     let result = async {
         desk.target()
@@ -484,9 +533,18 @@ pub(crate) async fn update(
             agent.max_parallel_runs = cap;
         }
         if let Some(talk) = request.talk {
-            agent.talk = TalkConfig {
-                enabled: talk.enabled,
-            };
+            if let Some(enabled) = talk.enabled {
+                agent.talk = TalkConfig { enabled };
+            }
+            if let Some(model) = talk.model {
+                agent.talk_settings.model = model;
+            }
+            if let Some(effort) = talk.effort {
+                agent.talk_settings.effort = effort;
+            }
+            if let Some(budget) = talk.budget_tokens {
+                agent.talk_settings.budget_tokens = budget;
+            }
         }
         desk.target().edit_agent(&agent).await?;
         entry(&*desk, &name).await
@@ -612,5 +670,25 @@ pub(crate) async fn unassign(
     match desk.target().unassign_agent(&project, &name).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => refusal(&error, desk.remote()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_spent_budget_is_a_409_with_its_own_code() {
+        let error = WorkError::Domain(DomainError::BudgetExhausted {
+            spent: 10,
+            budget: 10,
+        });
+        let response = refusal(&error, false);
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .expect("body");
+        let json: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(json["error"]["code"], "budget_exhausted");
     }
 }

@@ -9,15 +9,21 @@ use async_trait::async_trait;
 use brasa_core::Brasa;
 use brasa_core::application::ports::{MemoryStore as _, Query};
 use brasa_core::application::ports::{NoEvidence, SystemClock};
-use brasa_core::domain::Policy;
-use brasa_core::domain::SpaceId;
+use brasa_core::domain::ContextPack;
+use brasa_core::domain::{
+    AgentId, NewEntry, Policy, ProfileId, Provenance, SpaceId, Tier, Timestamp,
+};
 use brasa_sqlite::SqliteStore;
 use fogon_brasa::{
     BrasaTools, MemoryTools, ProjectWorkspaces, WorkTools, agent_space, project_identity,
     project_space,
 };
-use fogon_core::work::application::{MemoryPacks as _, PostMessage, ToolHost as _};
-use fogon_core::work::domain::{ClaimRequest, Origin, Run, Ticket, TicketStatus};
+use fogon_core::work::application::{
+    MemoryPacks as _, PostMessage, PullStatsError, StaticPullStats, ToolHost as _,
+};
+use fogon_core::work::domain::{
+    AgentName, ClaimRequest, Origin, PathPattern, PullChange, Repo, Run, Ticket, TicketStatus,
+};
 use fogon_core::work::runtime::{ToolCall, ToolReply};
 use fogon_core::work::testing::Harness;
 use serde_json::{Value, json};
@@ -50,6 +56,7 @@ async fn claimed() -> (Harness, Run, Ticket) {
             free_slots: 1,
             providers: vec!["claude-code".to_owned()],
             labels: vec![],
+            talk: false,
         })
         .await
         .unwrap()
@@ -204,6 +211,68 @@ async fn link_pr_adds_a_pull_request_once() {
 }
 
 #[tokio::test]
+async fn link_pr_refuses_a_pull_request_the_pr_guardrails_refuse_and_the_agent_reads_why() {
+    let (harness, run, ticket) = claimed().await;
+    let mut project = harness.plane.projects().await.unwrap().remove(0);
+    project.guardrails.pr.max_lines = Some(100);
+    project.guardrails.pr.protected_paths = vec![PathPattern::new(".github/**").unwrap()];
+    project.repos = vec![Repo {
+        url: "https://github.com/acme/web.git".to_owned(),
+        home: true,
+    }];
+    harness.plane.apply_project(project).await.unwrap();
+    let url = "https://github.com/acme/web/pull/9";
+    let stats = |change: Result<PullChange, PullStatsError>| {
+        WorkTools::new(
+            harness
+                .plane
+                .clone()
+                .with_pull_stats(Arc::new(StaticPullStats(change))),
+        )
+    };
+    let change = |additions, deletions, file: &str| PullChange {
+        additions,
+        deletions,
+        files: vec![file.to_owned()],
+    };
+    let link = |tools: WorkTools| {
+        let run = run.clone();
+        async move {
+            tools
+                .call(&run, &call("link_pr", &json!({"url": url})))
+                .await
+        }
+    };
+
+    let over = link(stats(Ok(change(90, 60, "src/a.rs")))).await;
+    assert!(over.is_error);
+    assert!(
+        over.content.contains("150 lines (90 added + 60 deleted)"),
+        "{}",
+        over.content
+    );
+    assert!(over.content.contains("100"), "{}", over.content);
+
+    let protected = link(stats(Ok(change(1, 1, ".github/workflows/ci.yml")))).await;
+    assert!(protected.is_error);
+    assert!(
+        protected.content.contains(".github/workflows/ci.yml"),
+        "{}",
+        protected.content
+    );
+
+    let after = harness.plane.ticket(&ticket.key).await.unwrap();
+    assert!(
+        after.result.is_none_or(|r| r.pull_requests.is_empty()),
+        "nothing was linked"
+    );
+    let fine = link(stats(Ok(change(30, 20, "src/a.rs")))).await;
+    assert!(!fine.is_error, "{}", fine.content);
+    let after = harness.plane.ticket(&ticket.key).await.unwrap();
+    assert_eq!(after.result.unwrap().pull_requests, [url]);
+}
+
+#[tokio::test]
 async fn report_problem_is_acknowledged_and_a_bad_kind_is_not() {
     let (harness, run, _) = claimed().await;
     let tools = WorkTools::new(harness.plane.clone());
@@ -350,6 +419,14 @@ impl ProjectWorkspaces for InWorkspace {
     async fn workspace_of(&self, project: &str) -> Result<Option<String>, String> {
         Ok((project == "fogon").then(|| self.0.to_owned()))
     }
+
+    async fn default_agent_of(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    async fn projects_in(&self, _: &str) -> Result<Vec<String>, String> {
+        Ok(vec!["fogon".to_owned()])
+    }
 }
 
 async fn written_in(workspaces: Option<&'static str>) -> Vec<String> {
@@ -396,4 +473,615 @@ async fn a_run_writes_to_the_space_of_its_workspace_and_project() {
 #[tokio::test]
 async fn without_workspaces_a_run_writes_to_the_default_workspace() {
     assert_eq!(written_in(None).await, ["default/fogon"]);
+}
+
+// --- T6.2: the context pack reads the project space and the agent space (D146) ---
+
+/// Where each project lives, its default agent, and the projects of each workspace.
+struct Layout {
+    /// `(project, workspace, default agent)`.
+    projects: Vec<(&'static str, &'static str, Option<&'static str>)>,
+}
+
+#[async_trait]
+impl ProjectWorkspaces for Layout {
+    async fn workspace_of(&self, project: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .projects
+            .iter()
+            .find(|(name, _, _)| *name == project)
+            .map(|(_, workspace, _)| (*workspace).to_owned()))
+    }
+
+    async fn default_agent_of(&self, project: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .projects
+            .iter()
+            .find(|(name, _, _)| *name == project)
+            .and_then(|(_, _, agent)| agent.map(str::to_owned)))
+    }
+
+    async fn projects_in(&self, workspace: &str) -> Result<Vec<String>, String> {
+        Ok(self
+            .projects
+            .iter()
+            .filter(|(_, ws, _)| *ws == workspace)
+            .map(|(name, _, _)| (*name).to_owned())
+            .collect())
+    }
+}
+
+fn layout(default_agent: Option<&'static str>) -> Layout {
+    Layout {
+        projects: vec![
+            ("fogon", "acme", default_agent),
+            ("shop", "acme", None),
+            ("blog", "acme", None),
+            ("other", "rival", None),
+        ],
+    }
+}
+
+fn brasa_over(store: &SqliteStore, workspaces: Layout) -> BrasaTools {
+    BrasaTools::new(Arc::new(Brasa::new(
+        store.clone(),
+        NoEvidence,
+        SystemClock,
+        Policy::default(),
+    )))
+    .in_workspaces(Arc::new(workspaces))
+}
+
+/// A semantic entry (always pushed into a pack) in `space`.
+async fn seed(store: &SqliteStore, space: &str, text: &str) {
+    store
+        .insert(NewEntry {
+            space: SpaceId::new(space).unwrap(),
+            profile: ProfileId::new(fogon_brasa::PROJECT_PROFILE).unwrap(),
+            tier: Tier::Semantic,
+            text: text.to_owned(),
+            provenance: Provenance {
+                agent: Some(AgentId::new("seeder").unwrap()),
+                task: None,
+                tainted: false,
+            },
+            evidence: vec![],
+            supersedes: vec![],
+            created_at: Timestamp::from_unix(1),
+            valid_until: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// `count` entries of about 100 tokens each, every one carrying `tag` and its number.
+async fn seed_many(store: &SqliteStore, space: &str, tag: &str, count: usize) {
+    for n in 0..count {
+        let text = format!("{tag}-{n:03} {}", "x".repeat(400));
+        seed(store, space, &text).await;
+    }
+}
+
+fn run_of(ticket: &Ticket, agent: Option<&str>) -> Ticket {
+    let mut ticket = ticket.clone();
+    ticket.agent = agent.map(|a| AgentName::new(a).unwrap());
+    ticket
+}
+
+fn mentions(pack: &str, tag: &str) -> usize {
+    pack.matches(&format!("{tag}-")).count()
+}
+
+#[tokio::test]
+async fn the_pack_holds_entries_of_the_project_and_of_the_agent() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    seed(&store, "acme/fogon", "project-fact build with make ci").await;
+    seed(
+        &store,
+        "acme/agents/reviewer",
+        "agent-fact review small diffs",
+    )
+    .await;
+    let memory = brasa_over(&store, layout(None));
+    let pack = memory
+        .pack(&run_of(&ticket, Some("reviewer")), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pack.contains("project-fact"), "{pack}");
+    assert!(pack.contains("agent-fact"), "{pack}");
+    assert!(pack.contains("[agent reviewer]"), "{pack}");
+    // The project's items come first.
+    assert!(
+        pack.find("project-fact") < pack.find("agent-fact"),
+        "{pack}"
+    );
+}
+
+#[tokio::test]
+async fn without_an_agent_on_the_ticket_the_default_agent_of_the_project_is_read() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    seed(&store, "acme/agents/builder", "agent-fact from the default").await;
+    let memory = brasa_over(&store, layout(Some("builder")));
+    let pack = memory
+        .pack(&run_of(&ticket, None), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pack.contains("agent-fact"), "{pack}");
+    // A ticket's own agent wins over the project's default.
+    let named = memory
+        .pack(&run_of(&ticket, Some("reviewer")), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!named.contains("agent-fact"), "{named}");
+}
+
+#[tokio::test]
+async fn an_empty_agent_space_leaves_the_pack_exactly_as_it_was() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    // More project memory than the whole budget, so the pack is full and any budget taken
+    // from the project would show.
+    seed_many(&store, "acme/fogon", "proj", 80).await;
+    let memory = brasa_over(&store, layout(None));
+    let before = memory
+        .pack(&run_of(&ticket, None), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    let after = memory
+        .pack(&run_of(&ticket, Some("reviewer")), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        mentions(&before, "proj") > 40,
+        "{}",
+        mentions(&before, "proj")
+    );
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn the_budget_is_split_and_never_exceeded() {
+    let (_, _, ticket) = claimed().await;
+    let ticket = run_of(&ticket, Some("reviewer"));
+    // Both spaces hold far more than the budget (80 entries of ~100 tokens each).
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    seed_many(&store, "acme/fogon", "proj", 80).await;
+    seed_many(&store, "acme/agents/reviewer", "agnt", 80).await;
+    let memory = brasa_over(&store, layout(None));
+    let full = memory.pack(&ticket, &[]).await.unwrap().unwrap();
+    let (project, agent) = (mentions(&full, "proj"), mentions(&full, "agnt"));
+    // The agent takes about a quarter of 6000 tokens and the project the rest.
+    assert!((10..=15).contains(&agent), "agent items: {agent}");
+    assert!((38..=48).contains(&project), "project items: {project}");
+    // Every item costs 100 tokens or more: the total is within the budget of 6000.
+    assert!(project + agent <= 60, "{}", project + agent);
+
+    // An agent that uses little leaves the rest to the project.
+    let small = SqliteStore::open_in_memory().await.unwrap();
+    seed_many(&small, "acme/fogon", "proj", 80).await;
+    seed_many(&small, "acme/agents/reviewer", "agnt", 2).await;
+    let memory = brasa_over(&small, layout(None));
+    let flowed = memory.pack(&ticket, &[]).await.unwrap().unwrap();
+    assert_eq!(mentions(&flowed, "agnt"), 2);
+    assert!(
+        mentions(&flowed, "proj") > project,
+        "{}",
+        mentions(&flowed, "proj")
+    );
+    assert!(mentions(&flowed, "proj") + 2 <= 60);
+}
+
+#[tokio::test]
+async fn another_agent_or_another_workspace_is_never_read() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    seed(&store, "acme/agents/reviewer", "mine-agent").await;
+    seed(&store, "acme/agents/builder", "other-agent").await;
+    seed(&store, "rival/agents/reviewer", "rival-agent").await;
+    seed(&store, "rival/fogon", "rival-project").await;
+    seed(&store, "acme/shop", "sibling-project").await;
+    seed(&store, "acme/fogon", "mine-project").await;
+    let memory = brasa_over(&store, layout(None));
+    let pack = memory
+        .pack(&run_of(&ticket, Some("reviewer")), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        pack.contains("mine-agent") && pack.contains("mine-project"),
+        "{pack}"
+    );
+    for foreign in [
+        "other-agent",
+        "rival-agent",
+        "rival-project",
+        "sibling-project",
+    ] {
+        assert!(!pack.contains(foreign), "{foreign} leaked: {pack}");
+    }
+}
+
+#[tokio::test]
+async fn the_memory_tools_still_write_only_to_the_project_space() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None));
+    let ticket = run_of(&ticket, Some("reviewer"));
+    let reply = memory
+        .call(
+            &ticket,
+            &call(
+                "remember",
+                &json!({"task": "FOGO-1", "text": "a note about the build"}),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(!reply.is_error, "{}", reply.content);
+    let count = |space: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .find(&Query::space(SpaceId::new(space).unwrap(), 10))
+                .await
+                .unwrap()
+                .len()
+        }
+    };
+    assert!(count("acme/fogon").await > 0);
+    memory
+        .propose(&ticket, "a lesson about the build")
+        .await
+        .unwrap();
+    assert_eq!(count("acme/agents/reviewer").await, 0);
+}
+
+fn texts(pack: &ContextPack) -> String {
+    pack.items
+        .iter()
+        .map(|i| i.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn a_workspace_pack_reads_every_project_space_of_its_workspace_and_no_other() {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    seed(&store, "acme/fogon", "in-fogon").await;
+    seed(&store, "acme/shop", "in-shop").await;
+    seed(&store, "acme/blog", "in-blog").await;
+    seed(&store, "acme/agents/lead", "in-lead").await;
+    seed(&store, "acme/agents/other", "in-other-agent").await;
+    seed(&store, "rival/other", "in-rival").await;
+    seed(&store, "rival/agents/lead", "in-rival-lead").await;
+    let memory = brasa_over(&store, layout(None));
+    let pack = memory
+        .workspace_pack("acme", "lead", "", 6_000)
+        .await
+        .unwrap();
+    let all = texts(&pack);
+    for wanted in ["in-fogon", "in-shop", "in-blog", "in-lead"] {
+        assert!(all.contains(wanted), "{wanted} missing: {all}");
+    }
+    for foreign in ["in-other-agent", "in-rival", "in-rival-lead"] {
+        assert!(!all.contains(foreign), "{foreign} leaked: {all}");
+    }
+    // The agent first, then the projects in alphabetical order.
+    let order: Vec<&str> = pack.items.iter().map(|i| i.text.as_str()).collect();
+    assert_eq!(order, ["in-lead", "in-blog", "in-fogon", "in-shop"]);
+    // Read-only: nothing was written anywhere.
+    for space in ["acme/fogon", "acme/shop", "acme/blog", "acme/agents/lead"] {
+        let entries = store
+            .find(&Query::space(SpaceId::new(space).unwrap(), 10))
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 1, "{space}");
+    }
+}
+
+#[tokio::test]
+async fn a_workspace_pack_never_exceeds_its_budget() {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    for space in ["acme/fogon", "acme/shop", "acme/blog", "acme/agents/lead"] {
+        seed_many(&store, space, "fill", 40).await;
+    }
+    let memory = brasa_over(&store, layout(None));
+    for budget in [0, 100, 1_000, 3_000, 6_000] {
+        let pack = memory
+            .workspace_pack("acme", "lead", "", budget)
+            .await
+            .unwrap();
+        assert!(
+            pack.used_tokens <= budget,
+            "{} > {budget}",
+            pack.used_tokens
+        );
+        assert_eq!(pack.budget_tokens, budget);
+    }
+    // The agent keeps to its share, so projects are not starved.
+    let pack = memory
+        .workspace_pack("acme", "lead", "", 4_000)
+        .await
+        .unwrap();
+    let from_agent = pack
+        .items
+        .iter()
+        .filter(|i| i.label.starts_with("[agent lead]"))
+        .count();
+    assert!((1..=10).contains(&from_agent), "{from_agent}");
+    for project in ["blog", "fogon", "shop"] {
+        let label = format!("[{project}]");
+        assert!(
+            pack.items.iter().any(|i| i.label.starts_with(&label)),
+            "{project}"
+        );
+    }
+}
+
+// --- T6.3: `scope: agent` writes proposals a person approves (S10, D146) ---
+
+use fogon_brasa::{MemoryReview, ReviewError};
+
+const NOTE: &str = "The reviewer checks migrations before anything else.";
+
+async fn pending_in(store: &SqliteStore, space: &str) -> usize {
+    store
+        .proposals(&SpaceId::new(space).unwrap(), 100)
+        .await
+        .unwrap()
+        .len()
+}
+
+async fn entries_in(store: &SqliteStore, space: &str) -> usize {
+    store
+        .find(&Query::space(SpaceId::new(space).unwrap(), 100))
+        .await
+        .unwrap()
+        .len()
+}
+
+async fn remember_in_agent_scope(memory: &BrasaTools, ticket: &Ticket) -> ToolReply {
+    memory
+        .call(
+            ticket,
+            &call(
+                "remember",
+                &json!({"task": "FOGO-1", "text": NOTE, "scope": "agent"}),
+            ),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn agent_scope_never_writes_the_agent_space_only_a_pending_proposal() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None));
+    let reply = remember_in_agent_scope(&memory, &run_of(&ticket, Some("reviewer"))).await;
+    assert!(!reply.is_error, "{}", reply.content);
+    assert_eq!(entries_in(&store, "acme/agents/reviewer").await, 0);
+    assert_eq!(entries_in(&store, "acme/fogon").await, 0);
+    assert_eq!(pending_in(&store, "acme/agents/reviewer").await, 1);
+    assert_eq!(pending_in(&store, "acme/fogon").await, 0);
+}
+
+#[tokio::test]
+async fn the_agent_of_the_run_is_the_default_agent_of_the_project_when_the_ticket_names_none() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(Some("cook")));
+    let reply = remember_in_agent_scope(&memory, &run_of(&ticket, None)).await;
+    assert!(!reply.is_error, "{}", reply.content);
+    assert_eq!(pending_in(&store, "acme/agents/cook").await, 1);
+}
+
+#[tokio::test]
+async fn a_tainted_run_is_refused_in_agent_scope_and_the_store_is_unchanged() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None)).reading_outside(["fogon".to_owned()]);
+    let reply = remember_in_agent_scope(&memory, &run_of(&ticket, Some("reviewer"))).await;
+    assert!(reply.is_error, "{}", reply.content);
+    assert!(reply.content.contains("untrusted"), "{}", reply.content);
+    assert_eq!(pending_in(&store, "acme/agents/reviewer").await, 0);
+    assert_eq!(entries_in(&store, "acme/agents/reviewer").await, 0);
+    assert_eq!(entries_in(&store, "acme/fogon").await, 0);
+}
+
+#[tokio::test]
+async fn a_run_with_no_agent_asking_for_agent_scope_gets_a_clear_error() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None));
+    let reply = remember_in_agent_scope(&memory, &run_of(&ticket, None)).await;
+    assert!(reply.is_error, "{}", reply.content);
+    assert!(reply.content.contains("no agent"), "{}", reply.content);
+    assert_eq!(pending_in(&store, "acme/fogon").await, 0);
+}
+
+#[tokio::test]
+async fn project_scope_is_unchanged_when_it_is_named() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None));
+    let reply = memory
+        .call(
+            &run_of(&ticket, Some("reviewer")),
+            &call(
+                "remember",
+                &json!({"task": "FOGO-1", "text": NOTE, "scope": "project"}),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(!reply.is_error, "{}", reply.content);
+    assert_eq!(entries_in(&store, "acme/fogon").await, 1);
+    assert_eq!(pending_in(&store, "acme/agents/reviewer").await, 0);
+}
+
+#[tokio::test]
+async fn a_person_lists_approves_and_rejects_the_proposals_of_an_agent() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None));
+    let ticket = run_of(&ticket, Some("reviewer"));
+    remember_in_agent_scope(&memory, &ticket).await;
+    memory
+        .call(
+            &ticket,
+            &call(
+                "remember",
+                &json!({"task": "FOGO-1", "text": "Reject this other note, please.", "scope": "agent"}),
+            ),
+        )
+        .await
+        .unwrap();
+
+    let listed = memory.pending("acme", "reviewer").await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].text, NOTE);
+    assert_eq!(listed[0].agent, "reviewer");
+    assert_eq!(listed[0].ticket.as_deref(), Some("FOGO-1"));
+    // Another agent or another workspace sees nothing of it.
+    assert_eq!(memory.pending("acme", "cook").await.unwrap().len(), 0);
+    assert_eq!(memory.pending("rival", "reviewer").await.unwrap().len(), 0);
+
+    memory
+        .approve("acme", "reviewer", listed[0].id)
+        .await
+        .unwrap();
+    memory
+        .reject("acme", "reviewer", listed[1].id)
+        .await
+        .unwrap();
+    assert_eq!(pending_in(&store, "acme/agents/reviewer").await, 0);
+    assert_eq!(entries_in(&store, "acme/agents/reviewer").await, 1);
+    assert_eq!(entries_in(&store, "acme/fogon").await, 0);
+    // Decided once: a second decision, or one in the wrong workspace, finds nothing.
+    assert!(matches!(
+        memory.approve("acme", "reviewer", listed[0].id).await,
+        Err(ReviewError::NotFound)
+    ));
+    assert!(matches!(
+        memory.reject("rival", "reviewer", listed[1].id).await,
+        Err(ReviewError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn an_approved_proposal_reaches_the_next_pack_of_the_agent() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None));
+    let ticket = run_of(&ticket, Some("reviewer"));
+    remember_in_agent_scope(&memory, &ticket).await;
+    let pack = memory.pack(&ticket, &[]).await.unwrap().unwrap();
+    assert!(!pack.contains("migrations"), "{pack}");
+    let id = memory.pending("acme", "reviewer").await.unwrap()[0].id;
+    memory.approve("acme", "reviewer", id).await.unwrap();
+    let pack = memory.pack(&ticket, &[]).await.unwrap().unwrap();
+    assert!(pack.contains("migrations"), "{pack}");
+}
+
+/// A harness with one claimed turn of a conversation about `fogon`.
+async fn claimed_turn() -> (Harness, Run) {
+    use fogon_core::work::application::OpenConversation;
+    use fogon_core::work::domain::WorkspaceName;
+    let harness = Harness::new();
+    let workspace = WorkspaceName::default();
+    let conversation = harness
+        .plane
+        .open_conversation(
+            &workspace,
+            OpenConversation {
+                agent: AgentName::new("fogon-agent").unwrap(),
+                project: Some("fogon".to_owned()),
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+    harness
+        .plane
+        .post_conversation_message(&workspace, &conversation.id, "what changed lately?")
+        .await
+        .unwrap();
+    let task = harness
+        .plane
+        .claim_once(&ClaimRequest {
+            runtime: "local".to_owned(),
+            free_slots: 1,
+            providers: vec!["claude-code".to_owned()],
+            labels: vec![],
+            talk: true,
+        })
+        .await
+        .unwrap()
+        .expect("a turn");
+    (harness, task.run)
+}
+
+/// T5.2: a conversation turn reads the memory and calls nothing else, whatever the agent's
+/// server lists.
+#[tokio::test]
+async fn a_conversation_turn_reads_memory_and_every_other_tool_is_refused() {
+    let (harness, turn) = claimed_turn().await;
+    assert!(turn.is_turn());
+    let memory = Arc::new(FakeMemory::default());
+    let tools = WorkTools::new(harness.plane.clone()).with_memory(memory.clone());
+
+    let read = tools
+        .call(&turn, &call("recall", &json!({"query": "sync"})))
+        .await;
+    assert!(!read.is_error, "{}", read.content);
+    assert_eq!(read.content, "remembered");
+    assert_eq!(*memory.calls.lock().unwrap(), ["fogon:recall"]);
+
+    for tool in [
+        "remember",
+        "reflect",
+        "consolidate",
+        "outcomes",
+        "deliver_result",
+        "link_pr",
+        "report_problem",
+        "get_ticket",
+        "made_up",
+    ] {
+        let reply = tools
+            .call(
+                &turn,
+                &call(tool, &json!({"outcome": "done", "summary": "x", "url": "https://github.com/a/b/pull/1"})),
+            )
+            .await;
+        assert!(reply.is_error, "{tool}");
+        assert!(
+            reply.content.contains("read-only"),
+            "{tool}: {}",
+            reply.content
+        );
+    }
+    assert_eq!(
+        memory.calls.lock().unwrap().len(),
+        1,
+        "no write reached the memory"
+    );
+    assert!(memory.proposals.lock().unwrap().is_empty());
+    assert!(
+        harness
+            .plane
+            .tickets(&fogon_core::work::application::TicketFilter::default(), 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "nothing became a ticket"
+    );
 }

@@ -24,6 +24,7 @@
 //!     max_concurrent_runs: 1
 //!     default_agent: "dev"
 //!     agents: ["dev"]
+//!     guardrails: {}             # optional here and on an agent, see `guardrails.rs`
 //! ```
 //!
 //! `schema` is the version of the format (only 1 is known; a file without it is refused) and an
@@ -40,6 +41,7 @@ use fogon_core::work::domain::{
 };
 use serde::Deserialize;
 
+use crate::guardrails::{GuardrailsYaml, render_guardrails};
 use crate::render::quoted;
 use crate::{MAX_FILE_BYTES, errors, options};
 
@@ -66,6 +68,8 @@ struct AgentDto {
     max_parallel_runs: Option<u32>,
     #[serde(default)]
     talk: TalkDto,
+    #[serde(default)]
+    guardrails: GuardrailsYaml,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +109,7 @@ struct ProjectDto {
     max_concurrent_runs: Option<u32>,
     default_agent: Option<String>,
     agents: Option<Vec<String>>,
+    guardrails: Option<GuardrailsYaml>,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +138,7 @@ fn agent_name(location: &str, text: &str) -> Result<AgentName, FactorySourceErro
 /// # Errors
 /// [`FactorySourceError::Malformed`] when the text is not a valid file: unreadable YAML, an
 /// unknown key, no `schema` or one that is not 1, a name or key prefix that is not valid.
+#[allow(clippy::too_many_lines)] // one pass per kind of thing, as the file reads
 pub fn parse_declared(location: &str, text: &str) -> Result<Declared, FactorySourceError> {
     if text.len() > MAX_FILE_BYTES {
         return Err(malformed(location, "the file is too large"));
@@ -168,6 +174,10 @@ pub fn parse_declared(location: &str, text: &str) -> Result<Declared, FactorySou
                 talk: TalkConfig {
                     enabled: agent.talk.enabled,
                 },
+                guardrails: agent
+                    .guardrails
+                    .into_domain()
+                    .map_err(|error| malformed(location, error.to_string()))?,
             })
         })
         .collect::<Result<Vec<_>, FactorySourceError>>()?;
@@ -198,6 +208,11 @@ pub fn parse_declared(location: &str, text: &str) -> Result<Declared, FactorySou
                     .map(|name| agent_name(location, &name))
                     .transpose()?,
                 agents: project.agents.map(names).transpose()?,
+                guardrails: project
+                    .guardrails
+                    .map(GuardrailsYaml::into_domain)
+                    .transpose()
+                    .map_err(|error| malformed(location, error.to_string()))?,
             })
         })
         .collect::<Result<Vec<_>, FactorySourceError>>()?;
@@ -272,7 +287,7 @@ fn put_opt(out: &mut String, indent: usize, key: &str, value: Option<&str>) {
     }
 }
 
-fn put_list(out: &mut String, indent: usize, key: &str, items: &[String]) {
+pub(crate) fn put_list(out: &mut String, indent: usize, key: &str, items: &[String]) {
     let pad = " ".repeat(indent);
     if items.is_empty() {
         let _ = writeln!(out, "{pad}{key}: []");
@@ -287,6 +302,7 @@ fn put_list(out: &mut String, indent: usize, key: &str, items: &[String]) {
 /// The text of an apply file for `declared`, in canonical order; reading it back gives the same
 /// value and rendering that again gives the same text.
 #[must_use]
+#[allow(clippy::too_many_lines)] // one pass per kind of thing, as the file reads
 pub fn render_declared(declared: &Declared) -> String {
     let declared = declared.clone().canonical();
     let mut out = String::from(
@@ -328,6 +344,7 @@ pub fn render_declared(declared: &Declared) -> String {
         }
         out.push_str("    talk:\n");
         let _ = writeln!(out, "      enabled: {}", agent.talk.enabled);
+        render_guardrails(&mut out, 4, &agent.guardrails, false);
     }
     if declared.projects.is_empty() {
         out.push_str("projects: []\n");
@@ -364,6 +381,9 @@ pub fn render_declared(declared: &Declared) -> String {
         if let Some(agents) = &project.agents {
             let names: Vec<String> = agents.iter().map(ToString::to_string).collect();
             put_list(&mut out, 4, "agents", &names);
+        }
+        if let Some(guardrails) = &project.guardrails {
+            render_guardrails(&mut out, 4, guardrails, true);
         }
     }
     out

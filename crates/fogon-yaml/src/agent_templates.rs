@@ -6,6 +6,8 @@ use fogon_core::work::application::AgentTemplates;
 use fogon_core::work::domain::{AgentProfile, AgentTemplate, TalkConfig};
 use serde::Deserialize;
 
+use crate::guardrails::GuardrailsYaml;
+
 /// The embedded files: (file name, text).
 pub(crate) const FILES: [(&str, &str); 1] = [(
     "generic.yaml",
@@ -24,6 +26,8 @@ struct TemplateDto {
     #[serde(default)]
     talk: TalkDto,
     max_parallel_runs: Option<u32>,
+    #[serde(default)]
+    guardrails: GuardrailsYaml,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +75,10 @@ pub fn parse_agent_template(file: &str, text: &str) -> Result<AgentTemplate, Str
             enabled: dto.talk.enabled,
         },
         max_parallel_runs: dto.max_parallel_runs,
+        guardrails: dto
+            .guardrails
+            .into_domain()
+            .map_err(|error| format!("templates/agents/{file}: {error}"))?,
     })
 }
 

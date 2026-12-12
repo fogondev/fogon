@@ -17,7 +17,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use fogon_core::work::domain::RunId;
-use fogon_core::work::runtime::{RuntimeLink, ToolAccess, ToolCall, ToolGateway};
+use fogon_core::work::runtime::{DoneState, RuntimeLink, ToolAccess, ToolCall, ToolGateway};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -43,6 +43,10 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// The bytes of randomness of a run's secret.
 const SECRET_BYTES: usize = 32;
+/// The most output of the `before_done` scripts the gateway keeps for a run, in bytes (the end).
+const MAX_DONE_OUTPUT: usize = 4_000;
+/// The route the `Stop` hook reports to.
+const BEFORE_DONE_ROUTE: &str = "/hooks/before_done";
 
 struct Inner {
     link: Arc<dyn RuntimeLink>,
@@ -52,6 +56,44 @@ struct Inner {
     advertise: String,
     /// The connections that have not authenticated yet, oldest first (by number).
     pending: Mutex<Pending>,
+    /// Run id → what the `Stop` hook said of its `before_done` scripts; only runs that have them.
+    done: Mutex<HashMap<String, Done>>,
+}
+
+/// The `before_done` record of one run.
+struct Done {
+    state: DoneState,
+    /// A `deliver_result` of the run went through.
+    delivered: bool,
+}
+
+impl Inner {
+    /// Why the call may not go through, for a run whose `before_done` scripts have not passed:
+    /// the result moves the ticket, so it waits for a pass; a pull request is linked unless the
+    /// last run of the scripts failed.
+    fn refusal(&self, run: &str, tool: &str) -> Option<String> {
+        let done = self.done.lock().ok()?;
+        let record = done.get(run)?;
+        match (&record.state, tool) {
+            (DoneState::Passed, _) => None,
+            (DoneState::Failed(output), "deliver_result" | "link_pr") => Some(format!(
+                "refused: the before_done scripts of this run failed, so it cannot deliver. Fix what they report and finish; they run again when you do.\n{output}"
+            )),
+            (_, "deliver_result") => Some(
+                "refused: the before_done scripts of this run have not passed yet. They run when you try to finish: do not call deliver_result before; finish your turn, and when they pass you will be asked to deliver."
+                    .to_owned(),
+            ),
+            _ => None,
+        }
+    }
+
+    fn mark_delivered(&self, run: &str) {
+        if let Ok(mut done) = self.done.lock()
+            && let Some(record) = done.get_mut(run)
+        {
+            record.delivered = true;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -136,6 +178,7 @@ impl Gateway {
             runs: Mutex::new(HashMap::new()),
             advertise: advertise.to_owned(),
             pending: Mutex::new(Pending::default()),
+            done: Mutex::new(HashMap::new()),
         });
         let served = inner.clone();
         let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -198,7 +241,40 @@ impl ToolGateway for Gateway {
         if let Ok(mut runs) = self.inner.runs.lock() {
             runs.remove(run.as_str());
         }
+        if let Ok(mut done) = self.inner.done.lock() {
+            done.remove(run.as_str());
+        }
     }
+
+    fn require_before_done(&self, run: &RunId) {
+        if let Ok(mut done) = self.inner.done.lock() {
+            done.insert(
+                run.to_string(),
+                Done {
+                    state: DoneState::Pending,
+                    delivered: false,
+                },
+            );
+        }
+    }
+
+    fn before_done(&self, run: &RunId) -> DoneState {
+        self.inner
+            .done
+            .lock()
+            .ok()
+            .and_then(|done| done.get(run.as_str()).map(|record| record.state.clone()))
+            .unwrap_or(DoneState::NotRequired)
+    }
+}
+
+/// The end of `text`, at most `max` bytes, from a character boundary.
+fn tail(text: &str, max: usize) -> String {
+    let mut start = text.len().saturating_sub(max);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -390,7 +466,57 @@ async fn serve_one(mut stream: TcpStream, inner: &Inner, slots: &Arc<Semaphore>)
     handle(&mut stream, inner, head, body).await;
 }
 
+/// The `Stop` hook's report: what the `before_done` scripts said. The answer tells it whether
+/// the run has delivered already.
+async fn before_done_report(stream: &mut TcpStream, inner: &Inner, run: &str, body: &[u8]) {
+    #[derive(serde::Deserialize)]
+    struct Report {
+        /// The hook starts a run of the scripts: an earlier verdict no longer stands.
+        #[serde(default)]
+        running: bool,
+        #[serde(default)]
+        passed: bool,
+        #[serde(default)]
+        output: String,
+    }
+    let Ok(report) = serde_json::from_slice::<Report>(body) else {
+        return respond(stream, "400 Bad Request", &error_body("unreadable report")).await;
+    };
+    let delivered = inner.done.lock().ok().and_then(|mut done| {
+        let record = done.get_mut(run)?;
+        record.state = if report.running {
+            DoneState::Pending
+        } else if report.passed {
+            DoneState::Passed
+        } else {
+            DoneState::Failed(tail(&report.output, MAX_DONE_OUTPUT))
+        };
+        Some(record.delivered)
+    });
+    match delivered {
+        Some(delivered) => {
+            respond(
+                stream,
+                "200 OK",
+                &json!({ "delivered": delivered }).to_string(),
+            )
+            .await;
+        }
+        None => {
+            respond(
+                stream,
+                "404 Not Found",
+                &error_body("this run has no before_done scripts"),
+            )
+            .await;
+        }
+    }
+}
+
 async fn handle(stream: &mut TcpStream, inner: &Inner, head: Head, body: Vec<u8>) {
+    if head.path == BEFORE_DONE_ROUTE {
+        return before_done_report(stream, inner, &head.run, &body).await;
+    }
     let Some(tool) = head
         .path
         .strip_prefix("/tools/")
@@ -410,9 +536,16 @@ async fn handle(stream: &mut TcpStream, inner: &Inner, head: Head, body: Vec<u8>
         tool: tool.to_owned(),
         arguments,
     };
+    if let Some(refusal) = inner.refusal(&head.run, tool) {
+        let body = json!({ "content": refusal, "is_error": true }).to_string();
+        return respond(stream, "200 OK", &body).await;
+    }
     let run = RunId::new(head.run);
     match tokio::time::timeout(CALL_TIMEOUT, inner.link.tool(&run, &call)).await {
         Ok(Ok(reply)) => {
+            if tool == "deliver_result" && !reply.is_error {
+                inner.mark_delivered(run.as_str());
+            }
             let body = json!({ "content": reply.content, "is_error": reply.is_error }).to_string();
             respond(stream, "200 OK", &body).await;
         }

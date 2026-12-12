@@ -567,3 +567,79 @@ async fn a_merge_that_gh_refuses_or_that_names_bad_parts_is_one_error_without_ru
     }
     assert!(!marker.exists(), "gh ran for an invalid merge");
 }
+
+#[tokio::test]
+async fn pull_stats_read_the_totals_and_every_path_including_renames() {
+    use fogon_core::work::application::PullStats;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let script = format!(
+        "echo \"$4\" >> {log}\ncase \"$4\" in\n\
+         repos/o/r/pulls/7) echo '{{\"additions\":30,\"deletions\":12,\"changed_files\":2,\"title\":\"x\"}}';;\n\
+         'repos/o/r/pulls/7/files?per_page=100&page=1') echo '[{{\"filename\":\"src/new.rs\",\"previous_filename\":\"src/old.rs\"}},{{\"filename\":\".github/ci.yml\"}}]';;\n\
+         *) exit 1;;\nesac",
+        log = log.display()
+    );
+    let forge = gh(dir.path(), &script);
+    let change = forge
+        .change_of("https://github.com/o/r/pull/7")
+        .await
+        .unwrap();
+    assert_eq!((change.additions, change.deletions), (30, 12));
+    assert_eq!(change.files, ["src/old.rs", "src/new.rs", ".github/ci.yml"]);
+    let seen = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        seen.contains("repos/o/r/pulls/7\n")
+            && seen.contains("pulls/7/files?per_page=100&page=1\n")
+    );
+}
+
+#[tokio::test]
+async fn pull_stats_refuse_what_they_cannot_prove_and_never_run_gh_for_a_bad_url() {
+    use fogon_core::work::application::PullStats;
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    let forge = gh(dir.path(), &format!("touch {}\nexit 1", marker.display()));
+    for url in [
+        "https://evil.example/o/r/pull/7",
+        "http://github.com/o/r/pull/7",
+        "https://github.com/o/r/issues/7",
+        "https://github.com/o/r/pull/7/files",
+        "https://github.com/o/r/pull/0",
+        "https://github.com/o/r/pull/x",
+        "https://github.com/o/../pull/7",
+    ] {
+        assert!(forge.change_of(url).await.is_err(), "{url}");
+    }
+    assert!(!marker.exists(), "gh ran for a bad URL");
+    // A failing `gh` is an error without its words; fewer files than the count is an error too.
+    let error = forge
+        .change_of("https://github.com/o/r/pull/7")
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "GitHub could not be read");
+    let cut = gh(
+        dir.path(),
+        "case \"$4\" in\nrepos/o/r/pulls/7) echo '{\"additions\":1,\"deletions\":1,\"changed_files\":3000}';;\n*) echo '[{\"filename\":\"a\"}]';;\nesac",
+    );
+    assert!(
+        cut.change_of("https://github.com/o/r/pull/7")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("too many files")
+    );
+    // A rename lists two paths in one row: one row of two changed files is still a cut list.
+    let renamed = gh(
+        dir.path(),
+        "case \"$4\" in\nrepos/o/r/pulls/7) echo '{\"additions\":1,\"deletions\":1,\"changed_files\":2}';;\n*) echo '[{\"filename\":\"b\",\"previous_filename\":\"a\"}]';;\nesac",
+    );
+    assert!(
+        renamed
+            .change_of("https://github.com/o/r/pull/7")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("too many files")
+    );
+}

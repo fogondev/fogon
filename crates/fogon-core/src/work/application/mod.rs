@@ -19,14 +19,16 @@ pub use auth::{
     TokenRecord, authorize, authorize_in, check_public_key,
 };
 pub use control_plane::{
-    AgentOverrides, Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply, Ports,
-    PostMessage, Posted, ProjectStats, RunTask, SweepReport, TicketOutcome,
+    AgentOverrides, Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply,
+    OpenConversation, Ports, PostMessage, Posted, ProjectStats, RunTask, SweepReport,
+    TicketOutcome,
 };
 pub use error::WorkError;
 pub use ports::{
-    AgentTemplates, Changes, Claimed, Clock, Committed, DomainEvent, EmptyPromptSource, EventBus,
-    IdSource, NewTicket, NoAgentTemplates, NoTools, NoopEventBus, NoopQueueWaker, PromptPack,
-    PromptSource, QueueWaker, TicketFilter, ToolHost, WorkStore,
+    AgentTemplates, Changes, Claimed, Clock, Committed, ConversationFilter, DomainEvent,
+    EmptyPromptSource, EventBus, IdSource, NewTicket, NoAgentTemplates, NoPullStats, NoTools,
+    NoopEventBus, NoopQueueWaker, PromptPack, PromptSource, PullStats, PullStatsError, QueueWaker,
+    StaticPullStats, TicketFilter, ToolHost, WorkStore,
 };
 pub use prompts::{
     HarnessCatalog, HarnessPromptSource, MemoryPacks, RenderedHarness, StaticHarnessCatalog,
@@ -41,15 +43,30 @@ mod agent_templates_tests;
 #[path = "tests/agents.rs"]
 mod agents_tests;
 #[cfg(test)]
+#[path = "tests/conversations.rs"]
+mod conversations_tests;
+#[cfg(test)]
+#[path = "tests/guardrails.rs"]
+mod guardrails_tests;
+#[cfg(test)]
 mod prompts_tests;
+#[cfg(test)]
+#[path = "tests/pull_request_rules.rs"]
+mod pull_request_rules_tests;
 #[cfg(test)]
 #[path = "tests/secrets.rs"]
 mod secrets_tests;
+#[cfg(test)]
+#[path = "tests/talk_settings.rs"]
+mod talk_settings_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 #[path = "tests/ticket_agents.rs"]
 mod ticket_agents_tests;
+#[cfg(test)]
+#[path = "tests/turns.rs"]
+mod turns_tests;
 #[cfg(test)]
 mod wire_tests;
 #[cfg(test)]

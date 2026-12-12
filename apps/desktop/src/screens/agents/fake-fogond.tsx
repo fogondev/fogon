@@ -7,6 +7,7 @@ import { FogondProvider } from "../../app/connection.tsx";
 import { EventStreamProvider } from "../../app/events.tsx";
 import { appRoutes } from "../../app/routes.tsx";
 import type { Agent } from "./data.ts";
+import type { MemoryProposal } from "./memory.ts";
 
 // A fogond in memory for the agents and project settings tests: the routes of `listAgents` to `setDefaultAgent` over
 // two workspaces, recording every request so a test can say what the screen sent.
@@ -53,6 +54,27 @@ export interface Seed {
   projects?: FakeProject[];
   /** The orchestrator answers every agent write with `403 forbidden` (a member token). */
   forbidAgentWrites?: boolean;
+  /** What agents proposed for their memory and nobody decided yet, by workspace. */
+  proposals?: Array<MemoryProposal & { workspace: string }>;
+  /** A remote orchestrator: the proposals are on its own machine (`501 not_supported`). */
+  remoteMemory?: boolean;
+}
+
+export function fakeProposal(
+  id: number,
+  agent: string,
+  text: string,
+  over: Partial<MemoryProposal & { workspace: string }> = {},
+): MemoryProposal & { workspace: string } {
+  return {
+    id,
+    agent,
+    text,
+    ticket: "DEMO-1",
+    created_at: "2026-12-11T09:00:00Z",
+    workspace: "default",
+    ...over,
+  };
 }
 
 /** The agents with the assignments the projects hold (the daemon computes them the same way). */
@@ -77,6 +99,7 @@ const error = (status: number, code: string) =>
 export function mountFogond(path: string, seed: Seed = {}) {
   const workspaces = seed.workspaces ?? ["default"];
   let agents = seed.agents ?? [];
+  let proposals = seed.proposals ?? [];
   const projects = seed.projects ?? [];
   const sent: Sent[] = [];
 
@@ -151,6 +174,24 @@ export function mountFogond(path: string, seed: Seed = {}) {
       });
       agents = [...agents, created];
       return Response.json(created, { status: 201 });
+    }
+    const memory =
+      /^\/v1\/agents\/([a-z0-9-]+)\/memory\/proposals(?:\/(\d+)\/(approve|reject))?$/.exec(route);
+    if (memory !== null) {
+      if (seed.remoteMemory === true) {
+        return error(501, "not_supported");
+      }
+      const [, name, id, decision] = memory;
+      const mine = (p: MemoryProposal & { workspace: string }) =>
+        p.workspace === workspace && p.agent === name;
+      if (decision === undefined && method === "GET") {
+        return Response.json({ proposals: proposals.filter(mine) });
+      }
+      if (method === "POST" && proposals.some((p) => mine(p) && p.id === Number(id))) {
+        proposals = proposals.filter((p) => !(mine(p) && p.id === Number(id)));
+        return new Response(null, { status: 204 });
+      }
+      return error(404, "not_found");
     }
     const one = /^\/v1\/agents\/([a-z0-9-]+)$/.exec(route);
     if (one !== null) {

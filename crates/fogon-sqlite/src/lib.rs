@@ -4,6 +4,7 @@
 mod approvals;
 mod audit;
 mod chat;
+mod conversations;
 mod db;
 mod inspect;
 mod location;
@@ -12,6 +13,7 @@ mod problems;
 mod schema;
 mod secrets;
 mod store;
+mod turns;
 mod work;
 mod work_auth;
 

@@ -99,7 +99,8 @@ failed, 2 on a usage error (a value that is empty or has a line break included).
 ```sh
 fogon agent ls [--project <name>]
 fogon agent show <name>
-fogon agent create <name> [--template generic] [--model <m>] [--effort <e>] [--instructions-file <path>]
+fogon agent create <name> [--template generic] [--model <m>] [--effort <e>] [--talk-model <m>] [--talk-effort <e>]
+                   [--talk-budget <tokens>] [--instructions-file <path>]
 fogon agent rm <name>
 fogon agent templates
 fogon agent assign <agent> <project> [--default]
@@ -112,7 +113,11 @@ Every command takes `--orchestrator <url>`, `--workspace <name>` (the token's ow
 needs a member's token; writing needs an admin's (the operator's counts as one in every workspace).
 
 An agent (D138) is created from a template (`generic` unless `--template` says otherwise; `fogon agent templates`
-lists them) and records it; `--model`, `--effort` and `--instructions-file` replace what the template gives. `ls`
+lists them) and records it; `--model`, `--effort` and `--instructions-file` replace what the template gives. `--talk-model`,
+`--talk-effort` and `--talk-budget` set how its conversations run (see [Conversations](conversations.md)): the model and
+effort of its turns (each falls back to the agent's own when left out) and the tokens a conversation may spend (200000
+when left out); `show` prints all three. The same three are `talk.model`, `talk.effort` and `talk.budget_tokens` in
+`fogond`'s agent routes (`null` clears one). `ls`
 prints one agent per line (name, template, provider, model); with `--project` only the ones assigned to it, the
 project's default marked `(default)`. `assign --default` also makes the agent the project's default, the one that
 takes its tickets unless one names another. `rm` and `unassign` are refused for a project's default agent: make
@@ -200,6 +205,11 @@ agents:
     max_parallel_runs: 2    # absent means no cap of its own
     talk:
       enabled: false
+    guardrails:             # optional, see guardrails.md
+      commands:
+        deny: ["git push --force"]
+      limits:
+        minutes: 60
 projects:
   - name: "shop"
     key_prefix: "SHOP"
@@ -209,16 +219,20 @@ projects:
     max_concurrent_runs: 2
     default_agent: "dev"
     agents: ["dev"]
+    guardrails: {}          # optional; `{}` clears the project's, absent keeps them
 ```
 
 What the file owns, and what it leaves alone:
 
 - **An agent it lists is owned whole**: `instructions`, `profile` (provider, model, effort, limits, runtime, label,
-  `retry_lost`), `skills`, `max_parallel_runs` and `talk` are set to what the file says (a missing one means unset).
+  `retry_lost`), `skills`, `max_parallel_runs`, `talk` (`enabled`) and `guardrails` are set to what the file says (a
+  missing one means unset). The talk model, effort and budget are not in the file yet: apply and export leave them as
+  the orchestrator has them.
   `template` is informational.
 - **A project it lists owns `key_prefix` and `repos`.** `max_concurrent_runs`, `default_agent` and `agents` (the
   assigned ones; the default is always assigned) are owned when present and kept as the orchestrator has them when
-  absent. A new project needs a `default_agent`. Leaving a project's `agents` out of a list that has it takes that
+  absent. A new project needs a `default_agent`. Its `guardrails` follow the same rule: absent keeps the
+  orchestrator's, a block replaces them and `guardrails: {}` clears them. Leaving a project's `agents` out of a list that has it takes that
   agent off the project; the project's `agents` key itself is the only way apply unassigns.
 - **The rendered system prompt is not in the file.** `fogon sync` renders it (D133); export leaves it out and apply
   keeps what the orchestrator has, so the two never fight.

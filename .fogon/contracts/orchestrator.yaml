@@ -32,6 +32,29 @@
 # not audited. `GET /v1/audit` is an admin's (of the workspace) or the operator's; the operator-level entries (a
 # workspace created) have no workspace and show in the operator's `default` view. 1.3.0 added it.
 #
+# Guardrails (S8): an agent and a project carry an optional `guardrails` object (commands, network, limits, pr,
+# before_start, before_done), validated on every write (`400 invalid` names the field and the value). A claimed
+# task carries the effective ones (the project's merged with its agent's). 1.5.0 added it: an optional field on
+# existing schemas, so a 1.4 client keeps working.
+#
+# Conversations (S9, D145): talking with an agent is not a ticket. A conversation belongs to a workspace and an agent,
+# optionally to one project of it (the agent must be assigned to that project), stores the provider session its turns
+# resume, and has its own numbered thread. A member opens, lists, reads, posts to and closes them (`user`); posting
+# appends to the thread and queues a turn (a run linked to the conversation, never a ticket); one turn runs at a time
+# and a message written meanwhile is taken by the next. A conversation of another workspace is `404`; a closed one, or
+# one about a whole workspace (no project to read yet), takes no message (`409 conflict`). 1.6.0 added them: new routes
+# and schemas, so a 1.5 client keeps working. 1.7.0 added the optional `conversation` of a run (the conversation a turn
+# belongs to; `ticket` then holds the conversation id): a 1.6 client keeps working.
+#
+# Talk settings and the token budget (S9, T5.3): an agent's `talk` also carries optional `model`, `effort` and
+# `budget_tokens`. The turns of its conversations run with the talk model and effort, each falling back to the
+# profile's own when unset. A conversation may spend `budget_tokens` (200000 when unset) in input plus output tokens
+# over all its turns; `Conversation` shows `spent_tokens` and `budget_tokens`. A message to a conversation that spent
+# its budget is `409 budget_exhausted` (with `spent_tokens` and `budget_tokens`): nothing is stored and no turn is
+# queued. A claimed turn carries what is left in `prompt.budget_tokens`; the runtime stops the turn once its input
+# plus output tokens pass it (failure `budget_exhausted`, and a line in the thread). 1.8.0 added them: optional
+# fields, so a 1.7 client keeps working.
+#
 # Secrets (S6, D143): the secrets of agents and projects are end to end encrypted. Each runtime has an `age` (X25519)
 # keypair and gives the orchestrator only its public key (at registration, or `PUT /v1/runtime/key`); the admin's client
 # encrypts a secret to the public keys of the runtimes it picks and sends one armored ciphertext per runtime
@@ -39,11 +62,11 @@
 # that is not an armored `age` ciphertext, it never returns a ciphertext to a user (a list names the runtimes that hold
 # one), and a runtime reads only its own (`GET /v1/runs/{run}/secrets`, for a run it holds). `{scope}` is
 # `agent:<name>` or `project:<name>`. Audit records `secret.put`, `secret.delete` and `runtime.key`, never a value.
-# 1.4.0 added them; a 1.3 client keeps working.
+# 1.9.0 added them: new routes and schemas, so a 1.8 client keeps working.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.5.0
+  version: 1.9.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -87,6 +110,7 @@ tags:
   - name: workspaces
   - name: events
   - name: tokens
+  - name: conversations
   - name: agents
   - name: secrets
   - name: audit
@@ -1624,6 +1648,250 @@ paths:
               schema: { $ref: "#/components/schemas/Ticket" }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/conversations:
+    get:
+      tags: [conversations]
+      operationId: listConversations
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "The conversations of the workspace, most recently updated first."
+      parameters:
+        - name: agent
+          in: query
+          required: false
+          description: Only this agent's conversations.
+          schema: { type: string }
+        - name: project
+          in: query
+          required: false
+          description: Only conversations about this project.
+          schema: { type: string }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [conversations]
+      operationId: openConversation
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Opens a conversation with an agent of the workspace."
+      description: >-
+        The agent must exist in the workspace (`404 not_found` otherwise). With a `project`, the project must be one of
+        the workspace and the agent assigned to it (`404` for a project of another workspace, `409 conflict` for an
+        agent that is not assigned). Opening creates no ticket and no run.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OpenConversationBody" }
+      responses:
+        "201":
+          description: Opened.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/conversations/{conversation}:
+    get:
+      tags: [conversations]
+      operationId: getConversation
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "A conversation."
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/conversations/{conversation}/messages:
+    post:
+      tags: [conversations]
+      operationId: postConversationMessage
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "A human message of a conversation. At most 16 KiB."
+      description: >-
+        Appends to the thread and moves the conversation's `updated_at`. It creates no ticket and queues no run.
+        `409 conflict` when the conversation is closed; `409 budget_exhausted` when its turns spent its token budget
+        (nothing is stored, no turn is queued).
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PostConversationMessageBody" }
+      responses:
+        "201":
+          description: Posted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationMessage" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [conversations]
+      operationId: listConversationMessages
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "The thread after `after`, in order."
+      parameters:
+        - { $ref: "#/components/parameters/Conversation" }
+        - { $ref: "#/components/parameters/After" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationMessageList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/conversations/{conversation}/close:
+    post:
+      tags: [conversations]
+      operationId: closeConversation
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Closes a conversation: it stays readable and takes no more messages. Closing a closed one changes nothing."
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      responses:
+        "200":
+          description: Closed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/conversations:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    get:
+      tags: [conversations]
+      operationId: listConversationsInWorkspace
+      x-fogon-who: user
+      summary: "The conversations of the workspace, most recently updated first."
+      parameters:
+        - name: agent
+          in: query
+          required: false
+          description: Only this agent's conversations.
+          schema: { type: string }
+        - name: project
+          in: query
+          required: false
+          description: Only conversations about this project.
+          schema: { type: string }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [conversations]
+      operationId: openConversationInWorkspace
+      x-fogon-who: user
+      summary: "Opens a conversation with an agent of the workspace."
+      description: >-
+        The agent must exist in the workspace (`404 not_found` otherwise). With a `project`, the project must be one of
+        the workspace and the agent assigned to it (`404` for a project of another workspace, `409 conflict` for an
+        agent that is not assigned). Opening creates no ticket and no run.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OpenConversationBody" }
+      responses:
+        "201":
+          description: Opened.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/conversations/{conversation}:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    get:
+      tags: [conversations]
+      operationId: getConversationInWorkspace
+      x-fogon-who: user
+      summary: "A conversation."
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/conversations/{conversation}/messages:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    post:
+      tags: [conversations]
+      operationId: postConversationMessageInWorkspace
+      x-fogon-who: user
+      summary: "A human message of a conversation. At most 16 KiB."
+      description: >-
+        Appends to the thread and moves the conversation's `updated_at`. It creates no ticket and queues no run.
+        `409 conflict` when the conversation is closed; `409 budget_exhausted` when its turns spent its token budget
+        (nothing is stored, no turn is queued).
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PostConversationMessageBody" }
+      responses:
+        "201":
+          description: Posted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationMessage" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [conversations]
+      operationId: listConversationMessagesInWorkspace
+      x-fogon-who: user
+      summary: "The thread after `after`, in order."
+      parameters:
+        - { $ref: "#/components/parameters/Conversation" }
+        - { $ref: "#/components/parameters/After" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationMessageList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/conversations/{conversation}/close:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    post:
+      tags: [conversations]
+      operationId: closeConversationInWorkspace
+      x-fogon-who: user
+      summary: "Closes a conversation: it stays readable and takes no more messages. Closing a closed one changes nothing."
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      responses:
+        "200":
+          description: Closed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
 components:
   securitySchemes:
     bearer:
@@ -1674,6 +1942,12 @@ components:
       required: true
       description: The secret's name, which is the environment variable the run reads it from. Never `FOGON_*`.
       schema: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }
+    Conversation:
+      name: conversation
+      in: path
+      required: true
+      description: A conversation's id.
+      schema: { type: string, minLength: 1, maxLength: 64 }
     Key:
       name: key
       in: path
@@ -1703,7 +1977,8 @@ components:
       description: |
         Any error: `{ "error": { "code", "message" } }`. Status and `code`: 400 `invalid_request`, `invalid_key`,
         `empty_message`, `message_too_long`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `forbidden`;
-        404 `not_found`; 409 `conflict`, `invalid_transition`, `lease_lost`, `seq_gap` (with `expected_seq`);
+        404 `not_found`; 409 `conflict`, `invalid_transition`, `lease_lost`, `seq_gap` (with `expected_seq`),
+        `budget_exhausted` (with `spent_tokens` and `budget_tokens`);
         413 `payload_too_large`, `batch_too_large`, `event_too_large`; 415 `unsupported_media_type`;
         426 `protocol_unsupported` (with `supported`); 500 `internal`; 501 `secrets_unavailable`; 503 `unavailable`, `too_many_streams`.
       content:
@@ -1722,6 +1997,8 @@ components:
             code: { type: string }
             message: { type: string }
             expected_seq: { type: integer, minimum: 1, description: "Only on `seq_gap`." }
+            spent_tokens: { type: integer, minimum: 0, description: "Only on `budget_exhausted`." }
+            budget_tokens: { type: integer, minimum: 1, description: "Only on `budget_exhausted`." }
             supported: { type: array, items: { type: integer }, description: "Only on `protocol_unsupported`." }
 
     Health:
@@ -1797,11 +2074,46 @@ components:
         max_concurrent_runs: { type: integer, minimum: 1 }
         repos: { type: array, items: { $ref: "#/components/schemas/Repo" }, description: "The repositories every ticket's workspace clones." }
         profile: { $ref: "#/components/schemas/Profile" }
+        guardrails: { $ref: "#/components/schemas/Guardrails" }
+
+    Guardrails:
+      type: object
+      description: |
+        What the platform enforces around the runs of an agent or a project (S8); absent and `{}` mean none. The
+        project's layer and the agent's merge for a run: lists are unioned (a `deny` of either layer binds, an
+        `allow` of either adds), `limits` and `pr.max_lines` take the stricter value, scripts run project first.
+        `limits` reach the runtime's own limits; `commands`, `network`, `pr`, `before_start` and `before_done` are
+        carried and validated, and enforced by the guard, the egress policy and the PR checks as they land.
+      properties:
+        commands:
+          type: object
+          properties:
+            allow: { type: array, maxItems: 200, items: { type: string, maxLength: 200 }, description: "Command patterns: plain words matched against the first words of a command (`git push`). When not empty, only commands that match one." }
+            deny: { type: array, maxItems: 200, items: { type: string, maxLength: 200 }, description: "Command patterns that never run; a deny beats an allow." }
+        network:
+          type: object
+          properties:
+            allow: { type: array, maxItems: 200, items: { type: string, maxLength: 253 }, description: "Host names (`github.com`) or wildcards of at least two labels (`*.npmjs.org`, subdomains only). No URL, no port." }
+        limits:
+          type: object
+          properties:
+            minutes: { type: integer, minimum: 1, description: "A ceiling on the minutes of a run." }
+            tokens: { type: integer, minimum: 1, description: "A ceiling on the tokens of a run." }
+        pr:
+          type: object
+          properties:
+            max_lines: { type: integer, minimum: 1 }
+            protected_paths: { type: array, maxItems: 200, items: { type: string, maxLength: 200 }, description: "Relative globs of the repository." }
+        before_start: { type: array, maxItems: 200, items: { type: string, maxLength: 500 }, description: "One-line scripts that must pass before the run starts." }
+        before_done: { type: array, maxItems: 200, items: { type: string, maxLength: 500 }, description: "One-line scripts that must pass before the run may finish." }
 
     TalkConfig:
       type: object
       properties:
         enabled: { type: boolean, default: false, description: "Whether the agent can be talked to." }
+        model: { type: string, description: "The model of its conversation turns; the profile's own when absent. Same rules as the profile's." }
+        effort: { type: string, enum: [low, medium, high], description: "The reasoning effort of its turns; the profile's own when absent." }
+        budget_tokens: { type: integer, minimum: 1, description: "The input plus output tokens a conversation with it may spend over all its turns; 200000 when absent." }
 
     Agent:
       type: object
@@ -1814,6 +2126,7 @@ components:
         skills: { type: array, items: { type: string } }
         max_parallel_runs: { type: integer, minimum: 1, description: "The runs of it that may be active at once; no cap of its own when absent." }
         talk: { $ref: "#/components/schemas/TalkConfig" }
+        guardrails: { $ref: "#/components/schemas/Guardrails" }
         template: { type: string, description: "The template it was created from; an edit never changes it." }
         created_at: { type: integer }
         updated_at: { type: integer }
@@ -1851,6 +2164,7 @@ components:
         skills: { type: array, items: { type: string } }
         max_parallel_runs: { type: integer, minimum: 1 }
         talk: { $ref: "#/components/schemas/TalkConfig" }
+        guardrails: { $ref: "#/components/schemas/Guardrails" }
 
     EditAgentBody:
       type: object
@@ -1862,6 +2176,7 @@ components:
         skills: { type: array, items: { type: string } }
         max_parallel_runs: { type: integer, minimum: 1 }
         talk: { $ref: "#/components/schemas/TalkConfig" }
+        guardrails: { $ref: "#/components/schemas/Guardrails" }
         template: { type: string, description: "Ignored: an edit never changes the template." }
 
     AgentRef:
@@ -1927,6 +2242,58 @@ components:
         submission_id: { type: string }
         created_at: { type: integer }
 
+    Conversation:
+      type: object
+      required: [id, workspace, agent, title, status, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace: { type: string }
+        agent: { type: string }
+        project: { type: string, description: "Absent for a conversation of the whole workspace." }
+        title: { type: string, minLength: 1, maxLength: 120, x-fogon-untrusted: true }
+        provider_session: { type: string, description: "The provider session its turns resume; absent until the first turn." }
+        status: { type: string, enum: [open, closed] }
+        spent_tokens: { type: integer, minimum: 0, description: "The input plus output tokens its turns have spent. Absent from a 1.7 orchestrator." }
+        budget_tokens: { type: integer, minimum: 1, description: "What it may spend: the agent's `talk.budget_tokens`, or 200000. Absent from a 1.7 orchestrator." }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+
+    ConversationList:
+      type: object
+      required: [conversations]
+      properties:
+        conversations: { type: array, items: { $ref: "#/components/schemas/Conversation" } }
+
+    ConversationMessage:
+      type: object
+      required: [conversation, seq, author, text, at]
+      properties:
+        conversation: { type: string }
+        seq: { type: integer, minimum: 1 }
+        author: { type: string, enum: [human, agent] }
+        text: { type: string, maxLength: 16384, x-fogon-untrusted: true }
+        at: { type: integer }
+
+    ConversationMessageList:
+      type: object
+      required: [messages]
+      properties:
+        messages: { type: array, items: { $ref: "#/components/schemas/ConversationMessage" } }
+
+    OpenConversationBody:
+      type: object
+      required: [agent]
+      properties:
+        agent: { type: string, minLength: 1, maxLength: 32, pattern: "^[a-z][a-z0-9-]*$" }
+        project: { type: string, minLength: 1, maxLength: 64 }
+        title: { type: string, maxLength: 120, description: "A blank or absent title takes `New conversation`." }
+
+    PostConversationMessageBody:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 16384 }
+
     MessageList:
       type: object
       required: [messages]
@@ -1962,6 +2329,9 @@ components:
       properties:
         id: { type: string }
         ticket: { type: string }
+        conversation:
+          type: string
+          description: The conversation this run is a turn of; absent for the run of a ticket.
         project: { type: string }
         attempt: { type: integer, minimum: 1 }
         status: { $ref: "#/components/schemas/RunStatus" }
@@ -2032,6 +2402,7 @@ components:
         system: { type: string }
         memory: { type: string, x-fogon-untrusted: true }
         max_tokens: { type: integer, minimum: 1, description: "The token limit of the project's profile; the runtime stops the run at 120% of it." }
+        budget_tokens: { type: integer, minimum: 0, description: "Only on a conversation turn: what is left of the conversation's token budget. The runtime stops the turn once its input plus output tokens pass it, with no margin." }
 
     Task:
       type: object
@@ -2045,12 +2416,14 @@ components:
         session: { type: string, description: "The provider session to resume." }
         lease: { $ref: "#/components/schemas/Lease" }
         prompt: { $ref: "#/components/schemas/Prompt" }
+        guardrails: { $ref: "#/components/schemas/Guardrails" }
 
     ClaimBody:
       type: object
       required: [free_slots]
       properties:
         free_slots: { type: integer, minimum: 0, maximum: 64 }
+        talk: { type: boolean, default: false, description: "The runtime runs conversation turns (read-only, guard profile talk). Without it the orchestrator never offers it a turn." }
 
     Heartbeat:
       type: object

@@ -5,8 +5,9 @@ use async_trait::async_trait;
 
 use super::error::WorkError;
 use crate::work::domain::{
-    Agent, AgentName, AgentTemplate, ClaimRequest, Message, NewMessage, Project, Run, RunEvent,
-    RunId, RunStatus, Ticket, TicketDraft, TicketId, TicketKey, TicketStatus, Workspace,
+    Agent, AgentName, AgentTemplate, ClaimRequest, Conversation, ConversationId,
+    ConversationMessage, Message, NewConversationMessage, NewMessage, Project, PullChange, Run,
+    RunEvent, RunId, RunStatus, Ticket, TicketDraft, TicketId, TicketKey, TicketStatus, Workspace,
     WorkspaceName,
 };
 use crate::work::runtime::{ToolCall, ToolReply};
@@ -69,6 +70,15 @@ pub struct TicketFilter {
     pub project: Option<String>,
     /// Only in this state.
     pub status: Option<TicketStatus>,
+}
+
+/// Which conversations to list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConversationFilter {
+    /// Only this agent's.
+    pub agent: Option<AgentName>,
+    /// Only about this project.
+    pub project: Option<String>,
 }
 
 /// Where the orchestrator's work lives (D123). SQL, if any, never leaves the adapter.
@@ -246,11 +256,129 @@ pub trait WorkStore: Send + Sync {
         submission_id: &str,
     ) -> Result<Option<Message>, WorkError>;
 
+    /// Stores a new conversation (S9). Its agent must exist in its workspace, and its project, if
+    /// it has one, must be a project of that workspace.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for a workspace, agent or project that is not there (or is in
+    /// another workspace); [`WorkError::Conflict`] when the id is taken; [`WorkError::Unavailable`].
+    async fn open_conversation(&self, conversation: &Conversation) -> Result<(), WorkError>;
+
+    /// A conversation by id, whatever its workspace (the caller checks it).
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn conversation(&self, id: &ConversationId) -> Result<Option<Conversation>, WorkError>;
+
+    /// The conversations of a workspace matching `filter`, most recently updated first (then by
+    /// id), at most `limit`.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn conversations(
+        &self,
+        workspace: &WorkspaceName,
+        filter: &ConversationFilter,
+        limit: u32,
+    ) -> Result<Vec<Conversation>, WorkError>;
+
+    /// Appends a message to an open conversation, numbering it after the last one, and moves the
+    /// conversation's `updated_at` to the message's time. It never touches a ticket or a run.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown conversation; [`WorkError::Conflict`] when it is
+    /// closed.
+    async fn append_conversation_message(
+        &self,
+        message: NewConversationMessage,
+    ) -> Result<ConversationMessage, WorkError>;
+
+    /// The messages of a conversation with `seq` above `after`, in order.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn conversation_messages(
+        &self,
+        id: &ConversationId,
+        after: u32,
+        limit: u32,
+    ) -> Result<Vec<ConversationMessage>, WorkError>;
+
+    /// Stores the provider session of a conversation (T5.2 writes it after the first turn).
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown conversation; [`WorkError::Conflict`] when it is
+    /// closed.
+    async fn set_conversation_session(
+        &self,
+        id: &ConversationId,
+        session: &str,
+        now: i64,
+    ) -> Result<Conversation, WorkError>;
+
+    /// Closes a conversation; closing a closed one changes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown conversation.
+    async fn close_conversation(
+        &self,
+        id: &ConversationId,
+        now: i64,
+    ) -> Result<Conversation, WorkError>;
+
     /// A run by id.
     ///
     /// # Errors
     /// [`WorkError::Unavailable`] and the like.
     async fn run(&self, id: &RunId) -> Result<Option<Run>, WorkError>;
+
+    /// Queues a turn of a conversation (S9, T5.2), unless the conversation already has one queued,
+    /// claimed or running: one turn at a time per conversation. `false` when one is active and
+    /// nothing was stored. The check and the insert are one atomic step.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown conversation; [`WorkError::Unavailable`].
+    async fn queue_turn(&self, turn: &Run) -> Result<bool, WorkError>;
+
+    /// A turn by id (turns are not in [`run`](Self::run): the runs of tickets keep their own
+    /// store and counts).
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn turn(&self, id: &RunId) -> Result<Option<Run>, WorkError>;
+
+    /// The turns of a conversation, oldest first.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn turns_of(&self, conversation: &ConversationId) -> Result<Vec<Run>, WorkError>;
+
+    /// The turns in any of these states, oldest first.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn turns_in(&self, statuses: &[RunStatus]) -> Result<Vec<Run>, WorkError>;
+
+    /// Writes a turn after a change, if its `rev` is still the stored one.
+    ///
+    /// # Errors
+    /// [`WorkError::Conflict`] when it changed meanwhile; [`WorkError::NotFound`].
+    async fn commit_turn(&self, turn: &Run) -> Result<(), WorkError>;
+
+    /// Claims the oldest queued turn of `workspace`'s projects that the runtime can take: its
+    /// provider is supported, it names no other runtime and its label is among the runtime's. The
+    /// turn is claimed with a lease of `lease_ttl_ms` and sees the conversation's thread up to its
+    /// last message. The project caps of tickets do not apply to a turn.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn claim_next_turn(
+        &self,
+        workspace: &WorkspaceName,
+        request: &ClaimRequest,
+        now: i64,
+        lease_ttl_ms: i64,
+    ) -> Result<Option<Run>, WorkError>;
 
     /// The runs of a ticket, oldest first.
     ///
@@ -424,6 +552,10 @@ pub struct PromptPack {
     pub memory: Option<String>,
     /// The profile's token limit (D103); the runtime stops the run at 120 % of it.
     pub max_tokens: Option<u64>,
+    /// What is left of a conversation's token budget when its turn is claimed (T5.3): the
+    /// runtime stops the turn once its input plus output tokens pass it, with no margin. None for
+    /// the runs of tickets.
+    pub budget_tokens: Option<u64>,
 }
 
 /// The seam where R4 assembles the prompt of a claimed run.
@@ -491,6 +623,45 @@ impl ToolHost for NoTools {
             ),
             is_error: true,
         }
+    }
+}
+
+/// Why the size of a pull request could not be read. The text is for the agent and the log: it
+/// never carries the forge's own words.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct PullStatsError(pub String);
+
+/// Reads what a pull request changes, to judge it against the `pr` guardrails before it is linked
+/// (S8, T4.3). The adapter reads GitHub; nothing else in the core talks to a forge.
+#[async_trait]
+pub trait PullStats: Send + Sync {
+    /// The lines and the files of the pull request at `url`.
+    async fn change_of(&self, url: &str) -> Result<PullChange, PullStatsError>;
+}
+
+/// A [`PullStats`] that reads nothing: a run whose project sets `pr` rules cannot link a pull
+/// request through it (the rules cannot be checked, so the link is refused).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoPullStats;
+
+#[async_trait]
+impl PullStats for NoPullStats {
+    async fn change_of(&self, _url: &str) -> Result<PullChange, PullStatsError> {
+        Err(PullStatsError(
+            "no GitHub access is configured to read pull requests".to_owned(),
+        ))
+    }
+}
+
+/// A [`PullStats`] with one fixed answer: what tests and the local wiring use when they know it.
+#[derive(Debug, Clone)]
+pub struct StaticPullStats(pub Result<PullChange, PullStatsError>);
+
+#[async_trait]
+impl PullStats for StaticPullStats {
+    async fn change_of(&self, _url: &str) -> Result<PullChange, PullStatsError> {
+        self.0.clone()
     }
 }
 

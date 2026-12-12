@@ -64,6 +64,7 @@ fn claim_any() -> ClaimRequest {
         free_slots: 1,
         providers: vec!["claude-code".to_owned(), "other-provider".to_owned()],
         labels: vec!["gpu".to_owned()],
+        talk: false,
     }
 }
 
@@ -131,6 +132,7 @@ fn reassigning_starts_the_new_agent_from_a_clean_session_and_waits_for_the_runs_
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }))
     .expect("claim")
     .expect("task");
@@ -263,6 +265,7 @@ fn a_run_of_a_ticket_assigned_to_another_agent_is_made_and_claimed_as_that_agent
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     };
     assert!(
         block_on(harness.plane.claim_once(&generalist))
@@ -305,6 +308,7 @@ fn a_ticket_whose_agent_is_gone_is_claimed_as_the_default_agent() {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }))
     .expect("claim")
     .expect("task");
@@ -333,6 +337,7 @@ fn a_project_with_no_agent_runs_with_its_own_profile() {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }))
     .expect("claim")
     .expect("task");
@@ -371,6 +376,7 @@ fn the_task_wire_shape_carries_the_agent_only_when_there_is_one() {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }))
     .expect("claim")
     .expect("task");

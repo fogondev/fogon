@@ -100,6 +100,24 @@ impl ProjectWorkspaces for PlaneWorkspaces {
             .find(|p| p.name == project)
             .map(|p| p.workspace.to_string()))
     }
+
+    async fn default_agent_of(&self, project: &str) -> Result<Option<String>, String> {
+        let projects = self.0.projects().await.map_err(|e| e.to_string())?;
+        Ok(projects
+            .into_iter()
+            .find(|p| p.name == project)
+            .and_then(|p| p.default_agent)
+            .map(|a| a.to_string()))
+    }
+
+    async fn projects_in(&self, workspace: &str) -> Result<Vec<String>, String> {
+        let projects = self.0.projects().await.map_err(|e| e.to_string())?;
+        Ok(projects
+            .into_iter()
+            .filter(|p| p.workspace.to_string() == workspace)
+            .map(|p| p.name)
+            .collect())
+    }
 }
 
 /// The prompt source and the tool host the orchestrator serves agents with.

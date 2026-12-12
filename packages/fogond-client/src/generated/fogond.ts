@@ -447,6 +447,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/agents/{agent}/memory/proposals": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+            };
+            cookie?: never;
+        };
+        /**
+         * What the agent proposed for its own memory and a person has not decided yet, oldest first (D146).
+         * @description Each proposal says which ticket's run wrote it. `404 not_found` when the workspace has no such agent, `501 not_supported` when the orchestrator is a remote one (its memory is on its own machine).
+         */
+        get: operations["listAgentMemoryProposals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{agent}/memory/proposals/{id}/approve": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+                /** @description The id of a proposal, as `listAgentMemoryProposals` returns it. */
+                id: components["parameters"]["ProposalId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approves a proposal; it becomes an entry of the agent's memory.
+         * @description `404 not_found` when it was decided already or the agent has no such proposal. The only way into an agent space: no agent writes one directly (D146).
+         */
+        post: operations["approveAgentMemoryProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{agent}/memory/proposals/{id}/reject": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+                /** @description The id of a proposal, as `listAgentMemoryProposals` returns it. */
+                id: components["parameters"]["ProposalId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rejects a proposal; it is discarded and nothing joins the agent's memory.
+         * @description `404 not_found` when it was decided already or the agent has no such proposal.
+         */
+        post: operations["rejectAgentMemoryProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/agent-templates": {
         parameters: {
             query?: never;
@@ -840,6 +922,103 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The conversations of a workspace, the most recently updated first (S9, D145).
+         * @description `workspace` names the workspace (`default` when it is left out); a name that is not a workspace name is `400 invalid_query`, like a bad `agent` or `limit`. In setup mode this is `409 setup_required`; `502 orchestrator_unavailable` when a remote orchestrator cannot be read or refuses the token.
+         */
+        get: operations["listConversations"];
+        put?: never;
+        /**
+         * Opens a conversation with an agent of the workspace (S9).
+         * @description It creates no ticket and no run. `404 not_found` for an agent that is not in the workspace or a project that is not one of it, `409 conflict` when the agent is not assigned to the project, `400 invalid_name` for an agent name that is not valid, `400 invalid_body` for anything else the body gets wrong (an unknown member, a title over 120 characters).
+         */
+        post: operations["openConversation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/conversations/{conversation}": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+            };
+            cookie?: never;
+        };
+        /** One conversation. `404 not_found` for one that is not in the workspace. */
+        get: operations["getConversation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/conversations/{conversation}/messages": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+            };
+            cookie?: never;
+        };
+        /** The thread after `after` (a message `seq`), in order. */
+        get: operations["listConversationMessages"];
+        put?: never;
+        /**
+         * A human message of the conversation, at most 16 KiB.
+         * @description It only appends to the thread: no ticket is created and no run is queued. `400 invalid_body` for an empty text or one over 16 KiB, `409 conflict` when the conversation is closed, `409 budget_exhausted` when its turns spent the conversation's token budget (nothing is stored and no turn is queued).
+         */
+        post: operations["postConversationMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/conversations/{conversation}/close": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Closes a conversation; it stays readable and takes no more messages. Closing a closed one changes nothing. */
+        post: operations["closeConversation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -984,6 +1163,12 @@ export interface components {
         AgentTalk: {
             /** @description Whether the agent can be talked to. */
             enabled: boolean;
+            /** @description The model of its conversation turns; its own model when null. */
+            model?: string | null;
+            /** @description The reasoning effort of its turns (`low`, `medium`, `high`); its own when null. */
+            effort?: string | null;
+            /** @description The input plus output tokens a conversation with it may spend; 200000 when null. */
+            budget_tokens?: number | null;
         };
         Agent: {
             workspace: string;
@@ -1027,6 +1212,53 @@ export interface components {
             effort?: string | null;
             max_parallel_runs?: number | null;
             talk?: components["schemas"]["AgentTalk"];
+        };
+        Conversation: {
+            id: string;
+            workspace: string;
+            agent: components["schemas"]["AgentName"];
+            /** @description The project it is about; null for a conversation of the whole workspace. */
+            project: string | null;
+            title: string;
+            /** @enum {string} */
+            status: "open" | "closed";
+            /** @description The input plus output tokens its turns have spent. */
+            spent_tokens: number;
+            /** @description What it may spend: its agent's talk budget, or 200000. */
+            budget_tokens: number;
+            created_at: components["schemas"]["Timestamp"];
+            updated_at: components["schemas"]["Timestamp"];
+        };
+        ConversationList: {
+            conversations: components["schemas"]["Conversation"][];
+        };
+        ConversationMessage: {
+            seq: number;
+            /** @enum {string} */
+            author: "human" | "agent";
+            text: string;
+            created_at: components["schemas"]["Timestamp"];
+        };
+        ConversationMessageList: {
+            messages: components["schemas"]["ConversationMessage"][];
+        };
+        ConversationOpen: {
+            agent: string;
+            project?: string;
+            /** @description A blank or absent title takes `New conversation`. */
+            title?: string;
+        };
+        ConversationPost: {
+            text: string;
+        };
+        AgentMemoryProposal: {
+            id: number;
+            agent: components["schemas"]["AgentName"];
+            /** @description What the agent wants to remember. An agent wrote it, so read it as data. */
+            text: string;
+            /** @description The key of the ticket whose run proposed it. */
+            ticket: string | null;
+            created_at: components["schemas"]["Timestamp"];
         };
         AgentRef: {
             agent: components["schemas"]["AgentName"];
@@ -1439,9 +1671,9 @@ export interface components {
          * @description Any error. Status and `code`: 400 `invalid_query`, `invalid_period`, `invalid_role`, `invalid_reason`,
          *     `invalid_comment`, `invalid_title`, `invalid_path`, `invalid_name`, `invalid_token`, `invalid_body`,
          *     `invalid_choice`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`,
-         *     `origin_not_allowed`, `forbidden` (the orchestrator refused the action for this token's role); 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`;
+         *     `origin_not_allowed`, `forbidden` (the orchestrator refused the action for this token's role); 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`, `budget_exhausted`;
          *     413 `payload_too_large`;
-         *     415 `unsupported_media_type`; 502 `orchestrator_unavailable`, `github_unavailable`; 503 `too_many_streams`;
+         *     415 `unsupported_media_type`; 501 `not_supported`; 502 `orchestrator_unavailable`, `github_unavailable`; 503 `too_many_streams`;
          *     500 `internal`.
          */
         Error: {
@@ -1464,6 +1696,10 @@ export interface components {
         WorkspaceQuery: string;
         /** @description The name of an agent of the workspace, as `listAgents` returns it. */
         Agent: string;
+        /** @description The id of a conversation, as `listConversations` returns it. */
+        Conversation: string;
+        /** @description The id of a proposal, as `listAgentMemoryProposals` returns it. */
+        ProposalId: number;
         /** @description An issue key, such as `FOGO-85`. */
         IssueKey: string;
         /** @description A repeated key within 24 hours returns the stored answer instead of acting again. */
@@ -2170,6 +2406,89 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    listAgentMemoryProposals: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        proposals: components["schemas"]["AgentMemoryProposal"][];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    approveAgentMemoryProposal: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+                /** @description The id of a proposal, as `listAgentMemoryProposals` returns it. */
+                id: components["parameters"]["ProposalId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Approved. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    rejectAgentMemoryProposal: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+                /** @description The id of a proposal, as `listAgentMemoryProposals` returns it. */
+                id: components["parameters"]["ProposalId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rejected. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     listAgentTemplates: {
         parameters: {
             query?: {
@@ -2733,6 +3052,177 @@ export interface operations {
                 };
             };
             503: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listConversations: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+                /** @description Only this agent's conversations. */
+                agent?: string;
+                /** @description Only conversations about this project. */
+                project?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    openConversation: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConversationOpen"];
+            };
+        };
+        responses: {
+            /** @description Opened. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Conversation"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getConversation: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Conversation"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listConversationMessages: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+                after?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationMessageList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    postConversationMessage: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConversationPost"];
+            };
+        };
+        responses: {
+            /** @description Posted. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationMessage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    closeConversation: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Closed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Conversation"];
+                };
+            };
             default: components["responses"]["Error"];
         };
     };

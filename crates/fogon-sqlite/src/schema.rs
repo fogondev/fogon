@@ -357,6 +357,7 @@ pub(crate) enum WorkProjects {
     Repos,
     Workspace,
     DefaultAgent,
+    Guardrails,
 }
 
 /// The agents of a workspace (migration 26); the key is `(workspace, name)`.
@@ -378,9 +379,13 @@ pub(crate) enum WorkAgents {
     Skills,
     MaxParallelRuns,
     TalkEnabled,
+    TalkModel,
+    TalkEffort,
+    TalkBudgetTokens,
     Template,
     CreatedAt,
     UpdatedAt,
+    Guardrails,
 }
 
 #[derive(Iden, Clone, Copy)]
@@ -538,4 +543,41 @@ pub(crate) enum OrchRuntimes {
     LastSeenAt,
     DeregisteredAt,
     PublicKey,
+}
+
+/// The conversations with an agent (migration 30, S9): their own entity, not a ticket.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkConversations {
+    Table,
+    Id,
+    Workspace,
+    Agent,
+    Project,
+    Title,
+    ProviderSession,
+    Status,
+    CreatedAt,
+    UpdatedAt,
+}
+
+/// The thread of each conversation (migration 30); the key is `(conversation, seq)`.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkConversationMessages {
+    Table,
+    Conversation,
+    Seq,
+    Author,
+    Text,
+    At,
+}
+
+/// The turns of conversations (migration 31, S9, T5.2): the shape of `work_runs` without its
+/// ticket, and with the conversation each turn answers. A turn is a run of the conversation, kept
+/// apart from the runs of tickets (no foreign key to a ticket, none to a conversation: the store
+/// checks the conversation when it queues the turn). The columns are the names of
+/// [`WorkRuns`], read through the same row mapping.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkConversationTurns {
+    Table,
+    Conversation,
 }

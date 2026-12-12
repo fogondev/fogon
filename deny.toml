@@ -23,8 +23,9 @@ confidence-threshold = 0.9
 # framework of fogond. A per-crate exception, not a global allow.
 # Zlib (human decision, FOGO-19/FOGO-20, D39, ADR 0004): only foldhash, the hash function used inside the SQLite
 # drivers' statement cache (sqlx). A per-crate exception, not a global allow.
-# BSD-3-Clause (PENDING Andrew's decision H4, S6): only curve25519-dalek and x25519-dalek, the X25519 implementation
-# of `age` (H1), the encryption of agent and project secrets. Per-crate exceptions, not a global allow.
+# BSD-3-Clause (Andrew accepted it, decision H4, 2026-12-12, S6): only curve25519-dalek and x25519-dalek, the X25519
+# implementation of `age` (H1), the encryption of agent and project secrets. Per-crate exceptions, not a global allow;
+# any other BSD-3-Clause crate goes back to him.
 exceptions = [
     { allow = ["BSD-3-Clause"], crate = "curve25519-dalek" },
     { allow = ["BSD-3-Clause"], crate = "x25519-dalek" },

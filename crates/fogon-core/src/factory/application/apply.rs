@@ -27,8 +27,8 @@ use async_trait::async_trait;
 use super::config_apply::{FieldChange, safe};
 use crate::work::application::{AgentOverrides, WorkError};
 use crate::work::domain::{
-    Agent, AgentName, AgentProfile, DEFAULT_MAX_CONCURRENT_RUNS, KeyPrefix, Project, Repo,
-    TalkConfig, WorkspaceName,
+    Agent, AgentName, AgentProfile, DEFAULT_MAX_CONCURRENT_RUNS, Guardrails, KeyPrefix, Project,
+    Repo, TalkConfig, WorkspaceName,
 };
 
 /// The version of the file format: `schema: 1`.
@@ -51,6 +51,9 @@ pub struct DeclaredAgent {
     pub max_parallel_runs: Option<u32>,
     /// How it talks.
     pub talk: TalkConfig,
+    /// What the platform enforces around its runs; the file is the whole agent, so none here
+    /// clears them.
+    pub guardrails: Guardrails,
 }
 
 /// A project as the file declares it.
@@ -69,6 +72,9 @@ pub struct DeclaredProject {
     /// The agents assigned to it (the default one always is); the assignments are left alone
     /// when none.
     pub agents: Option<Vec<AgentName>>,
+    /// What the platform enforces around every run of the project; the orchestrator's are kept
+    /// when none (an empty set clears them).
+    pub guardrails: Option<Guardrails>,
 }
 
 /// The whole file.
@@ -398,7 +404,51 @@ fn agent_differences(live: &Agent, desired: &Agent) -> Vec<FieldChange> {
             detail: "the instructions change".to_owned(),
         });
     }
+    if live.guardrails != desired.guardrails {
+        fields.push(guardrails_change(&live.guardrails, &desired.guardrails));
+    }
     fields
+}
+
+/// A short account of what is set in guardrails: counts of lists and the ceilings.
+fn guardrails_summary(g: &Guardrails) -> String {
+    let mut parts = Vec::new();
+    let mut list = |name: &str, len: usize| {
+        if len > 0 {
+            parts.push(format!("{name} {len}"));
+        }
+    };
+    list("commands.allow", g.commands.allow.len());
+    list("commands.deny", g.commands.deny.len());
+    list("network.allow", g.network.allow.len());
+    list("pr.protected_paths", g.pr.protected_paths.len());
+    list("before_start", g.before_start.len());
+    list("before_done", g.before_done.len());
+    if let Some(minutes) = g.limits.minutes {
+        parts.push(format!("limits.minutes {minutes}"));
+    }
+    if let Some(tokens) = g.limits.tokens {
+        parts.push(format!("limits.tokens {tokens}"));
+    }
+    if let Some(lines) = g.pr.max_lines {
+        parts.push(format!("pr.max_lines {lines}"));
+    }
+    if parts.is_empty() {
+        "(none)".to_owned()
+    } else {
+        parts.join(", ")
+    }
+}
+
+fn guardrails_change(old: &Guardrails, new: &Guardrails) -> FieldChange {
+    FieldChange {
+        name: "guardrails".to_owned(),
+        detail: format!(
+            "{} → {}",
+            safe(&guardrails_summary(old)),
+            safe(&guardrails_summary(new))
+        ),
+    }
 }
 
 /// The owned fields of a project that differ.
@@ -432,6 +482,9 @@ fn project_differences(live: &Project, desired: &Project) -> Vec<FieldChange> {
         live.max_concurrent_runs.to_string(),
         desired.max_concurrent_runs.to_string(),
     );
+    if live.guardrails != desired.guardrails {
+        fields.push(guardrails_change(&live.guardrails, &desired.guardrails));
+    }
     fields
 }
 
@@ -484,6 +537,7 @@ fn desired_agent(declared: &DeclaredAgent, live: &Agent) -> Agent {
     agent.skills.clone_from(&declared.skills);
     agent.max_parallel_runs = declared.max_parallel_runs;
     agent.talk = declared.talk.clone();
+    agent.guardrails = declared.guardrails.clone();
     agent
 }
 
@@ -498,6 +552,7 @@ fn new_agent(declared: &DeclaredAgent, workspace: &WorkspaceName) -> Agent {
     agent.skills.clone_from(&declared.skills);
     agent.max_parallel_runs = declared.max_parallel_runs;
     agent.talk = declared.talk.clone();
+    agent.guardrails = declared.guardrails.clone();
     agent.template.clone_from(&declared.template);
     agent
 }
@@ -668,6 +723,9 @@ pub async fn plan_declared_with(
             Project::new(&wanted.name, wanted.key_prefix.clone(), profile)
         });
         desired.workspace = declared.workspace.clone();
+        if let Some(guardrails) = &wanted.guardrails {
+            desired.guardrails = guardrails.clone();
+        }
         desired.key_prefix = wanted.key_prefix.clone();
         desired.repos.clone_from(&wanted.repos);
         desired.max_concurrent_runs = wanted
@@ -957,6 +1015,7 @@ async fn run(op: &Op, target: &dyn DeclarativeTarget) -> Result<(), WorkError> {
                 profile: Some(agent.profile.clone()),
                 max_parallel_runs: agent.max_parallel_runs,
                 talk: Some(agent.talk.clone()),
+                guardrails: Some(agent.guardrails.clone()),
                 ..AgentOverrides::default()
             };
             let made = target
@@ -1007,6 +1066,7 @@ pub async fn export_declared(
                 skills: agent.skills,
                 max_parallel_runs: agent.max_parallel_runs,
                 talk: agent.talk,
+                guardrails: agent.guardrails,
             }
         })
         .collect();
@@ -1020,6 +1080,7 @@ pub async fn export_declared(
             max_concurrent_runs: Some(project.max_concurrent_runs),
             default_agent: project.default_agent,
             agents: Some(assigned),
+            guardrails: (!project.guardrails.is_empty()).then_some(project.guardrails),
         });
     }
     Ok(Declared {

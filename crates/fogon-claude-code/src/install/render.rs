@@ -37,6 +37,39 @@ struct PolicyFile<'a> {
     /// D83: written only when on, so the policies of other installs do not change.
     #[serde(skip_serializing_if = "is_off")]
     open_commands: bool,
+    /// `talk` for a conversation turn (S9); written only then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<&'static str>,
+}
+
+/// The read-only `gh` subcommands of the `talk` profile (see `guard::talk`).
+const TALK_GH: [&str; 8] = [
+    "pr view",
+    "pr list",
+    "pr diff",
+    "pr status",
+    "pr checks",
+    "issue view",
+    "issue list",
+    "repo view",
+];
+
+/// `policy.json` of a conversation turn: the closed `talk` profile (S9).
+pub(super) fn talk_policy_json(station: &str) -> String {
+    let none: [String; 0] = [];
+    let commands = ["git".to_owned(), "gh".to_owned()];
+    let gh: Vec<String> = TALK_GH.map(str::to_owned).into();
+    pretty(&PolicyFile {
+        station,
+        write: &none,
+        deny_write: &["**".to_owned()],
+        commands: &commands,
+        network: false,
+        git_scope: Some(GitScope::Workdir.as_str()),
+        gh: Some(&gh),
+        open_commands: false,
+        profile: Some("talk"),
+    })
 }
 
 /// `policy.json`: what the guard enforces for the agent.
@@ -50,6 +83,7 @@ pub(super) fn policy_json(policy: &AgentPolicy, open_commands: bool) -> String {
         git_scope: policy.git_scope.map(GitScope::as_str),
         gh: policy.gh.as_deref(),
         open_commands,
+        profile: None,
     })
 }
 
@@ -365,6 +399,9 @@ pub(crate) fn run_settings_json(policy: &AgentPolicy, guard: &str, policy_path: 
         deny.push("WebSearch".to_owned());
     }
     pretty(&serde_json::json!({
+        // These settings outrank a repository's `.claude/settings.json`: it cannot switch the
+        // guard or the `Stop` hook off with `"disableAllHooks": true`.
+        "disableAllHooks": false,
         "permissions": { "deny": deny },
         "hooks": {
             "PreToolUse": [{

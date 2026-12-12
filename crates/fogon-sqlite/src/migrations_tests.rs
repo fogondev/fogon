@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 29);
+    assert_eq!(applied.len(), 33);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -168,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (30, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (34, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -185,8 +185,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 30,
-            supported: 29,
+            found: 34,
+            supported: 33,
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -528,7 +528,7 @@ async fn migration_20_adds_the_work_tables_and_keeps_every_existing_row() {
     let mut conn = raw(&path).await;
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(29, "add_secrets".into()))
+        Some(&(33, "add_secrets".into()))
     );
     for table in [
         "work_projects",
@@ -886,7 +886,7 @@ async fn migration_26_turns_every_project_profile_into_its_default_agent() {
     let before = tickets_and_runs(path.clone()).await;
     assert_eq!(before.len(), 2);
 
-    let store = crate::SqliteWorkStore::on(
+    drop(
         SqliteStateStore::open_with(&path, &migrations()[..26])
             .await
             .expect("migrate to v26"),
@@ -896,6 +896,8 @@ async fn migration_26_turns_every_project_profile_into_its_default_agent() {
         Some(&(26, "add_agents".into()))
     );
     assert_eq!(tickets_and_runs(path.clone()).await, before);
+    // Read through the store of today, which also takes migration 29 (the guardrails column).
+    let store = crate::SqliteWorkStore::open(&path).await.expect("open");
 
     let default = WorkspaceName::default();
     let team = WorkspaceName::new("team").expect("name");
@@ -932,6 +934,11 @@ async fn migration_26_turns_every_project_profile_into_its_default_agent() {
         (None, None)
     );
     assert!(!agent.talk.enabled);
+    assert_eq!(
+        agent.talk_settings,
+        fogon_core::work::domain::TalkSettings::default(),
+        "an agent from before migration 32 talks with its own model and the default budget"
+    );
     assert_eq!(store.agents(&default).await.expect("list").len(), 1);
 
     // A name that is not a valid agent name is made valid; the agent lives in the project's workspace.
@@ -1032,7 +1039,7 @@ async fn migration_27_assigns_each_default_agent_and_gives_it_the_tickets_of_its
         .expect("migrate to v27");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(29, "add_secrets".into()))
+        Some(&(33, "add_secrets".into()))
     );
     assert_eq!(columns(path.clone()).await, before, "nothing else moved");
 
@@ -1119,7 +1126,7 @@ async fn migration_28_adds_the_audit_log_and_keeps_what_was_there() {
         .expect("migrate to v28");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(29, "add_secrets".into()))
+        Some(&(33, "add_secrets".into()))
     );
     let mut conn = raw(&path).await;
     for name in ["audit_log", "idx_audit_log_workspace"] {
@@ -1164,19 +1171,176 @@ async fn migration_28_adds_the_audit_log_and_keeps_what_was_there() {
     assert_eq!(page[0].action, "workspace.create");
 }
 
-/// Migration 29: runtimes get a nullable public key, and the secrets table holds one ciphertext
+/// Migration 29 on a database written by the previous build (v28): both tables gain a nullable
+/// `guardrails` column, nothing that was there moves, and an old row reads back with none.
+#[tokio::test]
+async fn migration_29_adds_the_guardrails_columns_and_keeps_what_was_there() {
+    use fogon_core::work::application::WorkStore;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    drop(
+        SqliteStateStore::open_with(&path, &migrations()[..28])
+            .await
+            .expect("open v28"),
+    );
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(28, "add_audit_log".into()))
+    );
+    {
+        let mut conn = raw(&path).await;
+        sqlx::query(
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number, workspace) \
+             VALUES ('fogon', 'FOGO', 1, 'claude-code', 0, 2, 'default')",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("project");
+        for table in ["work_agents", "work_projects"] {
+            let columns: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT cid, name FROM pragma_table_info('{table}') WHERE name = 'guardrails'"
+            )))
+            .fetch_all(&mut conn)
+            .await
+            .expect("look");
+            assert!(columns.is_empty(), "v28 has no guardrails in {table}");
+        }
+    }
+
+    let store = crate::SqliteWorkStore::open(&path)
+        .await
+        .expect("migrate to v29");
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(33, "add_secrets".into()))
+    );
+    let mut conn = raw(&path).await;
+    for table in ["work_agents", "work_projects"] {
+        let column: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT name, \"notnull\" FROM pragma_table_info('{table}') WHERE name = 'guardrails'"
+        )))
+        .fetch_all(&mut conn)
+        .await
+        .expect("look");
+        assert_eq!(
+            column,
+            vec![("guardrails".to_owned(), 0)],
+            "{table}: nullable"
+        );
+    }
+    let old = store.project("fogon").await.expect("read").expect("kept");
+    assert!(old.guardrails.is_empty(), "an old row has none");
+}
+
+/// Migration 30 on a database written by the previous build (v29): the conversation tables appear
+/// empty, nothing that was there moves, and a conversation round-trips through the store.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one story: v29 file, migrate, read back, write
+async fn migration_30_adds_the_conversation_tables_and_keeps_what_was_there() {
+    use fogon_core::work::application::{ConversationFilter, WorkStore};
+    use fogon_core::work::domain::{
+        Agent, AgentName, AgentProfile, Author, Conversation, ConversationId, KeyPrefix,
+        NewConversationMessage, WorkspaceName,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    drop(
+        SqliteStateStore::open_with(&path, &migrations()[..29])
+            .await
+            .expect("open v29"),
+    );
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(29, "add_guardrails".into()))
+    );
+    {
+        let mut conn = raw(&path).await;
+        sqlx::query(
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number, workspace) \
+             VALUES ('fogon', 'FOGO', 1, 'claude-code', 0, 2, 'default')",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("project");
+        let tables: Vec<(String,)> = sqlx::query_as(
+            "SELECT name FROM sqlite_master WHERE name IN ('work_conversations', 'work_conversation_messages')",
+        )
+        .fetch_all(&mut conn)
+        .await
+        .expect("look");
+        assert!(tables.is_empty(), "v29 has no conversation tables");
+    }
+
+    let store = crate::SqliteWorkStore::open(&path)
+        .await
+        .expect("migrate to v30");
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(33, "add_secrets".into()))
+    );
+    let mut conn = raw(&path).await;
+    for table in ["work_conversations", "work_conversation_messages"] {
+        let count: (i64,) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&mut conn)
+                .await
+                .expect("count");
+        assert_eq!(count.0, 0, "{table} starts empty");
+    }
+    let kept = store.project("fogon").await.expect("read").expect("kept");
+    assert_eq!(kept.key_prefix, KeyPrefix::new("FOGO").expect("prefix"));
+
+    let workspace = WorkspaceName::default();
+    let agent = AgentName::new("dev").expect("agent");
+    store
+        .put_agent(&Agent::new(
+            workspace.clone(),
+            agent.clone(),
+            AgentProfile::new("claude-code"),
+            1,
+        ))
+        .await
+        .expect("agent");
+    let conversation = Conversation::open(
+        ConversationId::new("c-1"),
+        workspace.clone(),
+        agent,
+        None,
+        "hello",
+        5,
+    )
+    .expect("conversation");
+    store.open_conversation(&conversation).await.expect("open");
+    store
+        .append_conversation_message(
+            NewConversationMessage::new(ConversationId::new("c-1"), Author::Human, "hi", 6)
+                .expect("message"),
+        )
+        .await
+        .expect("append");
+    let listed = store
+        .conversations(&workspace, &ConversationFilter::default(), 10)
+        .await
+        .expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].updated_at, 6);
+}
+
+/// Migration 33: runtimes get a nullable public key, and the secrets table holds one ciphertext
 /// per runtime and no plaintext column.
 #[tokio::test]
-async fn migration_29_adds_runtime_keys_and_the_secrets_table_and_keeps_what_was_there() {
+async fn migration_33_adds_runtime_keys_and_the_secrets_table_and_keeps_what_was_there() {
     use fogon_core::work::application::AuthStore;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let path = db_path(&dir);
     {
-        let v28 = SqliteStateStore::open_with(&path, &migrations()[..28])
+        let v32 = SqliteStateStore::open_with(&path, &migrations()[..32])
             .await
-            .expect("open v28");
-        drop(v28);
+            .expect("open v32");
+        drop(v32);
         let mut conn = raw(&path).await;
         sqlx::query(
             "INSERT INTO orch_runtimes (id, name, labels, providers, launchers, capacity, workspace, registered_at, last_seen_at) VALUES ('rt-1', 'mac', '', 'claude-code', 'host', 2, 'default', 1, 1)",
@@ -1190,7 +1354,7 @@ async fn migration_29_adds_runtime_keys_and_the_secrets_table_and_keeps_what_was
         .expect("migrate to v29");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(29, "add_secrets".into()))
+        Some(&(33, "add_secrets".into()))
     );
     let runtime = store.runtime("rt-1").await.expect("read").expect("kept");
     assert_eq!(

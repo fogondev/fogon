@@ -63,6 +63,19 @@ fn fallback_system(project: &Project) -> String {
 /// The tools paragraph every system prompt ends with: how the agent says it is done.
 pub(crate) const TOOLS_SECTION: &str = "\n## Tools of the work\n\nYou have the tools `get_ticket` (the ticket and its criteria), `deliver_result` (call it once when you finish: `done` for an answer, `review` for a change to look at, `blocked` for a question to the human), `link_pr` (a pull request you opened) and `report_problem` (something broken you cannot fix).\n";
 
+/// What a conversation turn's system prompt ends with instead of [`TOOLS_SECTION`] (S9, D145).
+pub(crate) const TALK_SECTION: &str = "\n## This is a conversation\n\nYou are talking with a person, not working a ticket. Read the repository, explain, compare and advise; the checkout is the project's default branch, fresh. Nothing here can change anything: you cannot write files, commit, push or open anything, and there is no `deliver_result`. You have the memory tools `recall` and `context_pack`. If the person wants a change made, say what it would take; they turn it into a ticket when they are ready.\n";
+
+/// The system prompt of a conversation turn: `system` as the harness rendered it, with the
+/// ticket tools paragraph replaced by [`TALK_SECTION`].
+pub(crate) fn talk_system(mut system: String) -> String {
+    if system.ends_with(TOOLS_SECTION) {
+        system.truncate(system.len() - TOOLS_SECTION.len());
+    }
+    system.push_str(TALK_SECTION);
+    system
+}
+
 /// The [`PromptSource`] of a run: the project's rendered harness plus the tools section, and the
 /// memory pack when there is one.
 pub struct HarnessPromptSource {
@@ -166,6 +179,7 @@ impl PromptSource for HarnessPromptSource {
             system,
             memory,
             max_tokens,
+            budget_tokens: None,
         })
     }
 }

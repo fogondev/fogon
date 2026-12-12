@@ -38,8 +38,9 @@ pub struct RunOwner {
     pub agent: String,
     /// The project.
     pub project: String,
-    /// A script that prepares a new environment the first time (the project's `before_start`);
-    /// none until the project declares one (T4.2).
+    /// A script a launcher runs once when it makes a new environment. The executor leaves it
+    /// none: the `before_start` scripts of a run's guardrails run on every run through the
+    /// launcher itself, inside the same isolation as the agent (T4.2).
     pub before_start: Option<String>,
 }
 

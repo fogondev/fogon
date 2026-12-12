@@ -158,6 +158,7 @@ async fn a_chat_message_runs_and_every_feature_follows_it_over_the_stream() {
             free_slots: 1,
             providers: vec!["claude-code".to_owned()],
             labels: Vec::new(),
+            talk: false,
         })
         .await
         .unwrap()
@@ -390,4 +391,65 @@ async fn creating_an_agent_with_a_model_is_one_write_on_the_orchestrator() {
         .map(|e| e.action)
         .collect();
     assert_eq!(writes, ["agent.create"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn conversations_of_a_remote_orchestrator_go_through_the_daemon() {
+    let orchestrator = Orchestrator::start().await;
+    let home = Home::new();
+    let daemon = daemon(&home, &orchestrator);
+    until_ok(&daemon, None, "/v1/agent-templates");
+    until_ok(&daemon, None, "/v1/chat/demo");
+    let agents = until_ok(&daemon, None, "/v1/agents");
+    let agent = agents["agents"][0]["name"].as_str().unwrap().to_owned();
+
+    let opened = daemon.post(
+        "/v1/conversations",
+        &json!({"agent": agent, "project": "demo", "title": "Remote talk"}),
+        &[],
+    );
+    assert_eq!(opened.status, 201, "{}", opened.body);
+    let id = opened.json()["id"].as_str().unwrap().to_owned();
+    let posted = daemon.post(
+        &format!("/v1/conversations/{id}/messages"),
+        &json!({"text": "hello"}),
+        &[],
+    );
+    assert_eq!(posted.status, 201, "{}", posted.body);
+    assert_eq!(posted.json()["seq"], 1);
+    let thread = until_ok(&daemon, None, &format!("/v1/conversations/{id}/messages"));
+    assert_eq!(thread["messages"][0]["text"], "hello");
+    let listed = until_ok(
+        &daemon,
+        None,
+        "/v1/conversations?agent=%s".replace("%s", &agent).as_str(),
+    );
+    assert_eq!(listed["conversations"][0]["title"], "Remote talk");
+    // The orchestrator holds it, and no ticket was made.
+    let remote = orchestrator.user().tickets("demo", None, 10).await.unwrap();
+    assert!(remote.is_empty(), "{remote:?}");
+
+    let closed = daemon.post(&format!("/v1/conversations/{id}/close"), &json!({}), &[]);
+    assert_eq!(closed.status, 200, "{}", closed.body);
+    let late = daemon.post(
+        &format!("/v1/conversations/{id}/messages"),
+        &json!({"text": "late"}),
+        &[],
+    );
+    assert_eq!(
+        (late.status, late.json()["error"]["code"].as_str()),
+        (409, Some("conflict"))
+    );
+    let missing = daemon.get("/v1/conversations/nope", &[]);
+    assert_eq!(missing.status, 404, "{}", missing.body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remote_orchestrator_that_refuses_a_conversation_is_not_called_unavailable() {
+    let orchestrator = Orchestrator::start().await;
+    let home = Home::new();
+    let daemon = daemon(&home, &orchestrator);
+    until_ok(&daemon, None, "/v1/agent-templates");
+    let ghost = daemon.post("/v1/conversations", &json!({"agent": "ghost"}), &[]);
+    assert_eq!(ghost.status, 404, "{}", ghost.body);
 }

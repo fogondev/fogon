@@ -97,3 +97,36 @@ fn a_file_whose_name_is_not_its_own_is_refused() {
     let text = "name: other\ndescription: d\ninstructions: i\nprofile:\n  provider: claude-code\n";
     assert!(parse_agent_template("generic.yaml", text).is_err());
 }
+
+const GUARDED: &str = "name: careful\ndescription: d\ninstructions: i\nprofile:\n  provider: claude-code\nguardrails:\n  commands:\n    deny: [\"git push --force\", \"rm -rf\"]\n  network:\n    allow: [\"github.com\"]\n  limits:\n    minutes: 30\n";
+
+#[test]
+fn a_template_may_carry_guardrails_and_the_bundled_ones_have_none() {
+    let template = parse_agent_template("careful.yaml", GUARDED).unwrap();
+    assert_eq!(template.guardrails.limits.minutes, Some(30));
+    let denied: Vec<&str> = template
+        .guardrails
+        .commands
+        .deny
+        .iter()
+        .map(fogon_core::work::domain::CommandPattern::as_str)
+        .collect();
+    assert_eq!(denied, ["git push --force", "rm -rf"]);
+    for bundled in EmbeddedAgentTemplates.templates() {
+        assert!(
+            bundled.guardrails.is_empty(),
+            "{}: a bundled template does not restrict an agent unasked",
+            bundled.name
+        );
+    }
+}
+
+#[test]
+fn a_template_with_a_bad_guardrail_is_refused_naming_the_field() {
+    let bad = GUARDED.replace("\"github.com\"", "\"github.com:443\"");
+    let error = parse_agent_template("careful.yaml", &bad).unwrap_err();
+    assert!(error.contains("guardrails.network.allow[0]"), "{error}");
+    assert!(error.contains("github.com:443"), "{error}");
+    let unknown = GUARDED.replace("limits:", "limit:");
+    assert!(parse_agent_template("careful.yaml", &unknown).is_err());
+}
