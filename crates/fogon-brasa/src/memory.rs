@@ -6,11 +6,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use brasa_core::application::{CloseTask, Lesson, LessonLink};
 use brasa_core::domain::{
-    AgentId, ContextRequest, IdError, ProfileId, SpaceId, TaskId, render_pack,
+    AgentId, ContextPack, ContextRequest, IdError, ProfileId, SpaceId, TaskId, render_pack,
 };
 use brasa_mcp::{AgentMemory, BrasaServer, Host, HostError, Identity, Settings};
 use fogon_core::work::application::{MemoryPacks, WorkError};
-use fogon_core::work::domain::{DEFAULT_WORKSPACE, Message, Ticket};
+use fogon_core::work::domain::{AgentName, DEFAULT_WORKSPACE, Message, Ticket, agent_of};
 use fogon_core::work::runtime::{ToolCall, ToolReply};
 use serde_json::Value;
 
@@ -22,6 +22,13 @@ pub const PROJECT_PROFILE: &str = fogon_core::factory::application::MEMORY_PROFI
 
 /// The most tokens a context pack may use.
 const PACK_BUDGET_TOKENS: usize = 6_000;
+
+/// The share of the budget the agent's own space may take: one part in this many. The agent
+/// space is read first, up to that share; what it leaves unused goes to the project space, so
+/// the pack never exceeds [`PACK_BUDGET_TOKENS`] and a run whose agent has no memory gets the
+/// whole budget for the project, exactly as before agent spaces existed (D146). The unused part
+/// of the project's budget does not flow back: the project's memory is what the run is about.
+const AGENT_SHARE_PARTS: usize = 4;
 
 /// The segment that opens the agent spaces of a workspace (D146).
 ///
@@ -90,10 +97,23 @@ pub trait ProjectWorkspaces: Send + Sync {
     /// # Errors
     /// When the answer cannot be read.
     async fn workspace_of(&self, project: &str) -> Result<Option<String>, String>;
+
+    /// The default agent of `project` (the one its tickets get when they name none), or none.
+    ///
+    /// # Errors
+    /// When the answer cannot be read.
+    async fn default_agent_of(&self, project: &str) -> Result<Option<String>, String>;
+
+    /// The names of every project of `workspace`.
+    ///
+    /// # Errors
+    /// When the answer cannot be read.
+    async fn projects_in(&self, workspace: &str) -> Result<Vec<String>, String>;
 }
 
 /// What the host knows about one call: who, which ticket, whether the run is tainted.
 struct RunHost {
+    workspace: String,
     identity: Identity,
     ticket: String,
     tainted: bool,
@@ -171,8 +191,10 @@ impl BrasaTools {
                 .ok_or_else(|| format!("the project {} is not known", ticket.project))?,
             None => DEFAULT_WORKSPACE.to_owned(),
         };
+        let identity = project_identity(&workspace, &ticket.project).map_err(|e| e.to_string())?;
         Ok(RunHost {
-            identity: project_identity(&workspace, &ticket.project).map_err(|e| e.to_string())?,
+            workspace,
+            identity,
             ticket: ticket.key.to_string(),
             tainted: self.network.contains(&ticket.project),
         })
@@ -249,6 +271,120 @@ impl MemoryTools for BrasaTools {
     }
 }
 
+/// `pack` with every item's label opened by `prefix`, so the model can tell whose memory it is.
+fn tagged(mut pack: ContextPack, prefix: &str) -> ContextPack {
+    for item in &mut pack.items {
+        item.label = format!("{prefix} {}", item.label);
+    }
+    pack
+}
+
+/// The packs one after the other in the order given: items and pointers kept in each pack's own
+/// order, the tokens added up, `budget_tokens` the total the packs shared. Never re-ranks, so a
+/// single pack comes out as it went in.
+fn joined(packs: Vec<ContextPack>, budget_tokens: usize) -> ContextPack {
+    let mut out = ContextPack {
+        budget_tokens,
+        ..ContextPack::default()
+    };
+    for pack in packs {
+        out.used_tokens += pack.used_tokens;
+        out.items.extend(pack.items);
+        out.pointers.extend(pack.pointers);
+    }
+    out
+}
+
+impl BrasaTools {
+    /// The pack of one space with at most `budget` tokens.
+    async fn space_pack(
+        &self,
+        space: SpaceId,
+        task: Option<TaskId>,
+        query: &str,
+        budget: usize,
+    ) -> Result<ContextPack, String> {
+        let request = ContextRequest {
+            space,
+            profile: ProfileId::new(PROJECT_PROFILE).map_err(|e| e.to_string())?,
+            task,
+            query: query.to_owned(),
+            budget_tokens: budget,
+            since: None,
+        };
+        self.memory
+            .context_pack(&request)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// The agent the run of `ticket` belongs to: the one the ticket names, else the default of
+    /// its project (the same rule that picks who works on it); none when there is neither.
+    async fn agent_of_run(&self, ticket: &Ticket) -> Result<Option<AgentName>, String> {
+        let default = match (&ticket.agent, &self.workspaces) {
+            (None, Some(workspaces)) => workspaces.default_agent_of(&ticket.project).await?,
+            _ => None,
+        };
+        let default = default
+            .as_deref()
+            .map(AgentName::new)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        Ok(agent_of(ticket, default.as_ref()))
+    }
+
+    /// The context pack of a workspace-level agent: its own space, then every project space of
+    /// `workspace` (alphabetical), read-only, within one `budget`. The agent space takes at most
+    /// its share (see [`AGENT_SHARE_PARTS`]); the projects split what is left one after the
+    /// other, each taking an equal part of what remains so that what one leaves unused flows to
+    /// the next. No space of another workspace or another agent is ever read.
+    ///
+    /// Not wired yet: no run is workspace-level until workspace tickets exist (T7.3 calls this
+    /// for them). Nothing here writes.
+    ///
+    /// # Errors
+    /// When a name is not a valid space or Brasa cannot be read.
+    pub async fn workspace_pack(
+        &self,
+        workspace: &str,
+        agent: &str,
+        query: &str,
+        budget: usize,
+    ) -> Result<ContextPack, String> {
+        let agent_pack = self
+            .space_pack(
+                agent_space(workspace, agent).map_err(|e| e.to_string())?,
+                None,
+                query,
+                budget / AGENT_SHARE_PARTS,
+            )
+            .await?;
+        let mut left = budget - agent_pack.used_tokens;
+        let mut packs = vec![tagged(agent_pack, &format!("[agent {agent}]"))];
+        let Some(workspaces) = &self.workspaces else {
+            return Ok(joined(packs, budget));
+        };
+        let mut projects = workspaces.projects_in(workspace).await?;
+        projects.sort();
+        projects.dedup();
+        let count = projects.len();
+        for (index, project) in projects.into_iter().enumerate() {
+            let share = left / (count - index);
+            let pack = self
+                .space_pack(
+                    project_space(workspace, &project).map_err(|e| e.to_string())?,
+                    None,
+                    query,
+                    share,
+                )
+                .await?;
+            left -= pack.used_tokens;
+            packs.push(tagged(pack, &format!("[{project}]")));
+        }
+        Ok(joined(packs, budget))
+    }
+}
+
 #[async_trait]
 impl MemoryPacks for BrasaTools {
     async fn pack(
@@ -256,7 +392,8 @@ impl MemoryPacks for BrasaTools {
         ticket: &Ticket,
         new_messages: &[Message],
     ) -> Result<Option<String>, WorkError> {
-        let host = self.host(ticket).await.map_err(WorkError::Unavailable)?;
+        let unavailable = WorkError::Unavailable;
+        let host = self.host(ticket).await.map_err(unavailable)?;
         let query = new_messages
             .iter()
             .map(|m| m.text.as_str())
@@ -265,25 +402,49 @@ impl MemoryPacks for BrasaTools {
             .chars()
             .take(500)
             .collect::<String>();
-        let request = ContextRequest {
-            space: host.identity.space.clone(),
-            profile: host.identity.profile.clone(),
-            task: Some(
-                TaskId::new(&host.ticket).map_err(|e| WorkError::Unavailable(e.to_string()))?,
-            ),
-            query,
-            budget_tokens: PACK_BUDGET_TOKENS,
-            since: None,
+        let task = TaskId::new(&host.ticket).map_err(|e| unavailable(e.to_string()))?;
+        // The agent space first, up to its share; the project gets what it leaves (D146).
+        let agent = self.agent_of_run(ticket).await.map_err(unavailable)?;
+        let agent_pack = match &agent {
+            Some(agent) => {
+                let space = agent_space(&host.workspace, agent.as_str())
+                    .map_err(|e| unavailable(e.to_string()))?;
+                self.space_pack(space, None, &query, PACK_BUDGET_TOKENS / AGENT_SHARE_PARTS)
+                    .await
+                    .map_err(unavailable)?
+            }
+            None => ContextPack::default(),
         };
-        let pack = self
-            .memory
-            .context_pack(&request)
+        let project_pack = self
+            .space_pack(
+                host.identity.space.clone(),
+                Some(task),
+                &query,
+                PACK_BUDGET_TOKENS - agent_pack.used_tokens,
+            )
             .await
-            .map_err(|e| WorkError::Unavailable(e.to_string()))?;
+            .map_err(unavailable)?;
+        let heading = match &agent {
+            Some(agent) if !agent_pack.items.is_empty() || !agent_pack.pointers.is_empty() => {
+                format!(
+                    "The memory of {} and of the agent {agent} for {}",
+                    host.identity.space, host.ticket
+                )
+            }
+            _ => format!("The memory of {} for {}", host.identity.space, host.ticket),
+        };
+        let pack = match &agent {
+            Some(agent) => joined(
+                vec![
+                    project_pack,
+                    tagged(agent_pack, &format!("[agent {agent}]")),
+                ],
+                PACK_BUDGET_TOKENS,
+            ),
+            None => project_pack,
+        };
         Ok(Some(format!(
-            "The memory of {} for {} (D64). Call `context_pack` with a query to rank earlier lessons for what you are about to do, and `recall` for the pointers.\n\n{}",
-            host.identity.space,
-            host.ticket,
+            "{heading} (D64). Call `context_pack` with a query to rank earlier lessons for what you are about to do, and `recall` for the pointers.\n\n{}",
             render_pack(&pack)
         )))
     }

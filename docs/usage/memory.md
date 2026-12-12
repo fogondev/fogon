@@ -15,8 +15,24 @@ The orchestrator keeps the agents' memory in Brasa (`memory.db`, next to the wor
 - A Brasa space is one or more `/`-separated segments of `a-z`, `0-9`, `.`, `_` and `-`; each segment is
   non-empty and starts with a letter or a digit (so no `..`, no leading or trailing `/`, no empty segment).
 - Runs write project memory to `<workspace>/<project>`, with the workspace of the project in the orchestrator.
-  The agent space is named and reachable in Brasa; reading it into the context pack and writing it (by approved
-  proposals only) come with the agent memory work (S10).
+  Nothing writes the agent space yet: writing it (by proposals a person approves) comes with the agent memory
+  work (S10, T6.3).
+
+## What a run reads
+
+The context pack of a run reads two spaces: the agent space `<workspace>/agents/<agent>` first, then the project
+space. The agent is the one named by the ticket, else the default agent of its project; a run with neither reads
+the project space alone.
+
+- The agent space takes at most a quarter of the pack's budget (6000 tokens). What it leaves unused goes to the
+  project space, so the pack never exceeds the budget. An empty agent space changes nothing: the pack is the same
+  as before agent spaces existed.
+- The pack lists the project's items first, then the agent's, each agent item labelled `[agent <name>]`.
+- Another agent's space and the spaces of another workspace are never read.
+- A workspace-level agent (one that works for the whole workspace, not for one project) will read its own space
+  and every project space of its workspace, read-only, alphabetically, each project taking an equal part of what
+  is left. The read path exists (`BrasaTools::workspace_pack`) but no run is workspace-level until workspace
+  tickets arrive (T7.3).
 
 ## Upgrading an existing `memory.db`
 
