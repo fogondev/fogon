@@ -31,7 +31,7 @@ pub use driver::{
     admit,
 };
 pub use executor::{
-    Abort, ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, RunExecutor, Signal,
+    Abort, ActiveRun, Begun, DoneState, ExecutorConfig, ExecutorPorts, Finish, RunExecutor, Signal,
     StopReason, ToolGateway,
 };
 pub use invocation::{Invocation, RunFile};

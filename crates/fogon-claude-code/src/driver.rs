@@ -31,6 +31,9 @@ use fogon_core::work::runtime::{
 };
 
 use crate::install::{agent_policy_file, agent_settings};
+use crate::stop_hook::{
+    BEFORE_DONE_MAX_BLOCKS, StopHookConfig, initial_state, stop_hook_command, with_stop_hook,
+};
 
 use crate::decoder::ClaudeStreamDecoder;
 
@@ -185,6 +188,20 @@ fn policy_path(dir: &Path, run: &RunId) -> PathBuf {
     dir.join(name)
 }
 
+/// The files of the `Stop` hook of a run (`before_done`): its configuration and its counter. Their
+/// names carry `fogon-run-policy-`, a token the guard refuses to read or write, so the agent can
+/// neither change the scripts nor read the secret nor reset the counter.
+fn stop_paths(dir: &Path, run: &RunId) -> (PathBuf, PathBuf) {
+    let base = policy_path(dir, run)
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let suffix = base.trim_start_matches("fogon-run-policy-");
+    (
+        dir.join(format!("fogon-run-policy-stop-{suffix}")),
+        dir.join(format!("fogon-run-policy-state-{suffix}")),
+    )
+}
+
 /// Whether the `--settings` text has a `PreToolUse` hook.
 fn has_guard_hook(settings: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(settings)
@@ -251,12 +268,57 @@ impl ClaudeCodeDriver {
                 DriverError(format!("cannot write the guard policy: {}", error.kind()))
             })?;
         }
-        Ok(agent_settings(
-            &policy,
-            &guard.program,
-            &path.display().to_string(),
-        ))
+        let settings = agent_settings(&policy, &guard.program, &path.display().to_string());
+        with_before_done(&guard.program, turn, (dir, in_sandbox), files, settings)
     }
+}
+
+/// The `Stop` hook of the run's `before_done` scripts (S8): its configuration (the scripts,
+/// the gateway and the secret) and its counter go to two private files next to the policy;
+/// the settings only carry the command that reads them. A run without scripts has none of it.
+fn with_before_done(
+    program: &str,
+    turn: &Turn<'_>,
+    (dir, in_sandbox): (&Path, bool),
+    files: &mut Vec<RunFile>,
+    settings: String,
+) -> Result<String, DriverError> {
+    let scripts = &turn.task.guardrails.before_done;
+    if scripts.is_empty() {
+        return Ok(settings);
+    }
+    let access = turn.access.ok_or_else(|| {
+        DriverError("before_done needs the run's gateway to report to".to_owned())
+    })?;
+    let (config_path, state_path) = stop_paths(dir, &turn.task.run.id);
+    let config = StopHookConfig {
+        run: turn.task.run.id.to_string(),
+        gateway_url: access.url.clone(),
+        secret: access.secret.clone(),
+        scripts: scripts.iter().map(|s| s.as_str().to_owned()).collect(),
+        max_blocks: BEFORE_DONE_MAX_BLOCKS,
+        state_path: state_path.display().to_string(),
+    };
+    let config_text = serde_json::to_string(&config)
+        .map_err(|_| DriverError("cannot write the before_done configuration".to_owned()))?;
+    for (path, content) in [(&config_path, config_text), (&state_path, initial_state())] {
+        if in_sandbox {
+            files.push(RunFile {
+                path: path.clone(),
+                content,
+            });
+        } else {
+            write_private(path, &content).map_err(|error| {
+                DriverError(format!(
+                    "cannot write the before_done files: {}",
+                    error.kind()
+                ))
+            })?;
+        }
+    }
+    let command = stop_hook_command(program, &config_path.display().to_string());
+    with_stop_hook(&settings, &command)
+        .ok_or_else(|| DriverError("cannot add the before_done hook to the settings".to_owned()))
 }
 
 /// The memory with every spelling of the fence tag defused: a `<` that starts `<memory` or
@@ -337,6 +399,11 @@ impl ProviderDriver for ClaudeCodeDriver {
             .permission_mode
             .trim()
             .eq_ignore_ascii_case("bypassPermissions");
+        if config.guard.is_none() && !turn.task.guardrails.before_done.is_empty() {
+            return Err(DriverError(
+                "before_done needs the guard's run files: this driver has no guard".to_owned(),
+            ));
+        }
         let guarded =
             config.guard.is_some() || config.settings.as_deref().is_some_and(has_guard_hook);
         if bypass && !guarded && !config.allow_unguarded {
@@ -438,6 +505,9 @@ impl ProviderDriver for ClaudeCodeDriver {
         if let Some(dir) = &self.config.mcp_config_dir {
             let _ = std::fs::remove_file(config_path(dir, run));
             let _ = std::fs::remove_file(policy_path(dir, run));
+            let (stop, state) = stop_paths(dir, run);
+            let _ = std::fs::remove_file(stop);
+            let _ = std::fs::remove_file(state);
         }
     }
 
