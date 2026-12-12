@@ -138,7 +138,7 @@ export function mountFogond(path: string, seed: Seed = {}) {
       const mine = agents.filter((agent) => agent.workspace === workspace);
       return Response.json({ agents: withAssignments(mine, projects) });
     }
-    if (seed.forbidAgentWrites === true && method !== "GET" && route.startsWith("/v1/agents")) {
+    if (seed.forbidAgentWrites === true && method !== "GET" && route.startsWith(at("agents"))) {
       return error(403, "forbidden");
     }
     if (route === at("agents") && method === "POST" && body !== null) {
