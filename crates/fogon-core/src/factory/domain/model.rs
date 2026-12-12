@@ -273,6 +273,13 @@ impl Provider {
     pub fn loads_skills_on_demand(self) -> bool {
         matches!(self, Self::ClaudeCode)
     }
+
+    /// Whether Fogón has a driver that runs this provider's agent (D147). `init` and the machine
+    /// check offer only these; the others stay valid in `factory.yaml` but are never proposed.
+    #[must_use]
+    pub fn has_driver(self) -> bool {
+        matches!(self, Self::ClaudeCode)
+    }
 }
 
 /// A low/medium/high setting of an agent (D18).
@@ -616,5 +623,12 @@ mod tests {
         assert!(Provider::ClaudeCode.loads_skills_on_demand());
         assert!(!Provider::Codex.loads_skills_on_demand());
         assert!(!Provider::Gemini.loads_skills_on_demand());
+    }
+
+    #[test]
+    fn only_claude_code_has_a_driver() {
+        assert!(Provider::ClaudeCode.has_driver());
+        assert!(!Provider::Codex.has_driver());
+        assert!(!Provider::Gemini.has_driver());
     }
 }

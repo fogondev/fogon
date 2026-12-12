@@ -226,3 +226,42 @@ fn usage_errors_are_exit_code_two() {
     );
     assert!(!file(&machine).exists());
 }
+
+/// A directory on `PATH` with an executable `codex` that does nothing.
+fn bin_with_codex() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let codex = dir.path().join("codex");
+    fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    dir
+}
+
+#[test]
+fn codex_is_not_offered_until_fogon_can_run_it() {
+    let machine = Machine::new();
+    let bin = bin_with_codex();
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let run = machine
+        .command()
+        .env("PATH", path)
+        .args(["init"])
+        .args(QUIET)
+        .args(["--launcher", "host", "--skip-doctor"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
+    let shown = text(&run.stdout);
+    assert!(!shown.contains("codex"), "{shown}");
+    assert!(shown.contains("claude:"), "{shown}");
+    let written = fs::read_to_string(file(&machine)).unwrap();
+    assert!(!written.contains("codex"), "{written}");
+
+    let run = init(&machine, &["--provider", "codex", "--replace"], "");
+    assert_eq!(run.status.code(), Some(2), "{}", text(&run.stderr));
+    assert!(text(&run.stderr).contains("codex"), "{}", text(&run.stderr));
+}

@@ -1250,6 +1250,7 @@ components:
       properties:
         providers:
           type: array
+          description: Only the providers Fogón can run (D147); today `claude`. The enum keeps the other names for older clients.
           items:
             type: object
             required: [name, installed, signed_in]
@@ -1259,7 +1260,7 @@ components:
               signed_in:
                 type: [boolean, "null"]
                 description: >-
-                  Null when Fogón cannot tell: always for gemini in v1, and for claude on macOS when no credential
+                  Null when Fogón cannot tell: for claude on macOS when no credential
                   file or variable is visible (the session may be in the Keychain, which Fogón does not read).
         gh:
           type: object
