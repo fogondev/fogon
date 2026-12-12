@@ -257,8 +257,15 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
     })
 }
 
-fn refused(err: &mut dyn Write, error: &impl std::fmt::Display) -> ExitCode {
-    failed(err, &format!("the orchestrator refused: {error}"))
+fn refused(err: &mut dyn Write, error: &WorkError) -> ExitCode {
+    match error {
+        // The token is good but its role is not: not an outage, and a retry will not help.
+        WorkError::Forbidden(_) => failed(
+            err,
+            "not allowed: your token's role on the orchestrator cannot do this; ask an admin",
+        ),
+        other => failed(err, &format!("the orchestrator refused: {other}")),
+    }
 }
 
 /// Like [`refused`], with what a `409` usually means for this command (the server's own text for a
@@ -380,11 +387,14 @@ async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) 
         effort,
         instructions,
     } = create;
+    // One request: the profile fields go on top of the template's inside the orchestrator.
     let overrides = AgentOverrides {
         instructions,
+        model,
+        effort,
         ..AgentOverrides::default()
     };
-    let mut agent = match client.create_agent(&name, Some(&template), overrides).await {
+    let agent = match client.create_agent(&name, Some(&template), overrides).await {
         Ok(agent) => agent,
         Err(error) => return refused(err, &error),
     };
@@ -396,21 +406,6 @@ async fn create_agent(err: &mut dyn Write, client: &UserClient, create: Create) 
             dash(agent.template.as_deref())
         ),
     );
-    if model.is_some() || effort.is_some() {
-        // The template's profile stays but for what was asked.
-        if model.is_some() {
-            agent.profile.model = model;
-        }
-        if effort.is_some() {
-            agent.profile.effort = effort;
-        }
-        if let Err(error) = client.edit_agent(&agent).await {
-            return refused(
-                err,
-                &format!("{error} (the agent was created as the template has it)"),
-            );
-        }
-    }
     ExitCode::SUCCESS
 }
 

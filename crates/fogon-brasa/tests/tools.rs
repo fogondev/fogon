@@ -7,10 +7,15 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use brasa_core::Brasa;
+use brasa_core::application::ports::{MemoryStore as _, Query};
 use brasa_core::application::ports::{NoEvidence, SystemClock};
 use brasa_core::domain::Policy;
+use brasa_core::domain::SpaceId;
 use brasa_sqlite::SqliteStore;
-use fogon_brasa::{BrasaTools, MemoryTools, WorkTools};
+use fogon_brasa::{
+    BrasaTools, MemoryTools, ProjectWorkspaces, WorkTools, agent_space, project_identity,
+    project_space,
+};
 use fogon_core::work::application::{MemoryPacks as _, PostMessage, ToolHost as _};
 use fogon_core::work::domain::{ClaimRequest, Origin, Run, Ticket, TicketStatus};
 use fogon_core::work::runtime::{ToolCall, ToolReply};
@@ -306,4 +311,89 @@ async fn the_pack_of_a_turn_holds_the_notes_of_the_ticket() {
     let pack = memory.pack(&ticket, &[]).await.unwrap().expect("a pack");
     assert!(pack.contains("needle fact"), "{pack}");
     assert!(pack.contains("FOGO-1"));
+}
+
+#[test]
+fn spaces_are_named_by_workspace_and_never_collide() {
+    let name = |space: Result<SpaceId, brasa_core::domain::IdError>| {
+        space.map(|s| s.to_string()).map_err(|e| e.to_string())
+    };
+    let table = [
+        ("default", "shop", "default/shop", "default/agents/shop"),
+        ("acme", "fogon", "acme/fogon", "acme/agents/fogon"),
+        // A project can be called `agents`: its space has two segments, an agent's has three.
+        ("acme", "agents", "acme/agents", "acme/agents/agents"),
+    ];
+    for (workspace, name_in, project, agent) in table {
+        assert_eq!(name(project_space(workspace, name_in)), Ok(project.into()));
+        assert_eq!(name(agent_space(workspace, name_in)), Ok(agent.into()));
+    }
+    // No project space is ever an agent space, whatever the names.
+    assert_ne!(
+        project_space("acme", "agents").unwrap(),
+        agent_space("acme", "agents").unwrap()
+    );
+    for bad in ["", "A", "a/b", "..", "a b"] {
+        assert!(project_space("acme", bad).is_err(), "{bad:?}");
+        assert!(agent_space("acme", bad).is_err(), "{bad:?}");
+        assert!(project_space(bad, "shop").is_err(), "{bad:?}");
+    }
+    let identity = project_identity("acme", "fogon").unwrap();
+    assert_eq!(identity.space.to_string(), "acme/fogon");
+    assert_eq!(identity.agent.to_string(), "fogon");
+}
+
+struct InWorkspace(&'static str);
+
+#[async_trait]
+impl ProjectWorkspaces for InWorkspace {
+    async fn workspace_of(&self, project: &str) -> Result<Option<String>, String> {
+        Ok((project == "fogon").then(|| self.0.to_owned()))
+    }
+}
+
+async fn written_in(workspaces: Option<&'static str>) -> Vec<String> {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let mut memory = BrasaTools::new(Arc::new(Brasa::new(
+        store.clone(),
+        NoEvidence,
+        SystemClock,
+        Policy::default(),
+    )));
+    if let Some(workspace) = workspaces {
+        memory = memory.in_workspaces(Arc::new(InWorkspace(workspace)));
+    }
+    let reply = memory
+        .call(
+            &ticket,
+            &call(
+                "remember",
+                &json!({"task": "FOGO-1", "text": "the build lives in make ci"}),
+            ),
+        )
+        .await
+        .expect("a memory tool");
+    assert!(!reply.is_error, "{}", reply.content);
+    let mut found = vec![];
+    for space in ["fogon", "default/fogon", "acme/fogon", "acme/agents/fogon"] {
+        let entries = store
+            .find(&Query::space(SpaceId::new(space).unwrap(), 10))
+            .await
+            .unwrap();
+        if !entries.is_empty() {
+            found.push(space.to_owned());
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn a_run_writes_to_the_space_of_its_workspace_and_project() {
+    assert_eq!(written_in(Some("acme")).await, ["acme/fogon"]);
+}
+
+#[tokio::test]
+async fn without_workspaces_a_run_writes_to_the_default_workspace() {
+    assert_eq!(written_in(None).await, ["default/fogon"]);
 }

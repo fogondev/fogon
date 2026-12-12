@@ -51,6 +51,8 @@ export interface Seed {
   workspaces?: string[];
   agents?: Agent[];
   projects?: FakeProject[];
+  /** The orchestrator answers every agent write with `403 forbidden` (a member token). */
+  forbidAgentWrites?: boolean;
 }
 
 /** The agents with the assignments the projects hold (the daemon computes them the same way). */
@@ -135,6 +137,9 @@ export function mountFogond(path: string, seed: Seed = {}) {
     if (route === at("agents") && method === "GET") {
       const mine = agents.filter((agent) => agent.workspace === workspace);
       return Response.json({ agents: withAssignments(mine, projects) });
+    }
+    if (seed.forbidAgentWrites === true && method !== "GET" && route.startsWith(at("agents"))) {
+      return error(403, "forbidden");
     }
     if (route === at("agents") && method === "POST" && body !== null) {
       const name = String(body.name);

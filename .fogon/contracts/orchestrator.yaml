@@ -1845,6 +1845,9 @@ components:
         template: { type: string, description: "The template to start from; `generic` when absent." }
         instructions: { type: string }
         profile: { $ref: "#/components/schemas/Profile" }
+        provider: { type: string, description: "A provider instead of the profile's (the template's, or `profile`'s)." }
+        model: { type: string, description: "A model instead of the profile's." }
+        effort: { type: string, description: "A reasoning effort instead of the profile's." }
         skills: { type: array, items: { type: string } }
         max_parallel_runs: { type: integer, minimum: 1 }
         talk: { $ref: "#/components/schemas/TalkConfig" }

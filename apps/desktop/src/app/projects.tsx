@@ -42,8 +42,18 @@ export function errorCode(error: unknown): string {
   return error instanceof FogondError ? error.code : "unknown";
 }
 
+/** Whether the orchestrator refused the action for this user's role (`403 forbidden`), as opposed to being down. */
+export function isForbidden(error: unknown): boolean {
+  return errorCode(error) === "forbidden";
+}
+
 /** The daemon's message of a failed request with its code: untrusted text, rendered as text only. */
 export function ErrorText({ error }: { error: unknown }) {
+  if (isForbidden(error)) {
+    return (
+      <span>Your role on the orchestrator does not allow this. Ask an admin to do it for you.</span>
+    );
+  }
   const detail = error instanceof FogondError ? error.detail : undefined;
   return (
     <>

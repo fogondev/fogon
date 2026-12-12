@@ -11,7 +11,7 @@ use brasa_core::Brasa;
 use brasa_core::application::ports::{NoEvidence, SystemClock as BrasaClock};
 use brasa_core::domain::Policy;
 use brasa_sqlite::SqliteStore;
-use fogon_brasa::{BrasaTools, WorkTools};
+use fogon_brasa::{BrasaTools, ProjectWorkspaces, WorkTools};
 use fogon_core::work::application::{
     AuditLog, AuthError, AuthService, Clock, ControlPlane, EmptyPromptSource, HarnessCatalog,
     HarnessPromptSource, MemoryPacks, NoTools, Ports, PromptSource, SecretService, TokenKind,
@@ -87,6 +87,21 @@ pub struct AgentWiring {
     pub reading_outside: Vec<String>,
 }
 
+/// The workspace of a project, read from the control plane: the first segment of its Brasa
+/// space (D146).
+struct PlaneWorkspaces(ControlPlane);
+
+#[async_trait::async_trait]
+impl ProjectWorkspaces for PlaneWorkspaces {
+    async fn workspace_of(&self, project: &str) -> Result<Option<String>, String> {
+        let projects = self.0.projects().await.map_err(|e| e.to_string())?;
+        Ok(projects
+            .into_iter()
+            .find(|p| p.name == project)
+            .map(|p| p.workspace.to_string()))
+    }
+}
+
 /// The prompt source and the tool host the orchestrator serves agents with.
 pub(crate) async fn agent_ports(
     wiring: &AgentWiring,
@@ -100,7 +115,9 @@ pub(crate) async fn agent_ports(
             .map_err(|error| WorkError::Unavailable(format!("the memory database: {error}")))?;
         let brasa = Brasa::new(store, NoEvidence, BrasaClock, Policy::default());
         let memory = Arc::new(
-            BrasaTools::new(Arc::new(brasa)).reading_outside(wiring.reading_outside.clone()),
+            BrasaTools::new(Arc::new(brasa))
+                .reading_outside(wiring.reading_outside.clone())
+                .in_workspaces(Arc::new(PlaneWorkspaces(plane.clone()))),
         );
         prompts = prompts.with_memory(memory.clone() as Arc<dyn MemoryPacks>);
         tools = tools.with_memory(memory);

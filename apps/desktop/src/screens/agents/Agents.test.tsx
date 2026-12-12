@@ -164,6 +164,17 @@ describe("editing an agent", () => {
     await waitFor(() => expect(within(table).queryByText("claude-code · opus")).toBeNull());
   });
 
+  it("says the user is not allowed, not that the orchestrator is down, on a 403", async () => {
+    const user = userEvent.setup();
+    mountFogond("/agents/reviewer", { ...SEED, forbidAgentWrites: true });
+    const panel = await screen.findByRole("region", { name: "reviewer" });
+    await user.type(within(panel).getByLabelText("Instructions"), " More.");
+    await user.click(within(panel).getByRole("button", { name: "Save changes" }));
+    expect(await within(panel).findByText("You are not allowed to edit this agent")).toBeTruthy();
+    expect(within(panel).getByText(/does not allow this/)).toBeTruthy();
+    expect(within(panel).queryByText(/did not answer|could not reach/)).toBeNull();
+  });
+
   it("does not save a cap that is not a whole number", async () => {
     const user = userEvent.setup();
     const { sent } = mountFogond("/agents/reviewer", SEED);

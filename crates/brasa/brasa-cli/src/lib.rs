@@ -18,7 +18,8 @@ pub struct Args {
     #[arg(long, global = true, value_name = "PATH")]
     pub db: Option<PathBuf>,
 
-    /// The memory space: one team or project (default: `$BRASA_SPACE`, then `default`).
+    /// The memory space: one team or project (default: `$BRASA_SPACE`, then `default/default`, where
+    /// migration 2 moved the old `default`).
     #[arg(long, global = true)]
     pub space: Option<String>,
 

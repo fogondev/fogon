@@ -264,3 +264,38 @@ fn import_never_reads_past_its_cap() {
     assert_eq!(run.code, 1);
     assert!(run.stderr.contains("too large"), "{}", run.stderr);
 }
+
+/// Without `--space`, the CLI reads `default/default`: where migration 2 moved the old `default`.
+#[test]
+fn without_a_space_the_cli_reads_where_the_old_default_space_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("memory.db");
+    let file = dir.path().join("seed.jsonl");
+    std::fs::write(
+        &file,
+        format!(
+            "{{\"brasa\":1,\"profile\":\"alpha\",\"tier\":\"semantic\",\"text\":\"{RULE}\"}}\n"
+        ),
+    )
+    .unwrap();
+    let plain = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_brasa"))
+            .env_remove("BRASA_DB")
+            .env_remove("BRASA_SPACE")
+            .arg("--db")
+            .arg(&db)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let imported = plain(&[
+        "--space",
+        "default/default",
+        "import",
+        file.to_str().unwrap(),
+    ]);
+    assert!(imported.status.success(), "{imported:?}");
+    let shown = plain(&["show"]);
+    assert!(shown.status.success(), "{shown:?}");
+    assert!(String::from_utf8(shown.stdout).unwrap().contains(RULE));
+}

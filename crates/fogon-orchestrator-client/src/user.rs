@@ -518,6 +518,9 @@ impl UserClient {
             template: template.map(str::to_owned),
             instructions: overrides.instructions,
             profile: overrides.profile.as_ref().map(ProfileDto::from),
+            provider: overrides.provider,
+            model: overrides.model,
+            effort: overrides.effort,
             skills: overrides.skills,
             max_parallel_runs: overrides.max_parallel_runs,
             talk: overrides.talk.map(|talk| TalkDto {

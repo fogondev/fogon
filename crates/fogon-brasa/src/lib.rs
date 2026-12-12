@@ -11,5 +11,7 @@
 mod memory;
 mod work_tools;
 
-pub use memory::{BrasaTools, PROJECT_PROFILE, project_identity};
+pub use memory::{
+    BrasaTools, PROJECT_PROFILE, ProjectWorkspaces, agent_space, project_identity, project_space,
+};
 pub use work_tools::{MemoryTools, WorkTools};
