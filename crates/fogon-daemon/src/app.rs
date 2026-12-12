@@ -117,6 +117,7 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/setup/projects/inspect", post(setup::inspect))
         .route("/v1/setup/projects", post(projects::bring))
         .route("/v1/projects", get(projects::list))
+        .route("/v1/workspaces", get(workspaces))
         .route("/v1/projects/{project}", delete(projects::remove))
         .route("/v1/projects/{project}/tickets", post(fire_ticket))
         .route("/v1/sync/plan", get(sync::plan))
@@ -203,7 +204,21 @@ async fn kitchen_state(State(app): State<Arc<App>>) -> Response {
 
 /// The query string as decoded pairs. A string the extractor cannot read is as invalid as any
 /// other bad value, and answers in the contract's error shape, not the extractor's plain text.
-type Params = Result<Query<Pairs>, QueryRejection>;
+pub(crate) type Params = Result<Query<Pairs>, QueryRejection>;
+
+/// `GET /v1/workspaces`: the workspaces of the orchestrator, `default` first (D140).
+async fn workspaces(State(app): State<Arc<App>>) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    match engine.workspaces().await {
+        Ok(names) => {
+            let workspaces: Vec<Value> = names.iter().map(|name| json!({"name": name})).collect();
+            Json(json!({"workspaces": workspaces})).into_response()
+        }
+        Err(_) => unreadable(),
+    }
+}
 
 /// `GET /v1/issues/{key}/pass`: the pull requests of one issue and what each station checked.
 async fn pass(State(app): State<Arc<App>>, Path(key): Path<String>) -> Response {

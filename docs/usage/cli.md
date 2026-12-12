@@ -49,6 +49,18 @@ fogon logout                                  # removes the stored token; contac
 The orchestrator must accept the token before it is stored. With a local orchestrator `fogon login` says that no
 login is needed and stores nothing.
 
+## `fogon workspace`
+
+```sh
+fogon workspace create acme --orchestrator <url> [--token-stdin]   # operator token
+fogon workspace ls --orchestrator <url> [--token-stdin]
+```
+
+Workspaces group an orchestrator's projects, runtimes and tokens (D140). `create` needs the operator token and is
+refused for any other with a message saying so; `ls` prints one name per line: all of them for the operator, the
+token's own otherwise. `fogon orchestrator token create|revoke` take `--workspace <name>` to act inside one; see
+[orchestrator-and-runtimes.md](orchestrator-and-runtimes.md). Exit code 0 when done, 1 when it failed, 2 on a usage error.
+
 ## `fogon sync`
 
 Applies `factory.yaml` to the orchestrator: each project with its agent profile, repositories, key prefix and

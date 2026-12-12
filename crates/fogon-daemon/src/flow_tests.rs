@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 
 use crate::approvals::AgentsSetup;
 use crate::chat::SendRequest;
-use crate::engine::{DoctorSource, Engine, FactorySource as Source, FireFailure, Reach};
+use crate::engine::{
+    DoctorSource, Engine, FactorySource as Source, FireFailure, LocalWorkspaces, Reach,
+};
 use crate::events::EventLog;
 use crate::pass::{PassSetup, Tuning};
 use crate::projects::{pass_setup, roster};
@@ -84,6 +86,7 @@ async fn world() -> World {
         Reach {
             destination: "this machine".to_owned(),
             doctor: DoctorSource::Local,
+            workspaces: Arc::new(LocalWorkspaces(rig.node.control_plane.clone())),
         },
         (
             CostRules::from_factory(&factory),

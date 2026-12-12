@@ -20,6 +20,7 @@ mod stats;
 mod store;
 mod sync;
 mod turn_meter;
+mod workspace;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -147,8 +148,16 @@ enum Command {
     /// Run the orchestrator as a server, and manage its tokens (S5b).
     ///
     /// `serve` runs the control plane and its HTTP API; `token create` and `token revoke` need an
-    /// admin token. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    /// admin token (and take `--workspace`). Exit code 0 when done, 1 when it failed, 2 on a usage error.
     Orchestrator(orchestrator::OrchestratorArgs),
+    /// Create and list the workspaces of an orchestrator (D140).
+    ///
+    /// A workspace groups projects, tickets, runtimes and tokens; a token of one reaches nothing of
+    /// another. `create` needs the operator token (the one `fogon orchestrator serve --init-token`
+    /// prints); `ls` shows what the token can see. Exit code 0 when done, 1 when it failed, 2 on a
+    /// usage error.
+    #[command(subcommand)]
+    Workspace(workspace::WorkspaceCommand),
     /// Register this machine as a runtime of an orchestrator and serve it (S5b).
     ///
     /// The runtime connects out to the orchestrator and listens on no port. Its token lives in the
@@ -448,6 +457,7 @@ fn main() -> ExitCode {
             | Command::TurnMeter { .. }
             | Command::Check(_)
             | Command::Orchestrator(_)
+            | Command::Workspace(_)
             | Command::Runtime(_),
         )
         | None => {
@@ -509,6 +519,7 @@ fn remote_command(
             };
             Some(orchestrator::run(out, err, args, env))
         }
+        Some(Command::Workspace(command)) => Some(workspace::run(out, err, command, keychain)),
         Some(Command::Runtime(args)) => {
             let env = runtime::Env {
                 home,

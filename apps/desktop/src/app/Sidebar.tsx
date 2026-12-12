@@ -36,6 +36,7 @@ import {
   type SidebarLayout,
   sidebarShortcutLabel,
 } from "./sidebar-layout.ts";
+import { WorkspaceSelect } from "./workspaces.tsx";
 import { ZoomMenu } from "./ZoomMenu.tsx";
 
 const ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
@@ -566,6 +567,8 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
         }`}
       >
         <SidebarHeader layout={layout} panelId={panelId} />
+        {/* Only with more than one workspace; on the rail there is no room for its name. */}
+        {rail ? null : <WorkspaceSelect />}
         {/* The kitchen first and fixed: primary navigation never depends on how many projects there are. */}
         <KitchenNav rail={rail} closed={closed} />
         <nav

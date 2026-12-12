@@ -338,9 +338,29 @@ export interface paths {
         };
         /**
          * The projects of this machine, by name (D94).
-         * @description The projects of `factory.yaml` plus one per opened folder (`.fogon/project.yaml`). Answers in setup mode too (folder projects only). A folder that is gone is left out and named in `warnings`.
+         * @description The projects of `factory.yaml` plus one per opened folder (`.fogon/project.yaml`). Answers in setup mode too (folder projects only). A folder that is gone is left out and named in `warnings`. Each project says the `workspace` the orchestrator holds it in (`default` until it is synced); `workspace` keeps only the projects of that workspace, and a name that is not a workspace name is `400 invalid_query`.
          */
         get: operations["listProjects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The workspaces of the orchestrator (D140).
+         * @description `default` first, then the others by name. A local orchestrator lists the ones it holds; a remote one lists the ones the user's token can see. `default` is always there. In setup mode this is `409 setup_required`.
+         */
+        get: operations["listWorkspaces"];
         put?: never;
         post?: never;
         delete?: never;
@@ -806,8 +826,13 @@ export interface components {
             /** @description The first factory project, in file order, whose home repo is the same repository as `home_repo` (https, `.git` and SSH forms compare equal). Null in setup mode. */
             project: string | null;
         };
+        Workspace: {
+            name: string;
+        };
         ProjectEntry: {
             name: string;
+            /** @description The workspace the orchestrator holds the project in; `default` until it is synced. */
+            workspace: string;
             /** @description The opened folder; null for a project that only `factory.yaml` lists. */
             path: string | null;
             /** @enum {string} */
@@ -1723,7 +1748,10 @@ export interface operations {
     };
     listProjects: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only the projects of this workspace. */
+                workspace?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1739,6 +1767,29 @@ export interface operations {
                     "application/json": {
                         projects: components["schemas"]["ProjectEntry"][];
                         warnings: string[];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listWorkspaces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        workspaces: components["schemas"]["Workspace"][];
                     };
                 };
             };

@@ -12,6 +12,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use fogon_app::{ServerTuning, build_orchestrator_server_tuned};
 use fogon_core::factory::application::CredentialStore;
 use fogon_core::work::application::TokenKind;
+use fogon_core::work::domain::WorkspaceName;
 use fogon_orchestrator_client::UserClient;
 use tokio::net::TcpListener;
 
@@ -104,6 +105,10 @@ struct CreateArgs {
     /// Make a user token an admin one.
     #[arg(long)]
     admin: bool,
+    /// Work in this workspace (D140): the token is made or revoked there. The operator may name any;
+    /// an admin only its own. Without it, the workspace of the token that asks.
+    #[arg(long, value_name = "WORKSPACE")]
+    workspace: Option<String>,
     /// Read the admin token from one line of standard input.
     #[arg(long)]
     token_stdin: bool,
@@ -116,6 +121,10 @@ struct RevokeArgs {
     /// The orchestrator (`https`, or `http` on loopback).
     #[arg(long, value_name = "URL")]
     orchestrator: String,
+    /// Work in this workspace (D140): the token is made or revoked there. The operator may name any;
+    /// an admin only its own. Without it, the workspace of the token that asks.
+    #[arg(long, value_name = "WORKSPACE")]
+    workspace: Option<String>,
     /// Read the admin token from one line of standard input.
     #[arg(long)]
     token_stdin: bool,
@@ -143,7 +152,7 @@ pub(crate) fn run(
     }
 }
 
-fn failed(err: &mut dyn Write, message: &str) -> ExitCode {
+pub(crate) fn failed(err: &mut dyn Write, message: &str) -> ExitCode {
     say(err, &format!("error: {message}"));
     ExitCode::FAILURE
 }
@@ -247,20 +256,31 @@ fn serve(out: &mut dyn Write, err: &mut dyn Write, args: &ServeArgs, env: Env<'_
     })
 }
 
-/// A client for the admin commands, or the exit code that says why not.
-fn client(
+/// A client for the admin commands, or the exit code that says why not. With `workspace` it works
+/// under `/v1/workspaces/{workspace}` (D140); without, as the caller's own workspace.
+pub(crate) fn client(
     err: &mut dyn Write,
     store: &dyn CredentialStore,
     url: &str,
     token_stdin: bool,
+    workspace: Option<&str>,
 ) -> Result<UserClient, ExitCode> {
+    // Checked before anything is read or sent.
+    let workspace = workspace
+        .map(WorkspaceName::new)
+        .transpose()
+        .map_err(|error| usage(err, &format!("--workspace: {error}")))?;
     let url = orchestrator_url(url).map_err(|message| usage(err, &message))?;
     let token = admin_token(store, &url, token_stdin, &mut crate::login::stdin_line)
         .map_err(|message| failed(err, &message))?;
-    UserClient::new(&url, &token).map_err(|error| usage(err, &error.to_string()))
+    let client = UserClient::new(&url, &token).map_err(|error| usage(err, &error.to_string()))?;
+    Ok(match workspace {
+        Some(workspace) => client.with_workspace(workspace),
+        None => client,
+    })
 }
 
-fn current_thread() -> Option<tokio::runtime::Runtime> {
+pub(crate) fn current_thread() -> Option<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -286,7 +306,13 @@ fn create(
     if args.admin && args.kind != Kind::User {
         return usage(err, "--admin only applies to user tokens");
     }
-    let client = match client(err, store, &args.orchestrator, args.token_stdin) {
+    let client = match client(
+        err,
+        store,
+        &args.orchestrator,
+        args.token_stdin,
+        args.workspace.as_deref(),
+    ) {
         Ok(client) => client,
         Err(code) => return code,
     };
@@ -313,7 +339,13 @@ fn create(
 }
 
 fn revoke(err: &mut dyn Write, args: &RevokeArgs, store: &dyn CredentialStore) -> ExitCode {
-    let client = match client(err, store, &args.orchestrator, args.token_stdin) {
+    let client = match client(
+        err,
+        store,
+        &args.orchestrator,
+        args.token_stdin,
+        args.workspace.as_deref(),
+    ) {
         Ok(client) => client,
         Err(code) => return code,
     };

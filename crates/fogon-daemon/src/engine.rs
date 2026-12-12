@@ -3,7 +3,7 @@
 //! orchestrator's event stream (D130) instead of polling it, and turns what changed into the
 //! daemon's own events (FOGO-85 "3. Service (board)", "Event stream").
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,7 +25,7 @@ use fogon_core::metrics::domain::{
 };
 use fogon_core::shared::domain::{Name, format_rfc3339, quote};
 use fogon_core::work::application::{CreateTicket, DomainEvent, WorkError};
-use fogon_core::work::domain::{Origin, TicketStatus};
+use fogon_core::work::domain::{DEFAULT_WORKSPACE, Origin, TicketStatus};
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
 
@@ -104,6 +104,39 @@ pub(crate) struct Reach {
     pub(crate) destination: String,
     /// What the doctor checks: the daemon itself (local) or a probe of the remote orchestrator.
     pub(crate) doctor: DoctorSource,
+    /// Where the workspaces are listed from (D140).
+    pub(crate) workspaces: Arc<dyn WorkspaceList>,
+}
+
+/// The names of the workspaces of the orchestrator.
+#[async_trait::async_trait]
+pub(crate) trait WorkspaceList: Send + Sync {
+    async fn names(&self) -> Result<Vec<String>, WorkError>;
+}
+
+/// Local mode: the control plane inside this process.
+pub(crate) struct LocalWorkspaces(pub(crate) fogon_core::work::application::ControlPlane);
+
+#[async_trait::async_trait]
+impl WorkspaceList for LocalWorkspaces {
+    async fn names(&self) -> Result<Vec<String>, WorkError> {
+        let found = self.0.workspaces().await?;
+        Ok(found
+            .into_iter()
+            .map(|workspace| workspace.name.to_string())
+            .collect())
+    }
+}
+
+/// Remote mode: the workspaces the user's token can see.
+pub(crate) struct RemoteWorkspaces(pub(crate) fogon_orchestrator_client::UserClient);
+
+#[async_trait::async_trait]
+impl WorkspaceList for RemoteWorkspaces {
+    async fn names(&self) -> Result<Vec<String>, WorkError> {
+        let found = self.0.workspaces().await?;
+        Ok(found.into_iter().map(|workspace| workspace.name).collect())
+    }
 }
 
 /// What the doctor asks about the orchestrator.
@@ -291,14 +324,33 @@ impl Engine {
         apply_projects(self.control.as_ref(), &self.source.factory.get()).await;
     }
 
-    /// The names of the projects the orchestrator knows.
-    pub(crate) async fn synced(&self) -> Result<HashSet<String>, ServiceError> {
+    /// The projects the orchestrator knows, each with its workspace.
+    pub(crate) async fn synced(&self) -> Result<HashMap<String, String>, ServiceError> {
         let projects = self
             .control
             .projects()
             .await
             .map_err(|_| ServiceError::State)?;
-        Ok(projects.into_iter().map(|project| project.name).collect())
+        Ok(projects
+            .into_iter()
+            .map(|project| (project.name, project.workspace.to_string()))
+            .collect())
+    }
+
+    /// The workspaces of the orchestrator: `default` first, then the others by name. `default`
+    /// is always there, as the paths without a workspace mean it.
+    pub(crate) async fn workspaces(&self) -> Result<Vec<String>, ServiceError> {
+        let mut names = self
+            .reach
+            .workspaces
+            .names()
+            .await
+            .map_err(|_| ServiceError::State)?;
+        names.retain(|name| name != DEFAULT_WORKSPACE);
+        names.sort();
+        names.dedup();
+        names.insert(0, DEFAULT_WORKSPACE.to_owned());
+        Ok(names)
     }
 
     /// What `fogon sync` would change in the orchestrator for `factory` (D95). Reads only.
