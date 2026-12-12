@@ -55,7 +55,6 @@ pub fn install_inputs(
     machine: MachinePaths,
     stack_override: Option<StackCommands>,
 ) -> Result<InstallOptions, PermissionsError> {
-    check_allow(factory.allow())?;
     let project_agents: Vec<ProjectAgent> = factory
         .projects()
         .iter()
@@ -67,6 +66,21 @@ pub fn install_inputs(
                 .and_then(|profile| profile.limits),
         })
         .collect();
+    install_inputs_over(factory, project_agents, machine, stack_override)
+}
+
+/// [`install_inputs`] for stations the caller already knows (the projects the orchestrator holds
+/// rather than the ones `factory.yaml` lists); everything else still comes from the factory.
+///
+/// # Errors
+/// [`PermissionsError::Refused`] when an allow rule may never be granted.
+pub fn install_inputs_over(
+    factory: &Factory,
+    project_agents: Vec<ProjectAgent>,
+    machine: MachinePaths,
+    stack_override: Option<StackCommands>,
+) -> Result<InstallOptions, PermissionsError> {
+    check_allow(factory.allow())?;
     let projects: BTreeMap<String, String> = project_agents
         .iter()
         .map(|agent| (agent.station.clone(), agent.station.clone()))

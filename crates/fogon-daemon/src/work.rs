@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use fogon_core::chat::control::ControlApi;
 use fogon_core::factory::application::StateError;
 use fogon_core::factory::domain::{
-    AgentState, Factory, FogonId, ProjectState, RemoteId, StateScope, Timestamp,
+    AgentState, FogonId, ProjectState, Provider, RemoteId, StateScope, Timestamp,
 };
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
@@ -22,6 +22,8 @@ use fogon_core::metrics::domain::{
 use fogon_core::shared::domain::Name;
 use fogon_core::work::application::{TicketFilter, WorkError};
 use fogon_core::work::domain::{Run, RunStatus, Ticket, TicketStatus};
+
+use crate::view::ProjectsView;
 
 /// The most tickets one read holds.
 const TICKETS: u32 = 300;
@@ -65,20 +67,14 @@ pub(crate) struct Roster {
 }
 
 impl Roster {
-    pub(crate) fn of(factory: &Factory) -> Self {
+    pub(crate) fn of(view: &ProjectsView) -> Self {
         let placeholder = FogonId::parse("00000000-0000-0000-0000-000000000000");
         let Ok(zero) = placeholder else {
             return Self::default();
         };
         let mut roster = Self::default();
-        for project in factory.projects() {
+        for project in &view.projects {
             let name = project.name.as_str();
-            let home = project
-                .repos
-                .iter()
-                .find(|repo| repo.home)
-                .or_else(|| project.repos.first())
-                .map_or_default(|repo| repo.url.clone());
             let Ok(remote) = RemoteId::new(name) else {
                 continue;
             };
@@ -88,27 +84,23 @@ impl Roster {
             roster.projects.push(ProjectState {
                 id: zero.clone(),
                 name: project.name.clone(),
-                home_repo: home,
+                home_repo: project.home_repo(),
                 remote_id: remote,
             });
-            let profile = factory
-                .agent_profiles()
-                .iter()
-                .find(|profile| profile.name == project.agent_profile);
-            if let Some(profile) = profile {
+            if let Some(provider) = Provider::parse(&project.provider) {
                 roster.agents.push(AgentState {
                     id: zero.clone(),
                     name: project.name.clone(),
                     project: Some(project.name.clone()),
-                    provider: profile.provider,
+                    provider,
                     runtime: zero.clone(),
                     remote_id: agent_remote,
                 });
                 roster.models.insert(
                     name.to_owned(),
                     (
-                        profile.provider.id().to_owned(),
-                        profile
+                        provider.id().to_owned(),
+                        project
                             .model
                             .clone()
                             .unwrap_or_else(|| "default".to_owned()),

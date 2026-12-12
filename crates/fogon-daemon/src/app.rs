@@ -470,9 +470,12 @@ async fn events(
 }
 
 async fn kitchen(State(app): State<Arc<App>>) -> Response {
-    match app.factory() {
-        Some(factory) => Json(projects::kitchen(&factory)).into_response(),
-        None => failure(
+    match (app.factory(), &app.engine) {
+        (Some(factory), Some(engine)) => {
+            let view = engine.refresh_projects().await;
+            Json(projects::kitchen(&factory, &view)).into_response()
+        }
+        _ => failure(
             StatusCode::CONFLICT,
             "setup_required",
             "there is no factory.yaml yet: finish the setup first",
@@ -626,17 +629,17 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// The chat engine, or the `setup_required` answer in setup mode.
-fn chat_of(app: &App) -> Result<&Arc<Chat>, Response> {
-    app.engine
-        .as_ref()
-        .map(|engine| engine.chat())
-        .ok_or_else(|| {
-            failure(
-                StatusCode::CONFLICT,
-                "setup_required",
-                "there is no factory.yaml yet: finish the setup first",
-            )
-        })
+async fn chat_of(app: &App) -> Result<&Arc<Chat>, Response> {
+    let Some(engine) = &app.engine else {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "setup_required",
+            "there is no factory.yaml yet: finish the setup first",
+        ));
+    };
+    // The roster is what the orchestrator holds now, not what it held at the last event.
+    engine.refresh_projects().await;
+    Ok(engine.chat())
 }
 
 fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
@@ -663,7 +666,7 @@ fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
 
 /// `GET /v1/chat/{project}`: the project's agent and its chats.
 async fn chat_get(State(app): State<Arc<App>>, Path(project): Path<String>) -> Response {
-    match chat_of(&app) {
+    match chat_of(&app).await {
         Ok(chat) => chat_answer(chat.get(&project).await),
         Err(response) => response,
     }
@@ -674,7 +677,7 @@ async fn chat_one(
     State(app): State<Arc<App>>,
     Path((project, chat)): Path<(String, String)>,
 ) -> Response {
-    match chat_of(&app) {
+    match chat_of(&app).await {
         Ok(engine) => chat_answer(engine.chat(&project, &chat).await),
         Err(response) => response,
     }
@@ -686,7 +689,7 @@ async fn chat_create(
     Path(project): Path<String>,
     body: Bytes,
 ) -> Response {
-    let chat = match chat_of(&app) {
+    let chat = match chat_of(&app).await {
         Ok(chat) => chat,
         Err(response) => return response,
     };
@@ -713,7 +716,7 @@ async fn chat_messages(
     Path((project, chat_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let chat = match chat_of(&app) {
+    let chat = match chat_of(&app).await {
         Ok(chat) => chat,
         Err(response) => return response,
     };
@@ -745,7 +748,7 @@ async fn chat_send(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let chat = match chat_of(&app) {
+    let chat = match chat_of(&app).await {
         Ok(chat) => chat,
         Err(response) => return response,
     };
@@ -861,7 +864,10 @@ async fn fire_ticket(
 }
 
 /// The approval cards, or the `setup_required` answer in setup mode.
-fn approvals_of(app: &App) -> Result<&Approvals, Response> {
+async fn approvals_of(app: &App) -> Result<&Approvals, Response> {
+    if let Some(engine) = &app.engine {
+        engine.refresh_projects().await;
+    }
     app.engine
         .as_ref()
         .and_then(|engine| engine.approvals())
@@ -1011,7 +1017,7 @@ async fn approvals_list(
     State(app): State<Arc<App>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let approvals = match approvals_of(&app) {
+    let approvals = match approvals_of(&app).await {
         Ok(approvals) => approvals,
         Err(response) => return response,
     };
@@ -1036,7 +1042,7 @@ async fn approvals_allow(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let approvals = match approvals_of(&app) {
+    let approvals = match approvals_of(&app).await {
         Ok(approvals) => approvals,
         Err(response) => return response,
     };
@@ -1074,7 +1080,7 @@ async fn approvals_dismiss(
     Path(card): Path<String>,
     body: Bytes,
 ) -> Response {
-    let approvals = match approvals_of(&app) {
+    let approvals = match approvals_of(&app).await {
         Ok(approvals) => approvals,
         Err(response) => return response,
     };
@@ -1098,7 +1104,7 @@ async fn approvals_installed(
     Path(card): Path<String>,
     body: Bytes,
 ) -> Response {
-    let approvals = match approvals_of(&app) {
+    let approvals = match approvals_of(&app).await {
         Ok(approvals) => approvals,
         Err(response) => return response,
     };

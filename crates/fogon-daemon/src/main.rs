@@ -28,6 +28,7 @@ mod sync;
 #[cfg(test)]
 mod testing;
 mod tickets;
+mod view;
 mod work;
 
 use std::io::Write;
@@ -448,6 +449,12 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
         None => None,
     };
+
+    // The file's projects are on the orchestrator before the first request reads them there (a
+    // remote one that does not answer in time is the follower's to retry).
+    if let Some(engine) = &engine {
+        let _ = tokio::time::timeout(Duration::from_secs(3), engine.apply_factory()).await;
+    }
 
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await

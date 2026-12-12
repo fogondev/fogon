@@ -34,6 +34,19 @@ that takes new tickets. The default cannot be unassigned.
 All of it goes through fogond (`/v1/agents`, `/v1/agent-templates`, `/v1/projects/{project}/agents`,
 `/v1/projects/{project}/default-agent`, `/v1/agents/{agent}/memory/proposals`), scoped with `?workspace=` like projects.
 
+## Chat agent and "Always allow"
+
+A project's chat talks to the project's default agent: `GET /v1/chat/{project}` answers its name (the project's own
+name only when it has none yet). Before T2.4e it was always the project's name, so a project that `fogon sync` made now
+shows `<project>-agent` or the agent you made default. Projects, chats and approval stations are read from the
+orchestrator on every call: a project made outside `factory.yaml` shows in the kitchen, the project list, the chat and
+the approvals at once, and one removed there disappears.
+
+An approval card's **Always allow** adds the command to the `allow:` list of `factory.yaml`, under the project's name
+(the project need not be listed in that file). That list is this machine's addition to the local guard's policy; it is
+not a guardrail of the orchestrator, whose `commands.allow` would restrict the project to its list. Run
+`fogon permissions install` as the agent user afterwards, as the card says.
+
 ## Secrets screen
 
 The sidebar has a **Secrets** entry for the selected workspace (it needs an admin token and a remote orchestrator;

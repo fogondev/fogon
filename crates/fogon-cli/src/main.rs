@@ -360,6 +360,7 @@ fn permissions_command(
     err: &mut dyn Write,
     command: PermissionsCommand,
     config: &std::path::Path,
+    store: &dyn fogon_core::factory::application::CredentialStore,
 ) -> ExitCode {
     let home = std::env::var("HOME").ok();
     match command {
@@ -385,7 +386,13 @@ fn permissions_command(
                 no_os_sandbox,
                 open_commands,
             };
-            permissions::install(out, err, args, config, home.as_deref())
+            permissions::install(
+                (out, err),
+                args,
+                config,
+                home.as_deref(),
+                (&ProcessEnvironment, store),
+            )
         }
         PermissionsCommand::Check { dir } => permissions::check(out, err, dir, home.as_deref()),
     }
@@ -504,7 +511,7 @@ fn main() -> ExitCode {
             return memory::run(&mut out, &mut err, args, home_dir.as_deref());
         }
         Some(Command::Permissions(command)) => {
-            return permissions_command(&mut out, &mut err, command, &config);
+            return permissions_command(&mut out, &mut err, command, &config, &*keychain);
         }
         Some(
             Command::Sandbox(_)

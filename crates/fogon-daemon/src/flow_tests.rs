@@ -4,12 +4,17 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
+use fogon_core::chat::control::{ControlApi, ControlEvents};
 use fogon_core::factory::application::{
     Environment, FactorySource, FactorySourceError, load_factory,
 };
 use fogon_core::factory::domain::{Factory, FactoryDraft, Timestamp};
 use fogon_core::metrics::domain::CostRules;
-use fogon_core::work::domain::EventKind;
+use fogon_core::work::application::{CreateTicket, PostMessage, Posted, TicketFilter, WorkError};
+use fogon_core::work::domain::{
+    EventKind, Message, Run, RunEvent, RunId, Ticket, TicketKey, TicketStatus,
+};
 use fogon_sqlite::SqliteStateStore;
 use fogon_yaml::parse_factory;
 use serde_json::{Value, json};
@@ -68,6 +73,10 @@ fn factory() -> Arc<Factory> {
 }
 
 async fn world() -> World {
+    world_over(|rig| rig.control()).await
+}
+
+async fn world_over(control: impl FnOnce(&Rig) -> Arc<dyn ControlApi>) -> World {
     let rig = Rig::new(&[("demo", "DEMO")]).await;
     let dir = tempfile::tempdir().unwrap();
     let state = SqliteStateStore::open(&dir.path().join("state.db"))
@@ -81,7 +90,7 @@ async fn world() -> World {
         file: Some((dir.path().join("factory.yaml"), AgentsSetup::default())),
     };
     let engine = Arc::new(Engine::new(
-        rig.control(),
+        control(&rig),
         state,
         Reach {
             destination: "this machine".to_owned(),
@@ -300,4 +309,164 @@ async fn an_apply_that_changes_only_an_agent_reports_it() {
         .map(|change| change["kind"].as_str().unwrap())
         .collect();
     assert!(kinds.contains(&"agent"), "{body}");
+}
+
+// ---- the projects the readers see (T2.4e) ------------------------------------------------------
+
+fn shop() -> fogon_core::work::domain::Project {
+    use fogon_core::work::domain::{AgentProfile, KeyPrefix, Project, Repo};
+    let mut project = Project::new(
+        "shop",
+        KeyPrefix::new("SHOP").unwrap(),
+        AgentProfile::new("claude-code"),
+    );
+    project.repos = vec![Repo {
+        url: "https://github.com/example/shop".to_owned(),
+        home: true,
+    }];
+    project
+}
+
+fn names(view: &crate::view::ProjectsView) -> Vec<&str> {
+    view.projects.iter().map(|p| p.name.as_str()).collect()
+}
+
+/// The orchestrator as the daemon reads it, with projects that can disappear.
+struct Hiding {
+    inner: Arc<dyn ControlApi>,
+    hidden: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ControlApi for Hiding {
+    async fn projects(&self) -> Result<Vec<fogon_core::work::domain::Project>, WorkError> {
+        let hidden = self.hidden.lock().unwrap().clone();
+        let mut all = self.inner.projects().await?;
+        all.retain(|project| !hidden.contains(&project.name));
+        Ok(all)
+    }
+    async fn apply_project(
+        &self,
+        project: fogon_core::work::domain::Project,
+    ) -> Result<(), WorkError> {
+        self.inner.apply_project(project).await
+    }
+    async fn create_ticket(&self, create: CreateTicket) -> Result<Posted, WorkError> {
+        self.inner.create_ticket(create).await
+    }
+    async fn post_message(&self, post: PostMessage) -> Result<Posted, WorkError> {
+        self.inner.post_message(post).await
+    }
+    async fn tickets(&self, filter: &TicketFilter, limit: u32) -> Result<Vec<Ticket>, WorkError> {
+        self.inner.tickets(filter, limit).await
+    }
+    async fn ticket(&self, key: &TicketKey) -> Result<Ticket, WorkError> {
+        self.inner.ticket(key).await
+    }
+    async fn move_ticket(&self, key: &TicketKey, to: TicketStatus) -> Result<Ticket, WorkError> {
+        self.inner.move_ticket(key, to).await
+    }
+    async fn cancel_ticket(&self, key: &TicketKey) -> Result<Ticket, WorkError> {
+        self.inner.cancel_ticket(key).await
+    }
+    async fn thread(
+        &self,
+        key: &TicketKey,
+        after: u32,
+        limit: u32,
+    ) -> Result<Vec<Message>, WorkError> {
+        self.inner.thread(key, after, limit).await
+    }
+    async fn runs(&self, key: &TicketKey) -> Result<Vec<Run>, WorkError> {
+        self.inner.runs(key).await
+    }
+    async fn run_events(
+        &self,
+        run: &RunId,
+        after: u64,
+        limit: u32,
+    ) -> Result<Vec<RunEvent>, WorkError> {
+        self.inner.run_events(run, after, limit).await
+    }
+    async fn events(&self, last: Option<&str>) -> Result<Box<dyn ControlEvents>, WorkError> {
+        self.inner.events(last).await
+    }
+}
+
+#[tokio::test]
+async fn a_project_the_orchestrator_got_is_in_every_reader_after_a_refresh() {
+    let w = world().await;
+    w.rig.local().apply_project(shop()).await.unwrap();
+    // Before the read the readers have what the files list.
+    assert_eq!(names(&*w.engine.refresh_projects().await), ["demo", "shop"]);
+    assert!(w.engine.chat().can_open("shop").await.unwrap());
+    let approvals = w.engine.approvals().unwrap();
+    assert_eq!(approvals.station_names(), ["demo", "shop"]);
+    let board = w
+        .engine
+        .kitchen_state()
+        .await
+        .unwrap_or_else(|_| panic!("the board"));
+    let stations: Vec<&str> = board["stations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["agent"].as_str().unwrap())
+        .collect();
+    assert!(stations.contains(&"shop"), "{stations:?}");
+}
+
+#[tokio::test]
+async fn a_legacy_factory_project_keeps_its_facts_after_the_orchestrator_is_read() {
+    let w = world().await;
+    // The daemon puts the file's projects on the orchestrator (what `fogon sync` also does).
+    w.engine.apply_factory().await;
+    let view = w.engine.refresh_projects().await;
+    let demo = &view.projects[0];
+    assert_eq!(demo.name.as_str(), "demo");
+    // What the files know about it stays: the profile's name and the repo file's facts.
+    assert_eq!(demo.profile.as_deref(), Some("frontier"));
+    assert_eq!(demo.base_branch, "develop");
+    assert_eq!(demo.provider, "claude-code");
+    assert_eq!(
+        demo.repos,
+        [("https://github.com/example/demo".to_owned(), true)]
+    );
+    assert!(w.engine.chat().can_open("demo").await.unwrap());
+    assert_eq!(w.engine.approvals().unwrap().station_names(), ["demo"]);
+}
+
+#[tokio::test]
+async fn a_project_removed_in_the_orchestrator_leaves_every_reader() {
+    let rig_control = std::sync::Arc::new(std::sync::Mutex::new(None::<Arc<Hiding>>));
+    let slot = rig_control.clone();
+    let w = world_over(move |rig| {
+        let hiding = Arc::new(Hiding {
+            inner: rig.control(),
+            hidden: std::sync::Mutex::new(Vec::new()),
+        });
+        *slot.lock().unwrap() = Some(hiding.clone());
+        hiding
+    })
+    .await;
+    let hiding = rig_control.lock().unwrap().clone().unwrap();
+    w.rig.local().apply_project(shop()).await.unwrap();
+    assert_eq!(names(&*w.engine.refresh_projects().await), ["demo", "shop"]);
+
+    hiding.hidden.lock().unwrap().push("shop".to_owned());
+    assert_eq!(names(&*w.engine.refresh_projects().await), ["demo"]);
+    assert!(!w.engine.chat().can_open("shop").await.unwrap());
+    assert_eq!(w.engine.approvals().unwrap().station_names(), ["demo"]);
+    let board = w
+        .engine
+        .kitchen_state()
+        .await
+        .unwrap_or_else(|_| panic!("the board"));
+    let stations: Vec<&str> = board["stations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["agent"].as_str().unwrap())
+        .collect();
+    assert!(!stations.contains(&"shop"), "{stations:?}");
 }
