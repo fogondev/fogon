@@ -157,7 +157,7 @@ pub(crate) fn failed(err: &mut dyn Write, message: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn usage(err: &mut dyn Write, message: &str) -> ExitCode {
+pub(crate) fn usage(err: &mut dyn Write, message: &str) -> ExitCode {
     say(err, &format!("error: {message}"));
     ExitCode::from(USAGE)
 }

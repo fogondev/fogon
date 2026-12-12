@@ -20,10 +20,14 @@
 # one that does not exist, so no caller learns which other workspaces exist. A project, ticket, run, runtime or token
 # of another workspace is also `404`. The runtime routes (`/v1/runtime/*`, `/v1/runs/{run}/...` for a runtime) have no
 # workspace in their path: a runtime belongs to the workspace of its registration token.
+#
+# Agents (D138): the agents of a workspace, the templates they are created from, their assignment to projects (and
+# the project's default one) and the agent of a ticket. Reading them is a member's (`user`), writing an admin's
+# (`admin`). 1.2.0 added them: every addition is a new route or schema, so a 1.1 client keeps working.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.1.0
+  version: 1.2.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -67,6 +71,7 @@ tags:
   - name: workspaces
   - name: events
   - name: tokens
+  - name: agents
 
 paths:
   /v1/health:
@@ -1046,6 +1051,378 @@ paths:
         "204": { description: Revoked. }
         default: { $ref: "#/components/responses/Error" }
 
+  # ---- agents (D138): the agents of a workspace, their templates and their assignment
+
+  /v1/agents:
+    get:
+      tags: [agents]
+      operationId: listAgents
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "The agents of the workspace, by name."
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [agents]
+      operationId: createAgent
+      x-fogon-who: admin
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Creates an agent from a template."
+      description: >-
+        `name` is unique within the workspace (`409 conflict` when taken). `template` is the generic one when absent; an unknown one is `404 not_found`. Whatever the body sets replaces what the template gives. The agent records its template.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateAgentBody" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Agent" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/agents/{agent}:
+    get:
+      tags: [agents]
+      operationId: getAgent
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "An agent by name."
+      parameters: [{ $ref: "#/components/parameters/Agent" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Agent" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      tags: [agents]
+      operationId: editAgent
+      x-fogon-who: admin
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Replaces an agent that exists (a full edit)."
+      description: >-
+        `name` in the body must be the path's. An edit never creates (`404 not_found` for an unknown agent) and never changes the template: `template`, `workspace`, `created_at` and `updated_at` in the body are ignored.
+      parameters: [{ $ref: "#/components/parameters/Agent" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EditAgentBody" }
+      responses:
+        "200":
+          description: Edited.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Agent" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [agents]
+      operationId: deleteAgent
+      x-fogon-who: admin
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Deletes an agent."
+      description: >-
+        `409 conflict` while a project has it as its default agent.
+      parameters: [{ $ref: "#/components/parameters/Agent" }]
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/agent-templates:
+    get:
+      tags: [agents]
+      operationId: listAgentTemplates
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "The templates an agent can be created from, by name."
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentTemplateList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects/{project}/agents:
+    get:
+      tags: [agents]
+      operationId: listProjectAgents
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "The agents assigned to a project, by name."
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects/{project}/agents/{agent}:
+    put:
+      tags: [agents]
+      operationId: assignAgent
+      x-fogon-who: admin
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Assigns an agent to a project of the same workspace."
+      description: >-
+        Assigning twice changes nothing. `404 not_found` for an unknown project or agent.
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/Agent" }]
+      responses:
+        "204": { description: Assigned. }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [agents]
+      operationId: unassignAgent
+      x-fogon-who: admin
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Takes an agent off a project."
+      description: >-
+        `404 not_found` when it is not assigned; `409 conflict` for the project's default agent (name another one first).
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/Agent" }]
+      responses:
+        "204": { description: Unassigned. }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects/{project}/default-agent:
+    put:
+      tags: [agents]
+      operationId: setDefaultAgent
+      x-fogon-who: admin
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Makes an agent the default of a project."
+      description: >-
+        The agent that takes the project's tickets unless one names another. An agent that is not assigned yet is assigned by it; an unknown one is `404 not_found`. The former default stays assigned.
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentRef" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Project" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/tickets/{key}/agent:
+    put:
+      tags: [agents]
+      operationId: reassignTicket
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Gives a ticket to another agent of its project."
+      description: >-
+        The ticket starts that agent's work from a clean provider session. `409 conflict` when the agent is not assigned to the ticket's project or the ticket has a run that is not over.
+      parameters: [{ $ref: "#/components/parameters/Key" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentRef" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ticket" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/agents:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    get:
+      tags: [agents]
+      operationId: listAgentsInWorkspace
+      x-fogon-who: user
+      summary: "The agents of the workspace, by name."
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [agents]
+      operationId: createAgentInWorkspace
+      x-fogon-who: admin
+      summary: "Creates an agent from a template."
+      description: >-
+        `name` is unique within the workspace (`409 conflict` when taken). `template` is the generic one when absent; an unknown one is `404 not_found`. Whatever the body sets replaces what the template gives. The agent records its template.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateAgentBody" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Agent" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/agents/{agent}:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    get:
+      tags: [agents]
+      operationId: getAgentInWorkspace
+      x-fogon-who: user
+      summary: "An agent by name."
+      parameters: [{ $ref: "#/components/parameters/Agent" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Agent" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      tags: [agents]
+      operationId: editAgentInWorkspace
+      x-fogon-who: admin
+      summary: "Replaces an agent that exists (a full edit)."
+      description: >-
+        `name` in the body must be the path's. An edit never creates (`404 not_found` for an unknown agent) and never changes the template: `template`, `workspace`, `created_at` and `updated_at` in the body are ignored.
+      parameters: [{ $ref: "#/components/parameters/Agent" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EditAgentBody" }
+      responses:
+        "200":
+          description: Edited.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Agent" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [agents]
+      operationId: deleteAgentInWorkspace
+      x-fogon-who: admin
+      summary: "Deletes an agent."
+      description: >-
+        `409 conflict` while a project has it as its default agent.
+      parameters: [{ $ref: "#/components/parameters/Agent" }]
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/agent-templates:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    get:
+      tags: [agents]
+      operationId: listAgentTemplatesInWorkspace
+      x-fogon-who: user
+      summary: "The templates an agent can be created from, by name."
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentTemplateList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/projects/{project}/agents:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    get:
+      tags: [agents]
+      operationId: listProjectAgentsInWorkspace
+      x-fogon-who: user
+      summary: "The agents assigned to a project, by name."
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/projects/{project}/agents/{agent}:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    put:
+      tags: [agents]
+      operationId: assignAgentInWorkspace
+      x-fogon-who: admin
+      summary: "Assigns an agent to a project of the same workspace."
+      description: >-
+        Assigning twice changes nothing. `404 not_found` for an unknown project or agent.
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/Agent" }]
+      responses:
+        "204": { description: Assigned. }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [agents]
+      operationId: unassignAgentInWorkspace
+      x-fogon-who: admin
+      summary: "Takes an agent off a project."
+      description: >-
+        `404 not_found` when it is not assigned; `409 conflict` for the project's default agent (name another one first).
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/Agent" }]
+      responses:
+        "204": { description: Unassigned. }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/projects/{project}/default-agent:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    put:
+      tags: [agents]
+      operationId: setDefaultAgentInWorkspace
+      x-fogon-who: admin
+      summary: "Makes an agent the default of a project."
+      description: >-
+        The agent that takes the project's tickets unless one names another. An agent that is not assigned yet is assigned by it; an unknown one is `404 not_found`. The former default stays assigned.
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentRef" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Project" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/tickets/{key}/agent:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    put:
+      tags: [agents]
+      operationId: reassignTicketInWorkspace
+      x-fogon-who: user
+      summary: "Gives a ticket to another agent of its project."
+      description: >-
+        The ticket starts that agent's work from a clean provider session. `409 conflict` when the agent is not assigned to the ticket's project or the ticket has a run that is not over.
+      parameters: [{ $ref: "#/components/parameters/Key" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentRef" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ticket" }
+        default: { $ref: "#/components/responses/Error" }
+
 components:
   securitySchemes:
     bearer:
@@ -1078,6 +1455,12 @@ components:
       in: path
       required: true
       schema: { type: string, minLength: 1, maxLength: 64 }
+    Agent:
+      name: agent
+      in: path
+      required: true
+      description: An agent's name, unique within its workspace.
+      schema: { type: string, minLength: 1, maxLength: 64, pattern: "^[a-z][a-z0-9-]*$" }
     Key:
       name: key
       in: path
@@ -1195,6 +1578,75 @@ components:
         max_concurrent_runs: { type: integer, minimum: 1 }
         repos: { type: array, items: { $ref: "#/components/schemas/Repo" }, description: "The repositories every ticket's workspace clones." }
         profile: { $ref: "#/components/schemas/Profile" }
+
+    TalkConfig:
+      type: object
+      properties:
+        enabled: { type: boolean, default: false, description: "Whether the agent can be talked to." }
+
+    Agent:
+      type: object
+      required: [workspace, name, profile, created_at, updated_at]
+      properties:
+        workspace: { type: string }
+        name: { type: string }
+        instructions: { type: string, description: "What it is told to be and to do, on top of the provider's own prompt." }
+        profile: { $ref: "#/components/schemas/Profile" }
+        skills: { type: array, items: { type: string } }
+        max_parallel_runs: { type: integer, minimum: 1, description: "The runs of it that may be active at once; no cap of its own when absent." }
+        talk: { $ref: "#/components/schemas/TalkConfig" }
+        template: { type: string, description: "The template it was created from; an edit never changes it." }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+
+    AgentList:
+      type: object
+      required: [agents]
+      properties:
+        agents: { type: array, items: { $ref: "#/components/schemas/Agent" } }
+
+    AgentTemplate:
+      type: object
+      required: [name, description]
+      properties:
+        name: { type: string }
+        description: { type: string, description: "What it is for." }
+
+    AgentTemplateList:
+      type: object
+      required: [templates]
+      properties:
+        templates: { type: array, items: { $ref: "#/components/schemas/AgentTemplate" } }
+
+    CreateAgentBody:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64, pattern: "^[a-z][a-z0-9-]*$" }
+        template: { type: string, description: "The template to start from; `generic` when absent." }
+        instructions: { type: string }
+        profile: { $ref: "#/components/schemas/Profile" }
+        skills: { type: array, items: { type: string } }
+        max_parallel_runs: { type: integer, minimum: 1 }
+        talk: { $ref: "#/components/schemas/TalkConfig" }
+
+    EditAgentBody:
+      type: object
+      required: [name, profile]
+      properties:
+        name: { type: string, description: "Must be the path's." }
+        instructions: { type: string }
+        profile: { $ref: "#/components/schemas/Profile" }
+        skills: { type: array, items: { type: string } }
+        max_parallel_runs: { type: integer, minimum: 1 }
+        talk: { $ref: "#/components/schemas/TalkConfig" }
+        template: { type: string, description: "Ignored: an edit never changes the template." }
+
+    AgentRef:
+      type: object
+      required: [agent]
+      properties:
+        agent: { type: string, description: "An agent's name." }
 
     ProjectList:
       type: object

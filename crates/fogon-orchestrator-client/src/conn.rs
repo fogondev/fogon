@@ -247,7 +247,7 @@ fn failure(status: StatusCode, body: &[u8], subject: Subject<'_>) -> WorkError {
 }
 
 fn not_found_kind(message: &str) -> &'static str {
-    ["ticket", "run", "project", "token"]
+    ["ticket", "run", "project", "token", "agent", "template"]
         .into_iter()
         .find(|kind| message.starts_with(kind))
         .unwrap_or("resource")

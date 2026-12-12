@@ -384,3 +384,50 @@ fn the_task_wire_shape_carries_the_agent_only_when_there_is_one() {
         .expect("domain");
     assert_eq!(older.agent, None);
 }
+
+#[test]
+fn naming_a_default_agent_assigns_it_and_an_unknown_one_is_refused() {
+    let harness = Harness::new();
+    // Not assigned to the project yet.
+    block_on(harness.plane.put_agent(specialist(&default_ws(), "helper"))).expect("agent");
+    let helper = name("helper");
+    let project = block_on(
+        harness
+            .plane
+            .set_default_agent(&default_ws(), "fogon", &helper),
+    )
+    .expect("default agent");
+    assert_eq!(project.default_agent.as_ref(), Some(&helper));
+    let assigned =
+        block_on(harness.plane.agents_of_project(&default_ws(), "fogon")).expect("assigned");
+    assert!(assigned.contains(&helper), "{assigned:?}");
+    // The profile of the project is not touched by choosing who takes its tickets.
+    let stored = block_on(harness.plane.project_in(&default_ws(), "fogon")).expect("project");
+    assert_eq!(stored.default_agent.as_ref(), Some(&helper));
+    assert_eq!(stored.profile.provider, project.profile.provider);
+
+    let nobody = block_on(
+        harness
+            .plane
+            .set_default_agent(&default_ws(), "fogon", &name("nobody")),
+    );
+    assert!(
+        matches!(nobody, Err(WorkError::NotFound { kind: "agent", .. })),
+        "{nobody:?}"
+    );
+    let no_project = block_on(
+        harness
+            .plane
+            .set_default_agent(&default_ws(), "nothing", &helper),
+    );
+    assert!(
+        matches!(
+            no_project,
+            Err(WorkError::NotFound {
+                kind: "project",
+                ..
+            })
+        ),
+        "{no_project:?}"
+    );
+}

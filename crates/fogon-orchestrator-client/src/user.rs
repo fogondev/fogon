@@ -2,13 +2,15 @@
 //! `ControlPlane` port of `fogond`.
 
 use fogon_core::work::application::wire::{
-    CreateRegistrationBody, CreateTicketBody, CreateTokenBody, CreateWorkspaceBody, MessageDto,
-    MoveTicketBody, PostMessageBody, PostedDto, ProjectDto, ProjectStatsDto, RunDto, RuntimeDto,
-    TicketDto, TokenDto, WorkspaceDto,
+    AgentDto, AgentRefBody, AgentTemplateDto, CreateAgentBody, CreateRegistrationBody,
+    CreateTicketBody, CreateTokenBody, CreateWorkspaceBody, MessageDto, MoveTicketBody,
+    PostMessageBody, PostedDto, ProfileDto, ProjectDto, ProjectStatsDto, PutAgentBody, RunDto,
+    RuntimeDto, TalkDto, TicketDto, TokenDto, WorkspaceDto,
 };
-use fogon_core::work::application::{CreateTicket, PostMessage, Posted, WorkError};
+use fogon_core::work::application::{AgentOverrides, CreateTicket, PostMessage, Posted, WorkError};
 use fogon_core::work::domain::{
-    Message, Project, Run, RunEvent, RunId, Ticket, TicketKey, TicketStatus, WorkspaceName,
+    Agent, AgentName, Message, Project, Run, RunEvent, RunId, Ticket, TicketKey, TicketStatus,
+    WorkspaceName,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -40,9 +42,27 @@ fn posted(dto: PostedDto) -> Result<Posted, WorkError> {
     })
 }
 
+fn agents_of(found: Agents) -> Result<Vec<Agent>, WorkError> {
+    Ok(found
+        .agents
+        .into_iter()
+        .map(Agent::try_from)
+        .collect::<Result<_, _>>()?)
+}
+
 #[derive(Deserialize)]
 struct Projects {
     projects: Vec<ProjectDto>,
+}
+
+#[derive(Deserialize)]
+struct Agents {
+    agents: Vec<AgentDto>,
+}
+
+#[derive(Deserialize)]
+struct Templates {
+    templates: Vec<AgentTemplateDto>,
 }
 
 #[derive(Deserialize)]
@@ -450,6 +470,190 @@ impl UserClient {
             },
         )
         .await
+    }
+
+    // ---- agents (D138)
+
+    /// The agents of the workspace, by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn agents(&self) -> Result<Vec<Agent>, WorkError> {
+        let found: Agents = self.get(&self.scoped("/agents")).await?;
+        agents_of(found)
+    }
+
+    /// An agent by name.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when the workspace has no such agent.
+    pub async fn agent(&self, name: &AgentName) -> Result<Agent, WorkError> {
+        let dto: AgentDto = self.get(&self.scoped(&format!("/agents/{name}"))).await?;
+        Ok(Agent::try_from(dto)?)
+    }
+
+    /// Creates an agent from a template (the generic one when none is named); `overrides` replace
+    /// what the template gives. Needs an admin token.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown template; [`WorkError::Conflict`] when the name is
+    /// taken.
+    pub async fn create_agent(
+        &self,
+        name: &AgentName,
+        template: Option<&str>,
+        overrides: AgentOverrides,
+    ) -> Result<Agent, WorkError> {
+        let body = CreateAgentBody {
+            name: name.to_string(),
+            template: template.map(str::to_owned),
+            instructions: overrides.instructions,
+            profile: overrides.profile.as_ref().map(ProfileDto::from),
+            skills: overrides.skills,
+            max_parallel_runs: overrides.max_parallel_runs,
+            talk: overrides.talk.map(|talk| TalkDto {
+                enabled: talk.enabled,
+            }),
+        };
+        let dto: AgentDto = self
+            .send(Method::POST, &self.scoped("/agents"), &body)
+            .await?;
+        Ok(Agent::try_from(dto)?)
+    }
+
+    /// Replaces an agent that exists; its template is never changed by it. Needs an admin token.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when the workspace has no such agent.
+    pub async fn edit_agent(&self, agent: &Agent) -> Result<Agent, WorkError> {
+        let body = PutAgentBody {
+            name: agent.name.to_string(),
+            instructions: agent.instructions.clone(),
+            profile: ProfileDto::from(&agent.profile),
+            skills: agent.skills.clone(),
+            max_parallel_runs: agent.max_parallel_runs,
+            talk: TalkDto {
+                enabled: agent.talk.enabled,
+            },
+            template: None,
+        };
+        let dto: AgentDto = self
+            .send(
+                Method::PUT,
+                &self.scoped(&format!("/agents/{}", agent.name)),
+                &body,
+            )
+            .await?;
+        Ok(Agent::try_from(dto)?)
+    }
+
+    /// Deletes an agent. Needs an admin token.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when there is no such agent; [`WorkError::Conflict`] while a project
+    /// has it as its default.
+    pub async fn delete_agent(&self, name: &AgentName) -> Result<(), WorkError> {
+        self.no_body(Method::DELETE, &format!("/agents/{name}"))
+            .await
+    }
+
+    /// The templates an agent can be created from, by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn agent_templates(&self) -> Result<Vec<AgentTemplateDto>, WorkError> {
+        let found: Templates = self.get(&self.scoped("/agent-templates")).await?;
+        Ok(found.templates)
+    }
+
+    /// The agents assigned to a project, by name.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown project.
+    pub async fn project_agents(&self, project: &str) -> Result<Vec<Agent>, WorkError> {
+        let found: Agents = self
+            .get(&self.scoped(&format!("/projects/{project}/agents")))
+            .await?;
+        agents_of(found)
+    }
+
+    /// Assigns an agent to a project; assigning twice changes nothing. Needs an admin token.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown project or agent.
+    pub async fn assign_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError> {
+        self.no_body(Method::PUT, &format!("/projects/{project}/agents/{agent}"))
+            .await
+    }
+
+    /// Takes an agent off a project. Needs an admin token.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when it is not assigned; [`WorkError::Conflict`] for the project's
+    /// default agent.
+    pub async fn unassign_agent(&self, project: &str, agent: &AgentName) -> Result<(), WorkError> {
+        self.no_body(
+            Method::DELETE,
+            &format!("/projects/{project}/agents/{agent}"),
+        )
+        .await
+    }
+
+    /// Makes an agent the default of a project, assigning it when it was not. Needs an admin token.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown project or agent.
+    pub async fn set_default_agent(
+        &self,
+        project: &str,
+        agent: &AgentName,
+    ) -> Result<Project, WorkError> {
+        let dto: ProjectDto = self
+            .send(
+                Method::PUT,
+                &self.scoped(&format!("/projects/{project}/default-agent")),
+                &AgentRefBody {
+                    agent: agent.to_string(),
+                },
+            )
+            .await?;
+        Ok(Project::try_from(dto)?)
+    }
+
+    /// Gives a ticket to another agent of its project. Needs an admin token.
+    ///
+    /// # Errors
+    /// [`WorkError::Conflict`] when the agent is not assigned to the ticket's project or the ticket
+    /// has a run that is not over.
+    pub async fn reassign_ticket(
+        &self,
+        key: &TicketKey,
+        agent: &AgentName,
+    ) -> Result<Ticket, WorkError> {
+        let dto: TicketDto = self
+            .send(
+                Method::PUT,
+                &self.scoped(&format!("/tickets/{key}/agent")),
+                &AgentRefBody {
+                    agent: agent.to_string(),
+                },
+            )
+            .await?;
+        Ok(Ticket::try_from(dto)?)
+    }
+
+    /// A call with no body whose answer has none.
+    async fn no_body(&self, method: Method, tail: &str) -> Result<(), WorkError> {
+        self.conn
+            .send(
+                method,
+                &self.scoped(tail),
+                None::<&()>,
+                Wait::Request,
+                Subject::default(),
+            )
+            .await
+            .map(|_| ())
     }
 
     /// Removes a runtime by id or name: its tokens stop working and its runs are released.

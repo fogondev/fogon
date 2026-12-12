@@ -519,6 +519,26 @@ impl ControlPlane {
         self.store.assign_agent(&project.name, agent).await
     }
 
+    /// Makes an agent the default of a project, assigning it when it was not (a default is always
+    /// assigned). The project's profile and the agent are not touched, so the next tickets run as
+    /// that agent and the former default stays assigned.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when the project does not exist in `workspace` or the agent is not
+    /// in it.
+    pub async fn set_default_agent(
+        &self,
+        workspace: &WorkspaceName,
+        project: &str,
+        agent: &AgentName,
+    ) -> Result<Project, WorkError> {
+        let mut project = self.project_in(workspace, project).await?;
+        project.default_agent = Some(agent.clone());
+        // The store refuses an agent that is not in the workspace and assigns the default.
+        self.store.put_project(&project).await?;
+        self.project_in(workspace, &project.name).await
+    }
+
     /// Takes an agent off a project.
     ///
     /// # Errors
