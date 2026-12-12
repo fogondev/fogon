@@ -335,6 +335,87 @@ async fn nothing_of_default_is_reachable_from_acme_in_any_form() {
             true,
         ),
     ];
+    // The agents of default (D138): the namespaced form naming it, and the alias, which means
+    // acme's own workspace and so finds nothing of default's.
+    let agent = json!({"agent": "fogon-agent"});
+    let edit = json!({"name": "fogon-agent", "profile": {"provider": "claude-code"}});
+    let mut routes = routes;
+    for prefix in ["/v1/workspaces/default", "/v1"] {
+        let named = prefix != "/v1";
+        // Creating through the alias would make an agent of acme: only the named form is a 404.
+        let mut agent_routes: Vec<(Method, String, Option<Value>, bool)> = vec![
+            (Method::GET, format!("{prefix}/agents"), None, false),
+            (
+                Method::GET,
+                format!("{prefix}/agents/fogon-agent"),
+                None,
+                false,
+            ),
+            (
+                Method::PUT,
+                format!("{prefix}/agents/fogon-agent"),
+                Some(edit.clone()),
+                true,
+            ),
+            (
+                Method::DELETE,
+                format!("{prefix}/agents/fogon-agent"),
+                None,
+                true,
+            ),
+            (
+                Method::GET,
+                format!("{prefix}/agent-templates"),
+                None,
+                false,
+            ),
+            (
+                Method::GET,
+                format!("{prefix}/projects/fogon/agents"),
+                None,
+                false,
+            ),
+            (
+                Method::PUT,
+                format!("{prefix}/projects/fogon/agents/fogon-agent"),
+                None,
+                true,
+            ),
+            (
+                Method::DELETE,
+                format!("{prefix}/projects/fogon/agents/fogon-agent"),
+                None,
+                true,
+            ),
+            (
+                Method::PUT,
+                format!("{prefix}/projects/fogon/default-agent"),
+                Some(agent.clone()),
+                true,
+            ),
+            (
+                Method::PUT,
+                format!("{prefix}/tickets/{key}/agent"),
+                Some(agent.clone()),
+                true,
+            ),
+        ];
+        if named {
+            agent_routes.push((
+                Method::POST,
+                format!("{prefix}/agents"),
+                Some(json!({"name": "intruder"})),
+                true,
+            ));
+        }
+        // The alias of a list is acme's own, which exists: not a 404 (checked below).
+        if !named {
+            agent_routes.retain(|(_, path, _, _)| {
+                !path.ends_with("/agent-templates") && path != "/v1/agents"
+            });
+        }
+        routes.extend(agent_routes);
+    }
     for (method, path, body, admin_only) in &routes {
         let callers: Vec<(&str, &String)> = if *admin_only {
             vec![("admin", &t.acme_admin)]
@@ -359,6 +440,13 @@ async fn nothing_of_default_is_reachable_from_acme_in_any_form() {
     assert_eq!(ticket.body["status"], "todo", "{:?}", ticket.body);
     let runtimes = w.call(Method::GET, "/v1/runtimes", &w.admin, None).await;
     assert_eq!(names(&runtimes.body, "runtimes", "name"), ["rt-default"]);
+    let agents = w.call(Method::GET, "/v1/agents", &w.admin, None).await;
+    assert_eq!(names(&agents.body, "agents", "name"), ["fogon-agent"]);
+    // And the alias of acme's list shows acme's agent only.
+    let acme = w
+        .call(Method::GET, "/v1/agents", &t.acme_member, None)
+        .await;
+    assert_eq!(names(&acme.body, "agents", "name"), ["acme-project-agent"]);
 }
 
 #[tokio::test]

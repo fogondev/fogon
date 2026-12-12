@@ -1198,3 +1198,100 @@ impl From<&crate::work::domain::AgentTemplate> for AgentTemplateDto {
         }
     }
 }
+
+/// The body of `POST /agents`: a name, and what replaces what the template gives (S12).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateAgentBody {
+    /// The new agent's name, unique within the workspace.
+    pub name: String,
+    /// The template to start from; the generic one when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Instructions instead of the template's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// A profile instead of the template's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileDto>,
+    /// Skills instead of the template's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
+    /// The runs of it that may be active at once, instead of the template's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_runs: Option<u32>,
+    /// How it talks, instead of the template's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub talk: Option<TalkDto>,
+}
+
+impl CreateAgentBody {
+    /// What the body replaces of its template.
+    #[must_use]
+    pub fn overrides(&self) -> super::AgentOverrides {
+        super::AgentOverrides {
+            instructions: self.instructions.clone(),
+            skills: self.skills.clone(),
+            profile: self.profile.clone().map(AgentProfile::from),
+            max_parallel_runs: self.max_parallel_runs,
+            talk: self.talk.as_ref().map(|talk| TalkConfig {
+                enabled: talk.enabled,
+            }),
+        }
+    }
+}
+
+/// The body of `PUT /agents/{agent}`: the whole agent but for what the server owns. `template`,
+/// the times and the workspace are accepted and ignored (an edit never changes the template).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutAgentBody {
+    /// The agent's name; it must be the path's.
+    pub name: String,
+    /// Its instructions.
+    #[serde(default)]
+    pub instructions: String,
+    /// Its profile.
+    pub profile: ProfileDto,
+    /// The skills it loads.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// The runs of it that may be active at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_runs: Option<u32>,
+    /// How it talks.
+    #[serde(default)]
+    pub talk: TalkDto,
+    /// Ignored.
+    #[serde(default, skip_serializing)]
+    pub template: Option<String>,
+}
+
+impl PutAgentBody {
+    /// The agent of `workspace` the body describes. The template and the times are the stored
+    /// ones' to keep, so they are left empty here.
+    ///
+    /// # Errors
+    /// [`DomainError`] for an invalid name.
+    pub fn into_agent(self, workspace: WorkspaceName) -> Result<Agent, DomainError> {
+        let mut agent = Agent::new(
+            workspace,
+            AgentName::new(&self.name)?,
+            self.profile.into(),
+            0,
+        );
+        agent.instructions = self.instructions;
+        agent.skills = self.skills;
+        agent.max_parallel_runs = self.max_parallel_runs;
+        agent.talk = TalkConfig {
+            enabled: self.talk.enabled,
+        };
+        Ok(agent)
+    }
+}
+
+/// The body that names an agent: `PUT /projects/{project}/default-agent` and
+/// `PUT /tickets/{key}/agent`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRefBody {
+    /// The agent's name.
+    pub agent: String,
+}

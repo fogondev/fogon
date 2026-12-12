@@ -70,6 +70,7 @@ The user and admin routes live under `/v1/workspaces/{ws}/`:
 | `/v1/workspaces/{ws}/tickets/{key}` (and `/messages`, `/cancel`, `/runs`), `.../runs/{run}/events` | A ticket, its thread and runs, a run's events |
 | `/v1/workspaces/{ws}/runtimes` (and `/{runtime}`, `/tokens`), `.../tokens` (and `/{id}`) | The registry, and the tokens (admin) |
 | `/v1/workspaces/{ws}/stats`, `.../events` | Runs by project, and the event stream |
+| `/v1/workspaces/{ws}/agents` (and `/{agent}`), `.../agent-templates`, `.../projects/{project}/agents` (and `/{agent}`), `.../projects/{project}/default-agent`, `.../tickets/{key}/agent` | Agents, their templates, their assignment, the project's default and a ticket's agent (see below) |
 | `GET /v1/workspaces`, `POST /v1/workspaces` | List the workspaces; create one (operator only, body `{"name": "acme"}`) |
 
 - **Alias.** The old paths without the prefix (`/v1/projects`, `/v1/tickets/{key}`, ...) stay and mean "my own
@@ -85,9 +86,29 @@ The user and admin routes live under `/v1/workspaces/{ws}/`:
 - **Runtimes** have no workspace in their paths (`/v1/runtime/*`, `/v1/runs/{run}/start|events|tools|complete`): a
   runtime belongs to the workspace of its registration token, and only receives runs, and only touches runs, of it.
 
+### Agents (D138)
+
+Reads need a member's token, writes an admin's; another workspace's agent is `404`. Every route has both forms.
+
+| Route | What |
+| --- | --- |
+| `GET /agents`, `GET /agents/{agent}` | The agents, by name; one agent |
+| `POST /agents` | Create from a template: `{"name", "template"?, "instructions"?, "profile"?, "skills"?, "max_parallel_runs"?, "talk"?}`. `201`; unknown template `404`; name taken `409` |
+| `PUT /agents/{agent}` | A full edit of an agent that exists (`404` otherwise; `name` must be the path's). The `template` of the body is ignored: an edit never changes it |
+| `DELETE /agents/{agent}` | `204`; `409` while a project has it as its default |
+| `GET /agent-templates` | `{"templates": [{"name", "description"}]}` |
+| `GET /projects/{project}/agents` | The agents assigned to a project |
+| `PUT /projects/{project}/agents/{agent}`, `DELETE ...` | Assign (idempotent) and unassign (`409` for the default) |
+| `PUT /projects/{project}/default-agent` | `{"agent"}`: makes it the default, assigning it when it was not (`404` for an unknown agent); answers the project |
+| `PUT /tickets/{key}/agent` | `{"agent"}`: gives the ticket to an agent of its project (`409` when it is not assigned there or a run is not over); answers the ticket |
+
+The CLI is `fogon agent` ([cli.md](cli.md)); the client has `agents()`, `agent`, `create_agent`, `edit_agent`,
+`delete_agent`, `agent_templates`, `project_agents`, `assign_agent`, `unassign_agent`, `set_default_agent` and
+`reassign_ticket`, all following `with_workspace`.
+
 The Rust client (`fogon-orchestrator-client`) uses the alias paths unless `UserClient::with_workspace(...)` is set;
 `workspaces()` and `create_workspace(name)` call the workspace routes. The contract is
-`.fogon/contracts/orchestrator.yaml` (1.1.0).
+`.fogon/contracts/orchestrator.yaml` (1.2.0, which added the agents).
 
 ## 3. Register and serve the runtime (on the runtime's machine)
 

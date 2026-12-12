@@ -87,6 +87,7 @@ fn concrete(path: &str) -> String {
         .replace("{run}", "id-9")
         .replace("{tool}", "get_ticket")
         .replace("{project}", "fogon")
+        .replace("{agent}", "fogon-agent")
         .replace("{key}", "FOGO-1")
         .replace("{id}", "id-9")
         .replace("{runtime}", "id-9")
@@ -114,6 +115,13 @@ fn body_for(path: &str) -> Option<Value> {
         "/v1/projects/{project}/tickets" => json!({"title": "t"}),
         "/v1/projects/{project}/messages" | "/v1/tickets/{key}/messages" => json!({"text": "hi"}),
         "/v1/tickets/{key}" => json!({"status": "blocked"}),
+        "/v1/agents" => json!({"name": "helper"}),
+        "/v1/agents/{agent}" => {
+            json!({"name": "fogon-agent", "profile": {"provider": "claude-code"}})
+        }
+        "/v1/projects/{project}/default-agent" | "/v1/tickets/{key}/agent" => {
+            json!({"agent": "fogon-agent"})
+        }
         "/v1/tokens" | "/v1/runtimes/tokens" => json!({"label": "x"}),
         _ => return None,
     })
@@ -454,6 +462,54 @@ async fn real_responses_are_valid_against_the_contract() {
         &w.call(Method::GET, "/v1/runtimes", &w.user, None).await,
         "/v1/runtimes",
         "get",
+        "200",
+    );
+    let made = w
+        .call(
+            Method::POST,
+            "/v1/agents",
+            &w.admin,
+            Some(json!({"name": "helper", "talk": {"enabled": true}, "max_parallel_runs": 2})),
+        )
+        .await;
+    check(&made, "/v1/agents", "post", "201");
+    check(
+        &w.call(Method::GET, "/v1/agents", &w.user, None).await,
+        "/v1/agents",
+        "get",
+        "200",
+    );
+    check(
+        &w.call(Method::GET, "/v1/agents/helper", &w.user, None)
+            .await,
+        "/v1/agents/{agent}",
+        "get",
+        "200",
+    );
+    check(
+        &w.call(Method::GET, "/v1/agent-templates", &w.user, None)
+            .await,
+        "/v1/agent-templates",
+        "get",
+        "200",
+    );
+    check(
+        &w.call(Method::GET, "/v1/projects/fogon/agents", &w.user, None)
+            .await,
+        "/v1/projects/{project}/agents",
+        "get",
+        "200",
+    );
+    check(
+        &w.call(
+            Method::PUT,
+            "/v1/projects/fogon/default-agent",
+            &w.admin,
+            Some(json!({"agent": "helper"})),
+        )
+        .await,
+        "/v1/projects/{project}/default-agent",
+        "put",
         "200",
     );
     check(

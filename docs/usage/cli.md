@@ -61,6 +61,32 @@ refused for any other with a message saying so; `ls` prints one name per line: a
 token's own otherwise. `fogon orchestrator token create|revoke` take `--workspace <name>` to act inside one; see
 [orchestrator-and-runtimes.md](orchestrator-and-runtimes.md). Exit code 0 when done, 1 when it failed, 2 on a usage error.
 
+## `fogon agent`
+
+```sh
+fogon agent ls [--project <name>]
+fogon agent show <name>
+fogon agent create <name> [--template generic] [--model <m>] [--effort <e>] [--instructions-file <path>]
+fogon agent rm <name>
+fogon agent templates
+fogon agent assign <agent> <project> [--default]
+fogon agent unassign <agent> <project>
+fogon agent take <KEY> <agent>
+```
+
+Every command takes `--orchestrator <url>`, `--workspace <name>` (the token's own workspace when left out) and
+`--token-stdin` (else the token comes from the keychain, see `fogon login`). Reading (`ls`, `show`, `templates`)
+needs a member's token; writing needs an admin's (the operator's counts as one in every workspace).
+
+An agent (D138) is created from a template (`generic` unless `--template` says otherwise; `fogon agent templates`
+lists them) and records it; `--model`, `--effort` and `--instructions-file` replace what the template gives. `ls`
+prints one agent per line (name, template, provider, model); with `--project` only the ones assigned to it, the
+project's default marked `(default)`. `assign --default` also makes the agent the project's default, the one that
+takes its tickets unless one names another. `rm` and `unassign` are refused for a project's default agent: make
+another one the default first. There is no `ticket` command family yet, so a ticket is given to another agent of its
+project with `take` (refused when the agent is not assigned to the project or the ticket has a run that is not over).
+Exit code 0 when done, 1 when it failed, 2 on a usage error.
+
 ## `fogon sync`
 
 Applies `factory.yaml` to the orchestrator: each project with its agent profile, repositories, key prefix and

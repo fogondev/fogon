@@ -14,17 +14,19 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use fogon_core::work::application::wire::{
-    ClaimBody, CompletionDto, CreateRegistrationBody, CreateTicketBody, CreateTokenBody,
-    CreateWorkspaceBody, EventDto, EventsAckDto, EventsBatchDto, HeartbeatDto, MessageDto,
-    MoveTicketBody, PostMessageBody, PostedDto, ProjectDto, ProjectStatsDto, RegisterBody,
-    RegisteredDto, RunDto, RuntimeDto, TaskDto, TicketDto, TokenDto, WorkspaceDto,
+    AgentDto, AgentRefBody, AgentTemplateDto, ClaimBody, CompletionDto, CreateAgentBody,
+    CreateRegistrationBody, CreateTicketBody, CreateTokenBody, CreateWorkspaceBody, EventDto,
+    EventsAckDto, EventsBatchDto, HeartbeatDto, MessageDto, MoveTicketBody, PostMessageBody,
+    PostedDto, ProjectDto, ProjectStatsDto, PutAgentBody, RegisterBody, RegisteredDto, RunDto,
+    RuntimeDto, TaskDto, TicketDto, TokenDto, WorkspaceDto,
 };
 use fogon_core::work::application::{
     AuthError, AuthService, Completion, ControlPlane, CreateTicket, NoTools, PostMessage,
     Principal, QueueWaker, RegisterRuntime, TicketFilter, TokenKind, ToolHost,
 };
 use fogon_core::work::domain::{
-    ClaimRequest, DEFAULT_WORKSPACE, Origin, Project, RunId, TicketKey, TicketStatus, WorkspaceName,
+    AgentName, ClaimRequest, DEFAULT_WORKSPACE, Origin, Project, RunId, TicketKey, TicketStatus,
+    WorkspaceName,
 };
 use fogon_core::work::runtime::ToolCall;
 use serde::Deserialize;
@@ -40,7 +42,7 @@ use crate::error::ApiError;
 use crate::hub::{EventHub, Logged, Start, Subject};
 
 /// The contract version this server implements (`info.version` of `orchestrator.yaml`).
-pub const CONTRACT_VERSION: &str = "1.1.0";
+pub const CONTRACT_VERSION: &str = "1.2.0";
 
 /// A JSON body of most routes.
 const BODY_MAX: usize = 1024 * 1024;
@@ -172,6 +174,7 @@ fn user_routes() -> Router<Arc<Shared>> {
             "/v1/workspaces/{ws}/projects/{project}",
             axum::routing::put(apply_project),
         )
+        .merge(agent_routes())
         .route("/v1/runtimes", get(list_runtimes))
         .route("/v1/workspaces/{ws}/runtimes", get(list_runtimes))
         .route("/v1/runtimes/{runtime}", delete(revoke_runtime))
@@ -229,6 +232,57 @@ fn user_routes() -> Router<Arc<Shared>> {
         )
         .route("/v1/tokens/{id}", delete(revoke_token))
         .route("/v1/workspaces/{ws}/tokens/{id}", delete(revoke_token))
+}
+
+/// The agent routes (D138): agents of a workspace, their templates, their assignment to projects
+/// and to tickets. Reads are a member's, writes an admin's.
+fn agent_routes() -> Router<Arc<Shared>> {
+    use axum::routing::put;
+    Router::new()
+        .route("/v1/agents", get(list_agents).post(create_agent))
+        .route(
+            "/v1/workspaces/{ws}/agents",
+            get(list_agents).post(create_agent),
+        )
+        .route(
+            "/v1/agents/{agent}",
+            get(get_agent).put(edit_agent).delete(delete_agent),
+        )
+        .route(
+            "/v1/workspaces/{ws}/agents/{agent}",
+            get(get_agent).put(edit_agent).delete(delete_agent),
+        )
+        .route("/v1/agent-templates", get(list_agent_templates))
+        .route(
+            "/v1/workspaces/{ws}/agent-templates",
+            get(list_agent_templates),
+        )
+        .route("/v1/projects/{project}/agents", get(list_project_agents))
+        .route(
+            "/v1/workspaces/{ws}/projects/{project}/agents",
+            get(list_project_agents),
+        )
+        .route(
+            "/v1/projects/{project}/agents/{agent}",
+            put(assign_agent).delete(unassign_agent),
+        )
+        .route(
+            "/v1/workspaces/{ws}/projects/{project}/agents/{agent}",
+            put(assign_agent).delete(unassign_agent),
+        )
+        .route(
+            "/v1/projects/{project}/default-agent",
+            put(set_default_agent),
+        )
+        .route(
+            "/v1/workspaces/{ws}/projects/{project}/default-agent",
+            put(set_default_agent),
+        )
+        .route("/v1/tickets/{key}/agent", put(reassign_ticket))
+        .route(
+            "/v1/workspaces/{ws}/tickets/{key}/agent",
+            put(reassign_ticket),
+        )
 }
 
 /// The headers every response carries.
@@ -578,6 +632,171 @@ async fn revoke_runtime(
         .revoke_runtime_in(&caller.workspace, &shared.plane, &runtime)
         .await?;
     no_content()
+}
+
+// ---- agents
+
+fn agent_name(text: &str) -> Result<AgentName, ApiError> {
+    AgentName::new(text).map_err(|_| ApiError::invalid("the agent's name is not valid"))
+}
+
+fn no_agent(name: &AgentName) -> ApiError {
+    ApiError::from(fogon_core::work::application::WorkError::NotFound {
+        kind: "agent",
+        id: name.to_string(),
+    })
+}
+
+async fn list_agents(State(shared): State<Arc<Shared>>, caller: Caller<AsUser>) -> Reply {
+    let agents = shared.plane.agents(&caller.workspace).await?;
+    ok(&json!({"agents": agents.iter().map(AgentDto::from).collect::<Vec<_>>()}))
+}
+
+async fn get_agent(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsUser>,
+    P(agent): P<String>,
+) -> Reply {
+    let name = agent_name(&agent)?;
+    match shared.plane.agent(&caller.workspace, &name).await? {
+        Some(found) => ok(&AgentDto::from(&found)),
+        None => Err(no_agent(&name)),
+    }
+}
+
+async fn create_agent(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsAdmin>,
+    request: Request,
+) -> Reply {
+    let body: CreateAgentBody = json_body(request, BODY_MAX).await?;
+    let made = shared
+        .plane
+        .create_agent(
+            &caller.workspace,
+            AgentName::new(&body.name)?,
+            body.template.as_deref(),
+            body.overrides(),
+        )
+        .await?;
+    with_status(StatusCode::CREATED, &AgentDto::from(&made))
+}
+
+/// A full edit of an agent that exists. Its template (and creation time) are the stored ones: a
+/// `template` in the body is ignored, so an edit never changes where an agent came from.
+async fn edit_agent(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsAdmin>,
+    P(agent): P<String>,
+    request: Request,
+) -> Reply {
+    let name = agent_name(&agent)?;
+    let body: PutAgentBody = json_body(request, BODY_MAX).await?;
+    if body.name != name.as_str() {
+        return Err(ApiError::invalid("the agent name must be the path's"));
+    }
+    if shared
+        .plane
+        .agent(&caller.workspace, &name)
+        .await?
+        .is_none()
+    {
+        return Err(ApiError::not_found());
+    }
+    let edited = body.into_agent(caller.workspace.clone())?;
+    ok(&AgentDto::from(&shared.plane.put_agent(edited).await?))
+}
+
+async fn delete_agent(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsAdmin>,
+    P(agent): P<String>,
+) -> Reply {
+    shared
+        .plane
+        .delete_agent(&caller.workspace, &agent_name(&agent)?)
+        .await?;
+    no_content()
+}
+
+async fn list_agent_templates(State(shared): State<Arc<Shared>>, _caller: Caller<AsUser>) -> Reply {
+    let templates = shared.plane.agent_templates();
+    ok(&json!({"templates": templates.iter().map(AgentTemplateDto::from).collect::<Vec<_>>()}))
+}
+
+async fn list_project_agents(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsUser>,
+    P(project): P<String>,
+) -> Reply {
+    let names = shared
+        .plane
+        .agents_of_project(&caller.workspace, &project)
+        .await?;
+    let mut agents = Vec::with_capacity(names.len());
+    for name in names {
+        if let Some(agent) = shared.plane.agent(&caller.workspace, &name).await? {
+            agents.push(AgentDto::from(&agent));
+        }
+    }
+    agents.sort_by(|a, b| a.name.cmp(&b.name));
+    ok(&json!({"agents": agents}))
+}
+
+async fn assign_agent(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsAdmin>,
+    P((project, agent)): P<(String, String)>,
+) -> Reply {
+    shared
+        .plane
+        .assign_agent(&caller.workspace, &project, &agent_name(&agent)?)
+        .await?;
+    no_content()
+}
+
+async fn unassign_agent(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsAdmin>,
+    P((project, agent)): P<(String, String)>,
+) -> Reply {
+    shared
+        .plane
+        .unassign_agent(&caller.workspace, &project, &agent_name(&agent)?)
+        .await?;
+    no_content()
+}
+
+/// Makes an agent the default of a project; one that is not assigned yet is assigned by it.
+async fn set_default_agent(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsAdmin>,
+    P(project): P<String>,
+    request: Request,
+) -> Reply {
+    shared.plane.project_in(&caller.workspace, &project).await?;
+    let body: AgentRefBody = json_body(request, BODY_MAX).await?;
+    let updated = shared
+        .plane
+        .set_default_agent(&caller.workspace, &project, &agent_name(&body.agent)?)
+        .await?;
+    ok(&ProjectDto::from(&updated))
+}
+
+async fn reassign_ticket(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsUser>,
+    P(key): P<String>,
+    request: Request,
+) -> Reply {
+    let key = key_of(&key)?;
+    shared.plane.ticket_in(&caller.workspace, &key).await?;
+    let body: AgentRefBody = json_body(request, BODY_MAX).await?;
+    let ticket = shared
+        .plane
+        .reassign_ticket(&key, &agent_name(&body.agent)?)
+        .await?;
+    ok(&TicketDto::from(&ticket))
 }
 
 fn posted(post: &fogon_core::work::application::Posted) -> PostedDto {

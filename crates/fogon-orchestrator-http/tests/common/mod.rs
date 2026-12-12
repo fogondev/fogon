@@ -18,7 +18,9 @@ use fogon_core::work::application::{
     AuthService, ControlPlane, EmptyPromptSource, Ports, TokenKind,
 };
 use fogon_core::work::domain::{AgentProfile, KeyPrefix, Project, WorkspaceName};
-use fogon_core::work::testing::{FixedClock, InMemoryAuthStore, InMemoryWorkStore, SequentialIds};
+use fogon_core::work::testing::{
+    FixedClock, InMemoryAuthStore, InMemoryWorkStore, SequentialIds, StaticAgentTemplates,
+};
 use fogon_orchestrator_http::{EventHub, OrchestratorApi, Sha256Tokens, TokioWaker};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -49,7 +51,8 @@ pub async fn world_with(long_poll_ms: u64) -> World {
         bus: hub.clone(),
         waker: waker.clone(),
         prompts: Arc::new(EmptyPromptSource),
-    });
+    })
+    .with_templates(Arc::new(StaticAgentTemplates::generic()));
     let auth_store = Arc::new(InMemoryAuthStore::default());
     let auth = AuthService::new(
         auth_store.clone(),

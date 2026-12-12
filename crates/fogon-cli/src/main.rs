@@ -2,6 +2,7 @@
 //!
 //! Driving adapter. In the MVP it runs the use cases of `fogon-core` in process (D41).
 
+mod agent;
 mod build_info;
 mod check;
 mod config;
@@ -158,6 +159,14 @@ enum Command {
     /// usage error.
     #[command(subcommand)]
     Workspace(workspace::WorkspaceCommand),
+    /// Create, list and assign the agents of a workspace (D138).
+    ///
+    /// An agent is created from a template, assigned to one or more projects (one of them is each
+    /// project's default) and can be given a ticket with `take`. Reading needs a member's token,
+    /// writing an admin's; `--workspace` picks the workspace. Exit code 0 when done, 1 when it
+    /// failed, 2 on a usage error.
+    #[command(subcommand)]
+    Agent(agent::AgentCommand),
     /// Register this machine as a runtime of an orchestrator and serve it (S5b).
     ///
     /// The runtime connects out to the orchestrator and listens on no port. Its token lives in the
@@ -458,6 +467,7 @@ fn main() -> ExitCode {
             | Command::Check(_)
             | Command::Orchestrator(_)
             | Command::Workspace(_)
+            | Command::Agent(_)
             | Command::Runtime(_),
         )
         | None => {
@@ -520,6 +530,7 @@ fn remote_command(
             Some(orchestrator::run(out, err, args, env))
         }
         Some(Command::Workspace(command)) => Some(workspace::run(out, err, command, keychain)),
+        Some(Command::Agent(command)) => Some(agent::run(out, err, command, keychain)),
         Some(Command::Runtime(args)) => {
             let env = runtime::Env {
                 home,

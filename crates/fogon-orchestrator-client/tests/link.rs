@@ -11,15 +11,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fogon_core::work::application::{
-    AuthService, Completion, ControlPlane, CreateTicket, EmptyPromptSource, Ports, PostMessage,
-    TokenKind, WorkError,
+    AgentOverrides, AuthService, Completion, ControlPlane, CreateTicket, EmptyPromptSource, Ports,
+    PostMessage, TokenKind, WorkError,
 };
 use fogon_core::work::domain::{
     AgentName, AgentProfile, ClaimRequest, DomainError, EventKind, KeyPrefix, Origin, Project,
     RunEvent, RunId, RunStatus, TicketStatus, WorkspaceName,
 };
 use fogon_core::work::runtime::RuntimeLink;
-use fogon_core::work::testing::{FixedClock, InMemoryAuthStore, InMemoryWorkStore, SequentialIds};
+use fogon_core::work::testing::{
+    FixedClock, InMemoryAuthStore, InMemoryWorkStore, SequentialIds, StaticAgentTemplates,
+};
 use fogon_orchestrator_client::{
     ConfigError, RegisterError, RuntimeClient, RuntimeSpec, Timeouts, UrlProblem, UserClient,
 };
@@ -47,7 +49,8 @@ async fn serve() -> Server {
         bus: hub.clone(),
         waker: waker.clone(),
         prompts: Arc::new(EmptyPromptSource),
-    });
+    })
+    .with_templates(Arc::new(StaticAgentTemplates::generic()));
     let auth_store = Arc::new(InMemoryAuthStore::default());
     let auth = AuthService::new(
         auth_store.clone(),
@@ -527,4 +530,139 @@ async fn a_client_with_a_workspace_uses_its_namespace_and_never_reaches_another(
     // And only the operator creates workspaces.
     let member = UserClient::new(&s.url, &s.admin).unwrap();
     assert!(member.create_workspace("mine").await.is_err());
+}
+
+#[tokio::test]
+async fn agents_round_trip_through_the_client_and_follow_its_workspace() {
+    let s = serve().await;
+    let admin = UserClient::new(&s.url, &s.admin).unwrap();
+    let member = UserClient::new(&s.url, &s.user).unwrap();
+    let name = |text: &str| AgentName::new(text).unwrap();
+
+    let templates = member.agent_templates().await.unwrap();
+    assert_eq!(templates.len(), 1);
+    assert_eq!(templates[0].name, "generic");
+
+    let made = admin
+        .create_agent(&name("reviewer"), None, AgentOverrides::default())
+        .await
+        .unwrap();
+    assert_eq!(made.template.as_deref(), Some("generic"));
+    let mut profile = AgentProfile::new("claude-code");
+    profile.model = Some("opus".to_owned());
+    let overrides = AgentOverrides {
+        instructions: Some("Test it.".to_owned()),
+        profile: Some(profile),
+        ..AgentOverrides::default()
+    };
+    let tester = admin
+        .create_agent(&name("tester"), Some("generic"), overrides)
+        .await
+        .unwrap();
+    assert_eq!(tester.instructions, "Test it.");
+    assert_eq!(tester.profile.model.as_deref(), Some("opus"));
+    assert!(matches!(
+        admin
+            .create_agent(&name("x"), Some("nope"), AgentOverrides::default())
+            .await,
+        Err(WorkError::NotFound { .. })
+    ));
+    assert!(matches!(
+        admin
+            .create_agent(&name("reviewer"), None, AgentOverrides::default())
+            .await,
+        Err(WorkError::Conflict(_))
+    ));
+
+    // A member reads and cannot write.
+    let listed: Vec<String> = member
+        .agents()
+        .await
+        .unwrap()
+        .iter()
+        .map(|agent| agent.name.to_string())
+        .collect();
+    assert_eq!(listed, ["fogon-agent", "reviewer", "tester"]);
+    assert_eq!(
+        member.agent(&name("tester")).await.unwrap().name,
+        name("tester")
+    );
+    assert!(
+        member
+            .create_agent(&name("other"), None, AgentOverrides::default())
+            .await
+            .is_err()
+    );
+
+    // An edit changes the agent and keeps its template.
+    let mut edited = tester.clone();
+    edited.instructions = "Review only.".to_owned();
+    edited.template = Some("something-else".to_owned());
+    let edited = admin.edit_agent(&edited).await.unwrap();
+    assert_eq!(edited.instructions, "Review only.");
+    assert_eq!(edited.template.as_deref(), Some("generic"));
+
+    // Assign, default, unassign, reassign a ticket, delete.
+    admin
+        .assign_agent("fogon", &name("reviewer"))
+        .await
+        .unwrap();
+    let assigned: Vec<String> = member
+        .project_agents("fogon")
+        .await
+        .unwrap()
+        .iter()
+        .map(|agent| agent.name.to_string())
+        .collect();
+    assert_eq!(assigned, ["fogon-agent", "reviewer"]);
+    let project = admin
+        .set_default_agent("fogon", &name("tester"))
+        .await
+        .unwrap();
+    assert_eq!(project.default_agent, Some(name("tester")));
+    assert!(matches!(
+        admin.unassign_agent("fogon", &name("tester")).await,
+        Err(WorkError::Conflict(_))
+    ));
+    admin
+        .unassign_agent("fogon", &name("fogon-agent"))
+        .await
+        .unwrap();
+    let ticket = admin
+        .create_ticket(&CreateTicket {
+            project: "fogon".to_owned(),
+            title: "work".to_owned(),
+            description: String::new(),
+            origin: Origin::Cli,
+            send_to_work: false,
+        })
+        .await
+        .unwrap()
+        .ticket;
+    let given = admin
+        .reassign_ticket(&ticket.key, &name("reviewer"))
+        .await
+        .unwrap();
+    assert_eq!(given.agent, Some(name("reviewer")));
+    assert!(matches!(
+        admin.delete_agent(&name("tester")).await,
+        Err(WorkError::Conflict(_))
+    ));
+    admin.delete_agent(&name("fogon-agent")).await.unwrap();
+    assert!(matches!(
+        member.agent(&name("fogon-agent")).await,
+        Err(WorkError::NotFound { .. })
+    ));
+
+    // The workspace of the client names the routes: acme has none of default's agents.
+    let acme = WorkspaceName::new("acme").unwrap();
+    let operator = UserClient::new(&s.url, &s.operator).unwrap();
+    operator.create_workspace("acme").await.unwrap();
+    s.auth_store.add_workspace(&acme);
+    let in_acme = operator.with_workspace(acme);
+    assert_eq!(in_acme.agents().await.unwrap().len(), 0);
+    assert!(matches!(
+        in_acme.agent(&name("reviewer")).await,
+        Err(WorkError::NotFound { .. })
+    ));
 }
