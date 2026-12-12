@@ -26,6 +26,9 @@ pub struct CliProbe {
     pub codex_home: Option<PathBuf>,
     /// Whether this is macOS, where Claude Code keeps its session in the Keychain.
     pub macos: bool,
+    /// Whether lookups also search [`TOOL_DIRS`] after `search_path` (the daemon). The `PATH` a
+    /// child gets stays `search_path`: it is never widened.
+    pub tool_dirs: bool,
 }
 
 impl CliProbe {
@@ -45,6 +48,7 @@ impl CliProbe {
                 .is_some_and(|value| !value.is_empty()),
             codex_home: dir("CODEX_HOME"),
             macos: cfg!(target_os = "macos"),
+            tool_dirs: false,
         }
     }
 
@@ -53,9 +57,19 @@ impl CliProbe {
     /// installers put them.
     #[must_use]
     pub fn of_daemon() -> Self {
-        let mut probe = Self::from_process();
-        probe.search_path = search_path(&probe.search_path);
-        probe
+        Self {
+            tool_dirs: true,
+            ..Self::from_process()
+        }
+    }
+
+    /// Where an executable is looked up: `search_path`, then [`TOOL_DIRS`] when asked.
+    pub(crate) fn lookup_path(&self) -> OsString {
+        if self.tool_dirs {
+            search_path(&self.search_path)
+        } else {
+            self.search_path.clone()
+        }
     }
 
     fn claude_login(&self) -> CliLogin {
@@ -104,7 +118,8 @@ fn search_path(path: &OsStr) -> OsString {
 
 impl ProviderProbe for CliProbe {
     fn probe(&self) -> Vec<AgentCli> {
-        let installed = |name: &str| find(name, &self.search_path).is_some();
+        let lookup = self.lookup_path();
+        let installed = |name: &str| find(name, &lookup).is_some();
         vec![
             AgentCli {
                 provider: Provider::ClaudeCode,
@@ -127,6 +142,26 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn only_the_daemon_probe_looks_in_the_tool_directories() {
+        let probe = CliProbe {
+            search_path: "/usr/bin:/bin".into(),
+            ..CliProbe::default()
+        };
+        assert_eq!(probe.lookup_path(), OsString::from("/usr/bin:/bin"));
+        let daemon = CliProbe {
+            tool_dirs: true,
+            ..probe
+        };
+        assert_eq!(
+            daemon.lookup_path(),
+            OsString::from("/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin")
+        );
+        assert_eq!(daemon.search_path, OsString::from("/usr/bin:/bin"));
+        assert!(CliProbe::of_daemon().tool_dirs);
+        assert!(!CliProbe::from_process().tool_dirs);
+    }
 
     #[test]
     fn the_search_path_ends_with_the_tool_directories_once() {
