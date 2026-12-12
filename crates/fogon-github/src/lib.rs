@@ -1,5 +1,5 @@
 //! GitHub adapter: implements the [`Forge`] port (the reads of `fogon check` and of the pass) with the
-//! `gh` CLI, coded against `.fogon/contracts/github.yaml` 1.3.0.
+//! `gh` CLI, coded against `.fogon/contracts/github.yaml` 1.4.0.
 //!
 //! Every operation is one `gh api --method GET <path>` run as a process with an argument vector
 //! (never a shell), with a clean environment, at the absolute path recorded at install. Fogón never
@@ -21,6 +21,8 @@ use fogon_core::pass::application::{MergeError, PullMerger};
 use serde::Deserialize;
 
 use run::{Call, Gh};
+
+mod stats;
 
 /// Most rules read for a branch; more is an error, never a silent cut.
 const MAX_RULES: usize = 100;

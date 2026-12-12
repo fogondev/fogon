@@ -131,7 +131,17 @@ fn protected_paths_are_relative_globs_of_the_repository() {
     ] {
         assert!(PathPattern::new(good).is_ok(), "{good}");
     }
-    for bad in ["", "/etc/passwd", "../x", "a/../b", "a//b", "a\\b", "a\nb"] {
+    for bad in [
+        "",
+        "/etc/passwd",
+        "../x",
+        "a/../b",
+        "a//b",
+        "a\\b",
+        "a\nb",
+        "./x",
+        "a/./b",
+    ] {
         rejected(PathPattern::new(bad), "path pattern");
     }
 }
@@ -290,4 +300,64 @@ fn a_limit_set_by_one_layer_only_stands() {
     let merged = Guardrails::layered(&Guardrails::default(), &agent);
     assert_eq!(merged.limits.tokens, Some(10));
     assert_eq!(merged.limits.minutes, None);
+}
+
+fn path(text: &str) -> PathPattern {
+    PathPattern::new(text).expect("a valid path pattern")
+}
+
+#[test]
+fn a_path_pattern_matches_the_paths_it_names() {
+    let table = [
+        (".github/**", ".github/workflows/ci.yml", true),
+        (".github/**", ".github", true),
+        (".github/**", "src/.github/x", false),
+        ("Cargo.lock", "Cargo.lock", true),
+        ("Cargo.lock", "crates/a/Cargo.lock", false),
+        ("migrations/", "migrations/001_init.sql", true),
+        ("migrations", "migrations/001_init.sql", true),
+        ("migrations", "migrations_old/001.sql", false),
+        ("**/*.lock", "a/b/Cargo.lock", true),
+        ("**/*.lock", "Cargo.lock", true),
+        ("**/*.lock", "a/b/lock.txt", false),
+        ("docs/*.md", "docs/a.md", true),
+        ("docs/*.md", "docs/sub/a.md", false),
+        ("src/?.rs", "src/a.rs", true),
+        ("src/?.rs", "src/ab.rs", false),
+        ("*", "anything", true),
+        ("Dockerfile", "dockerfile", false),
+    ];
+    for (pattern, file, want) in table {
+        assert_eq!(path(pattern).matches(file), want, "{pattern} vs {file}");
+    }
+}
+
+#[test]
+fn the_pr_rules_judge_a_change() {
+    use super::guardrails::{PrRules, PullChange};
+    let rules = PrRules {
+        max_lines: Some(100),
+        protected_paths: vec![path(".github/**"), path("Cargo.lock")],
+    };
+    let change = |additions, deletions, files: &[&str]| PullChange {
+        additions,
+        deletions,
+        files: files.iter().map(|f| (*f).to_owned()).collect(),
+    };
+    assert_eq!(
+        rules.violations(&change(60, 40, &["src/a.rs"])),
+        Vec::<String>::new()
+    );
+    let over = rules.violations(&change(80, 30, &["src/a.rs"]));
+    assert_eq!(over.len(), 1);
+    assert!(over[0].contains("110 lines (80 added + 30 deleted)") && over[0].contains("100"));
+    let touched = rules.violations(&change(1, 1, &["src/a.rs", ".github/ci.yml", "Cargo.lock"]));
+    assert_eq!(touched.len(), 1);
+    assert!(touched[0].contains(".github/ci.yml") && touched[0].contains("Cargo.lock"));
+    assert_eq!(rules.violations(&change(500, 0, &["Cargo.lock"])).len(), 2);
+    assert_eq!(
+        PrRules::default().violations(&change(9999, 9999, &["Cargo.lock"])),
+        Vec::<String>::new()
+    );
+    assert!(PrRules::default().is_empty() && !rules.is_empty());
 }

@@ -25,7 +25,7 @@ pub use error::DomainError;
 pub use event::{Accepted, EventKind, MAX_BATCH_EVENTS, MAX_EVENT_BYTES, RunEvent, accept_events};
 pub use guardrails::{
     CommandPattern, CommandRules, GuardLimits, GuardScript, Guardrails, HostPattern, MAX_ENTRIES,
-    NetworkRules, PathPattern, PrRules,
+    NetworkRules, PathPattern, PrRules, PullChange,
 };
 pub use ids::{MessageId, RunId, TicketId};
 pub use key::{KeyPrefix, TicketKey};
