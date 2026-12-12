@@ -584,6 +584,22 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
     }
 }
 
+/// The talk fields a body names change; the others stay.
+fn apply_talk(agent: &mut Agent, talk: Talk) {
+    if let Some(enabled) = talk.enabled {
+        agent.talk = TalkConfig { enabled };
+    }
+    if let Some(model) = talk.model {
+        agent.talk_settings.model = model;
+    }
+    if let Some(effort) = talk.effort {
+        agent.talk_settings.effort = effort;
+    }
+    if let Some(budget) = talk.budget_tokens {
+        agent.talk_settings.budget_tokens = budget;
+    }
+}
+
 /// `POST /v1/agents/{agent}`: what the body names changes; the template never does.
 pub(crate) async fn update(
     State(app): State<Arc<App>>,
@@ -639,18 +655,7 @@ pub(crate) async fn update(
             agent.max_parallel_runs = cap;
         }
         if let Some(talk) = request.talk {
-            if let Some(enabled) = talk.enabled {
-                agent.talk = TalkConfig { enabled };
-            }
-            if let Some(model) = talk.model {
-                agent.talk_settings.model = model;
-            }
-            if let Some(effort) = talk.effort {
-                agent.talk_settings.effort = effort;
-            }
-            if let Some(budget) = talk.budget_tokens {
-                agent.talk_settings.budget_tokens = budget;
-            }
+            apply_talk(&mut agent, talk);
         }
         if let Some(image) = request.sandbox.and_then(|sandbox| sandbox.image) {
             agent.sandbox_image = image;
