@@ -334,8 +334,18 @@ fn register(
         Err(error) => return failed(err, &format!("registration failed: {error}")),
     };
     if args.print_token {
-        // The one time the token is shown: on stdout alone, so `> file` captures only it.
-        say(&mut std::io::stdout(), registration.token.expose());
+        // The one time the token is shown: on stdout alone, so `> file` captures only it. A write
+        // that fails loses it, and says so.
+        if show_once(registration.token.expose()).is_err() {
+            return failed(
+                err,
+                &format!(
+                    "registered as {} but the token could not be written to standard output: ask \
+                     an admin to revoke the runtime and register again",
+                    registration.name
+                ),
+            );
+        }
     } else if let Err(problem) = keep(store, &key, registration.token.expose()) {
         return failed(
             err,
@@ -621,4 +631,11 @@ fn status(
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// Writes the token, alone, on standard output.
+fn show_once(token: &str) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout();
+    writeln!(stdout, "{token}")?;
+    stdout.flush()
 }

@@ -95,7 +95,11 @@ pub(crate) fn resolve(chain: &Chain<'_>, name: &str) -> Result<(Secret, Source),
 
 /// A credential systemd loaded: a regular file in a directory only this service can read.
 fn read_credential(path: &Path) -> Result<Secret, String> {
-    let meta = std::fs::metadata(path)
+    // Opened once: the checks and the read go on the same file.
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("cannot read {}: {}", path.display(), error.kind()))?;
+    let meta = file
+        .metadata()
         .map_err(|error| format!("cannot read {}: {}", path.display(), error.kind()))?;
     if !meta.is_file() {
         return Err(format!(
@@ -103,17 +107,22 @@ fn read_credential(path: &Path) -> Result<Secret, String> {
             path.display()
         ));
     }
-    read_secret(path, "the systemd credential")
+    read_secret(file, path, "the systemd credential")
 }
 
 /// The token of `--token-file`, refusing a file that anyone else could have read or replaced.
 fn read_token_file(path: &Path, current_uid: &dyn Fn() -> Option<u32>) -> Result<Secret, String> {
-    check_token_file(path, current_uid)?;
-    read_secret(path, "the token file")
+    let file = check_token_file(path, current_uid)?;
+    read_secret(file, path, "the token file")
 }
 
 #[cfg(unix)]
-fn check_token_file(path: &Path, current_uid: &dyn Fn() -> Option<u32>) -> Result<(), String> {
+/// The opened token file, once it is a regular file only this user owns and can read. The caller
+/// reads from this same handle, so replacing the path after the checks changes nothing.
+fn check_token_file(
+    path: &Path,
+    current_uid: &dyn Fn() -> Option<u32>,
+) -> Result<std::fs::File, String> {
     use std::os::unix::fs::MetadataExt;
     let shown = path.display();
     let link = std::fs::symlink_metadata(path)
@@ -162,11 +171,11 @@ fn check_token_file(path: &Path, current_uid: &dyn Fn() -> Option<u32>) -> Resul
              `chmod 600 {shown}`"
         ));
     }
-    Ok(())
+    Ok(file)
 }
 
 #[cfg(not(unix))]
-fn check_token_file(path: &Path, _: &dyn Fn() -> Option<u32>) -> Result<(), String> {
+fn check_token_file(path: &Path, _: &dyn Fn() -> Option<u32>) -> Result<std::fs::File, String> {
     Err(format!(
         "the token file {} cannot be checked on this system: use the keychain",
         path.display()
@@ -174,12 +183,12 @@ fn check_token_file(path: &Path, _: &dyn Fn() -> Option<u32>) -> Result<(), Stri
 }
 
 /// The content of a token file, without its trailing newline and nothing else trimmed.
-fn read_secret(path: &Path, what: &str) -> Result<Secret, String> {
+fn read_secret(file: std::fs::File, path: &Path, what: &str) -> Result<Secret, String> {
     use std::io::Read;
     let shown = path.display();
     let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_TOKEN_BYTES + 1).read_to_string(&mut text))
+    file.take(MAX_TOKEN_BYTES + 1)
+        .read_to_string(&mut text)
         .map_err(|error| format!("cannot read {what} {shown}: {}", error.kind()))?;
     if text.len() as u64 > MAX_TOKEN_BYTES {
         return Err(format!("{what} {shown} is too big to be a token"));
@@ -198,6 +207,9 @@ pub(crate) fn current_uid() -> Option<u32> {
             .arg("-u")
             .output()
             .ok()?;
+        if !out.status.success() {
+            return None;
+        }
         String::from_utf8(out.stdout).ok()?.trim().parse().ok()
     })
 }
