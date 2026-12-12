@@ -14,6 +14,7 @@ mod load;
 mod plane_target;
 mod ports;
 mod project_folders;
+mod projects_view;
 mod runtime_port;
 mod skills;
 mod state_store;
@@ -64,7 +65,7 @@ pub use init_projects::{
 };
 pub use install::{
     MEMORY_PROFILE, MachinePaths, RenderedFile, StationConfig, host_of, install_inputs,
-    station_config,
+    install_inputs_over, station_config,
 };
 pub use install_port::{
     Drift, InstallOptions, InstallReport, McpSettings, PermissionsError, PermissionsInstaller,
@@ -78,6 +79,7 @@ pub use project_folders::{
     OpenedProject, PROJECT_FILE, ProjectFolders, RemoveFolderError, RemovedFolder,
     add_project_folder, load_factory_with_folders, remove_project_folder,
 };
+pub use projects_view::{ProjectsView, ViewProject};
 pub use runtime_port::{
     AgentLogin, AuthMethod, ForeignOwner, LoginSource, LoginState, LoginStatus, ProviderState,
     ProviderStatus, RuntimeProvider,

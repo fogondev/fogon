@@ -571,3 +571,97 @@ fn install_puts_the_skills_next_to_the_settings_and_is_idempotent() {
     let check = with_factory(&home, &tail, &["check"]);
     assert_eq!(check.code, Some(0), "{}", check.stderr);
 }
+
+const LOCAL_HEAD: &str = "orchestrator:\n  mode: local\nproviders: [claude-code]\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n";
+
+/// Puts projects in the local orchestrator's state database, as `fogon apply` or the app would.
+fn seed_orchestrator(home: &Path, names: &[&str]) {
+    use fogon_core::work::application::WorkStore;
+    use fogon_core::work::domain::{AgentProfile, KeyPrefix, Project, Repo};
+    let path = home.join(".fogon/state.db");
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let store = fogon_sqlite::SqliteWorkStore::open(&path).await.unwrap();
+        for (at, name) in names.iter().enumerate() {
+            let prefix = KeyPrefix::new(&format!(
+                "P{}",
+                char::from(b'A' + u8::try_from(at).unwrap())
+            ))
+            .unwrap();
+            let mut project = Project::new(name, prefix, AgentProfile::new("claude-code"));
+            project.repos = vec![Repo {
+                url: format!("https://github.com/example/{name}"),
+                home: true,
+            }];
+            store.put_project(&project).await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn install_makes_a_station_for_a_project_only_the_orchestrator_holds() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    // `shop` is in no file: it was made through the API, the app or `fogon apply`.
+    seed_orchestrator(&home, &["kitchen", "shop"]);
+    let tail = project_yaml("kitchen", "");
+    let config = home.join("factory.yaml");
+    fs::write(&config, format!("{LOCAL_HEAD}{tail}")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        .args(["--config", config.to_str().unwrap(), "permissions"])
+        .args(install_args(&guard))
+        .env("HOME", &home)
+        .env_remove("FOGON_MEMORY_PATH")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(station_file(&home, "shop", "policy.json").is_file());
+    assert!(station_file(&home, "shop", "claude/settings.json").is_file());
+    assert!(station_file(&home, "kitchen", "policy.json").is_file());
+    let mcp: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(station_file(&home, "shop", "mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        mcp["mcpServers"]["fogon"]["args"],
+        serde_json::json!(["serve"])
+    );
+}
+
+#[test]
+fn a_legacy_project_gets_the_same_policy_whether_or_not_the_orchestrator_is_read() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let config = home.join("factory.yaml");
+    fs::write(
+        &config,
+        format!("{LOCAL_HEAD}{}", project_yaml("kitchen", "")),
+    )
+    .unwrap();
+    let install = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+            .args(["--config", config.to_str().unwrap(), "permissions"])
+            .args(install_args(&guard))
+            .env("HOME", &home)
+            .env_remove("FOGON_MEMORY_PATH")
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let files = ["policy.json", "claude/settings.json", "mcp.json"];
+        files.map(|file| fs::read_to_string(station_file(&home, "kitchen", file)).unwrap())
+    };
+    // No state database yet: the factory's own list, as before.
+    let before = install();
+    seed_orchestrator(&home, &["kitchen"]);
+    assert_eq!(install(), before);
+}

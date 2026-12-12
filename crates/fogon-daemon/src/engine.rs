@@ -3,7 +3,7 @@
 //! orchestrator's event stream (D130) instead of polling it, and turns what changed into the
 //! daemon's own events (FOGO-85 "3. Service (board)", "Event stream").
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -36,9 +36,9 @@ use crate::conversations::{ConversationDesk, LocalConversations, RemoteConversat
 use crate::events::EventLog;
 use crate::pass::{ActionFailure, MergeRequest, PassFailure, PassHub, PassSetup, Round, Tuning};
 use crate::problems::Problems;
-use crate::projects::{pass_setup, roster};
 use crate::swap::Swap;
 use crate::tickets::{RunRefusals, TicketPrs};
+use crate::view::{ProjectsView, pass_setup_of};
 use crate::work::{Roster, SCOPE, WorkMetrics, WorkView, board_status};
 use crate::workspace_tickets::{
     LocalWorkspaceTickets, RemoteWorkspaceTickets, WorkspaceTicketDesk,
@@ -254,6 +254,11 @@ impl OrchestratorProbe for RemoteProbe {
     }
 }
 
+/// How long a read of the orchestrator's projects serves the readers that poll.
+const PROJECTS_FRESH: Duration = Duration::from_secs(2);
+/// How long the readers that poll wait before asking an orchestrator that did not answer again.
+const BACK_OFF: Duration = Duration::from_secs(5);
+
 /// The control port, the state and what they need to answer the board.
 pub(crate) struct Engine {
     control: Arc<dyn ControlApi>,
@@ -265,6 +270,15 @@ pub(crate) struct Engine {
     status: Mutex<Status>,
     /// The projects and agents of the factory as the board reads them.
     roster: Swap<Roster>,
+    /// The projects the orchestrator holds, as every reader sees them (T2.4e).
+    projects: Swap<ProjectsView>,
+    /// Projects a file stopped listing that the orchestrator still holds until the next sync
+    /// archives them: the readers do not see them.
+    withdrawn: Mutex<HashSet<String>>,
+    /// One read of the orchestrator's projects at a time, so an older read never replaces a newer.
+    reading: tokio::sync::Mutex<()>,
+    /// When the projects were last read from the orchestrator, and whether it answered.
+    last_read: Mutex<Option<(Instant, bool)>>,
     /// The last read of the work and when it was taken.
     view: tokio::sync::Mutex<Option<(Instant, Arc<WorkView>)>>,
     /// Something happened since the last read.
@@ -315,6 +329,7 @@ impl Engine {
         let scope = StateScope::new(SCOPE).unwrap_or_else(|_| unreachable_scope());
         let tickets = Arc::new(TicketPrs::new(control.clone()));
         let pass = PassHub::new((tickets, events.clone()), setup, Tuning::from_env());
+        let seed = ProjectsView::of_factory(&source.factory.get());
         let approvals = source.file.as_ref().map(|(path, agents)| {
             Approvals::new(
                 (
@@ -323,14 +338,14 @@ impl Engine {
                     scope.clone(),
                     events.clone(),
                 ),
-                (*source.factory.get()).clone(),
+                (&source.factory.get(), &seed),
                 path.clone(),
                 agents,
             )
         });
         let problems = Problems::new(store.clone(), control.clone(), events.clone());
         let chat = Arc::new(Chat::new(control.clone(), events.clone(), chat_roster));
-        let roster = Swap::new(Arc::new(Roster::of(&source.factory.get())));
+        let roster = Swap::new(Arc::new(Roster::of(&seed)));
         Self {
             control,
             store,
@@ -339,6 +354,10 @@ impl Engine {
             events,
             status: Mutex::new(Status::default()),
             roster,
+            projects: Swap::new(Arc::new(seed)),
+            withdrawn: Mutex::new(HashSet::new()),
+            reading: tokio::sync::Mutex::new(()),
+            last_read: Mutex::new(None),
             view: tokio::sync::Mutex::new(None),
             dirty: AtomicBool::new(true),
             chat,
@@ -356,22 +375,122 @@ impl Engine {
         &self.chat
     }
 
-    /// Puts a reloaded factory in front of everything the engine read from it: the chat roster,
-    /// the pass's repositories and the stations of the board. The projects reach the orchestrator
-    /// too.
-    pub(crate) fn reload(&self, factory: &Arc<Factory>) {
+    /// Puts a reloaded factory in front of everything the engine read from it. The projects reach
+    /// the orchestrator, and the readers see what it holds once it has them.
+    pub(crate) fn reload(self: &Arc<Self>, factory: &Arc<Factory>) {
+        let before = self.source.factory.get();
+        {
+            let mut withdrawn = self
+                .withdrawn
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let now: HashSet<&str> = factory.projects().iter().map(|p| p.name.as_str()).collect();
+            withdrawn.retain(|name| !now.contains(name.as_str()));
+            withdrawn.extend(
+                before
+                    .projects()
+                    .iter()
+                    .map(|project| project.name.as_str())
+                    .filter(|name| !now.contains(name))
+                    .map(str::to_owned),
+            );
+        }
         self.source.factory.set(factory.clone());
-        self.chat.reload(roster(factory));
-        self.pass.reload(&pass_setup(factory));
-        self.roster.set(Arc::new(Roster::of(factory)));
         self.dirty.store(true, Ordering::SeqCst);
-        let (control, factory) = (self.control.clone(), factory.clone());
-        tokio::spawn(async move { apply_projects(control.as_ref(), &factory).await });
+        // What the files list is in front of the readers now; the orchestrator's answer follows.
+        let seen = self.projects.get();
+        let mut view = ProjectsView::of_factory(factory);
+        view.projects.extend(
+            seen.projects
+                .iter()
+                .filter(|p| {
+                    !self.is_withdrawn(p.name.as_str())
+                        && !factory.projects().iter().any(|f| f.name == p.name)
+                })
+                .cloned(),
+        );
+        self.show(factory, view);
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let factory = engine.source.factory.get();
+            apply_projects(engine.control.as_ref(), &factory).await;
+            engine.refresh_projects().await;
+        });
+    }
+
+    fn is_withdrawn(&self, name: &str) -> bool {
+        self.withdrawn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(name)
+    }
+
+    /// Puts `view` in front of every part that read the projects.
+    fn show(&self, factory: &Factory, view: ProjectsView) {
+        if *self.projects.get() == view {
+            return;
+        }
+        self.chat.reload(view.chat_roster());
+        self.pass.reload(&pass_setup_of(&view));
+        self.roster.set(Arc::new(Roster::of(&view)));
+        if let Some(approvals) = &self.approvals {
+            approvals.retarget(factory, &view);
+        }
+        self.projects.set(Arc::new(view));
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+
+    /// The projects as the readers see them, read from the orchestrator now. When it cannot be
+    /// reached the last view stays.
+    pub(crate) async fn refresh_projects(&self) -> Arc<ProjectsView> {
+        let _one_read = self.reading.lock().await;
+        let held = self.control.projects().await;
+        *self
+            .last_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), held.is_ok()));
+        // The readers keep the last view; those that poll back off (`recent_projects`).
+        let Ok(held) = held else {
+            return self.projects.get();
+        };
+        {
+            // A withdrawn project the orchestrator no longer holds is gone for good.
+            let mut withdrawn = self
+                .withdrawn
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            withdrawn.retain(|name| held.iter().any(|project| &project.name == name));
+        }
+        let factory = self.source.factory.get();
+        let held: Vec<_> = held
+            .into_iter()
+            .filter(|project| !self.is_withdrawn(&project.name))
+            .collect();
+        self.show(&factory, ProjectsView::of_orchestrator(&held, &factory));
+        self.projects.get()
+    }
+
+    /// The projects for a reader that polls (the kitchen, the chat, the approvals, the list): the
+    /// last view when the orchestrator was read under [`PROJECTS_FRESH`] ago, or failed under [`BACK_OFF`]
+    /// ago, so that polls do not queue round trips on a slow or unreachable orchestrator; else a
+    /// read now. Writes call [`Self::refresh_projects`], which always reads.
+    pub(crate) async fn recent_projects(&self) -> Arc<ProjectsView> {
+        let last = *self
+            .last_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, answered)) = last
+            && at.elapsed() < if answered { PROJECTS_FRESH } else { BACK_OFF }
+        {
+            return self.projects.get();
+        }
+        self.refresh_projects().await
     }
 
     /// Puts the factory's projects on the orchestrator now (what a reload does in the background).
     pub(crate) async fn apply_factory(&self) {
         apply_projects(self.control.as_ref(), &self.source.factory.get()).await;
+        self.refresh_projects().await;
     }
 
     /// The projects the orchestrator knows, each with its workspace.
@@ -547,6 +666,7 @@ impl Engine {
     }
 
     async fn metrics(&self) -> Result<WorkMetrics, ServiceError> {
+        self.recent_projects().await;
         let view = self.view().await.map_err(|_| ServiceError::State)?;
         Ok(WorkMetrics {
             view,
@@ -584,6 +704,7 @@ impl Engine {
         loop {
             let factory = self.source.factory.get();
             apply_projects(self.control.as_ref(), &factory).await;
+            self.refresh_projects().await;
             match self.control.events(last.as_deref()).await {
                 Ok(mut stream) => {
                     self.refresh().await;

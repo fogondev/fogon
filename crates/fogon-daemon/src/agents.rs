@@ -694,7 +694,10 @@ pub(crate) async fn delete(
     };
     let desk = engine.agent_desk(&workspace);
     match desk.delete_agent(&name).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            engine.refresh_projects().await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(error) => refusal(&error, desk.remote()),
     }
 }
@@ -768,7 +771,11 @@ where
     };
     let remote = desk.remote();
     match write(desk, name).await {
-        Ok(found) => Json(found.json()).into_response(),
+        Ok(found) => {
+            // The chat's agent and the stations follow the project's agents.
+            engine.refresh_projects().await;
+            Json(found.json()).into_response()
+        }
         Err(error) => refusal(&error, remote),
     }
 }
@@ -791,7 +798,10 @@ pub(crate) async fn unassign(
         Err(response) => return response,
     };
     match desk.target().unassign_agent(&project, &name).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            engine.refresh_projects().await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(error) => refusal(&error, desk.remote()),
     }
 }

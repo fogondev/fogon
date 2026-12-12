@@ -51,6 +51,17 @@ prints one warning: `factory.yaml still defines projects and agent_profiles ... 
 lost: `fogon sync` still converts them into agents and assignments. To migrate, run `fogon export -o fogon.yaml
 --orchestrator <url>` after a sync, keep that file with `fogon apply`, and delete the two keys from `factory.yaml`.
 A project with no profile of its own uses the agent `default`, made from the first entry of `providers:`.
+`fogond` still pushes the projects of a legacy file to the orchestrator when it starts, reconnects or reloads, so a
+legacy project removed from the orchestrator comes back until you delete it from `factory.yaml`.
+
+## `fogon permissions`
+
+`fogon permissions install` writes the policy, hook and settings of one station per project. The projects are the ones
+the orchestrator holds (the local state database when it exists, else the remote one the token of this machine
+reaches), so a project made with the API, the app or `fogon apply` gets its station too. Each project's repositories,
+limits, base branch and done criteria are joined with what the repo's `.fogon/project.yaml` and `factory.yaml` say, as
+`fogond` does. When the orchestrator cannot be read (no state database yet, no credentials) the install says so and
+uses the projects `factory.yaml` lists, as before. Run it as the agent user and again after a project is added.
 
 ## `fogon login` and `fogon logout`
 

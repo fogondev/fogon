@@ -453,3 +453,184 @@ async fn a_remote_orchestrator_that_refuses_a_conversation_is_not_called_unavail
     let ghost = daemon.post("/v1/conversations", &json!({"agent": "ghost"}), &[]);
     assert_eq!(ghost.status, 404, "{}", ghost.body);
 }
+
+/// The names of the projects `GET /v1/kitchen` lists.
+fn kitchen_projects(daemon: &Daemon) -> Vec<String> {
+    let kitchen = until_ok(daemon, None, "/v1/kitchen");
+    kitchen["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|project| project["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn shop() -> fogon_core::work::domain::Project {
+    use fogon_core::work::domain::{AgentProfile, KeyPrefix, Project, Repo};
+    let mut project = Project::new(
+        "shop",
+        KeyPrefix::new("SHOP").unwrap(),
+        AgentProfile::new("claude-code"),
+    );
+    project.repos = vec![Repo {
+        url: "https://github.com/example/shop".to_owned(),
+        home: true,
+    }];
+    project
+}
+
+/// Waits until `check` holds: a change made in the orchestrator reaches the readers that poll
+/// within a couple of seconds (fogond reads the orchestrator's projects at most every 2 s).
+fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while !check() {
+        assert!(std::time::Instant::now() < deadline, "never seen: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_project_made_in_the_orchestrator_is_in_the_kitchen_the_chat_and_the_stations_without_a_restart()
+ {
+    let orchestrator = Orchestrator::start().await;
+    let home = Home::new();
+    let daemon = daemon(&home, &orchestrator);
+    // The factory's own project is there, as before (legacy `factory.yaml`, applied at start).
+    let before = until_ok(&daemon, None, "/v1/kitchen");
+    assert_eq!(kitchen_projects(&daemon), ["demo"]);
+    assert_eq!(before["projects"][0]["agent_profile"], "frontier");
+    let gone = daemon.get("/v1/chat/shop", &[]);
+    assert_eq!(gone.status, 404, "{}", gone.body);
+
+    // A project nobody wrote in `factory.yaml` (an `apply`, the app, the API) is seen within
+    // seconds, with no restart.
+    orchestrator.user().apply_project(&shop()).await.unwrap();
+    eventually("shop in the kitchen", || {
+        kitchen_projects(&daemon) == ["demo", "shop"]
+    });
+    let kitchen = until_ok(&daemon, None, "/v1/kitchen");
+    assert_eq!(
+        kitchen["projects"][1]["repos"],
+        json!([{"url": "https://github.com/example/shop", "home": true}])
+    );
+    let chat = until_ok(&daemon, None, "/v1/chat/shop");
+    // The orchestrator made the project's own agent when it got the project (D138).
+    assert_eq!(
+        (chat["project"].as_str(), chat["agent"].as_str()),
+        (Some("shop"), Some("shop-agent"))
+    );
+    let opened = until_ok(&daemon, Some(&json!({})), "/v1/chat/shop/chats");
+    assert_eq!(opened["id"], "SHOP-1");
+    // Its station is on the board.
+    let state = until_ok(&daemon, None, "/v1/kitchen/state");
+    let stations: Vec<&str> = state["stations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|station| station["agent"].as_str().unwrap())
+        .collect();
+    assert!(stations.contains(&"shop"), "{stations:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_made_in_the_orchestrator_is_the_chat_agent_of_its_project_once_it_is_the_default()
+{
+    let orchestrator = Orchestrator::start().await;
+    let home = Home::new();
+    let daemon = daemon(&home, &orchestrator);
+    orchestrator.user().apply_project(&shop()).await.unwrap();
+    eventually("the chat of shop", || {
+        daemon.get("/v1/chat/shop", &[]).status == 200
+    });
+    assert_eq!(
+        until_ok(&daemon, None, "/v1/chat/shop")["agent"],
+        "shop-agent"
+    );
+
+    let name = fogon_core::work::domain::AgentName::new("reviewer").unwrap();
+    orchestrator
+        .user()
+        .create_agent(
+            &name,
+            None,
+            fogon_core::work::application::AgentOverrides::default(),
+        )
+        .await
+        .unwrap();
+    orchestrator
+        .user()
+        .set_default_agent("shop", &name)
+        .await
+        .unwrap();
+    eventually("reviewer as the chat agent of shop", || {
+        until_ok(&daemon, None, "/v1/chat/shop")["agent"] == "reviewer"
+    });
+    // A change through fogond's own routes is seen as well.
+    let set = daemon.post(
+        "/v1/projects/shop/default-agent",
+        &json!({"agent": "shop-agent"}),
+        &[],
+    );
+    assert_eq!(set.status, 200, "{}", set.body);
+    assert_eq!(
+        until_ok(&daemon, None, "/v1/chat/shop")["agent"],
+        "shop-agent"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_project_list_has_a_project_made_in_the_orchestrator_with_the_same_shape() {
+    let orchestrator = Orchestrator::start().await;
+    let home = Home::new();
+    let daemon = daemon(&home, &orchestrator);
+    let before = until_ok(&daemon, None, "/v1/projects");
+    let names = |list: &Value| -> Vec<String> {
+        list["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|project| project["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names(&before), ["demo"]);
+    // A legacy factory project keeps its fields.
+    let demo = &before["projects"][0];
+    assert_eq!(
+        (
+            demo["source"].as_str(),
+            demo["synced"].as_bool(),
+            demo["base_branch"].as_str()
+        ),
+        (Some("factory"), Some(true), Some("develop"))
+    );
+    assert_eq!(
+        demo["repos"],
+        json!([{"url": "https://github.com/example/demo", "home": true}])
+    );
+
+    orchestrator.user().apply_project(&shop()).await.unwrap();
+    eventually("shop in the project list", || {
+        names(&until_ok(&daemon, None, "/v1/projects")) == ["demo", "shop"]
+    });
+    let after = until_ok(&daemon, None, "/v1/projects");
+    assert_eq!(names(&after), ["demo", "shop"]);
+    let shop = &after["projects"][1];
+    assert_eq!(
+        (
+            shop["source"].as_str(),
+            shop["synced"].as_bool(),
+            shop["workspace"].as_str()
+        ),
+        (Some("factory"), Some(true), Some("default"))
+    );
+    assert_eq!(shop["path"], Value::Null);
+    assert_eq!(
+        shop["repos"],
+        json!([{"url": "https://github.com/example/shop", "home": true}])
+    );
+    let mut keys: Vec<&String> = shop.as_object().unwrap().keys().collect();
+    keys.sort();
+    let mut legacy: Vec<&String> = demo.as_object().unwrap().keys().collect();
+    legacy.sort();
+    assert_eq!(keys, legacy);
+}
