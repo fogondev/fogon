@@ -199,6 +199,17 @@ describe("setting a secret", () => {
     await waitFor(async () => expect((await rowOf("API_KEY")).textContent).toContain("Ready"));
     expect(screen.queryByText(/pending for a runtime/)).toBeNull();
   });
+
+  it("warns that a runtime left unticked loses a secret set again", async () => {
+    const user = userEvent.setup();
+    mountFogond("/secrets", SEED);
+    const row = await rowOf("API_KEY");
+    await user.click(within(row).getByRole("button", { name: "Set for pending" }));
+    const dialog = await screen.findByRole("dialog", { name: "Set API_KEY again" });
+    expect(within(dialog).queryByText(/lose it/)).toBeNull();
+    await user.click(within(dialog).getByRole("checkbox", { name: /beta/ }));
+    expect(within(dialog).getByText(/beta will lose it/)).toBeTruthy();
+  });
 });
 
 describe("deleting a secret", () => {

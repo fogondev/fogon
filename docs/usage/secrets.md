@@ -36,7 +36,8 @@ refused with the same words. Local mode answers `501 not_supported`. See `docs/u
   the same name, the project secret wins.
 - Name: 1 to 64 letters, digits or `_`, not starting with a digit, never `FOGON_*`.
 - Value: one line of UTF-8 text, at most 16 KiB. Multi-line values are refused (an env file cannot carry them).
-- Setting a secret again replaces all its ciphertexts. Deleting an agent deletes its secrets.
+- Setting a secret again replaces all its ciphertexts: a runtime left out (unticked in the app, or not named with
+  `--runtime`) loses it. Deleting an agent deletes its secrets.
 - Runtimes are matched by name. A runtime that registers again, or runs `fogon runtime key` and gets a new key, can no
   longer open its old ciphertexts: set them again.
 - A runtime added after a secret was set has no ciphertext for it until the secret is set again: the orchestrator cannot

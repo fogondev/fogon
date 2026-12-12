@@ -75,8 +75,11 @@ export function SecretDialog({
   const everyone = keyed.every((runtime) => chosen.has(runtime.name));
   const ready = nameValid && valueValid && owner !== undefined && chosen.size > 0;
 
+  // The request body holds the value: with no cache time the mutation (and its variables) is
+  // dropped as soon as the dialog closes, instead of lingering in the query client.
   const save = useMutation({
     mutationFn: (body: SetBody) => client.post<Secret>(secretsPath(workspace), body),
+    gcTime: 0,
     onSuccess: async () => {
       setValue("");
       await refresh();
@@ -220,6 +223,12 @@ export function SecretDialog({
             )}
             {existing !== undefined && existing.pending.length > 0 ? (
               <FieldHint>{`Pending for ${existing.pending.join(", ")}: ticked here, they get it now.`}</FieldHint>
+            ) : null}
+            {existing !== undefined && !everyone ? (
+              <FieldHint>{`Setting it again replaces every copy: ${keyed
+                .filter((runtime) => !chosen.has(runtime.name))
+                .map((runtime) => runtime.name)
+                .join(", ")} will lose it.`}</FieldHint>
             ) : null}
           </fieldset>
           {save.isError ? (
