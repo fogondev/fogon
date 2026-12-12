@@ -24,8 +24,9 @@ pub use control_plane::{
 pub use error::WorkError;
 pub use ports::{
     AgentTemplates, Changes, Claimed, Clock, Committed, DomainEvent, EmptyPromptSource, EventBus,
-    IdSource, NewTicket, NoAgentTemplates, NoTools, NoopEventBus, NoopQueueWaker, PromptPack,
-    PromptSource, QueueWaker, TicketFilter, ToolHost, WorkStore,
+    IdSource, NewTicket, NoAgentTemplates, NoPullStats, NoTools, NoopEventBus, NoopQueueWaker,
+    PromptPack, PromptSource, PullStats, PullStatsError, QueueWaker, StaticPullStats, TicketFilter,
+    ToolHost, WorkStore,
 };
 pub use prompts::{
     HarnessCatalog, HarnessPromptSource, MemoryPacks, RenderedHarness, StaticHarnessCatalog,
@@ -43,6 +44,9 @@ mod agents_tests;
 mod guardrails_tests;
 #[cfg(test)]
 mod prompts_tests;
+#[cfg(test)]
+#[path = "tests/pull_request_rules.rs"]
+mod pull_request_rules_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

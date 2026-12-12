@@ -11,11 +11,12 @@ layer (T4.1): the shape, the validation, how an agent's and a project's rules me
 | `limits.minutes`, `limits.tokens` | **Enforced.** They fold into the limits the runtime already enforces (the run is cut at 120 % with `limit_exceeded`). |
 | `commands` | Carried to the run, **not yet enforced**: the guard checks them in a later task. |
 | `network` | Carried to the run, **not yet enforced**: the egress policy (S7) uses it in a later task. |
-| `pr` (`max_lines`, `protected_paths`) | Validated and stored, **not yet enforced** (checked before a pull request is linked, T4.3). |
+| `pr` (`max_lines`, `protected_paths`) | **Enforced** when the agent links a pull request (see [Pull request rules](#pull-request-rules)). |
+| Skipping hooks (`--no-verify`) | **Enforced** for every agent, with or without guardrails (see [Hooks stay on](#hooks-stay-on)). |
 | `before_start`, `before_done` | Validated and stored, **not yet enforced** (run through the `Stop` hook, T4.2). |
 
 Setting a field that is not enforced yet is safe, and it is what makes the later tasks need no new config. Until they
-land, do not rely on `commands`, `network`, `pr` or the scripts to stop anything.
+land, do not rely on `commands`, `network` or the scripts to stop anything.
 
 ## The shape
 
@@ -57,6 +58,38 @@ A bad value is refused where it enters (the API, `fogon apply`, a template file)
 the value, for example `guardrails.network.allow[1]: invalid host pattern "https://evil.example/x": it is a host name,
 not a URL or a path`.
 
+## Pull request rules
+
+When the agent calls `link_pr`, the orchestrator reads the pull request from GitHub (`gh`, additions, deletions and the
+path of every changed file) and checks the run's merged `pr` rules:
+
+- `max_lines`: additions plus deletions may not exceed it.
+- `protected_paths`: no changed file may match one of the globs. `*` is any run of characters inside one path segment,
+  `?` one character, `**` any number of segments; a pattern that names a directory (`migrations`, `migrations/`)
+  covers everything under it. The match is anchored at the repository root and keeps case, so write `**/*.lock` for a
+  lock file at any depth. A renamed file counts under its old and its new path.
+
+A pull request that breaks a rule is **not linked**. The tool answers an error the agent can read, for example
+`pull request not linked: it changes 125 lines (80 added + 45 deleted), over the 100 that guardrails.pr.max_lines
+allows`, or `...it touches protected paths: .github/ci.yml (guardrails.pr.protected_paths ".github/**")`. The runtime records that tool result in the run's events, so the run log shows why. The agent may push a smaller change and link that one.
+When `pr` rules are set and the pull request cannot be read (no GitHub access, `gh` fails, more than 3,000 files), it
+is not linked either: a rule that cannot be checked is not a rule that passed. Without `pr` rules nothing is read and
+`link_pr` behaves as before. Linking a pull request that is already linked is not checked again.
+
+## Hooks stay on
+
+The guard blocks every way of skipping the repository's own checks (lint, tests, pre-commit), so they stay the
+repository's to run:
+
+- `--no-verify` in any `git` command (`git commit`, `git push`, `git merge`, ...), also abbreviated (`--no-ver`) or
+  quoted, and `git commit -n`, alone or in a cluster of short options (`-anm "msg"`).
+- `HUSKY=0`, `HUSKY_SKIP_HOOKS=...` and `SKIP=...` in front of a command.
+- `git -c core.hooksPath=...` (also `-ccore.hooksPath=...`) and `git config core.hooksPath ...`, which were already
+  refused as changes to git configuration.
+
+Text inside a quoted word is not a flag: `git commit -m "fix --no-verify typo"` runs. The reason the agent reads is
+`skipping the repository's hooks is not allowed: --no-verify`.
+
 ## One agent and one project: the merge
 
 A project and an agent each have their own `guardrails`. A run gets the merge, taken when it is claimed:
@@ -79,3 +112,11 @@ canonical form), and the claimed task carries the merged result in its `guardrai
   `.fogon/contracts/orchestrator.yaml` (1.5.0, additive).
 - **A template**: a file of `templates/agents/` may carry `guardrails:`; a new agent starts with them unless the
   request brings its own. The bundled `generic` template carries none.
+
+### What the command guard cannot see
+
+The guard reads the commands the agent runs. It cannot read a script the agent writes and then runs, a
+`sh -c '…'` body where interpreters are allowed, or git plumbing that never runs hooks (`git commit-tree` with
+`git update-ref`); the sandbox, the repository's CI and the reviewer are the backstops for those. The pull request
+rules are checked when the PR is linked, and only for a PR of one of the project's GitHub repositories (any
+other is refused while `pr` rules are set): a PR that grows afterwards is not checked again.
