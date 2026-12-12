@@ -499,3 +499,79 @@ fn a_sandbox_image_that_is_not_one_word_is_refused_and_nothing_changes() {
     let unknown = daemon.post("/v1/agents/ok", &json!({"sandbox": {"color": "red"}}), &[]);
     assert_eq!(unknown.status, 400);
 }
+
+#[test]
+fn an_agent_declares_mcp_servers_that_are_set_replaced_and_cleared_and_fogon_is_refused() {
+    let (_home, daemon) = started();
+    let plain = daemon
+        .post("/v1/agents", &json!({"name": "plain"}), &[])
+        .json();
+    assert_eq!(plain["mcp_servers"], json!([]), "none by default");
+
+    let servers = json!([
+        {"name": "acme", "transport": "stdio", "command": "npx", "args": ["-y", "@acme/mcp"],
+         "install": "npm i -g @acme/mcp", "secrets": ["ACME_TOKEN"], "tools": ["search"]},
+        {"name": "docs", "transport": "http", "url": "https://docs.example.com/mcp", "tools": ["read"]}
+    ]);
+    let made = daemon.post(
+        "/v1/agents",
+        &json!({"name": "dev", "mcp_servers": servers}),
+        &[],
+    );
+    assert_eq!(made.status, 201, "{}", made.body);
+    assert_eq!(made.json()["mcp_servers"], servers);
+
+    // A body that does not name them leaves them; naming them replaces the whole list.
+    let kept = daemon
+        .post("/v1/agents/dev", &json!({"instructions": "x"}), &[])
+        .json();
+    assert_eq!(kept["mcp_servers"], servers);
+    let replaced = daemon
+        .post(
+            "/v1/agents/dev",
+            &json!({"mcp_servers": [servers[1].clone()]}),
+            &[],
+        )
+        .json();
+    assert_eq!(replaced["mcp_servers"], json!([servers[1].clone()]));
+    let cleared = daemon
+        .post("/v1/agents/dev", &json!({"mcp_servers": []}), &[])
+        .json();
+    assert_eq!(cleared["mcp_servers"], json!([]));
+
+    // `fogon` is always there: it cannot be declared, and a bad server changes nothing.
+    daemon.post(
+        "/v1/agents/dev",
+        &json!({"mcp_servers": [servers[1].clone()]}),
+        &[],
+    );
+    for bad in [
+        json!({"name": "fogon", "transport": "http", "url": "https://a.example/"}),
+        json!({"name": "x", "transport": "http", "url": "http://a.example/"}),
+        json!({"name": "x", "transport": "stdio", "command": "a b"}),
+        json!({"name": "x", "transport": "stdio", "command": "a", "tools": ["*"]}),
+    ] {
+        let reply = daemon.post("/v1/agents/dev", &json!({"mcp_servers": [bad]}), &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{}",
+            reply.body
+        );
+    }
+    let refused = daemon.post(
+        "/v1/agents",
+        &json!({"name": "bad", "mcp_servers": [{"name": "fogon", "transport": "http", "url": "https://a.example/"}]}),
+        &[],
+    );
+    assert!(
+        refused.body.contains("`fogon` is always present"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(daemon.get("/v1/agents/bad", &[]).status, 404);
+    assert_eq!(
+        daemon.get("/v1/agents/dev", &[]).json()["mcp_servers"],
+        json!([servers[1].clone()])
+    );
+}

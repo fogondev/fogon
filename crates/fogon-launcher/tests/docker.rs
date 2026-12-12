@@ -630,6 +630,7 @@ async fn the_docker_launcher_keeps_one_container_per_run_whoever_owns_it() {
         agent: "coder".to_owned(),
         project: "fogon".to_owned(),
         before_start: Some("make setup".to_owned()),
+        mcp_installs: vec![],
         image: None,
     };
     // The same agent in the same project twice: two runs, two containers, no shared state.
@@ -656,4 +657,14 @@ async fn the_docker_launcher_keeps_one_container_per_run_whoever_owns_it() {
         );
     }
     assert_ne!(runs[0], runs[1]);
+}
+
+/// S7: a container per run runs a `stdio` MCP server of the image, but nothing installs one.
+#[test]
+fn a_container_per_run_runs_stdio_mcp_servers_but_installs_none() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        fogon_core::work::runtime::Launcher::mcp_stdio(&launcher(dir.path())),
+        fogon_core::work::runtime::McpStdio::Run
+    );
 }

@@ -17,10 +17,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use fogon_brasa::MemoryReview;
 use fogon_core::factory::application::{DeclarativeTarget, PlaneTarget};
-use fogon_core::work::application::wire::{AgentDto, AgentTemplateDto, ProfileDto};
+use fogon_core::work::application::wire::{
+    AgentDto, AgentTemplateDto, McpServerDto, ProfileDto, mcp_servers_from,
+};
 use fogon_core::work::application::{AgentOverrides, ControlPlane, WorkError};
 use fogon_core::work::domain::{
-    Agent, AgentName, DomainError, TalkConfig, TalkSettings, WorkspaceName, validate_sandbox_image,
+    Agent, AgentName, DomainError, McpServer, TalkConfig, TalkSettings, WorkspaceName,
+    validate_sandbox_image,
 };
 use fogon_orchestrator_client::UserClient;
 use serde::{Deserialize, Deserializer};
@@ -159,6 +162,7 @@ impl Entry {
                 "budget_tokens": dto.talk.budget_tokens,
             },
             "sandbox": {"image": dto.sandbox.image},
+            "mcp_servers": dto.mcp_servers,
             "projects": self.projects,
             "default_for": self.default_for,
             "created_at": rfc3339(dto.created_at),
@@ -350,6 +354,7 @@ struct CreateBody {
     max_parallel_runs: Option<u32>,
     talk: Option<Talk>,
     sandbox: Option<Sandbox>,
+    mcp_servers: Option<Vec<McpServerDto>>,
 }
 
 /// The body of `POST /v1/agents/{agent}`: what it names changes, the rest stays.
@@ -368,6 +373,8 @@ struct UpdateBody {
     max_parallel_runs: Option<Option<u32>>,
     talk: Option<Talk>,
     sandbox: Option<Sandbox>,
+    /// The whole list: it replaces the agent's servers (an empty one clears them).
+    mcp_servers: Option<Vec<McpServerDto>>,
 }
 
 /// The body that names an agent.
@@ -405,6 +412,13 @@ fn checked_image(sandbox: Option<&Sandbox>) -> Result<(), Response> {
         Some(image) => validate_sandbox_image(image).map_err(|e| invalid_body(&e.to_string())),
         None => Ok(()),
     }
+}
+
+/// The servers of a body as the domain takes them, or the answer that names the bad one.
+fn checked_servers(servers: Option<Vec<McpServerDto>>) -> Result<Option<Vec<McpServer>>, Response> {
+    servers
+        .map(|servers| mcp_servers_from(servers).map_err(|e| invalid_body(&e.to_string())))
+        .transpose()
 }
 
 /// The engine, or the answer when there is none (setup mode).
@@ -481,6 +495,10 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
     {
         return response;
     }
+    let mcp_servers = match checked_servers(request.mcp_servers.clone()) {
+        Ok(servers) => servers,
+        Err(response) => return response,
+    };
     let desk = engine.agent_desk(&workspace);
     let overrides = AgentOverrides {
         instructions: request.instructions.clone(),
@@ -501,6 +519,7 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
             .sandbox
             .as_ref()
             .and_then(|sandbox| sandbox.image.clone().flatten()),
+        mcp_servers,
     };
     let result = async {
         desk.target()
@@ -539,6 +558,10 @@ pub(crate) async fn update(
     {
         return response;
     }
+    let mcp_servers = match checked_servers(request.mcp_servers.clone()) {
+        Ok(servers) => servers,
+        Err(response) => return response,
+    };
     let desk = engine.agent_desk(&workspace);
     let result = async {
         let mut agent = entry(&*desk, &name).await?.agent;
@@ -576,6 +599,9 @@ pub(crate) async fn update(
         }
         if let Some(image) = request.sandbox.and_then(|sandbox| sandbox.image) {
             agent.sandbox_image = image;
+        }
+        if let Some(servers) = mcp_servers {
+            agent.mcp_servers = servers;
         }
         desk.target().edit_agent(&agent).await?;
         entry(&*desk, &name).await

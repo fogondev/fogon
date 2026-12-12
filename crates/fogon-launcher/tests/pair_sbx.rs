@@ -92,6 +92,7 @@ fn owner(project: &str) -> RunOwner {
         agent: "coder".to_owned(),
         project: project.to_owned(),
         before_start: None,
+        mcp_installs: vec![],
         image: None,
     }
 }
@@ -445,5 +446,35 @@ async fn changing_the_agents_image_recreates_the_idle_sandbox_and_keeping_it_reu
             .count(),
         1,
         "the old sandbox was removed once"
+    );
+}
+
+#[tokio::test]
+async fn the_mcp_installs_of_an_agent_run_once_when_its_pair_sandbox_is_made_not_per_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    std::fs::write(dir.join("go"), "").unwrap();
+    let launcher = launcher(&dir, 4);
+    let mut owner = owner("alpha");
+    owner.mcp_installs = vec![fogon_core::work::runtime::McpInstall {
+        server: "acme".to_owned(),
+        command: "npm i -g @acme/mcp".to_owned(),
+    }];
+    for id in ["run-1", "run-2"] {
+        let process = launcher
+            .launch_for(&run(&dir, id, "alpha", "S"), &owner)
+            .await
+            .unwrap();
+        finish(process).await;
+    }
+    let installs: Vec<String> = calls(&dir)
+        .into_iter()
+        .filter(|call| call.contains("npm i -g @acme/mcp"))
+        .collect();
+    assert_eq!(installs.len(), 1, "{installs:?}");
+    assert!(installs[0].starts_with("exec fogon-"), "{installs:?}");
+    assert_eq!(
+        fogon_core::work::runtime::Launcher::mcp_stdio(&launcher),
+        fogon_core::work::runtime::McpStdio::RunAndInstall
     );
 }

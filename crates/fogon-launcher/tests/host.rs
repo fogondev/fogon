@@ -438,3 +438,13 @@ async fn project_settings_that_bypass_permissions_are_refused_for_a_real_provide
         std::fs::remove_file(&file).unwrap();
     }
 }
+
+/// S7: a `stdio` MCP server is a command the agent starts; on the host there is no sandbox to run
+/// it in, so the host launcher refuses them (an `http` server works anywhere).
+#[test]
+fn the_host_runs_no_stdio_mcp_server() {
+    assert_eq!(
+        HostLauncher::default().mcp_stdio(),
+        fogon_core::work::runtime::McpStdio::Refused
+    );
+}

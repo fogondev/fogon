@@ -934,3 +934,77 @@ async fn the_sandbox_image_is_created_edited_read_back_cleared_and_validated() {
     assert_eq!(cleared.status, StatusCode::OK, "{:?}", cleared.body);
     assert!(cleared.body.get("sandbox").is_none(), "{:?}", cleared.body);
 }
+
+#[tokio::test]
+async fn mcp_servers_are_created_edited_read_back_validated_and_fogon_is_refused() {
+    let w = world().await;
+    let docs = json!({"name": "docs", "transport": "http", "url": "https://docs.example.com/mcp", "tools": ["read"]});
+    let made = w
+        .call(
+            Method::POST,
+            "/v1/agents",
+            &w.admin,
+            Some(json!({"name": "dev", "mcp_servers": [docs.clone()]})),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
+    assert_eq!(made.body["mcp_servers"], json!([docs.clone()]));
+
+    // None on the wire for an agent without any: older clients read the same agent.
+    create(&w, "plain").await;
+    let plain = w.call(Method::GET, "/v1/agents/plain", &w.user, None).await;
+    assert!(plain.body.get("mcp_servers").is_none(), "{:?}", plain.body);
+
+    let acme = json!({"name": "acme", "transport": "stdio", "command": "npx", "secrets": ["ACME_TOKEN"], "tools": ["search"]});
+    let put = |servers: Value| {
+        Some(json!({"name": "dev", "profile": {"provider": "claude-code"}, "mcp_servers": servers}))
+    };
+    let edited = w
+        .call(
+            Method::PUT,
+            "/v1/agents/dev",
+            &w.admin,
+            put(json!([docs.clone(), acme.clone()])),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{:?}", edited.body);
+    assert_eq!(edited.body["mcp_servers"], json!([docs.clone(), acme]));
+
+    for bad in [
+        json!({"name": "fogon", "transport": "http", "url": "https://a.example/"}),
+        json!({"name": "x", "transport": "http", "url": "http://a.example/"}),
+        json!({"name": "x", "transport": "stdio", "command": "a", "tools": ["*"]}),
+        json!({"name": "x", "transport": "stdio", "command": "a", "secrets": ["FOGON_X"]}),
+    ] {
+        let refused = w
+            .call(Method::PUT, "/v1/agents/dev", &w.admin, put(json!([bad])))
+            .await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{:?}",
+            refused.body
+        );
+    }
+    let twice = w
+        .call(
+            Method::PUT,
+            "/v1/agents/dev",
+            &w.admin,
+            put(json!([docs.clone(), docs])),
+        )
+        .await;
+    assert_eq!(twice.status, StatusCode::BAD_REQUEST, "{:?}", twice.body);
+    let still = w.call(Method::GET, "/v1/agents/dev", &w.user, None).await;
+    assert_eq!(still.body["mcp_servers"].as_array().map(Vec::len), Some(2));
+
+    // Removing every server is a whole-agent edit without them.
+    let cleared = w
+        .call(Method::PUT, "/v1/agents/dev", &w.admin, put(json!([])))
+        .await;
+    assert!(
+        cleared.body.get("mcp_servers").is_none(),
+        "{:?}",
+        cleared.body
+    );
+}

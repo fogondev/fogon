@@ -8,7 +8,10 @@ use std::process::ExitCode;
 use clap::{ArgGroup, Args, Subcommand};
 use fogon_core::factory::application::CredentialStore;
 use fogon_core::work::application::{AgentOverrides, WorkError};
-use fogon_core::work::domain::{Agent, AgentName, TalkSettings, TicketKey, validate_sandbox_image};
+use fogon_core::work::domain::{
+    Agent, AgentName, McpServer, McpTransport, SecretName, TalkSettings, TicketKey,
+    validate_sandbox_image,
+};
 use fogon_orchestrator_client::UserClient;
 
 use crate::orchestrator::{client, current_thread, failed, usage};
@@ -35,6 +38,13 @@ pub(crate) enum AgentCommand {
     /// back to the machine's own. A sandbox with a run in it is kept; the next run that finds it
     /// idle makes it again from the new image.
     Update(UpdateArgs),
+    /// The MCP servers of an agent: list, add and remove them (needs an admin token to change).
+    ///
+    /// `fogon` is always there and cannot be declared or removed. A server is `stdio` (a command
+    /// run inside the sandbox) or `http` (a URL), reads its credentials from secrets by name and
+    /// lists the tools the agent may call: any tool not listed is blocked and logged.
+    #[command(subcommand)]
+    Mcp(McpCommand),
     /// Remove an agent (needs an admin token); refused while a project has it as its default.
     Rm(NameArgs),
     /// List the templates an agent can be created from: name and description.
@@ -52,6 +62,68 @@ pub(crate) enum AgentCommand {
     /// The agent starts the ticket from a clean provider session. Refused when the agent is not
     /// assigned to the ticket's project or the ticket has a run that is not over.
     Take(TakeArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum McpCommand {
+    /// List the MCP servers of an agent: `fogon` first, then the ones it declares.
+    Ls(NameArgs),
+    /// Declare an MCP server on an agent.
+    ///
+    /// Give `--command` (a `stdio` server: one program, `--arg` for each argument, `--install` a
+    /// shell command that installs it, run once when the agent's sandbox for a project is made and
+    /// never per run) or `--url` (an `http` server: https, or http for localhost). `--secret` names
+    /// a secret (see `fogon secret set`) the server needs: a `stdio` server gets it as an
+    /// environment variable of that name, an `http` server (one secret at most) as
+    /// `Authorization: Bearer`. `--tool` names each tool the agent may call, one by one: there is
+    /// no wildcard and a server with no `--tool` is declared but allows none. A name that is
+    /// already declared is refused unless `--replace`. The sandbox of a project that already exists
+    /// does not install a new server: remove it so the next run makes it again.
+    Add(McpAddArgs),
+    /// Remove an MCP server from an agent. `fogon` cannot be removed.
+    Rm(McpRmArgs),
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("transport").required(true).args(["command", "url"])))]
+pub(crate) struct McpAddArgs {
+    /// The agent's name.
+    agent: String,
+    /// The server's name: 1 to 32 characters of `a-z0-9-`; `fogon` is reserved.
+    name: String,
+    /// A `stdio` server: the program, one word.
+    #[arg(long, value_name = "PROGRAM")]
+    command: Option<String>,
+    /// An argument of the program; repeat it for each one.
+    #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
+    args: Vec<String>,
+    /// A shell command that installs the server, run once when the sandbox is made.
+    #[arg(long, value_name = "COMMAND")]
+    install: Option<String>,
+    /// An `http` server: its URL (https, or http for localhost).
+    #[arg(long, value_name = "URL")]
+    url: Option<String>,
+    /// A secret the server needs, by name; repeat it for each one.
+    #[arg(long = "secret", value_name = "NAME")]
+    secrets: Vec<String>,
+    /// A tool the agent may call; repeat it for each one.
+    #[arg(long = "tool", value_name = "TOOL")]
+    tools: Vec<String>,
+    /// Replace the server if the name is already declared.
+    #[arg(long)]
+    replace: bool,
+    #[command(flatten)]
+    conn: Conn,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct McpRmArgs {
+    /// The agent's name.
+    agent: String,
+    /// The server's name.
+    name: String,
+    #[command(flatten)]
+    conn: Conn,
 }
 
 /// Where to connect, and as whom.
@@ -188,6 +260,16 @@ enum Action {
     Create(Create),
     /// The image to set (none: clear it).
     SetSandboxImage(AgentName, Option<String>),
+    McpLs(AgentName),
+    McpAdd {
+        agent: AgentName,
+        server: McpServer,
+        replace: bool,
+    },
+    McpRm {
+        agent: AgentName,
+        server: String,
+    },
     Rm(AgentName),
     Templates,
     Assign {
@@ -238,6 +320,7 @@ enum Problem {
     Failed(String),
 }
 
+#[allow(clippy::too_many_lines)] // one arm per command: a table, not logic
 fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
     let name = |text: &str| {
         AgentName::new(text).map_err(|error| Problem::Usage(format!("{text}: {error}")))
@@ -246,6 +329,65 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
         AgentCommand::Ls(args) => (args.conn, Action::Ls(args.project)),
         AgentCommand::Show(args) => (args.conn, Action::Show(name(&args.name)?)),
         AgentCommand::Rm(args) => (args.conn, Action::Rm(name(&args.name)?)),
+        AgentCommand::Mcp(McpCommand::Ls(args)) => (args.conn, Action::McpLs(name(&args.name)?)),
+        AgentCommand::Mcp(McpCommand::Rm(args)) => {
+            if args.name == FOGON_SERVER {
+                return Err(Problem::Usage(fogon_always()));
+            }
+            (
+                args.conn,
+                Action::McpRm {
+                    agent: name(&args.agent)?,
+                    server: args.name,
+                },
+            )
+        }
+        AgentCommand::Mcp(McpCommand::Add(args)) => {
+            let agent = name(&args.agent)?;
+            let transport = match (args.command, args.url) {
+                (Some(command), None) => McpTransport::Stdio {
+                    command,
+                    args: args.args,
+                    install: args.install,
+                },
+                (None, Some(url)) if args.args.is_empty() && args.install.is_none() => {
+                    McpTransport::Http { url }
+                }
+                (None, Some(_)) => {
+                    return Err(Problem::Usage(
+                        "an http server (--url) takes no --arg or --install".to_owned(),
+                    ));
+                }
+                _ => {
+                    return Err(Problem::Usage(
+                        "name --command or --url, not both".to_owned(),
+                    ));
+                }
+            };
+            let secrets = args
+                .secrets
+                .iter()
+                .map(|secret| SecretName::new(secret))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| Problem::Usage(error.to_string()))?;
+            let server = McpServer {
+                name: args.name,
+                transport,
+                secrets,
+                tools: args.tools,
+            };
+            server
+                .validate()
+                .map_err(|error| Problem::Usage(error.to_string()))?;
+            (
+                args.conn,
+                Action::McpAdd {
+                    agent,
+                    server,
+                    replace: args.replace,
+                },
+            )
+        }
         AgentCommand::Update(args) => {
             let agent = name(&args.name)?;
             let image = image(args.sandbox_image)?;
@@ -354,6 +496,7 @@ fn line(agent: &Agent, default: bool) -> String {
     )
 }
 
+#[allow(clippy::too_many_lines)] // one arm per command: a table, not logic
 async fn execute(
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -371,6 +514,49 @@ async fn execute(
         },
         Action::Create(create) => create_agent(err, client, create).await,
         Action::SetSandboxImage(name, image) => set_sandbox_image(err, client, &name, image).await,
+        Action::McpLs(name) => match client.agent(&name).await {
+            Ok(agent) => {
+                say(out, &format!("{FOGON_SERVER}  (always present)"));
+                for server in &agent.mcp_servers {
+                    say(out, &describe(server));
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => refused(err, &error),
+        },
+        Action::McpAdd {
+            agent,
+            server,
+            replace,
+        } => {
+            change_servers(err, client, &agent, |servers| {
+                let name = server.name.clone();
+                match servers.iter().position(|s| s.name == name) {
+                    Some(_) if !replace => {
+                        return Err(format!(
+                            "the MCP server {name} is already declared: use --replace to change it"
+                        ));
+                    }
+                    Some(at) => servers[at] = server,
+                    None => servers.push(server),
+                }
+                Ok(format!("added MCP server {name} to agent {agent}"))
+            })
+            .await
+        }
+        Action::McpRm { agent, server } => {
+            change_servers(err, client, &agent, |servers| {
+                let before = servers.len();
+                servers.retain(|s| s.name != server);
+                if servers.len() == before {
+                    return Err(format!(
+                        "the MCP server {server} is not declared on {agent}"
+                    ));
+                }
+                Ok(format!("removed MCP server {server} from agent {agent}"))
+            })
+            .await
+        }
         Action::Rm(name) => match client.delete_agent(&name).await {
             Ok(()) => {
                 say(err, &format!("removed agent {name}"));
@@ -437,6 +623,62 @@ async fn execute(
                 "the agent is not assigned to the ticket's project, or the ticket has a run that is not over",
             ),
         },
+    }
+}
+
+const FOGON_SERVER: &str = fogon_core::work::domain::FOGON_SERVER;
+
+fn fogon_always() -> String {
+    "`fogon` is always present and cannot be declared, edited or removed".to_owned()
+}
+
+/// One server as `ls` shows it: name, transport and target, secrets (names) and tools.
+fn describe(server: &McpServer) -> String {
+    let target = match &server.transport {
+        McpTransport::Stdio { command, args, .. } => {
+            let mut words = vec![command.as_str()];
+            words.extend(args.iter().map(String::as_str));
+            format!("stdio {}", words.join(" "))
+        }
+        McpTransport::Http { url } => format!("http {url}"),
+    };
+    let mut line = format!("{}  {target}", server.name);
+    if !server.secrets.is_empty() {
+        let names: Vec<&str> = server.secrets.iter().map(SecretName::as_str).collect();
+        line.push_str("  secrets: ");
+        line.push_str(&names.join(", "));
+    }
+    if server.tools.is_empty() {
+        line.push_str("  tools: (none: every call is blocked)");
+    } else {
+        line.push_str("  tools: ");
+        line.push_str(&server.tools.join(", "));
+    }
+    line
+}
+
+/// Reads the agent, lets `change` edit its servers, and writes it back; everything else of the
+/// agent is written as it was. `change` answers the line to say, or why it refuses.
+async fn change_servers(
+    err: &mut dyn Write,
+    client: &UserClient,
+    name: &AgentName,
+    change: impl FnOnce(&mut Vec<McpServer>) -> Result<String, String>,
+) -> ExitCode {
+    let mut agent = match client.agent(name).await {
+        Ok(agent) => agent,
+        Err(error) => return refused(err, &error),
+    };
+    let said = match change(&mut agent.mcp_servers) {
+        Ok(said) => said,
+        Err(why) => return failed(err, &why),
+    };
+    match client.edit_agent(&agent).await {
+        Ok(_) => {
+            say(err, &said);
+            ExitCode::SUCCESS
+        }
+        Err(error) => refused(err, &error),
     }
 }
 
@@ -590,6 +832,10 @@ fn show(out: &mut dyn Write, agent: &Agent) {
             agent.sandbox_image.as_deref().unwrap_or("(the machine's)")
         ),
     );
+    let names: Vec<&str> = std::iter::once(FOGON_SERVER)
+        .chain(agent.mcp_servers.iter().map(|s| s.name.as_str()))
+        .collect();
+    say(out, &format!("mcp servers: {}", names.join(", ")));
     say(out, "instructions:");
     for text in agent.instructions.lines() {
         say(out, &format!("  {text}"));

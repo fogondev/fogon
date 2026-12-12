@@ -459,3 +459,184 @@ fn a_bad_sandbox_image_or_an_update_that_names_nothing_is_refused() {
     assert_eq!(missing.status.code(), Some(1));
     assert!(text(&missing.stderr).contains("not found"));
 }
+
+#[test]
+fn mcp_servers_are_added_listed_shown_and_removed_and_fogon_is_always_there() {
+    let rig = Rig::start();
+    assert_eq!(rig.agent(&["create", "dev"]).status.code(), Some(0));
+    let empty = text(&rig.agent(&["mcp", "ls", "dev"]).stdout);
+    assert_eq!(empty.trim(), "fogon  (always present)", "{empty}");
+
+    let added = rig.agent(&[
+        "mcp",
+        "add",
+        "dev",
+        "acme",
+        "--command",
+        "npx",
+        "--arg",
+        "-y",
+        "--arg",
+        "@acme/mcp",
+        "--install",
+        "npm i -g @acme/mcp",
+        "--secret",
+        "ACME_TOKEN",
+        "--tool",
+        "search",
+        "--tool",
+        "read",
+    ]);
+    assert_eq!(added.status.code(), Some(0), "{}", text(&added.stderr));
+    assert!(text(&added.stderr).contains("added MCP server acme to agent dev"));
+    let http = rig.agent(&[
+        "mcp",
+        "add",
+        "dev",
+        "docs",
+        "--url",
+        "https://docs.example.com/mcp",
+        "--secret",
+        "DOCS_KEY",
+        "--tool",
+        "read",
+    ]);
+    assert_eq!(http.status.code(), Some(0), "{}", text(&http.stderr));
+
+    let listed = text(&rig.agent(&["mcp", "ls", "dev"]).stdout);
+    assert!(listed.starts_with("fogon  (always present)\n"), "{listed}");
+    assert!(
+        listed.contains("acme  stdio npx -y @acme/mcp  secrets: ACME_TOKEN  tools: search, read"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("docs  http https://docs.example.com/mcp  secrets: DOCS_KEY  tools: read"),
+        "{listed}"
+    );
+    let shown = text(&rig.agent(&["show", "dev"]).stdout);
+    assert!(shown.contains("mcp servers: fogon, acme, docs"), "{shown}");
+
+    // Adding a name again needs --replace: no silent widening of the tools.
+    let again = rig.agent(&[
+        "mcp",
+        "add",
+        "dev",
+        "acme",
+        "--command",
+        "npx",
+        "--tool",
+        "delete",
+    ]);
+    assert_eq!(again.status.code(), Some(1), "{}", text(&again.stderr));
+    assert!(
+        text(&again.stderr).contains("already declared"),
+        "{}",
+        text(&again.stderr)
+    );
+    let replaced = rig.agent(&[
+        "mcp",
+        "add",
+        "dev",
+        "acme",
+        "--command",
+        "npx",
+        "--tool",
+        "delete",
+        "--replace",
+    ]);
+    assert_eq!(
+        replaced.status.code(),
+        Some(0),
+        "{}",
+        text(&replaced.stderr)
+    );
+    assert!(
+        text(&rig.agent(&["mcp", "ls", "dev"]).stdout).contains("acme  stdio npx  tools: delete")
+    );
+
+    let removed = rig.agent(&["mcp", "rm", "dev", "acme"]);
+    assert_eq!(removed.status.code(), Some(0), "{}", text(&removed.stderr));
+    let listed = text(&rig.agent(&["mcp", "ls", "dev"]).stdout);
+    assert!(!listed.contains("acme"), "{listed}");
+    let missing = rig.agent(&["mcp", "rm", "dev", "acme"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        text(&missing.stderr).contains("not declared"),
+        "{}",
+        text(&missing.stderr)
+    );
+}
+
+#[test]
+fn removing_or_declaring_fogon_is_refused_and_a_bad_server_is_refused_before_anything_is_sent() {
+    let rig = Rig::start();
+    rig.agent(&["create", "dev"]);
+    let rm = rig.agent(&["mcp", "rm", "dev", "fogon"]);
+    assert_eq!(rm.status.code(), Some(2), "{}", text(&rm.stderr));
+    assert!(
+        text(&rm.stderr).contains("`fogon` is always present"),
+        "{}",
+        text(&rm.stderr)
+    );
+    let add = rig.agent(&["mcp", "add", "dev", "fogon", "--command", "x"]);
+    assert_eq!(add.status.code(), Some(2));
+    assert!(text(&add.stderr).contains("`fogon` is always present"));
+    for args in [
+        vec!["mcp", "add", "dev", "x", "--url", "http://example.com/mcp"],
+        vec!["mcp", "add", "dev", "x", "--command", "two words"],
+        vec!["mcp", "add", "dev", "x", "--command", "a", "--tool", "*"],
+        vec!["mcp", "add", "dev", "X", "--command", "a"],
+        vec![
+            "mcp",
+            "add",
+            "dev",
+            "x",
+            "--command",
+            "a",
+            "--secret",
+            "FOGON_X",
+        ],
+        vec![
+            "mcp",
+            "add",
+            "dev",
+            "x",
+            "--url",
+            "https://a.example",
+            "--install",
+            "npm i",
+        ],
+    ] {
+        let refused = rig.agent(&args);
+        assert_eq!(
+            refused.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&refused.stderr)
+        );
+    }
+    // Neither or both of a command and a URL is a usage error.
+    assert_eq!(
+        rig.agent(&["mcp", "add", "dev", "x"]).status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        rig.agent(&[
+            "mcp",
+            "add",
+            "dev",
+            "x",
+            "--command",
+            "a",
+            "--url",
+            "https://a.example"
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        text(&rig.agent(&["mcp", "ls", "dev"]).stdout).trim(),
+        "fogon  (always present)"
+    );
+}

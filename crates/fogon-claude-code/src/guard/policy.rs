@@ -36,6 +36,10 @@ pub(super) struct Policy {
     /// S9: the closed profile of a conversation turn. Absent: the policy is as it was.
     #[serde(default)]
     pub(super) profile: Option<Profile>,
+    /// S7: the tools each declared MCP server allows. `fogon`'s tools are never listed here, they
+    /// are always open. Absent: no server is declared and every other `mcp__*` call is blocked.
+    #[serde(default)]
+    pub(super) mcp: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl Policy {

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::invocation::Invocation;
@@ -28,6 +29,33 @@ impl std::fmt::Debug for ToolAccess {
     }
 }
 
+/// The decrypted secrets of a run (S6), for the one place that needs a value in a file: the
+/// credentials of the agent's declared MCP servers (S7). Never in a `Debug`.
+#[derive(Clone, Copy, Default)]
+pub struct TurnSecrets<'a>(Option<&'a BTreeMap<String, String>>);
+
+impl<'a> TurnSecrets<'a> {
+    /// The secrets of a run, by name.
+    #[must_use]
+    pub fn new(values: &'a BTreeMap<String, String>) -> Self {
+        Self(Some(values))
+    }
+
+    /// The value of the secret `name`, when the run holds it.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&'a str> {
+        self.0?.get(name).map(String::as_str)
+    }
+}
+
+impl std::fmt::Debug for TurnSecrets<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TurnSecrets")
+            .field("names", &self.0.map(|v| v.keys().collect::<Vec<_>>()))
+            .finish_non_exhaustive() // the values are never shown
+    }
+}
+
 /// What the driver builds one turn from.
 #[derive(Debug, Clone, Copy)]
 pub struct Turn<'a> {
@@ -42,6 +70,8 @@ pub struct Turn<'a> {
     pub session_lost: bool,
     /// How the agent reaches its tools; none when the runtime has no gateway.
     pub access: Option<&'a ToolAccess>,
+    /// The run's decrypted secrets, which an MCP server declared by the agent may name.
+    pub secrets: TurnSecrets<'a>,
 }
 
 /// One event the decoder read out of a line: the runtime numbers and stamps it.

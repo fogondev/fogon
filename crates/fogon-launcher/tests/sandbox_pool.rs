@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use fogon_core::work::runtime::McpInstall;
 use fogon_launcher::sandbox_pool::{
     PoolClock, PoolSettings, SandboxPool, SandboxRequest, SandboxSpec, SbxCli,
 };
@@ -140,6 +141,7 @@ fn request(name: &str) -> SandboxRequest {
             git_identity: vec![("user.name".to_owned(), "Fogon".to_owned())],
         },
         before_start: Some("make setup".to_owned()),
+        installs: vec![],
     }
 }
 
@@ -513,4 +515,96 @@ async fn a_sandbox_that_cannot_be_removed_for_its_new_image_is_not_used_with_the
         .await
         .unwrap();
     assert_eq!(image_of(&rig.cli.of("create")[0]), "img:2", "tried again");
+}
+
+fn with_installs(name: &str) -> SandboxRequest {
+    let mut request = request(name);
+    request.installs = vec![
+        McpInstall {
+            server: "acme".to_owned(),
+            command: "npm i -g @acme/mcp".to_owned(),
+        },
+        McpInstall {
+            server: "docs".to_owned(),
+            command: "pip install docs-mcp".to_owned(),
+        },
+    ];
+    request
+}
+
+#[tokio::test]
+async fn the_install_of_each_mcp_server_runs_once_when_the_sandbox_is_made_and_never_on_reuse() {
+    let rig = rig(4, 15 * MIN);
+    drop(rig.pool.acquire(&with_installs("fogon-a")).await.unwrap());
+    let calls = rig.cli.calls();
+    let at = |last: &str| {
+        calls
+            .iter()
+            .position(|c| c.last().map(String::as_str) == Some(last))
+            .unwrap_or_else(|| panic!("{last} never ran: {calls:?}"))
+    };
+    // In the order declared, inside the sandbox, after it is made and before the project's setup.
+    let first = at("npm i -g @acme/mcp");
+    let second = at("pip install docs-mcp");
+    assert_eq!(
+        calls[first],
+        ["exec", "fogon-a", "sh", "-c", "npm i -g @acme/mcp"]
+    );
+    assert!(at("make setup") > second && second > first);
+    assert!(calls.iter().position(|c| c[0] == "create").unwrap() < first);
+
+    // The next run, and the one after an idle stop and start, install nothing.
+    rig.cli.clear();
+    drop(rig.pool.acquire(&with_installs("fogon-a")).await.unwrap());
+    rig.clock.advance(20 * MIN);
+    rig.pool.sweep().await;
+    let _again = rig.pool.acquire(&with_installs("fogon-a")).await.unwrap();
+    let installs: Vec<_> = rig
+        .cli
+        .calls()
+        .into_iter()
+        .filter(|c| {
+            c.iter()
+                .any(|a| a.contains("npm i -g") || a.contains("pip install"))
+        })
+        .collect();
+    assert!(installs.is_empty(), "{installs:?}");
+}
+
+#[tokio::test]
+async fn an_agent_without_installs_creates_its_sandbox_exactly_as_before() {
+    let rig = rig(4, 15 * MIN);
+    let _lease = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    let execs = rig.cli.of("exec");
+    assert_eq!(
+        execs.len(),
+        2,
+        "git identity and before_start only: {execs:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failing_install_fails_the_creation_naming_the_server_and_removes_the_sandbox() {
+    let rig = rig(4, 15 * MIN);
+    *rig.cli.fail_exec.lock().unwrap() = true;
+    let mut request = with_installs("fogon-a");
+    request.before_start = None;
+    let error = rig.pool.acquire(&request).await.err().unwrap();
+    assert!(
+        error.0.contains("install of the MCP server acme failed"),
+        "{error}"
+    );
+    assert_eq!(rig.cli.of("rm"), [["rm", "-f", "fogon-a"]]);
+    assert!(rig.pool.running().is_empty());
+    // The next run starts over, and installs again.
+    *rig.cli.fail_exec.lock().unwrap() = false;
+    rig.cli.clear();
+    let _lease = rig.pool.acquire(&request).await.unwrap();
+    assert_eq!(rig.cli.of("create").len(), 1);
+    assert!(
+        rig.cli
+            .calls()
+            .iter()
+            .any(|c| c.last().map(String::as_str) == Some("npm i -g @acme/mcp"))
+    );
 }

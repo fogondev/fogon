@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use fogon_core::work::runtime::{Invocation, LaunchError, Launcher, Process, RunOwner};
+use fogon_core::work::runtime::{Invocation, LaunchError, Launcher, McpStdio, Process, RunOwner};
 use tokio::process::Command;
 
 use crate::config::SandboxConfig;
@@ -292,6 +292,10 @@ impl SbxLauncher {
 
 #[async_trait]
 impl Launcher for SbxLauncher {
+    fn mcp_stdio(&self) -> McpStdio {
+        McpStdio::Run
+    }
+
     async fn launch(&self, invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
         self.launch_holding(invocation, None)
     }
@@ -394,12 +398,17 @@ impl PairSbxLauncher {
                 git_identity,
             },
             before_start: owner.before_start.clone(),
+            installs: owner.mcp_installs.clone(),
         })
     }
 }
 
 #[async_trait]
 impl Launcher for PairSbxLauncher {
+    fn mcp_stdio(&self) -> McpStdio {
+        McpStdio::RunAndInstall
+    }
+
     /// A run with no owner has no sandbox of its own, so it is refused rather than put in a
     /// shared one.
     async fn launch(&self, _invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {

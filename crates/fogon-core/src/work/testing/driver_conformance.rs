@@ -9,7 +9,7 @@ use std::path::Path;
 
 use crate::work::application::RunTask;
 use crate::work::domain::EventKind;
-use crate::work::runtime::{Invocation, ProviderDriver, ToolAccess, Turn, admit};
+use crate::work::runtime::{Invocation, ProviderDriver, ToolAccess, Turn, TurnSecrets, admit};
 
 /// The session the suite resumes and expects the transcript to name.
 pub const SESSION: &str = "conformance-session";
@@ -52,6 +52,7 @@ pub fn check(probe: &dyn DriverProbe, task: &RunTask) -> Vec<String> {
         resume,
         session_lost: false,
         access: Some(&access),
+        secrets: TurnSecrets::default(),
     };
     match driver.invocation(&turn(None)) {
         Err(error) => failures.push(format!("a fresh turn cannot be built: {}", error.0)),

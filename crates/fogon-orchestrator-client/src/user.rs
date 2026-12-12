@@ -4,7 +4,7 @@
 use fogon_core::work::application::wire::{
     AgentDto, AgentRefBody, AgentTemplateDto, AuditEntryDto, ConversationDto,
     ConversationMessageDto, CreateAgentBody, CreateRegistrationBody, CreateTicketBody,
-    CreateTokenBody, CreateWorkspaceBody, GuardrailsDto, MessageDto, MoveTicketBody,
+    CreateTokenBody, CreateWorkspaceBody, GuardrailsDto, McpServerDto, MessageDto, MoveTicketBody,
     OpenConversationBody, PostConversationMessageBody, PostMessageBody, PostedDto, ProfileDto,
     ProjectDto, ProjectStatsDto, ProposalDto, PutAgentBody, PutSecretBody, RunDto, RuntimeDto,
     SandboxDto, SecretDto, TalkDto, TicketDto, TokenDto, WorkspaceDto,
@@ -733,6 +733,10 @@ impl UserClient {
             sandbox: overrides
                 .sandbox_image
                 .map(|image| SandboxDto { image: Some(image) }),
+            mcp_servers: overrides
+                .mcp_servers
+                .as_ref()
+                .map(|servers| servers.iter().map(McpServerDto::from).collect()),
         };
         let dto: AgentDto = self
             .send(Method::POST, &self.scoped("/agents"), &body)
@@ -756,6 +760,7 @@ impl UserClient {
             sandbox: SandboxDto {
                 image: agent.sandbox_image.clone(),
             },
+            mcp_servers: agent.mcp_servers.iter().map(McpServerDto::from).collect(),
             template: None,
         };
         let dto: AgentDto = self

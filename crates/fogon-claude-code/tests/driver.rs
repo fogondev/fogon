@@ -8,7 +8,9 @@ use std::path::Path;
 use fogon_claude_code::{ClaudeCodeConfig, ClaudeCodeDriver};
 use fogon_core::work::application::{PostMessage, RunTask};
 use fogon_core::work::domain::{ClaimRequest, EventKind, Origin, RunUsage};
-use fogon_core::work::runtime::{Decoded, Invocation, ProviderDriver, ToolAccess, Turn};
+use fogon_core::work::runtime::{
+    Decoded, Invocation, ProviderDriver, ToolAccess, Turn, TurnSecrets,
+};
 use fogon_core::work::testing::{Harness, block_on};
 
 /// The emulator's setup: no guard hook, which only a development driver may run without.
@@ -240,6 +242,7 @@ fn turn<'a>(task: &'a RunTask, resume: Option<&'a str>, lost: bool) -> Turn<'a> 
         resume,
         session_lost: lost,
         access: None,
+        secrets: TurnSecrets::default(),
     }
 }
 
@@ -481,6 +484,37 @@ fn a_blocked_call_becomes_a_refusal_event_with_the_guards_line() {
     );
     // The tool result is still reported, as before.
     assert!(events.iter().any(|e| e.kind == EventKind::ToolResult));
+}
+
+/// S7: a call to an MCP tool outside the agent's list is blocked by the guard and the run's log
+/// shows it: the tool result as an error and a refusal event naming the tool and the guard's line.
+#[test]
+fn a_blocked_mcp_tool_is_logged_as_a_refusal_naming_the_tool() {
+    let call = mcp_tool_use("toolu_m", "mcp__acme__delete_everything", "{}");
+    let blocked = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_m","content":"PreToolUse hook error: [fogon guard]: fogon policy (fogon): mcp__acme__delete_everything is not in the allowed tools of the MCP server acme","is_error":true}]},"parent_tool_use_id":null,"session_id":"5e55a1d0"}"#;
+    let (events, _) = decode(&[&call, blocked]);
+    let refusal: Vec<serde_json::Value> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Refusal)
+        .map(|e| serde_json::from_str(&e.payload).unwrap())
+        .collect();
+    assert_eq!(refusal.len(), 1, "{events:?}");
+    assert_eq!(refusal[0]["command"], "mcp__acme__delete_everything");
+    assert!(
+        refusal[0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("not in the allowed tools of the MCP server acme")
+    );
+    let result: serde_json::Value = serde_json::from_str(
+        &events
+            .iter()
+            .find(|e| e.kind == EventKind::ToolResult)
+            .unwrap()
+            .payload,
+    )
+    .unwrap();
+    assert_eq!(result["is_error"], true);
 }
 
 #[test]

@@ -384,6 +384,23 @@ async function agentsSeed(world: World): Promise<void> {
     max_parallel_runs: 2,
     talk: { enabled: true },
     sandbox: { image: "fogon-sandbox:gpu" },
+    mcp_servers: [
+      {
+        name: "acme",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@acme/mcp"],
+        install: "npm i -g @acme/mcp",
+        secrets: ["ACME_TOKEN"],
+        tools: ["search", "read-page"],
+      },
+      {
+        name: "docs",
+        transport: "http",
+        url: "https://docs.example.com/mcp",
+        tools: ["read"],
+      },
+    ],
   });
   await world.api("POST", "/v1/agents", {
     name: "architect",
@@ -421,6 +438,19 @@ test("captures the agents screen, its create dialog and edit panel, and the proj
       await expect(panel.getByLabel("Instructions")).toBeVisible({ timeout: 30_000 });
       await expect(panel.getByLabel("Skills")).toHaveValue("qa, security");
       await expect(panel.getByLabel("Sandbox image")).toHaveValue("fogon-sandbox:gpu");
+      const servers = panel.getByRole("list", { name: "MCP servers" });
+      await expect(servers.getByText("Always on")).toBeVisible();
+      await expect(servers.getByText("stdio npx -y @acme/mcp")).toBeVisible();
+      await expect(servers.getByText("http https://docs.example.com/mcp")).toBeVisible();
+    });
+    // The same panel scrolled to its MCP servers, below the fold at every width.
+    await capture(page, "agents-mcp", async () => {
+      const servers = panel.getByRole("list", { name: "MCP servers" });
+      // A resize re-renders the panel: retry until the list stays put in view.
+      await expect(async () => {
+        await servers.evaluate((list) => list.scrollIntoView({ block: "center" }));
+        await expect(servers.getByText("stdio npx -y @acme/mcp")).toBeInViewport();
+      }).toPass({ timeout: 30_000 });
     });
 
     // The create dialog, open on the generic template.
