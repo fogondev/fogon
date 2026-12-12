@@ -43,5 +43,8 @@ export const keys = {
       : (["fogond", "agents", workspace] as const),
   /** The templates an agent can be created from, in one workspace. */
   agentTemplates: (workspace?: string) => ["fogond", "agent-templates", workspace] as const,
+  /** What an agent proposed for its memory and a person has not decided (`listAgentMemoryProposals`). */
+  agentMemory: (workspace: string, agent: string) =>
+    ["fogond", "agent-memory", workspace, agent] as const,
   syncPlan: () => ["fogond", "sync-plan"] as const,
 };

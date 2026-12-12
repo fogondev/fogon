@@ -65,6 +65,23 @@ pub struct CloseTask {
     pub tainted: bool,
 }
 
+/// An agent proposing an entry for a space only a person writes (D146).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Propose {
+    /// The memory world the entry would join.
+    pub space: SpaceId,
+    /// The agent's profile.
+    pub profile: ProfileId,
+    /// The agent.
+    pub agent: AgentId,
+    /// The task.
+    pub task: TaskId,
+    /// The proposed text.
+    pub text: String,
+    /// Whether the run has read untrusted text. A tainted run cannot propose.
+    pub tainted: bool,
+}
+
 /// What happened to one lesson.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "fate")]

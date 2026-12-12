@@ -15,8 +15,30 @@ The orchestrator keeps the agents' memory in Brasa (`memory.db`, next to the wor
 - A Brasa space is one or more `/`-separated segments of `a-z`, `0-9`, `.`, `_` and `-`; each segment is
   non-empty and starts with a letter or a digit (so no `..`, no leading or trailing `/`, no empty segment).
 - Runs write project memory to `<workspace>/<project>`, with the workspace of the project in the orchestrator.
-  Nothing writes the agent space yet: writing it (by proposals a person approves) comes with the agent memory
-  work (S10, T6.3).
+  An agent space is written only through proposals a person approves (next section).
+
+## Writing the agent's memory (S10, D146)
+
+The memory tools `remember` and `reflect` take `scope`: `project` (the default, as always) or `agent`. The agent
+never names a space: `agent` is the space of the agent the run belongs to (the one the ticket names, else the
+default agent of the project), fixed by the orchestrator (D107).
+
+- **Agent scope never writes memory.** Whatever the agent writes there (a note, or each lesson of a reflection) is a
+  pending proposal in `memory.db` (table `proposals`). No pack and no search sees it, and nothing in an agent space
+  changes until a person approves it in the app.
+- **A tainted run is refused** (D67: it read text from outside): the call fails with a message, and nothing is
+  stored, not even a proposal.
+- **A run with no agent** asking for `scope: agent` gets an error that says so.
+- A space holds at most 50 pending proposals; the agent is told to wait for a person to decide before it proposes
+  more. Proposal text follows the same rules as any memory text (length, no links or commands).
+- **Approving** a proposal in the app turns it into a pinned entry of the agent space (it does not expire, and
+  every pack of that agent carries it); **rejecting** discards it. Both are in the event log (`proposed`,
+  `approved`, `declined`).
+- Project memory is unchanged: `scope` left out or `project` behaves as before, and `deliver_result`'s
+  `reflection` still goes to the project's memory.
+- The app lists the proposals on the agent's page, under **Memory**, with the ticket each came from. Only a local
+  orchestrator's proposals are reviewed there: a remote orchestrator keeps its memory on its own machine
+  (`501 not_supported`).
 
 ## What a run reads
 

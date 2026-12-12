@@ -12,7 +12,7 @@
 
 use brasa_core::Brasa;
 use brasa_core::application::ports::{
-    EventQuery, MemoryStore, NoEvidence, Quarantined, Query, SystemClock,
+    EventQuery, MemoryStore, NewProposal, NoEvidence, Quarantined, Query, SystemClock,
 };
 use brasa_core::application::{InMemoryStore, Note};
 use brasa_core::domain::{
@@ -332,6 +332,61 @@ async fn contract(store: &dyn MemoryStore) {
 }
 
 /// `record_once` records one event per space, kind, task and actor.
+/// Pending proposals: kept apart from entries, listed per space oldest first, and taken once.
+async fn proposal_contract(store: &dyn MemoryStore) {
+    let new = |space_name: &str, text: &str| NewProposal {
+        space: space(space_name),
+        profile: ProfileId::new("alpha").unwrap(),
+        agent: AgentId::new("dev-1").unwrap(),
+        task: Some(TaskId::new("t1").unwrap()),
+        text: text.into(),
+        at: Timestamp::from_unix(5),
+    };
+    let first = store.add_proposal(new("a/agents/x", "one")).await.unwrap();
+    let second = store.add_proposal(new("a/agents/x", "two")).await.unwrap();
+    store
+        .add_proposal(new("a/agents/y", "other"))
+        .await
+        .unwrap();
+    assert!(first.id < second.id);
+    let listed = store.proposals(&space("a/agents/x"), 10).await.unwrap();
+    assert_eq!(listed, vec![first.clone(), second.clone()]);
+    assert!(
+        store
+            .find(&Query::space(space("a/agents/x"), 10))
+            .await
+            .unwrap()
+            .is_empty(),
+        "a proposal is not memory"
+    );
+    // Taken once, and only from its own space.
+    assert_eq!(
+        store
+            .take_proposal(&space("a/agents/y"), first.id)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .take_proposal(&space("a/agents/x"), first.id)
+            .await
+            .unwrap(),
+        Some(first.clone())
+    );
+    assert_eq!(
+        store
+            .take_proposal(&space("a/agents/x"), first.id)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store.proposals(&space("a/agents/x"), 10).await.unwrap(),
+        vec![second]
+    );
+}
+
 async fn record_once_contract(store: &dyn MemoryStore) {
     let closed = |task: &str, actor: &str| NewEvent {
         space: space("s"),
@@ -376,6 +431,7 @@ async fn record_once_contract(store: &dyn MemoryStore) {
 async fn the_in_memory_store_meets_the_contract() {
     contract(&InMemoryStore::new()).await;
     record_once_contract(&InMemoryStore::new()).await;
+    proposal_contract(&InMemoryStore::new()).await;
 }
 
 #[tokio::test]
@@ -389,6 +445,7 @@ async fn the_sqlite_store_meets_the_contract() {
     .await;
     contract(&SqliteStore::open_in_memory().await.unwrap()).await;
     record_once_contract(&SqliteStore::open_in_memory().await.unwrap()).await;
+    proposal_contract(&SqliteStore::open_in_memory().await.unwrap()).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -432,7 +489,7 @@ async fn memory_survives_reopening_and_migrations_run_once() {
     let path = dir.path().join("nested/brasa/memory.db");
     let id = {
         let store = SqliteStore::open(&path).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 2);
+        assert_eq!(store.schema_version().await.unwrap(), 3);
         store
             .insert(new_entry(
                 "s",
@@ -447,7 +504,7 @@ async fn memory_survives_reopening_and_migrations_run_once() {
             .id
     };
     let store = SqliteStore::open(&path).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 2);
+    assert_eq!(store.schema_version().await.unwrap(), 3);
     assert_eq!(
         store.get(&space("s"), &id).await.unwrap().map(|e| e.text),
         Some("Kept across restarts.".into())

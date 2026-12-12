@@ -179,7 +179,7 @@ async fn legacy_spaces_move_to_default_with_every_row() {
     pool.close().await;
 
     let store = SqliteStore::open(&path).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 2);
+    assert_eq!(store.schema_version().await.unwrap(), 3);
     for (old, new) in [("shop", "default/shop"), ("cart", "default/cart")] {
         assert_eq!(
             contents(&store, new).await,
@@ -233,7 +233,7 @@ async fn running_the_move_twice_changes_nothing() {
         contents(&store, "default/default/shop").await,
         Contents::default()
     );
-    assert_eq!(store.schema_version().await.unwrap(), 2);
+    assert_eq!(store.schema_version().await.unwrap(), 3);
 }
 
 #[tokio::test]
