@@ -1,3 +1,4 @@
+use super::agent::AgentName;
 use super::key::KeyPrefix;
 use super::run::Requirements;
 use super::workspace::WorkspaceName;
@@ -89,6 +90,9 @@ pub struct Project {
     pub repos: Vec<Repo>,
     /// Its agent.
     pub profile: AgentProfile,
+    /// The agent that takes its tickets unless one names another; none until the project is
+    /// applied (D138).
+    pub default_agent: Option<AgentName>,
 }
 
 impl Project {
@@ -102,6 +106,7 @@ impl Project {
             max_concurrent_runs: DEFAULT_MAX_CONCURRENT_RUNS,
             repos: Vec::new(),
             profile,
+            default_agent: None,
         }
     }
 

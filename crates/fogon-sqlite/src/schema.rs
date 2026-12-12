@@ -356,6 +356,31 @@ pub(crate) enum WorkProjects {
     SystemPrompt,
     Repos,
     Workspace,
+    DefaultAgent,
+}
+
+/// The agents of a workspace (migration 26); the key is `(workspace, name)`.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkAgents {
+    Table,
+    Workspace,
+    Name,
+    Instructions,
+    Provider,
+    Runtime,
+    Label,
+    RetryLost,
+    LimitsMinutes,
+    LimitsTokens,
+    Model,
+    Effort,
+    SystemPrompt,
+    Skills,
+    MaxParallelRuns,
+    TalkEnabled,
+    Template,
+    CreatedAt,
+    UpdatedAt,
 }
 
 #[derive(Iden, Clone, Copy)]

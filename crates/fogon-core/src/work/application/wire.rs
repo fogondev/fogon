@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Completion, EventsAck, HeartbeatReply, PromptPack, RunTask, TicketOutcome};
 use crate::work::domain::{
-    AgentProfile, Author, ClaimRequest, DomainError, EventKind, Failure, KeyPrefix, Lease, Message,
-    MessageId, Origin, Outcome, Project, Repo, Requirements, Run, RunEvent, RunId, RunStatus,
-    RunUsage, Ticket, TicketId, TicketResult, TicketSession, TicketStatus, WorkspaceName,
+    Agent, AgentName, AgentProfile, Author, ClaimRequest, DomainError, EventKind, Failure,
+    KeyPrefix, Lease, Message, MessageId, Origin, Outcome, Project, Repo, Requirements, Run,
+    RunEvent, RunId, RunStatus, RunUsage, TalkConfig, Ticket, TicketId, TicketResult,
+    TicketSession, TicketStatus, WorkspaceName,
 };
 
 fn unknown(kind: &'static str, name: &str) -> DomainError {
@@ -53,6 +54,115 @@ pub struct ProfileDto {
     pub system_prompt: Option<String>,
 }
 
+impl From<&AgentProfile> for ProfileDto {
+    fn from(p: &AgentProfile) -> Self {
+        Self {
+            provider: p.provider.clone(),
+            runtime: p.runtime.clone(),
+            label: p.label.clone(),
+            retry_lost: p.retry_lost,
+            limits_minutes: p.limits_minutes,
+            limits_tokens: p.limits_tokens,
+            model: p.model.clone(),
+            effort: p.effort.clone(),
+            system_prompt: p.system_prompt.clone(),
+        }
+    }
+}
+
+impl From<ProfileDto> for AgentProfile {
+    fn from(dto: ProfileDto) -> Self {
+        let mut profile = AgentProfile::new(&dto.provider);
+        profile.runtime = dto.runtime;
+        profile.label = dto.label;
+        profile.retry_lost = dto.retry_lost;
+        profile.limits_minutes = dto.limits_minutes;
+        profile.limits_tokens = dto.limits_tokens;
+        profile.model = dto.model;
+        profile.effort = dto.effort;
+        profile.system_prompt = dto.system_prompt;
+        profile
+    }
+}
+
+/// How an agent talks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TalkDto {
+    /// Whether the agent can be talked to.
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// An agent of a workspace (D138).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDto {
+    /// The workspace it belongs to.
+    pub workspace: String,
+    /// Its name, unique within the workspace.
+    pub name: String,
+    /// Its instructions.
+    #[serde(default)]
+    pub instructions: String,
+    /// Its profile.
+    pub profile: ProfileDto,
+    /// The skills it loads.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// The runs of it that may be active at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_runs: Option<u32>,
+    /// How it talks.
+    #[serde(default)]
+    pub talk: TalkDto,
+    /// The template it was created from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// When it was created.
+    pub created_at: i64,
+    /// When it was last written.
+    pub updated_at: i64,
+}
+
+impl From<&Agent> for AgentDto {
+    fn from(a: &Agent) -> Self {
+        Self {
+            workspace: a.workspace.to_string(),
+            name: a.name.to_string(),
+            instructions: a.instructions.clone(),
+            profile: ProfileDto::from(&a.profile),
+            skills: a.skills.clone(),
+            max_parallel_runs: a.max_parallel_runs,
+            talk: TalkDto {
+                enabled: a.talk.enabled,
+            },
+            template: a.template.clone(),
+            created_at: a.created_at,
+            updated_at: a.updated_at,
+        }
+    }
+}
+
+impl TryFrom<AgentDto> for Agent {
+    type Error = DomainError;
+
+    fn try_from(dto: AgentDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            workspace: WorkspaceName::new(&dto.workspace)?,
+            name: AgentName::new(&dto.name)?,
+            instructions: dto.instructions,
+            profile: dto.profile.into(),
+            skills: dto.skills,
+            max_parallel_runs: dto.max_parallel_runs,
+            talk: TalkConfig {
+                enabled: dto.talk.enabled,
+            },
+            template: dto.template,
+            created_at: dto.created_at,
+            updated_at: dto.updated_at,
+        })
+    }
+}
+
 /// A repository of a project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoDto {
@@ -84,6 +194,9 @@ pub struct ProjectDto {
     pub repos: Vec<RepoDto>,
     /// Its agent profile.
     pub profile: ProfileDto,
+    /// The agent that takes its tickets unless one names another; absent when it has none (D138).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_agent: Option<String>,
 }
 
 impl From<&Project> for ProjectDto {
@@ -101,17 +214,8 @@ impl From<&Project> for ProjectDto {
                     home: repo.home,
                 })
                 .collect(),
-            profile: ProfileDto {
-                provider: p.profile.provider.clone(),
-                runtime: p.profile.runtime.clone(),
-                label: p.profile.label.clone(),
-                retry_lost: p.profile.retry_lost,
-                limits_minutes: p.profile.limits_minutes,
-                limits_tokens: p.profile.limits_tokens,
-                model: p.profile.model.clone(),
-                effort: p.profile.effort.clone(),
-                system_prompt: p.profile.system_prompt.clone(),
-            },
+            profile: ProfileDto::from(&p.profile),
+            default_agent: p.default_agent.as_ref().map(ToString::to_string),
         }
     }
 }
@@ -120,18 +224,15 @@ impl TryFrom<ProjectDto> for Project {
     type Error = DomainError;
 
     fn try_from(dto: ProjectDto) -> Result<Self, DomainError> {
-        let mut profile = AgentProfile::new(&dto.profile.provider);
-        profile.runtime = dto.profile.runtime;
-        profile.label = dto.profile.label;
-        profile.retry_lost = dto.profile.retry_lost;
-        profile.limits_minutes = dto.profile.limits_minutes;
-        profile.limits_tokens = dto.profile.limits_tokens;
-        profile.model = dto.profile.model;
-        profile.effort = dto.profile.effort;
-        profile.system_prompt = dto.profile.system_prompt;
+        let profile = AgentProfile::from(dto.profile);
         let mut project = Project::new(&dto.name, KeyPrefix::new(&dto.key_prefix)?, profile)
             .in_workspace(WorkspaceName::new(&dto.workspace)?);
         project.max_concurrent_runs = dto.max_concurrent_runs.max(1);
+        project.default_agent = dto
+            .default_agent
+            .as_deref()
+            .map(AgentName::new)
+            .transpose()?;
         project.repos = dto
             .repos
             .into_iter()

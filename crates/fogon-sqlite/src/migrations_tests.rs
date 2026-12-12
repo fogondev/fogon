@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 25);
+    assert_eq!(applied.len(), 26);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -168,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (26, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (27, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -185,8 +185,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 26,
-            supported: 25,
+            found: 27,
+            supported: 26,
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -528,7 +528,7 @@ async fn migration_20_adds_the_work_tables_and_keeps_every_existing_row() {
     let mut conn = raw(&path).await;
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(25, "add_workspace_to_auth".into()))
+        Some(&(26, "add_agents".into()))
     );
     for table in [
         "work_projects",
@@ -764,9 +764,11 @@ async fn migration_25_puts_every_token_and_runtime_in_the_default_workspace() {
                 .expect(sql);
         }
     }
-    let store = crate::SqliteWorkStore::open(&path)
-        .await
-        .expect("migrate to v25");
+    let store = crate::SqliteWorkStore::on(
+        SqliteStateStore::open_with(&path, &migrations()[..25])
+            .await
+            .expect("migrate to v25"),
+    );
     assert_eq!(
         versions(&path).await.last(),
         Some(&(25, "add_workspace_to_auth".into()))
@@ -815,4 +817,129 @@ async fn migration_25_puts_every_token_and_runtime_in_the_default_workspace() {
     .expect("insert");
     let old = store.token("t-old").await.expect("read").expect("old");
     assert_eq!(old.workspace, default);
+}
+
+/// Migration 26 on a database written by the previous build (v25): every project gets an agent
+/// made from its profile and points to it as its default (D138); tickets and runs are untouched.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one fixture, told step by step
+async fn migration_26_turns_every_project_profile_into_its_default_agent() {
+    use fogon_core::work::application::WorkStore;
+    use fogon_core::work::domain::{AgentName, WorkspaceName};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    let tickets_and_runs = |path: PathBuf| async move {
+        let mut conn = raw(&path).await;
+        let mut rows = Vec::new();
+        for sql in [
+            "SELECT id, project, number, key, title, status, rev FROM work_tickets ORDER BY id",
+            "SELECT id, ticket, project, status, required_provider, max_minutes, rev FROM work_runs ORDER BY id",
+        ] {
+            for row in sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+                .fetch_all(&mut conn)
+                .await
+                .expect(sql)
+            {
+                rows.push(format!(
+                    "{:?}",
+                    (0..7)
+                        .map(|i| row
+                            .try_get::<String, _>(i)
+                            .or_else(|_| row.try_get::<i64, _>(i).map(|n| n.to_string()))
+                            .expect("column"))
+                        .collect::<Vec<_>>()
+                ));
+            }
+        }
+        rows
+    };
+    {
+        let v25 = SqliteStateStore::open_with(&path, &migrations()[..25])
+            .await
+            .expect("open v25");
+        drop(v25);
+        let mut conn = raw(&path).await;
+        for sql in [
+            "INSERT INTO workspaces (name, created_at) VALUES ('team', 1)",
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number, model, effort, limits_minutes, limits_tokens, system_prompt, runtime, label, workspace) \
+             VALUES ('fogon', 'FOGO', 2, 'claude-code', 1, 1, 'opus', 'high', 60, 400000, 'You are the agent.', 'mac', 'gpu', 'default')",
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number, workspace) \
+             VALUES ('Odd_Name.v2', 'ODD', 1, 'claude-code', 0, 0, 'team')",
+            "INSERT INTO work_tickets (id, project, number, key, title, description, status, origin, consumed_messages, created_at, updated_at, rev) \
+             VALUES ('t1', 'fogon', 1, 'FOGO-1', 'hello', '', 'in_progress', 'chat', 0, 1, 1, 3)",
+            "INSERT INTO work_runs (id, ticket, project, attempt, status, required_provider, retry_lost, max_minutes, cancel_requested, messages_to, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, queued_at, rev) \
+             VALUES ('r1', 't1', 'fogon', 1, 'queued', 'claude-code', 0, 240, 0, 0, 0, 0, 0, 0, 1, 2)",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+                .execute(&mut conn)
+                .await
+                .expect(sql);
+        }
+    }
+    let before = tickets_and_runs(path.clone()).await;
+    assert_eq!(before.len(), 2);
+
+    let store = crate::SqliteWorkStore::open(&path)
+        .await
+        .expect("migrate to v26");
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(26, "add_agents".into()))
+    );
+    assert_eq!(tickets_and_runs(path.clone()).await, before);
+
+    let default = WorkspaceName::default();
+    let team = WorkspaceName::new("team").expect("name");
+    let fogon = store.project("fogon").await.expect("read").expect("kept");
+    assert_eq!(
+        fogon.default_agent,
+        Some(AgentName::new("fogon-agent").expect("name"))
+    );
+    let agent = store
+        .agent(&default, &AgentName::new("fogon-agent").expect("name"))
+        .await
+        .expect("read")
+        .expect("created");
+    assert_eq!(
+        agent.profile, fogon.profile,
+        "the profile is copied as it was"
+    );
+    assert_eq!(agent.profile.model.as_deref(), Some("opus"));
+    assert_eq!(agent.profile.effort.as_deref(), Some("high"));
+    assert_eq!(
+        (agent.profile.limits_minutes, agent.profile.limits_tokens),
+        (Some(60), Some(400_000))
+    );
+    assert_eq!(agent.profile.runtime.as_deref(), Some("mac"));
+    assert_eq!(agent.profile.label.as_deref(), Some("gpu"));
+    assert!(agent.profile.retry_lost);
+    assert_eq!(
+        agent.profile.system_prompt.as_deref(),
+        Some("You are the agent.")
+    );
+    assert!(agent.instructions.is_empty() && agent.skills.is_empty());
+    assert_eq!(
+        (agent.template.as_deref(), agent.max_parallel_runs),
+        (None, None)
+    );
+    assert!(!agent.talk.enabled);
+    assert_eq!(store.agents(&default).await.expect("list").len(), 1);
+
+    // A name that is not a valid agent name is made valid; the agent lives in the project's workspace.
+    let odd = store
+        .project("Odd_Name.v2")
+        .await
+        .expect("read")
+        .expect("kept");
+    let odd_agent = AgentName::new("odd-name-v2-agent").expect("name");
+    assert_eq!(odd.default_agent, Some(odd_agent.clone()));
+    assert!(
+        store
+            .agent(&team, &odd_agent)
+            .await
+            .expect("read")
+            .is_some()
+    );
+    assert_eq!(store.agents(&team).await.expect("list").len(), 1);
 }

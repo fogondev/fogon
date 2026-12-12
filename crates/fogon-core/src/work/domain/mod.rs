@@ -5,6 +5,7 @@
 //! table is a [`DomainError`]. The claim policy, lease expiry and event ordering are functions over
 //! plain values that the stores and the use cases both call, so one rule has one implementation.
 
+mod agent;
 mod claim;
 mod error;
 mod event;
@@ -17,6 +18,7 @@ mod run;
 mod ticket;
 mod workspace;
 
+pub use agent::{Agent, AgentName, TalkConfig};
 pub use claim::{ClaimContext, ClaimRequest, ClaimStamp, apply_claim, plan};
 pub use error::DomainError;
 pub use event::{Accepted, EventKind, MAX_BATCH_EVENTS, MAX_EVENT_BYTES, RunEvent, accept_events};

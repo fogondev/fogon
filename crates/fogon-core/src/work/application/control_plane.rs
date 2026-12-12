@@ -6,10 +6,10 @@ use super::ports::{
     QueueWaker, TicketFilter, WorkStore,
 };
 use crate::work::domain::{
-    Author, CancelEffect, ClaimRequest, DomainError, EventKind, Expiry, Failure, LEASE_TTL_MS,
-    Lease, MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent,
-    RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId, TicketKey, TicketResult,
-    TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
+    Agent, AgentName, Author, CancelEffect, ClaimRequest, DomainError, EventKind, Expiry, Failure,
+    LEASE_TTL_MS, Lease, MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin, Outcome, Project,
+    Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId, TicketKey,
+    TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
 };
 
 /// How many times a use case reads and writes again after a conflicting writer got in between.
@@ -316,8 +316,105 @@ impl ControlPlane {
     /// # Errors
     /// [`WorkError::NotFound`] when its workspace does not exist; [`WorkError::Conflict`] when the
     /// key prefix is taken, or changes on a project with tickets.
-    pub async fn apply_project(&self, project: Project) -> Result<(), WorkError> {
-        self.store.put_project(&project).await
+    ///
+    /// A project without a default agent gets one made from its profile (named after the
+    /// project, see [`AgentName::derived_from`]); a project that has one keeps it, and the applied
+    /// profile becomes that agent's profile. Runs still read the project's profile (D138).
+    pub async fn apply_project(&self, mut project: Project) -> Result<(), WorkError> {
+        let now = self.clock.now_ms();
+        if let Some(stored) = self.store.project(&project.name).await? {
+            if stored.workspace != project.workspace {
+                // The name belongs to another workspace (D148): the store refuses it, and no agent
+                // is made for a project that will not exist.
+                return self.store.put_project(&project).await;
+            }
+            if project.default_agent.is_none() {
+                project.default_agent = stored.default_agent;
+            }
+        }
+        let existing = match &project.default_agent {
+            Some(name) => self.store.agent(&project.workspace, name).await?,
+            None => None,
+        };
+        // The project is written first, so a refused apply (a key prefix taken or changed with
+        // tickets, an unknown workspace) leaves no agent behind and no agent changed.
+        self.store.put_project(&project).await?;
+        if let Some(mut agent) = existing {
+            agent.profile = project.profile.clone();
+            agent.updated_at = now;
+            self.store.put_agent(&agent).await?;
+        } else if project.default_agent.is_none() {
+            let taken: std::collections::HashSet<String> = self
+                .store
+                .agents(&project.workspace)
+                .await?
+                .into_iter()
+                .map(|agent| agent.name.to_string())
+                .collect();
+            let name = AgentName::derived_from(&project.name, |text| taken.contains(text));
+            let agent = Agent::new(
+                project.workspace.clone(),
+                name.clone(),
+                project.profile.clone(),
+                now,
+            );
+            self.store.put_agent(&agent).await?;
+            project.default_agent = Some(name);
+            self.store.put_project(&project).await?;
+        }
+        Ok(())
+    }
+
+    // ---- agents
+
+    /// Creates or updates an agent of a workspace. An agent that exists keeps its template and
+    /// its creation time; the write time is now.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when its workspace does not exist.
+    pub async fn put_agent(&self, mut agent: Agent) -> Result<Agent, WorkError> {
+        let now = self.clock.now_ms();
+        agent.created_at = now;
+        agent.updated_at = now;
+        self.store.put_agent(&agent).await?;
+        Ok(self
+            .store
+            .agent(&agent.workspace, &agent.name)
+            .await?
+            .unwrap_or(agent))
+    }
+
+    /// An agent of a workspace by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn agent(
+        &self,
+        workspace: &WorkspaceName,
+        name: &AgentName,
+    ) -> Result<Option<Agent>, WorkError> {
+        self.store.agent(workspace, name).await
+    }
+
+    /// The agents of a workspace, by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn agents(&self, workspace: &WorkspaceName) -> Result<Vec<Agent>, WorkError> {
+        self.store.agents(workspace).await
+    }
+
+    /// Deletes an agent.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when there is no such agent; [`WorkError::Conflict`] while a project
+    /// names it as its default.
+    pub async fn delete_agent(
+        &self,
+        workspace: &WorkspaceName,
+        name: &AgentName,
+    ) -> Result<(), WorkError> {
+        self.store.delete_agent(workspace, name).await
     }
 
     /// The projects applied.

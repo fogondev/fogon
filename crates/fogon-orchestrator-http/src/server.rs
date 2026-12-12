@@ -555,7 +555,12 @@ async fn apply_project(
     let project = Project::try_from(body)?.in_workspace(caller.workspace.clone());
     // The name may belong to a project of another workspace: the store answers 409 (D148).
     shared.plane.apply_project(project.clone()).await?;
-    ok(&ProjectDto::from(&project))
+    // Answer what was stored: applying may have given the project its default agent (T2.1).
+    let stored = shared
+        .plane
+        .project_in(&caller.workspace, &project.name)
+        .await?;
+    ok(&ProjectDto::from(&stored))
 }
 
 async fn list_runtimes(State(shared): State<Arc<Shared>>, caller: Caller<AsUser>) -> Reply {

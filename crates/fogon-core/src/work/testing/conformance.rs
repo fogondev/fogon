@@ -10,9 +10,9 @@ use std::task::Poll;
 
 use crate::work::application::{Changes, NewTicket, TicketFilter, WorkError, WorkStore};
 use crate::work::domain::{
-    AgentProfile, Author, ClaimRequest, EventKind, Failure, KeyPrefix, MessageId, NewMessage,
-    Origin, Project, Repo, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft,
-    TicketId, TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName,
+    Agent, AgentName, AgentProfile, Author, ClaimRequest, EventKind, Failure, KeyPrefix, MessageId,
+    NewMessage, Origin, Project, Repo, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket,
+    TicketDraft, TicketId, TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName,
 };
 
 const NOW: i64 = 1_000_000;
@@ -42,6 +42,216 @@ where
     a_project_in_an_unknown_workspace_is_refused(&make().await).await;
     names_and_prefixes_stay_unique_across_workspaces(&make().await).await;
     a_claim_stays_inside_the_runtimes_workspace(&make().await).await;
+    agents_round_trip_and_list_sorted_per_workspace(&make().await).await;
+    an_agent_in_an_unknown_workspace_is_refused(&make().await).await;
+    rewriting_an_agent_keeps_its_template_and_creation_time(&make().await).await;
+    an_agent_in_use_as_a_default_cannot_be_deleted(&make().await).await;
+    a_project_keeps_its_default_agent_and_refuses_an_unknown_one(&make().await).await;
+}
+
+fn agent_named(workspace: &str, name: &str) -> Agent {
+    Agent::new(
+        workspace_named(workspace),
+        AgentName::new(name).expect("agent name"),
+        AgentProfile::new("claude-code"),
+        NOW,
+    )
+}
+
+async fn make_workspace(store: &impl WorkStore, name: &str) {
+    store
+        .put_workspace(&Workspace::new(workspace_named(name), 1))
+        .await
+        .expect("workspace");
+}
+
+/// Agents are unique per workspace (the key is the pair) and list sorted by name.
+async fn agents_round_trip_and_list_sorted_per_workspace(store: &impl WorkStore) {
+    make_workspace(store, "team").await;
+    let mut full = agent_named("default", "zed");
+    "Review first.\nThen code.".clone_into(&mut full.instructions);
+    full.profile.model = Some("opus".to_owned());
+    full.profile.effort = Some("high".to_owned());
+    full.profile.runtime = Some("mac".to_owned());
+    full.profile.label = Some("gpu".to_owned());
+    full.profile.retry_lost = true;
+    full.profile.limits_minutes = Some(90);
+    full.profile.limits_tokens = Some(500_000);
+    full.profile.system_prompt = Some("You are zed.".to_owned());
+    full.skills = vec!["security".to_owned(), "qa".to_owned()];
+    full.max_parallel_runs = Some(3);
+    full.talk.enabled = true;
+    full.updated_at = NOW + 5;
+    store.put_agent(&full).await.expect("zed");
+    store
+        .put_agent(&agent_named("default", "alpha"))
+        .await
+        .expect("alpha");
+    // The same name in another workspace is another agent.
+    let mut other = agent_named("team", "alpha");
+    "team's".clone_into(&mut other.instructions);
+    store.put_agent(&other).await.expect("team alpha");
+
+    let name = |n: &str| AgentName::new(n).expect("name");
+    assert_eq!(
+        store
+            .agent(&workspace_named("default"), &name("zed"))
+            .await
+            .expect("get"),
+        Some(full)
+    );
+    assert_eq!(
+        store
+            .agent(&workspace_named("team"), &name("alpha"))
+            .await
+            .expect("get"),
+        Some(other)
+    );
+    assert_eq!(
+        store
+            .agent(&workspace_named("team"), &name("zed"))
+            .await
+            .expect("get"),
+        None
+    );
+    let listed = store
+        .agents(&workspace_named("default"))
+        .await
+        .expect("list");
+    assert_eq!(
+        listed.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+        ["alpha", "zed"]
+    );
+    assert_eq!(
+        store
+            .agents(&workspace_named("team"))
+            .await
+            .expect("list")
+            .len(),
+        1
+    );
+}
+
+async fn an_agent_in_an_unknown_workspace_is_refused(store: &impl WorkStore) {
+    let refused = store.put_agent(&agent_named("ghost", "dev")).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(WorkError::NotFound {
+                kind: "workspace",
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        store
+            .agents(&workspace_named("ghost"))
+            .await
+            .expect("list")
+            .is_empty()
+    );
+}
+
+/// An edit changes what the agent is, never where it came from or when it was made.
+async fn rewriting_an_agent_keeps_its_template_and_creation_time(store: &impl WorkStore) {
+    let mut original = agent_named("default", "dev");
+    original.template = Some("developer".to_owned());
+    store.put_agent(&original).await.expect("create");
+
+    let mut edited = agent_named("default", "dev");
+    "new".clone_into(&mut edited.instructions);
+    edited.template = Some("other".to_owned());
+    edited.created_at = NOW + 100;
+    edited.updated_at = NOW + 200;
+    store.put_agent(&edited).await.expect("update");
+
+    let stored = store
+        .agent(&workspace_named("default"), &edited.name)
+        .await
+        .expect("get")
+        .expect("there");
+    assert_eq!(stored.instructions, "new");
+    assert_eq!(stored.template.as_deref(), Some("developer"));
+    assert_eq!((stored.created_at, stored.updated_at), (NOW, NOW + 200));
+    assert_eq!(
+        store
+            .agents(&workspace_named("default"))
+            .await
+            .expect("list")
+            .len(),
+        1
+    );
+}
+
+async fn an_agent_in_use_as_a_default_cannot_be_deleted(store: &impl WorkStore) {
+    let dev = agent_named("default", "dev");
+    store.put_agent(&dev).await.expect("agent");
+    let mut alpha = project("alpha", "ALF");
+    alpha.default_agent = Some(dev.name.clone());
+    store.put_project(&alpha).await.expect("project");
+
+    let refused = store.delete_agent(&dev.workspace, &dev.name).await;
+    assert!(
+        matches!(&refused, Err(WorkError::Conflict(_))),
+        "{refused:?}"
+    );
+    assert!(
+        store
+            .agent(&dev.workspace, &dev.name)
+            .await
+            .expect("get")
+            .is_some()
+    );
+
+    // Once the project points elsewhere, it can go; a second delete finds nothing.
+    let spare = agent_named("default", "spare");
+    store.put_agent(&spare).await.expect("spare");
+    alpha.default_agent = Some(spare.name.clone());
+    store.put_project(&alpha).await.expect("repoint");
+    store
+        .delete_agent(&dev.workspace, &dev.name)
+        .await
+        .expect("delete");
+    assert_eq!(
+        store.agent(&dev.workspace, &dev.name).await.expect("get"),
+        None
+    );
+    let gone = store.delete_agent(&dev.workspace, &dev.name).await;
+    assert!(
+        matches!(&gone, Err(WorkError::NotFound { kind: "agent", .. })),
+        "{gone:?}"
+    );
+}
+
+async fn a_project_keeps_its_default_agent_and_refuses_an_unknown_one(store: &impl WorkStore) {
+    make_workspace(store, "team").await;
+    let mut lost = project("alpha", "ALF");
+    lost.default_agent = Some(AgentName::new("ghost").expect("name"));
+    let refused = store.put_project(&lost).await;
+    assert!(
+        matches!(&refused, Err(WorkError::NotFound { kind: "agent", .. })),
+        "{refused:?}"
+    );
+    assert_eq!(store.project("alpha").await.expect("get"), None);
+
+    // The agent of another workspace does not count.
+    store
+        .put_agent(&agent_named("default", "dev"))
+        .await
+        .expect("agent");
+    let mut abroad = project("beta", "BET").in_workspace(workspace_named("team"));
+    abroad.default_agent = Some(AgentName::new("dev").expect("name"));
+    assert!(matches!(
+        store.put_project(&abroad).await,
+        Err(WorkError::NotFound { kind: "agent", .. })
+    ));
+
+    let mut ok = project("alpha", "ALF");
+    ok.default_agent = Some(AgentName::new("dev").expect("name"));
+    store.put_project(&ok).await.expect("put");
+    assert_eq!(store.project("alpha").await.expect("get"), Some(ok.clone()));
+    assert_eq!(store.projects().await.expect("all"), vec![ok]);
 }
 
 fn workspace_named(name: &str) -> WorkspaceName {

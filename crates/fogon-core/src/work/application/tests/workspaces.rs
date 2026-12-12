@@ -53,7 +53,9 @@ fn applying_a_project_to_a_workspace_that_does_not_exist_is_refused() {
     block_on(harness.plane.create_workspace(team())).expect("create");
     block_on(harness.plane.apply_project(lost.clone())).expect("now it exists");
     let projects = block_on(harness.plane.projects()).expect("projects");
-    assert!(projects.contains(&lost));
+    let stored = projects.iter().find(|p| p.name == "lost").expect("stored");
+    assert_eq!(stored.workspace, team());
+    assert_eq!(stored.key_prefix, lost.key_prefix);
 }
 
 #[test]
