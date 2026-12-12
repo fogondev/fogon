@@ -605,6 +605,9 @@ fn owner_of(task: &RunTask) -> RunOwner {
     }
 }
 
+/// The variable that lists the names of the secrets a run holds (names only).
+const SECRET_NAMES_VAR: &str = "FOGON_SECRET_NAMES";
+
 #[allow(clippy::too_many_arguments)] // the run's inputs, each a different kind
 async fn spawn(
     ports: &ExecutorPorts,
@@ -629,6 +632,14 @@ async fn spawn(
     invocation
         .env
         .extend(secrets.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    // Their names (never values) travel next to them, so `fogon check` inside the run knows which
+    // values to look for in a diff (S6). A secret is never named `FOGON_*`: no collision.
+    if !secrets.env.is_empty() {
+        let names: Vec<&str> = secrets.env.keys().map(String::as_str).collect();
+        invocation
+            .env
+            .insert(SECRET_NAMES_VAR.to_owned(), names.join(","));
+    }
     let owner = owner_of(task);
     ports
         .launcher

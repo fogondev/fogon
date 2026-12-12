@@ -1232,6 +1232,40 @@ mod secrets {
     }
 
     #[test]
+    fn the_run_gets_the_names_of_its_secrets_and_never_their_values() {
+        let rig = secret_rig(
+            vec![
+                secret("API_KEY", Some("enc:hunter2-value")),
+                secret("DB_PASSWORD", Some("enc:another-value")),
+            ],
+            true,
+            Script::ok(&["text:done"]),
+        );
+        post(&rig, "use the key", None);
+        let _ = run_to_end(&rig);
+        let launched = rig.launcher.launched();
+        assert_eq!(
+            launched[0]
+                .env
+                .get("FOGON_SECRET_NAMES")
+                .map(String::as_str),
+            Some("API_KEY,DB_PASSWORD")
+        );
+    }
+
+    #[test]
+    fn a_run_without_secrets_gets_no_list_of_names() {
+        let rig = secret_rig(vec![], true, Script::ok(&["text:done"]));
+        post(&rig, "work", None);
+        let _ = run_to_end(&rig);
+        assert!(
+            !rig.launcher.launched()[0]
+                .env
+                .contains_key("FOGON_SECRET_NAMES")
+        );
+    }
+
+    #[test]
     fn a_secret_an_agent_sends_through_its_tools_is_redacted_before_it_leaves_the_runtime() {
         let harness = Harness::new();
         let local = LocalLink::new(harness.plane.clone(), "local", Arc::new(NoopQueueWaker))

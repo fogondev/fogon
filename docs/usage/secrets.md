@@ -40,3 +40,21 @@ its failure text and the arguments its agent sends through the tool gateway (a d
 memory note). Redaction matches the value as written (and its JSON-escaped spelling): a value the agent encodes
 (base64, URL encoding) or splits is not recognized, and a very short value redacts every place it appears, so give
 secrets real length.
+
+## The check on a pull request
+
+Inside a run, `fogon check` fails when a secret of the run appears in the lines the pull request adds (D102, S6).
+
+- The runtime exports `FOGON_SECRET_NAMES` next to the secrets, a comma separated list of their names (never values).
+  `fogon check` reads the values from those variables, reads the pull request's diff with `gh pr diff` and looks for
+  each value as written, base64-encoded and URL-encoded in the added lines only (removing a secret passes).
+- The failure names the secret and the place, for example `API_KEY in src/config.rs:4 (as written)`; it never prints
+  the value. The exit code is 1; with `--json` the verdict has a `secret_scan` entry with the same findings. If the
+  diff cannot be read, the exit code is 4 (could not be checked), never a pass.
+- Outside a run (no `FOGON_SECRET_NAMES`) the scan is skipped and `fogon check` says so in one line on stderr; nothing
+  else changes.
+
+Limits: values shorter than 8 bytes are not scanned (they match by chance; the check says which ones it skipped), and
+so are values the agent transforms in any other way (split, reversed, encrypted, hex, base64 of a longer text that does
+not align with the value). Give secrets real length. The scan is a net, not a guarantee: keep secrets out of the
+repository on purpose too. The host does not refuse `link_pr` by scanning the work directory (not done yet).
