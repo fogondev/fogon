@@ -4,12 +4,13 @@
 //! holds how many have been applied. A database written by a newer Brasa is refused.
 
 /// Migrations in order. Never edit one that has shipped: add the next.
-pub(crate) const MIGRATIONS: &[&[&str]] = &[&[
-    // Counters that never go back, for identities that are never reused.
-    "CREATE TABLE counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT",
-    "INSERT INTO counters (name, value) VALUES ('entry', 0)",
-    // Live memory: the only table agents read, through the store.
-    "CREATE TABLE entries (
+pub(crate) const MIGRATIONS: &[&[&str]] = &[
+    &[
+        // Counters that never go back, for identities that are never reused.
+        "CREATE TABLE counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT",
+        "INSERT INTO counters (name, value) VALUES ('entry', 0)",
+        // Live memory: the only table agents read, through the store.
+        "CREATE TABLE entries (
         seq INTEGER PRIMARY KEY,
         id TEXT NOT NULL UNIQUE,
         space TEXT NOT NULL,
@@ -27,24 +28,24 @@ pub(crate) const MIGRATIONS: &[&[&str]] = &[&[
         pinned INTEGER NOT NULL CHECK (pinned IN (0, 1)),
         contradictions INTEGER NOT NULL CHECK (contradictions >= 0)
     ) STRICT",
-    "CREATE INDEX entries_scope ON entries (space, profile, tier)",
-    "CREATE INDEX entries_task ON entries (space, task)",
-    // Full-text index over live entries. Trigrams match any part of a word, in any language.
-    "CREATE VIRTUAL TABLE entries_fts USING fts5 (
+        "CREATE INDEX entries_scope ON entries (space, profile, tier)",
+        "CREATE INDEX entries_task ON entries (space, task)",
+        // Full-text index over live entries. Trigrams match any part of a word, in any language.
+        "CREATE VIRTUAL TABLE entries_fts USING fts5 (
         text, content = 'entries', content_rowid = 'seq', tokenize = 'trigram'
     )",
-    "CREATE TRIGGER entries_ai AFTER INSERT ON entries BEGIN
+        "CREATE TRIGGER entries_ai AFTER INSERT ON entries BEGIN
         INSERT INTO entries_fts (rowid, text) VALUES (new.seq, new.text);
     END",
-    "CREATE TRIGGER entries_ad AFTER DELETE ON entries BEGIN
+        "CREATE TRIGGER entries_ad AFTER DELETE ON entries BEGIN
         INSERT INTO entries_fts (entries_fts, rowid, text) VALUES ('delete', old.seq, old.text);
     END",
-    "CREATE TRIGGER entries_au AFTER UPDATE OF text ON entries BEGIN
+        "CREATE TRIGGER entries_au AFTER UPDATE OF text ON entries BEGIN
         INSERT INTO entries_fts (entries_fts, rowid, text) VALUES ('delete', old.seq, old.text);
         INSERT INTO entries_fts (rowid, text) VALUES (new.seq, new.text);
     END",
-    // Dead entries: kept for history and the person's view, never read by agents.
-    "CREATE TABLE archive (
+        // Dead entries: kept for history and the person's view, never read by agents.
+        "CREATE TABLE archive (
         seq INTEGER PRIMARY KEY,
         id TEXT NOT NULL UNIQUE,
         space TEXT NOT NULL,
@@ -64,9 +65,9 @@ pub(crate) const MIGRATIONS: &[&[&str]] = &[&[
         reason TEXT NOT NULL,
         archived_at INTEGER NOT NULL
     ) STRICT",
-    "CREATE INDEX archive_scope ON archive (space, profile)",
-    // The append-only event log.
-    "CREATE TABLE events (
+        "CREATE INDEX archive_scope ON archive (space, profile)",
+        // The append-only event log.
+        "CREATE TABLE events (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         space TEXT NOT NULL,
         kind TEXT NOT NULL,
@@ -76,16 +77,16 @@ pub(crate) const MIGRATIONS: &[&[&str]] = &[&[
         detail TEXT NOT NULL,
         at INTEGER NOT NULL
     ) STRICT",
-    "CREATE INDEX events_entry ON events (space, entry)",
-    "CREATE INDEX events_task ON events (space, task)",
-    "CREATE TRIGGER events_no_update BEFORE UPDATE ON events BEGIN
+        "CREATE INDEX events_entry ON events (space, entry)",
+        "CREATE INDEX events_task ON events (space, task)",
+        "CREATE TRIGGER events_no_update BEFORE UPDATE ON events BEGIN
         SELECT RAISE (ABORT, 'the event log is append-only');
     END",
-    "CREATE TRIGGER events_no_delete BEFORE DELETE ON events BEGIN
+        "CREATE TRIGGER events_no_delete BEFORE DELETE ON events BEGIN
         SELECT RAISE (ABORT, 'the event log is append-only');
     END",
-    // Candidates kept out of memory.
-    "CREATE TABLE quarantine (
+        // Candidates kept out of memory.
+        "CREATE TABLE quarantine (
         seq INTEGER PRIMARY KEY,
         space TEXT NOT NULL,
         profile TEXT NOT NULL,
@@ -96,8 +97,23 @@ pub(crate) const MIGRATIONS: &[&[&str]] = &[&[
         reason TEXT NOT NULL,
         at INTEGER NOT NULL
     ) STRICT",
-    "CREATE INDEX quarantine_space ON quarantine (space)",
-]];
+        "CREATE INDEX quarantine_space ON quarantine (space)",
+    ],
+    // D146: a space is `<workspace>/<project>`. The spaces from before workspaces had no `/` and
+    // belong to the `default` workspace. Every table with a space column moves in this one
+    // transaction; the event log is append-only, so its guard triggers step aside while its
+    // rows get the new name (the rows keep their order and content apart from the space).
+    &[
+        "DROP TRIGGER events_no_update",
+        "UPDATE entries SET space = 'default/' || space WHERE instr(space, '/') = 0",
+        "UPDATE archive SET space = 'default/' || space WHERE instr(space, '/') = 0",
+        "UPDATE events SET space = 'default/' || space WHERE instr(space, '/') = 0",
+        "UPDATE quarantine SET space = 'default/' || space WHERE instr(space, '/') = 0",
+        "CREATE TRIGGER events_no_update BEFORE UPDATE ON events BEGIN
+        SELECT RAISE (ABORT, 'the event log is append-only');
+    END",
+    ],
+];
 
 /// The schema version this build writes.
 pub(crate) fn current_version() -> i64 {

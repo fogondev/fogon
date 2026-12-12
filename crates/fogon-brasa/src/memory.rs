@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use brasa_core::application::{CloseTask, Lesson, LessonLink};
-use brasa_core::domain::{ContextRequest, IdError, TaskId, render_pack};
+use brasa_core::domain::{
+    AgentId, ContextRequest, IdError, ProfileId, SpaceId, TaskId, render_pack,
+};
 use brasa_mcp::{AgentMemory, BrasaServer, Host, HostError, Identity, Settings};
 use fogon_core::work::application::{MemoryPacks, WorkError};
-use fogon_core::work::domain::{Message, Ticket};
+use fogon_core::work::domain::{DEFAULT_WORKSPACE, Message, Ticket};
 use fogon_core::work::runtime::{ToolCall, ToolReply};
 use serde_json::Value;
 
@@ -21,12 +23,73 @@ pub const PROJECT_PROFILE: &str = fogon_core::factory::application::MEMORY_PROFI
 /// The most tokens a context pack may use.
 const PACK_BUDGET_TOKENS: usize = 6_000;
 
-/// The identity of the agent of `project`: space `<project>`, the shared [`PROJECT_PROFILE`].
+/// The segment that opens the agent spaces of a workspace (D146).
+///
+/// A project space is `<workspace>/<project>` (two segments) and an agent space is
+/// `<workspace>/agents/<agent>` (three), so they can never be the same string, not even for a
+/// project called `agents`: that project's space is `<workspace>/agents`, never a prefix match
+/// of an agent's.
+const AGENTS_SEGMENT: &str = "agents";
+
+/// The Brasa space of the memory of `project` in `workspace`: `<workspace>/<project>`.
 ///
 /// # Errors
-/// When `project` is not a valid Brasa identity.
-pub fn project_identity(project: &str) -> Result<Identity, IdError> {
-    Identity::new(project, PROJECT_PROFILE, project)
+/// When the result is not a valid Brasa space.
+pub fn project_space(workspace: &str, project: &str) -> Result<SpaceId, IdError> {
+    SpaceId::new(format!(
+        "{}/{}",
+        one_segment(workspace)?,
+        one_segment(project)?
+    ))
+}
+
+/// The Brasa space of the memory of `agent` in `workspace`: `<workspace>/agents/<agent>`.
+///
+/// # Errors
+/// When the result is not a valid Brasa space.
+pub fn agent_space(workspace: &str, agent: &str) -> Result<SpaceId, IdError> {
+    SpaceId::new(format!(
+        "{}/{AGENTS_SEGMENT}/{}",
+        one_segment(workspace)?,
+        one_segment(agent)?
+    ))
+}
+
+/// `name` as one segment of a space: a `/` inside it would shift the segments and could make a
+/// project space look like an agent's.
+fn one_segment(name: &str) -> Result<&str, IdError> {
+    if name.contains('/') {
+        return Err(IdError {
+            kind: "space",
+            value: name.to_owned(),
+            rule: "a name inside a space has no '/'",
+        });
+    }
+    Ok(name)
+}
+
+/// The identity of the agent of `project` in `workspace`: space `<workspace>/<project>`, the
+/// shared [`PROJECT_PROFILE`].
+///
+/// # Errors
+/// When a name is not a valid Brasa identity.
+pub fn project_identity(workspace: &str, project: &str) -> Result<Identity, IdError> {
+    Ok(Identity {
+        space: project_space(workspace, project)?,
+        profile: ProfileId::new(PROJECT_PROFILE)?,
+        agent: AgentId::new(project)?,
+    })
+}
+
+/// Which workspace a project belongs to: the run fixes the space (D107), and the ticket only
+/// names its project.
+#[async_trait]
+pub trait ProjectWorkspaces: Send + Sync {
+    /// The workspace of `project`, or none when it is unknown.
+    ///
+    /// # Errors
+    /// When the answer cannot be read.
+    async fn workspace_of(&self, project: &str) -> Result<Option<String>, String>;
 }
 
 /// What the host knows about one call: who, which ticket, whether the run is tainted.
@@ -71,6 +134,8 @@ pub struct BrasaTools {
     memory: Arc<dyn AgentMemory>,
     /// Projects whose agent reads text from outside the workspace (D67): their runs are tainted.
     network: BTreeSet<String>,
+    /// Where each project lives; without it every project is in the default workspace.
+    workspaces: Option<Arc<dyn ProjectWorkspaces>>,
 }
 
 impl BrasaTools {
@@ -80,7 +145,15 @@ impl BrasaTools {
         Self {
             memory,
             network: BTreeSet::new(),
+            workspaces: None,
         }
+    }
+
+    /// Resolves the workspace of each project (the first segment of its space).
+    #[must_use]
+    pub fn in_workspaces(mut self, workspaces: Arc<dyn ProjectWorkspaces>) -> Self {
+        self.workspaces = Some(workspaces);
+        self
     }
 
     /// Marks the projects whose agents have the network (their runs count as tainted).
@@ -90,9 +163,16 @@ impl BrasaTools {
         self
     }
 
-    fn host(&self, ticket: &Ticket) -> Result<RunHost, String> {
+    async fn host(&self, ticket: &Ticket) -> Result<RunHost, String> {
+        let workspace = match &self.workspaces {
+            Some(workspaces) => workspaces
+                .workspace_of(&ticket.project)
+                .await?
+                .ok_or_else(|| format!("the project {} is not known", ticket.project))?,
+            None => DEFAULT_WORKSPACE.to_owned(),
+        };
         Ok(RunHost {
-            identity: project_identity(&ticket.project).map_err(|e| e.to_string())?,
+            identity: project_identity(&workspace, &ticket.project).map_err(|e| e.to_string())?,
             ticket: ticket.key.to_string(),
             tainted: self.network.contains(&ticket.project),
         })
@@ -117,7 +197,7 @@ impl MemoryTools for BrasaTools {
                 is_error: true,
             });
         };
-        let host = match self.host(ticket) {
+        let host = match self.host(ticket).await {
             Ok(host) => host,
             Err(reason) => {
                 return Some(ToolReply {
@@ -142,7 +222,7 @@ impl MemoryTools for BrasaTools {
     }
 
     async fn propose(&self, ticket: &Ticket, reflection: &str) -> Result<(), String> {
-        let host = self.host(ticket)?;
+        let host = self.host(ticket).await?;
         let task = TaskId::new(&host.ticket).map_err(|e| e.to_string())?;
         let outcomes = self
             .memory
@@ -176,7 +256,7 @@ impl MemoryPacks for BrasaTools {
         ticket: &Ticket,
         new_messages: &[Message],
     ) -> Result<Option<String>, WorkError> {
-        let host = self.host(ticket).map_err(WorkError::Unavailable)?;
+        let host = self.host(ticket).await.map_err(WorkError::Unavailable)?;
         let query = new_messages
             .iter()
             .map(|m| m.text.as_str())

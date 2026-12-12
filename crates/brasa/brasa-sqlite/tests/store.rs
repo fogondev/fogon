@@ -432,7 +432,7 @@ async fn memory_survives_reopening_and_migrations_run_once() {
     let path = dir.path().join("nested/brasa/memory.db");
     let id = {
         let store = SqliteStore::open(&path).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 1);
+        assert_eq!(store.schema_version().await.unwrap(), 2);
         store
             .insert(new_entry(
                 "s",
@@ -447,7 +447,7 @@ async fn memory_survives_reopening_and_migrations_run_once() {
             .id
     };
     let store = SqliteStore::open(&path).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 1);
+    assert_eq!(store.schema_version().await.unwrap(), 2);
     assert_eq!(
         store.get(&space("s"), &id).await.unwrap().map(|e| e.text),
         Some("Kept across restarts.".into())
