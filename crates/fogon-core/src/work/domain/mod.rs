@@ -25,8 +25,9 @@ mod ticket;
 mod workspace;
 
 pub use agent::{
-    Agent, AgentName, AgentTemplate, DEFAULT_TALK_BUDGET_TOKENS, DEFAULT_TEMPLATE, HARNESSES,
-    MAX_SANDBOX_IMAGE, TalkConfig, TalkSettings, validate_harness, validate_sandbox_image,
+    Agent, AgentName, AgentTemplate, CanCreate, DEFAULT_TALK_BUDGET_TOKENS, DEFAULT_TEMPLATE,
+    HARNESSES, MAX_SANDBOX_IMAGE, TalkConfig, TalkSettings, validate_harness,
+    validate_sandbox_image,
 };
 pub use claim::{ClaimContext, ClaimRequest, ClaimStamp, agent_of, apply_claim, plan};
 pub use conversation::{
@@ -66,8 +67,8 @@ pub use secret::{
     RunSecret, SecretName, SecretScope, SecretSummary, check_ciphertexts,
 };
 pub use ticket::{
-    MAX_TITLE_CHARS, Origin, Ticket, TicketDraft, TicketResult, TicketSession, TicketStatus,
-    WorkspaceTicket, derive_parent_status, title_from,
+    Creation, MAX_CHAIN_DEPTH, MAX_CREATED_PER_RUN, MAX_TITLE_CHARS, Origin, Ticket, TicketDraft,
+    TicketResult, TicketSession, TicketStatus, WorkspaceTicket, derive_parent_status, title_from,
 };
 pub use workspace::{DEFAULT_WORKSPACE, Workspace, WorkspaceName};
 

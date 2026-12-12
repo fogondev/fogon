@@ -123,6 +123,7 @@ fn ticket_json(view: &WorkspaceTicketView) -> Value {
         "description": ticket.description,
         "status": view.status.as_str(),
         "origin": ticket.origin.as_str(),
+        "created_by": ticket.creation.as_ref().map(|c| c.agent.as_str()),
         "children": view.children.iter().map(|child| json!({
             "key": child.key.to_string(),
             "project": child.project,

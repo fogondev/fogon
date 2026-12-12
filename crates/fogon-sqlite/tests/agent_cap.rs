@@ -59,6 +59,7 @@ async fn seeded(store: &SqliteWorkStore) {
                     },
                     agent: Some(dev.clone()),
                     conversation: None,
+                    creation: None,
                     created_at: NOW,
                 }],
                 ..Changes::default()

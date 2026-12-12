@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 39);
+    assert_eq!(applied.len(), 40);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -168,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (40, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (41, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -185,8 +185,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 40,
-            supported: 39,
+            found: 41,
+            supported: 40,
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -528,7 +528,7 @@ async fn migration_20_adds_the_work_tables_and_keeps_every_existing_row() {
     let mut conn = raw(&path).await;
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(39, "add_workspace_tickets".into()))
+        Some(&(40, "add_agent_ticket_creation".into()))
     );
     for table in [
         "work_projects",
@@ -1039,7 +1039,7 @@ async fn migration_27_assigns_each_default_agent_and_gives_it_the_tickets_of_its
         .expect("migrate to v27");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(39, "add_workspace_tickets".into()))
+        Some(&(40, "add_agent_ticket_creation".into()))
     );
     assert_eq!(columns(path.clone()).await, before, "nothing else moved");
 
@@ -1126,7 +1126,7 @@ async fn migration_28_adds_the_audit_log_and_keeps_what_was_there() {
         .expect("migrate to v28");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(39, "add_workspace_tickets".into()))
+        Some(&(40, "add_agent_ticket_creation".into()))
     );
     let mut conn = raw(&path).await;
     for name in ["audit_log", "idx_audit_log_workspace"] {
@@ -1213,7 +1213,7 @@ async fn migration_29_adds_the_guardrails_columns_and_keeps_what_was_there() {
         .expect("migrate to v29");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(39, "add_workspace_tickets".into()))
+        Some(&(40, "add_agent_ticket_creation".into()))
     );
     let mut conn = raw(&path).await;
     for table in ["work_agents", "work_projects"] {
@@ -1278,7 +1278,7 @@ async fn migration_30_adds_the_conversation_tables_and_keeps_what_was_there() {
         .expect("migrate to v30");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(39, "add_workspace_tickets".into()))
+        Some(&(40, "add_agent_ticket_creation".into()))
     );
     let mut conn = raw(&path).await;
     for table in ["work_conversations", "work_conversation_messages"] {
@@ -1354,7 +1354,7 @@ async fn migration_33_adds_runtime_keys_and_the_secrets_table_and_keeps_what_was
         .expect("migrate to v29");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(39, "add_workspace_tickets".into()))
+        Some(&(40, "add_agent_ticket_creation".into()))
     );
     let runtime = store.runtime("rt-1").await.expect("read").expect("kept");
     assert_eq!(
@@ -1406,7 +1406,7 @@ async fn migration_34_adds_proposals_and_the_two_links_and_keeps_what_was_there(
     let _store = crate::SqliteWorkStore::open(&path).await.expect("migrate");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(39, "add_workspace_tickets".into()))
+        Some(&(40, "add_agent_ticket_creation".into()))
     );
     let mut conn = raw(&path).await;
     let columns: Vec<String> =
@@ -1503,7 +1503,7 @@ async fn migration_35_backfills_the_agent_of_old_runs_and_turns() {
     let store = crate::SqliteWorkStore::open(&path).await.expect("migrate");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(39, "add_workspace_tickets".into()))
+        Some(&(40, "add_agent_ticket_creation".into()))
     );
     let agent_of = |run: &'static str| {
         let store = &store;
@@ -1553,7 +1553,7 @@ async fn migration_36_adds_the_agent_sandbox_image_and_old_agents_read_none() {
     let store = crate::SqliteWorkStore::open(&path).await.expect("migrate");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(39, "add_workspace_tickets".into()))
+        Some(&(40, "add_agent_ticket_creation".into()))
     );
     let default = fogon_core::work::domain::WorkspaceName::default();
     let name = fogon_core::work::domain::AgentName::new("dev").expect("name");
@@ -1601,7 +1601,7 @@ async fn migration_37_adds_the_agent_mcp_servers_and_old_agents_read_none() {
     let store = crate::SqliteWorkStore::open(&path).await.expect("migrate");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(39, "add_workspace_tickets".into()))
+        Some(&(40, "add_agent_ticket_creation".into()))
     );
     let default = fogon_core::work::domain::WorkspaceName::default();
     let name = fogon_core::work::domain::AgentName::new("dev").expect("name");
@@ -1671,7 +1671,7 @@ async fn migration_39_adds_workspace_tickets_and_keeps_what_was_there() {
     let store = crate::SqliteWorkStore::open(&path).await.expect("migrate");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(39, "add_workspace_tickets".into()))
+        Some(&(40, "add_agent_ticket_creation".into()))
     );
     let default = WorkspaceName::default();
     assert_eq!(
@@ -1713,6 +1713,7 @@ async fn migration_39_adds_workspace_tickets_and_keeps_what_was_there() {
                     status: TicketStatus::Backlog,
                 },
                 conversation: None,
+                creation: None,
                 created_at: 5,
             }],
             parents: vec![ParentLink {
@@ -1730,4 +1731,132 @@ async fn migration_39_adds_workspace_tickets_and_keeps_what_was_there() {
         .expect("children");
     assert_eq!(children.len(), 1);
     assert_eq!(children[0].key.to_string(), "SITE-1");
+}
+
+/// Migration 40: agents may create tickets (T7.2, D160). An agent and the tickets from before read
+/// as none (no `can_create`, no creator, depth 0); one written after keeps the creator and the run,
+/// and the store counts what a run made, tickets of projects and of workspaces together.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn migration_40_adds_agent_ticket_creation_and_old_rows_read_none() {
+    use fogon_core::work::application::{Changes, NewTicket, NewWorkspaceTicket, WorkStore};
+    use fogon_core::work::domain::{
+        AgentName, CanCreate, Creation, KeyPrefix, Origin, RunId, TicketDraft, TicketId,
+        TicketStatus, WorkspaceName,
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    {
+        let v39 = SqliteStateStore::open_with(&path, &migrations()[..39])
+            .await
+            .expect("open v39");
+        drop(v39);
+        let mut conn = raw(&path).await;
+        for statement in [
+            "INSERT INTO workspaces (name, created_at) VALUES ('default', 1) ON CONFLICT DO NOTHING",
+            "INSERT INTO work_projects (name, key_prefix, max_concurrent_runs, provider, retry_lost, next_number, workspace) VALUES ('site', 'SITE', 1, 'claude-code', 0, 1, 'default')",
+            "INSERT INTO work_tickets (id, project, number, key, title, description, status, origin, consumed_messages, created_at, updated_at, rev) VALUES ('t1', 'site', 1, 'SITE-1', 'old', '', 'backlog', 'cli', 0, 1, 1, 0)",
+            "INSERT INTO work_agents (workspace, name, instructions, provider, retry_lost, skills, talk_enabled, created_at, updated_at) VALUES ('default', 'dev', '', 'claude-code', 0, '', 0, 1, 1)",
+        ] {
+            sqlx::query(statement)
+                .execute(&mut conn)
+                .await
+                .expect("seed");
+        }
+    }
+    let store = crate::SqliteWorkStore::open(&path).await.expect("migrate");
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(40, "add_agent_ticket_creation".into()))
+    );
+    let default = WorkspaceName::default();
+    let name = AgentName::new("dev").expect("name");
+    let mut agent = store
+        .agent(&default, &name)
+        .await
+        .expect("read")
+        .expect("kept");
+    assert_eq!(agent.can_create, None);
+    agent.can_create = Some(CanCreate::Workspace);
+    store.put_agent(&agent).await.expect("write");
+    assert_eq!(
+        store
+            .agent(&default, &name)
+            .await
+            .expect("read")
+            .expect("there")
+            .can_create,
+        Some(CanCreate::Workspace)
+    );
+    let old = store
+        .ticket_by_key(&"SITE-1".parse().expect("key"))
+        .await
+        .expect("read")
+        .expect("kept");
+    assert_eq!(old.creation, None);
+    assert_eq!(old.chain_depth(), 0);
+
+    store
+        .set_workspace_key_prefix(&default, Some(&KeyPrefix::new("ACME").expect("prefix")))
+        .await
+        .expect("prefix");
+    let creation = |depth| {
+        Some(Creation {
+            agent: name.clone(),
+            run: RunId::new("r1"),
+            depth,
+        })
+    };
+    let draft = |title: &str| TicketDraft {
+        title: title.to_owned(),
+        description: String::new(),
+        origin: Origin::Agent,
+        status: TicketStatus::Todo,
+    };
+    let made = store
+        .commit(Changes {
+            new_tickets: vec![NewTicket {
+                id: TicketId::new("t2"),
+                project: "site".to_owned(),
+                draft: draft("child"),
+                agent: None,
+                conversation: None,
+                creation: creation(2),
+                created_at: 5,
+            }],
+            new_workspace_tickets: vec![NewWorkspaceTicket {
+                id: TicketId::new("w1"),
+                workspace: default.clone(),
+                draft: draft("epic"),
+                conversation: None,
+                creation: creation(1),
+                created_at: 5,
+            }],
+            ..Changes::default()
+        })
+        .await
+        .expect("commit");
+    assert_eq!(made.tickets[0].creation, creation(2));
+    assert_eq!(made.workspace_tickets[0].creation, creation(1));
+    assert_eq!(made.tickets[0].origin, Origin::Agent);
+    let again = store
+        .ticket_by_key(&made.tickets[0].key)
+        .await
+        .expect("read")
+        .expect("there");
+    assert_eq!(again.creation, creation(2));
+    assert_eq!(
+        store
+            .tickets_created_by_run(&RunId::new("r1"))
+            .await
+            .expect("count"),
+        2
+    );
+    assert_eq!(
+        store
+            .tickets_created_by_run(&RunId::new("r2"))
+            .await
+            .expect("count"),
+        0
+    );
 }

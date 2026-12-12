@@ -187,6 +187,9 @@ pub struct Agent {
     /// How much structure the base prompt `fogon sync` renders for its projects carries
     /// (`lean` or `guided`, T2.4d, D151); none: the one of the legacy profile, else `lean`.
     pub harness: Option<String>,
+    /// Where the agent may create tickets from a run (T7.2, D160); none: the default of its level
+    /// (see [`CanCreate::default_for`]).
+    pub can_create: Option<CanCreate>,
     /// The template it was created from; an edit never changes it.
     pub template: Option<String>,
     /// When it was created, Unix milliseconds.
@@ -212,6 +215,7 @@ impl Agent {
             sandbox_image: None,
             mcp_servers: Vec::new(),
             harness: None,
+            can_create: None,
             template: None,
             created_at: now,
             updated_at: now,
@@ -239,6 +243,66 @@ impl Agent {
             validate_harness(harness)?;
         }
         self.guardrails.validate()
+    }
+}
+
+/// Where an agent may create tickets from a run (T7.2, D160).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanCreate {
+    /// Nowhere.
+    None,
+    /// Tickets of the projects the agent is assigned to.
+    Projects,
+    /// Tickets of its workspace and of any of its projects.
+    Workspace,
+}
+
+impl CanCreate {
+    /// The default of a level: an agent assigned to no project is of the whole workspace and
+    /// creates in the workspace and its projects; an agent of projects creates nothing.
+    #[must_use]
+    pub fn default_for(assigned_projects: usize) -> Self {
+        if assigned_projects == 0 {
+            Self::Workspace
+        } else {
+            Self::None
+        }
+    }
+
+    /// The name stored and shown.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Projects => "projects",
+            Self::Workspace => "workspace",
+        }
+    }
+
+    /// Reads a name.
+    ///
+    /// # Errors
+    /// [`DomainError::Invalid`] naming the field and the accepted values.
+    pub fn parse(name: &str) -> Result<Self, DomainError> {
+        match name {
+            "none" => Ok(Self::None),
+            "projects" => Ok(Self::Projects),
+            "workspace" => Ok(Self::Workspace),
+            other => Err(DomainError::Invalid(format!(
+                "can_create {} is not one of: none, projects, workspace",
+                crate::shared::domain::quote(other)
+            ))),
+        }
+    }
+}
+
+impl Agent {
+    /// Where it may create tickets: what it sets, else the default of its level, given how many
+    /// projects it is assigned to.
+    #[must_use]
+    pub fn creates(&self, assigned_projects: usize) -> CanCreate {
+        self.can_create
+            .unwrap_or_else(|| CanCreate::default_for(assigned_projects))
     }
 }
 

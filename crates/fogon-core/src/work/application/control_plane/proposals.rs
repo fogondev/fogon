@@ -241,6 +241,7 @@ impl ControlPlane {
                     status: TicketStatus::Backlog,
                 },
                 conversation: Some(conversation.id.clone()),
+                creation: None,
                 created_at: now,
             });
             Some(workspace_ticket)
@@ -273,6 +274,7 @@ impl ControlPlane {
                 },
                 agent: Some(conversation.agent.clone()),
                 conversation: Some(conversation.id.clone()),
+                creation: None,
                 created_at: now,
             });
             let profile = self.profile_of(&project, Some(&conversation.agent)).await?;

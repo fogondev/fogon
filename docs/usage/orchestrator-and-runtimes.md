@@ -117,6 +117,10 @@ compares the file with the workspace and calls the agent, project and assignment
 assignments, defaults, unassignments), and export reads them back; `UserClient` implements the core's
 `DeclarativeTarget` port for it.
 
+An agent also carries `can_create` (T7.2, orchestrator contract 1.17.0): `none`, `projects`, `workspace` or absent (the default of
+its level), where it may create tickets with the `create_ticket` tool; `PUT` of an agent is the whole agent, so a body without it clears
+it. See [Tickets made by agents](workspace-tickets.md#tickets-made-by-agents).
+
 An agent also carries `mcp_servers` (S7; orchestrator contract 1.13.0): the MCP servers it declares besides `fogon`, with the
 secrets and the allowed tools of each. `PUT` of an agent is the whole agent, so a body without `mcp_servers` clears them; the
 claimed task carries them to the runtime. A runtime older than 1.13.0 starts none of them. See

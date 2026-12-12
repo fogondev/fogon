@@ -142,8 +142,9 @@ failed, 2 on a usage error (a value that is empty or has a line break included).
 fogon agent ls [--project <name>]
 fogon agent show <name>
 fogon agent create <name> [--template generic] [--model <m>] [--effort <e>] [--talk-model <m>] [--talk-effort <e>]
-                   [--talk-budget <tokens>] [--sandbox-image <image>] [--harness lean|guided] [--instructions-file <path>]
-fogon agent update <name> (--sandbox-image <image> | --clear-sandbox-image | --harness lean|guided | --clear-harness)...
+                   [--talk-budget <tokens>] [--sandbox-image <image>] [--harness lean|guided] [--can-create none|projects|workspace] [--instructions-file <path>]
+fogon agent update <name> (--sandbox-image <image> | --clear-sandbox-image | --harness lean|guided | --clear-harness
+                          | --can-create none|projects|workspace | --clear-can-create)...
 fogon agent rm <name>
 fogon agent egress ls <agent>
 fogon agent egress allow <agent> <host>...
@@ -173,7 +174,9 @@ own image when left out, see [`fogon sandbox`](#fogon-sandbox)). `update` change
 back to the machine's) and touches nothing else of the agent; `show` prints it as `sandbox image`. `--harness` (`lean` or `guided`, D104)
 sets how much structure the base prompt that `fogon sync` renders for the agent's projects carries; without it the
 legacy `agent_profiles` entry's harness applies, else `lean` (`--clear-harness` goes back to that; `show` prints it as
-`harness`). `update` takes the flags it names and keeps the rest. `ls`
+`harness`). `--can-create` (`none`, `projects` or `workspace`, D160) says where the agent may create tickets from a run with the
+`create_ticket` tool (see [Tickets made by agents](workspace-tickets.md#tickets-made-by-agents)); without it the default of its
+level applies (`--clear-can-create` goes back to it; `show` prints it as `can create`). `update` takes the flags it names and keeps the rest. `ls`
 prints one agent per line (name, template, provider, model); with `--project` only the ones assigned to it, the
 project's default marked `(default)`. `assign --default` also makes the agent the project's default, the one that
 takes its tickets unless one names another. `rm` and `unassign` are refused for a project's default agent: make
@@ -313,6 +316,7 @@ agents:
         secrets: [ACME_TOKEN]
         tools: [search]     # explicit allow-list, no wildcard
     harness: "lean"         # optional, lean or guided; absent: the legacy profile's, else lean
+    can_create: projects    # optional, none, projects or workspace; absent: the default of its level
     guardrails:             # optional, see guardrails.md
       commands:
         deny: ["git push --force"]

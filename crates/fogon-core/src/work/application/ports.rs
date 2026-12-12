@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use super::error::WorkError;
 use crate::work::domain::{
     Agent, AgentName, AgentTemplate, ClaimRequest, Conversation, ConversationId,
-    ConversationMessage, KeyPrefix, Message, NewConversationMessage, NewMessage, Project,
+    ConversationMessage, Creation, KeyPrefix, Message, NewConversationMessage, NewMessage, Project,
     ProposalId, ProposalStatus, PullChange, Run, RunEvent, RunId, RunStatus, Ticket, TicketDraft,
     TicketId, TicketKey, TicketProposal, TicketStatus, Workspace, WorkspaceName, WorkspaceTicket,
 };
@@ -25,6 +25,9 @@ pub struct NewTicket {
     pub agent: Option<AgentName>,
     /// The conversation whose confirmed proposal makes it (S9, T5.4); none for any other ticket.
     pub conversation: Option<ConversationId>,
+    /// The agent, run and chain depth when an agent makes it (origin `agent`, T7.2); none for
+    /// any other ticket.
+    pub creation: Option<Creation>,
     /// When, Unix milliseconds.
     pub created_at: i64,
 }
@@ -41,6 +44,9 @@ pub struct NewWorkspaceTicket {
     pub draft: TicketDraft,
     /// The conversation whose confirmed proposal makes it; none for any other ticket.
     pub conversation: Option<ConversationId>,
+    /// The agent, run and chain depth when an agent makes it (origin `agent`, T7.2); none for
+    /// any other ticket.
+    pub creation: Option<Creation>,
     /// When, Unix milliseconds.
     pub created_at: i64,
 }
@@ -83,6 +89,11 @@ pub struct Changes {
     pub workspace_tickets: Vec<WorkspaceTicket>,
     /// Children to link to their parent, after every ticket is written.
     pub parents: Vec<ParentLink>,
+    /// A guard checked in the same serialized write as the tickets (D160): when the tickets this
+    /// step creates would leave the run with more than this many made by it, nothing is written
+    /// and the step is a [`WorkError::Conflict`]. Calls that all passed a read first still cannot
+    /// pass the cap together.
+    pub created_by_run_at_most: Option<(RunId, u32)>,
 }
 
 /// A person's decision on a pending proposal.
@@ -200,6 +211,12 @@ pub trait WorkStore: Send + Sync {
     /// # Errors
     /// [`WorkError::Unavailable`] and the like.
     async fn children_of(&self, parent: &TicketKey) -> Result<Vec<Ticket>, WorkError>;
+
+    /// How many tickets, of projects and of workspaces, a run has made as an agent (D160).
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn tickets_created_by_run(&self, run: &RunId) -> Result<u32, WorkError>;
 
     /// Creates or updates an agent, keyed by (workspace, name). An agent that exists keeps its
     /// `template` and `created_at`; everything else is replaced (D138).

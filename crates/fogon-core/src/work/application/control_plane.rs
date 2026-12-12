@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
+mod agent_tickets;
 mod conversations;
 mod proposals;
 mod turns;
 mod workspace_tickets;
+pub use agent_tickets::{AgentTicket, CreateAgentTicket};
 pub use conversations::OpenConversation;
 pub use proposals::{ProposalView, ProposeChild, ProposeTicket};
 pub use workspace_tickets::{CreateWorkspaceTicket, WorkspaceTicketView};
@@ -15,7 +17,7 @@ use super::ports::{
     WorkStore,
 };
 use crate::work::domain::{
-    Agent, AgentName, AgentProfile, AgentTemplate, Author, CancelEffect, ClaimRequest,
+    Agent, AgentName, AgentProfile, AgentTemplate, Author, CanCreate, CancelEffect, ClaimRequest,
     DEFAULT_TEMPLATE, DomainError, EventKind, Expiry, Failure, Guardrails, LEASE_TTL_MS, Lease,
     MAX_ATTEMPTS, McpServer, Message, MessageId, NewMessage, Origin, Outcome, Project, Run,
     RunEvent, RunId, RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketDraft, TicketId,
@@ -320,6 +322,8 @@ pub struct AgentOverrides {
     pub mcp_servers: Option<Vec<McpServer>>,
     /// Its harness, `lean` or `guided` (the template has none).
     pub harness: Option<String>,
+    /// Where it may create tickets from a run (the template has none: the default of its level).
+    pub can_create: Option<CanCreate>,
 }
 
 /// The control plane (D117): the use cases of the orchestrator over its ports.
@@ -541,6 +545,7 @@ impl ControlPlane {
         agent.sandbox_image = overrides.sandbox_image;
         agent.mcp_servers = overrides.mcp_servers.unwrap_or_default();
         agent.harness = overrides.harness;
+        agent.can_create = overrides.can_create;
         agent.template = Some(source.name);
         self.store.put_agent(&agent).await?;
         Ok(self
@@ -938,6 +943,7 @@ impl ControlPlane {
                 draft,
                 agent: project.default_agent.clone(),
                 conversation: None,
+                creation: None,
                 created_at: now,
             });
         }
@@ -1104,6 +1110,7 @@ impl ControlPlane {
     /// # Errors
     /// [`WorkError::NotFound`] for an unknown project or parent; [`WorkError::Domain`] when the
     /// parent is a project ticket (a child of a child) or the workspace ticket was cancelled.
+    #[allow(clippy::too_many_lines)] // one story: parent, ticket, run, commit, announce
     pub async fn create_ticket_under(
         &self,
         create: CreateTicket,
@@ -1133,6 +1140,7 @@ impl ControlPlane {
             },
             agent: project.default_agent.clone(),
             conversation: None,
+            creation: None,
             created_at: now,
         });
         if let Some(parent) = parent {

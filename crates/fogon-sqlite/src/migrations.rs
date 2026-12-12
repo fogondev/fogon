@@ -213,7 +213,53 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_agent_mcp_servers(),
         add_agent_harness(),
         add_workspace_tickets(),
+        add_agent_ticket_creation(),
     ]
+}
+
+/// Migration 40: tickets made by agents (S13, T7.2, D160). An agent gets a nullable `can_create`
+/// (null: the default of its level), and a project or workspace ticket gets the agent and the run
+/// that made it and its depth in the chain of tickets made by agents (all null for a ticket a
+/// person made). An index on the run lets the store count what a run made. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`).
+fn add_agent_ticket_creation() -> Migration {
+    Migration {
+        version: 40,
+        name: "add_agent_ticket_creation",
+        statements: vec![
+            add_to(WorkAgents::Table, null_text_col(WorkAgents::CanCreate)),
+            add_to(WorkTickets::Table, null_text_col(WorkTickets::CreatedBy)),
+            add_to(WorkTickets::Table, null_text_col(WorkTickets::CreatedByRun)),
+            add_to(WorkTickets::Table, null_big_col(WorkTickets::ChainDepth)),
+            create_index(
+                Index::create()
+                    .name("idx_work_tickets_created_by_run")
+                    .table(WorkTickets::Table)
+                    .col(WorkTickets::CreatedByRun)
+                    .take(),
+            ),
+            add_to(
+                WorkWorkspaceTickets::Table,
+                null_text_col(WorkWorkspaceTickets::CreatedBy),
+            ),
+            add_to(
+                WorkWorkspaceTickets::Table,
+                null_text_col(WorkWorkspaceTickets::CreatedByRun),
+            ),
+            add_to(
+                WorkWorkspaceTickets::Table,
+                null_big_col(WorkWorkspaceTickets::ChainDepth),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_workspace_tickets_created_by_run")
+                    .table(WorkWorkspaceTickets::Table)
+                    .col(WorkWorkspaceTickets::CreatedByRun)
+                    .take(),
+            ),
+        ],
+    }
 }
 
 /// Migration 20: the orchestrator's own work (D116 to D131): projects with their key prefix and

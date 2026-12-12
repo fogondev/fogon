@@ -705,3 +705,58 @@ fn a_harness_that_is_not_lean_or_guided_is_refused_and_nothing_changes() {
     assert_eq!((reply.status, reply.code().as_str()), (400, "invalid_body"));
     assert_eq!(daemon.get("/v1/agents/ok", &[]).json()["harness"], "guided");
 }
+
+#[test]
+fn an_agent_has_an_optional_can_create_that_is_set_changed_kept_cleared_and_checked() {
+    let (_home, daemon) = started();
+    let plain = daemon
+        .post("/v1/agents", &json!({"name": "plain"}), &[])
+        .json();
+    assert_eq!(
+        plain["can_create"],
+        Value::Null,
+        "absent: the level's default"
+    );
+
+    let made = daemon.post(
+        "/v1/agents",
+        &json!({"name": "architect", "can_create": "workspace"}),
+        &[],
+    );
+    assert_eq!(made.status, 201, "{}", made.body);
+    assert_eq!(made.json()["can_create"], "workspace");
+
+    // A body that does not name it leaves it as it is.
+    let other = daemon
+        .post("/v1/agents/architect", &json!({"instructions": "x"}), &[])
+        .json();
+    assert_eq!(other["can_create"], "workspace");
+    let changed = daemon
+        .post(
+            "/v1/agents/architect",
+            &json!({"can_create": "projects"}),
+            &[],
+        )
+        .json();
+    assert_eq!(changed["can_create"], "projects");
+    let cleared = daemon
+        .post("/v1/agents/architect", &json!({"can_create": null}), &[])
+        .json();
+    assert_eq!(cleared["can_create"], Value::Null);
+
+    for bad in ["", "all", "Workspace"] {
+        let reply = daemon.post(
+            "/v1/agents",
+            &json!({"name": "bad", "can_create": bad}),
+            &[],
+        );
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{bad:?}: {}",
+            reply.body
+        );
+        assert!(reply.body.contains("can_create"), "{}", reply.body);
+    }
+    assert_eq!(daemon.get("/v1/agents/bad", &[]).status, 404);
+}
