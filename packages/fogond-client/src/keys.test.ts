@@ -16,3 +16,19 @@ describe("the workspaces' keys and paths", () => {
     expect(buildPath(["projects"], { workspace: undefined })).toBe("/v1/projects");
   });
 });
+
+describe("the agents' keys", () => {
+  it("keeps the agents of two workspaces apart under one prefix", () => {
+    expect(keys.agents()).toEqual(["fogond", "agents"]);
+    expect(keys.agents("acme")).toEqual(["fogond", "agents", "acme"]);
+    expect(keys.agentTemplates("acme")).toEqual(["fogond", "agent-templates", "acme"]);
+  });
+
+  it("builds the agent paths with the workspace in the query and the names encoded", () => {
+    expect(buildPath(["agents"], { workspace: "acme" })).toBe("/v1/agents?workspace=acme");
+    expect(buildPath(["agents", "reviewer"])).toBe("/v1/agents/reviewer");
+    expect(buildPath(["projects", "demo", "agents", "reviewer"])).toBe(
+      "/v1/projects/demo/agents/reviewer",
+    );
+  });
+});

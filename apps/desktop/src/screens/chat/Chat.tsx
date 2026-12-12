@@ -391,6 +391,9 @@ export function Chat() {
           actions={
             <>
               <PerspectivesRow lit={current?.perspectives ?? []} />
+              <Button asChild size="sm">
+                <Link to={`/projects/${encodeURIComponent(project)}`}>Settings</Link>
+              </Button>
               <Button size="sm" disabled={create.isPending} onClick={() => create.mutate()}>
                 New chat
               </Button>

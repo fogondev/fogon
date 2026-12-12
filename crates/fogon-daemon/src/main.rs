@@ -3,6 +3,7 @@
 //! Driving adapter (D26). Part C1 of the local API: the server, its security envelope, `health`
 //! and `kitchen` (ADR 0015).
 
+mod agents;
 mod app;
 mod approvals;
 mod chat;

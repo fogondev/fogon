@@ -4,6 +4,7 @@ import { IconButton, Tooltip } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
+  Bot,
   FolderPlus,
   PanelLeftClose,
   PanelLeftOpen,
@@ -44,6 +45,7 @@ const ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 const SECTIONS: { to: string; label: string; icon: ReactNode }[] = [
   { to: "/service", label: "Service", icon: <Soup {...ICON} /> },
   { to: "/activity", label: "Activity", icon: <Activity {...ICON} /> },
+  { to: "/agents", label: "Agents", icon: <Bot {...ICON} /> },
 ];
 
 // The icons sit 28 px from the window's edge in every mode (10 px of panel, 8 px of row, half of the 20 px box), the
