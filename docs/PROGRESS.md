@@ -115,6 +115,20 @@ Fogón gets its own orchestrator (control plane) and runtimes (execution plane, 
 - [ ] Before opening to people Andrew does not know: Apple Developer account (99 USD/year), signed and notarized app (D56)
 - [ ] Exit: someone else sets Fogón up from scratch with the documented onboarding
 
+## Agents platform (D138 to D147)
+
+N user-defined agents per workspace, run isolated and verified. Plan, specs and tasks: `odd/tasks/agents-platform.md`. Blocked: H1 (crypto dependency for secrets, D39) blocks T3.3 and T3.4.
+
+- [ ] P0 Ground: hide Codex, `sbx` found from the app, provider conformance suite
+- [ ] P1 Workspaces and access
+- [ ] P2 Agents as entities, orchestrator as the source of truth
+- [ ] P3 Isolation per agent: sandboxes, secrets, MCP servers, egress
+- [ ] P4 Guardrails
+- [ ] P5 Talk and work
+- [ ] P6 Memory per agent and per project
+- [ ] P7 Workspace tickets and handoff
+- [ ] P8 Triggers
+
 ## Phase 3: measure
 
 - [-] Superseded by D98 (metrics per task, E8). Frozen until v1 (D92). Self-measurement (D85, 2026-12-09): every brigade change is an experiment measured against what we have. Stage 0 in progress: the flow and card template (`docs/experiments/`), the guard lists, the CI check, more eval cases, and real-use monitoring by recipe. The brigade is paused (no new issue promoted) until stage 0 is done.
