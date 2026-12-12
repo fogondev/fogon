@@ -13,6 +13,10 @@ provider and model, and the projects each one works on.
 - **Delete agent** asks for confirmation. The agent is taken off its projects, its tickets lose their
   agent, and its runs stay in Activity. An agent that is the default of a project cannot be deleted
   until another one is.
+- **Memory** (first in the panel while something waits, below the fields otherwise) lists what the agent
+  proposed for its own memory with `scope: agent`, with the ticket each came from. **Approve** moves the
+  proposal into the agent's memory; **Reject** discards it. Nothing reaches an agent's memory without that
+  click (see `docs/usage/memory.md`). With a remote orchestrator the proposals are approved on its machine.
 
 ## Project settings
 
@@ -21,4 +25,4 @@ Open a project's chat and use **Settings**. The Agents section lists the workspa
 that takes new tickets. The default cannot be unassigned.
 
 All of it goes through fogond (`/v1/agents`, `/v1/agent-templates`, `/v1/projects/{project}/agents`,
-`/v1/projects/{project}/default-agent`), scoped with `?workspace=` like projects.
+`/v1/projects/{project}/default-agent`, `/v1/agents/{agent}/memory/proposals`), scoped with `?workspace=` like projects.

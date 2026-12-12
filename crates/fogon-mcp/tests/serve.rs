@@ -287,3 +287,33 @@ fn an_unrelated_secret_in_the_environment_never_reaches_stdout() {
     let output = child.wait_with_output().unwrap();
     assert!(!String::from_utf8_lossy(&output.stdout).contains("tok_leak"));
 }
+
+#[test]
+fn the_memory_tools_offer_a_scope_and_the_call_relays_it_untouched() {
+    let fake = gateway(200, r#"{"content":"proposed","is_error":false}"#);
+    let mut session = Session::start(fake.port);
+    let tools = session.request("tools/list", &json!({}));
+    let remember = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "remember")
+        .unwrap()
+        .clone();
+    let scope = &remember["inputSchema"]["properties"]["scope"];
+    assert_eq!(scope["default"], "project", "{scope}");
+    assert!(
+        remember["inputSchema"].to_string().contains("\"agent\""),
+        "{remember}"
+    );
+    // The agent names a scope, never a space: the gateway fixes the space of the run.
+    session.call(
+        "remember",
+        &json!({"task": "FOGO-1", "text": "a note for later", "scope": "agent"}),
+    );
+    let seen = fake.seen.lock().unwrap();
+    assert_eq!(seen[0].0, "POST /tools/remember HTTP/1.1");
+    let sent: Value = serde_json::from_str(&seen[0].2).unwrap();
+    assert_eq!(sent["scope"], "agent");
+    assert!(sent.get("space").is_none(), "{sent}");
+}

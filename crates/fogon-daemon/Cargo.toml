@@ -17,6 +17,7 @@ path = "src/main.rs"
 axum.workspace = true
 clap.workspace = true
 fogon-app = { path = "../fogon-app" }
+fogon-brasa = { path = "../fogon-brasa" }
 fogon-claude-code = { path = "../fogon-claude-code" }
 fogon-core = { path = "../fogon-core" }
 fogon-github = { path = "../fogon-github" }
@@ -43,6 +44,8 @@ name = "api"
 required-features = ["test-credential-store"]
 
 [dev-dependencies]
+brasa-core = { path = "../brasa/brasa-core" }
+brasa-sqlite = { path = "../brasa/brasa-sqlite" }
 fogon-core = { path = "../fogon-core", features = ["testing"] }
 sqlx.workspace = true
 tempfile.workspace = true

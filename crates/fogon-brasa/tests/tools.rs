@@ -757,3 +757,169 @@ async fn a_workspace_pack_never_exceeds_its_budget() {
         );
     }
 }
+
+// --- T6.3: `scope: agent` writes proposals a person approves (S10, D146) ---
+
+use fogon_brasa::{MemoryReview, ReviewError};
+
+const NOTE: &str = "The reviewer checks migrations before anything else.";
+
+async fn pending_in(store: &SqliteStore, space: &str) -> usize {
+    store
+        .proposals(&SpaceId::new(space).unwrap(), 100)
+        .await
+        .unwrap()
+        .len()
+}
+
+async fn entries_in(store: &SqliteStore, space: &str) -> usize {
+    store
+        .find(&Query::space(SpaceId::new(space).unwrap(), 100))
+        .await
+        .unwrap()
+        .len()
+}
+
+async fn remember_in_agent_scope(memory: &BrasaTools, ticket: &Ticket) -> ToolReply {
+    memory
+        .call(
+            ticket,
+            &call(
+                "remember",
+                &json!({"task": "FOGO-1", "text": NOTE, "scope": "agent"}),
+            ),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn agent_scope_never_writes_the_agent_space_only_a_pending_proposal() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None));
+    let reply = remember_in_agent_scope(&memory, &run_of(&ticket, Some("reviewer"))).await;
+    assert!(!reply.is_error, "{}", reply.content);
+    assert_eq!(entries_in(&store, "acme/agents/reviewer").await, 0);
+    assert_eq!(entries_in(&store, "acme/fogon").await, 0);
+    assert_eq!(pending_in(&store, "acme/agents/reviewer").await, 1);
+    assert_eq!(pending_in(&store, "acme/fogon").await, 0);
+}
+
+#[tokio::test]
+async fn the_agent_of_the_run_is_the_default_agent_of_the_project_when_the_ticket_names_none() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(Some("cook")));
+    let reply = remember_in_agent_scope(&memory, &run_of(&ticket, None)).await;
+    assert!(!reply.is_error, "{}", reply.content);
+    assert_eq!(pending_in(&store, "acme/agents/cook").await, 1);
+}
+
+#[tokio::test]
+async fn a_tainted_run_is_refused_in_agent_scope_and_the_store_is_unchanged() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None)).reading_outside(["fogon".to_owned()]);
+    let reply = remember_in_agent_scope(&memory, &run_of(&ticket, Some("reviewer"))).await;
+    assert!(reply.is_error, "{}", reply.content);
+    assert!(reply.content.contains("untrusted"), "{}", reply.content);
+    assert_eq!(pending_in(&store, "acme/agents/reviewer").await, 0);
+    assert_eq!(entries_in(&store, "acme/agents/reviewer").await, 0);
+    assert_eq!(entries_in(&store, "acme/fogon").await, 0);
+}
+
+#[tokio::test]
+async fn a_run_with_no_agent_asking_for_agent_scope_gets_a_clear_error() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None));
+    let reply = remember_in_agent_scope(&memory, &run_of(&ticket, None)).await;
+    assert!(reply.is_error, "{}", reply.content);
+    assert!(reply.content.contains("no agent"), "{}", reply.content);
+    assert_eq!(pending_in(&store, "acme/fogon").await, 0);
+}
+
+#[tokio::test]
+async fn project_scope_is_unchanged_when_it_is_named() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None));
+    let reply = memory
+        .call(
+            &run_of(&ticket, Some("reviewer")),
+            &call(
+                "remember",
+                &json!({"task": "FOGO-1", "text": NOTE, "scope": "project"}),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(!reply.is_error, "{}", reply.content);
+    assert_eq!(entries_in(&store, "acme/fogon").await, 1);
+    assert_eq!(pending_in(&store, "acme/agents/reviewer").await, 0);
+}
+
+#[tokio::test]
+async fn a_person_lists_approves_and_rejects_the_proposals_of_an_agent() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None));
+    let ticket = run_of(&ticket, Some("reviewer"));
+    remember_in_agent_scope(&memory, &ticket).await;
+    memory
+        .call(
+            &ticket,
+            &call(
+                "remember",
+                &json!({"task": "FOGO-1", "text": "Reject this other note, please.", "scope": "agent"}),
+            ),
+        )
+        .await
+        .unwrap();
+
+    let listed = memory.pending("acme", "reviewer").await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].text, NOTE);
+    assert_eq!(listed[0].agent, "reviewer");
+    assert_eq!(listed[0].ticket.as_deref(), Some("FOGO-1"));
+    // Another agent or another workspace sees nothing of it.
+    assert_eq!(memory.pending("acme", "cook").await.unwrap().len(), 0);
+    assert_eq!(memory.pending("rival", "reviewer").await.unwrap().len(), 0);
+
+    memory
+        .approve("acme", "reviewer", listed[0].id)
+        .await
+        .unwrap();
+    memory
+        .reject("acme", "reviewer", listed[1].id)
+        .await
+        .unwrap();
+    assert_eq!(pending_in(&store, "acme/agents/reviewer").await, 0);
+    assert_eq!(entries_in(&store, "acme/agents/reviewer").await, 1);
+    assert_eq!(entries_in(&store, "acme/fogon").await, 0);
+    // Decided once: a second decision, or one in the wrong workspace, finds nothing.
+    assert!(matches!(
+        memory.approve("acme", "reviewer", listed[0].id).await,
+        Err(ReviewError::NotFound)
+    ));
+    assert!(matches!(
+        memory.reject("rival", "reviewer", listed[1].id).await,
+        Err(ReviewError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn an_approved_proposal_reaches_the_next_pack_of_the_agent() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None));
+    let ticket = run_of(&ticket, Some("reviewer"));
+    remember_in_agent_scope(&memory, &ticket).await;
+    let pack = memory.pack(&ticket, &[]).await.unwrap().unwrap();
+    assert!(!pack.contains("migrations"), "{pack}");
+    let id = memory.pending("acme", "reviewer").await.unwrap()[0].id;
+    memory.approve("acme", "reviewer", id).await.unwrap();
+    let pack = memory.pack(&ticket, &[]).await.unwrap().unwrap();
+    assert!(pack.contains("migrations"), "{pack}");
+}

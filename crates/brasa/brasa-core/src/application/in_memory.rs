@@ -4,7 +4,9 @@ use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
 
-use super::ports::{EventQuery, MemoryStore, Quarantined, Query, StoreError};
+use super::ports::{
+    EventQuery, MemoryStore, NewProposal, Proposal, Quarantined, Query, StoreError,
+};
 use crate::domain::{
     ArchiveReason, Archived, Entry, EntryId, Event, NewEntry, NewEvent, ProfileId, SpaceId,
     Timestamp,
@@ -17,6 +19,8 @@ struct State {
     archive: Vec<Archived>,
     events: Vec<Event>,
     quarantine: Vec<Quarantined>,
+    proposals: Vec<Proposal>,
+    next_proposal: i64,
 }
 
 /// A [`MemoryStore`] that keeps everything in memory. Text search scores an entry by how many
@@ -223,5 +227,40 @@ impl MemoryStore for InMemoryStore {
             .take(limit)
             .cloned()
             .collect())
+    }
+
+    async fn add_proposal(&self, proposal: NewProposal) -> Result<Proposal, StoreError> {
+        let mut state = self.lock()?;
+        state.next_proposal += 1;
+        let proposal = Proposal {
+            id: state.next_proposal,
+            proposal,
+        };
+        state.proposals.push(proposal.clone());
+        Ok(proposal)
+    }
+
+    async fn proposals(&self, space: &SpaceId, limit: usize) -> Result<Vec<Proposal>, StoreError> {
+        let state = self.lock()?;
+        Ok(state
+            .proposals
+            .iter()
+            .filter(|p| &p.proposal.space == space)
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    async fn take_proposal(
+        &self,
+        space: &SpaceId,
+        id: i64,
+    ) -> Result<Option<Proposal>, StoreError> {
+        let mut state = self.lock()?;
+        let found = state
+            .proposals
+            .iter()
+            .position(|p| p.id == id && &p.proposal.space == space);
+        Ok(found.map(|index| state.proposals.remove(index)))
     }
 }

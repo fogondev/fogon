@@ -1,7 +1,7 @@
 //! Turning rows into domain values and back. A row that does not decode is reported as corrupt,
 //! never guessed.
 
-use brasa_core::application::ports::{Quarantined, StoreError};
+use brasa_core::application::ports::{NewProposal, Proposal, Quarantined, StoreError};
 use brasa_core::domain::{
     AgentId, ArchiveReason, Archived, Entry, EntryId, Event, EventKind, Evidence, NewEvent,
     ProfileId, Provenance, SpaceId, TaskId, Tier, Timestamp,
@@ -116,5 +116,20 @@ pub(crate) fn quarantined(row: &SqliteRow) -> Result<Quarantined, StoreError> {
         evidence: from_json::<Vec<Evidence>>("evidence", &get::<String>(row, "evidence")?)?,
         reason: get(row, "reason")?,
         at: Timestamp::from_unix(get(row, "at")?),
+    })
+}
+
+/// A pending proposal from a `proposals` row.
+pub(crate) fn proposal(row: &SqliteRow) -> Result<Proposal, StoreError> {
+    Ok(Proposal {
+        id: get(row, "id")?,
+        proposal: NewProposal {
+            space: ident(get(row, "space")?, SpaceId::new)?,
+            profile: ident(get(row, "profile")?, ProfileId::new)?,
+            agent: ident(get(row, "agent")?, AgentId::new)?,
+            task: optional(get(row, "task")?, TaskId::new)?,
+            text: get(row, "text")?,
+            at: Timestamp::from_unix(get(row, "at")?),
+        },
     })
 }

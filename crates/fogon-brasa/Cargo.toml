@@ -13,13 +13,14 @@ publish.workspace = true
 async-trait.workspace = true
 brasa-core = { path = "../brasa/brasa-core" }
 brasa-mcp = { path = "../brasa/brasa-mcp" }
+brasa-sqlite = { path = "../brasa/brasa-sqlite" }
 fogon-core = { path = "../fogon-core" }
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
-brasa-sqlite = { path = "../brasa/brasa-sqlite" }
 fogon-core = { path = "../fogon-core", features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

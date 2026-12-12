@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use brasa_core::application::{CloseTask, Lesson, LessonLink};
+use brasa_core::application::{BrasaError, CloseTask, Lesson, LessonLink};
 use brasa_core::domain::{
     AgentId, ContextPack, ContextRequest, IdError, ProfileId, SpaceId, TaskId, render_pack,
 };
@@ -117,6 +117,8 @@ struct RunHost {
     identity: Identity,
     ticket: String,
     tainted: bool,
+    /// The space of the agent the run belongs to, when it has one (D146).
+    agent_space: Option<SpaceId>,
 }
 
 #[async_trait]
@@ -137,6 +139,12 @@ impl Host for RunHost {
 
     async fn tainted(&self) -> Result<bool, HostError> {
         Ok(self.tainted)
+    }
+
+    async fn agent_space(&self) -> Result<SpaceId, HostError> {
+        self.agent_space.clone().ok_or_else(|| {
+            HostError("this run belongs to no agent, so there is no agent memory".to_owned())
+        })
     }
 }
 
@@ -192,11 +200,19 @@ impl BrasaTools {
             None => DEFAULT_WORKSPACE.to_owned(),
         };
         let identity = project_identity(&workspace, &ticket.project).map_err(|e| e.to_string())?;
+        // The run fixes the agent, and with it the space; the call never names either (D107).
+        let agent_space = match self.agent_of_run(ticket).await? {
+            Some(agent) => {
+                Some(agent_space(&workspace, agent.as_str()).map_err(|e| e.to_string())?)
+            }
+            None => None,
+        };
         Ok(RunHost {
             workspace,
             identity,
             ticket: ticket.key.to_string(),
             tainted: self.network.contains(&ticket.project),
+            agent_space,
         })
     }
 }
@@ -448,4 +464,124 @@ impl MemoryPacks for BrasaTools {
             render_pack(&pack)
         )))
     }
+}
+
+/// A proposal for an agent's memory that waits for a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingProposal {
+    /// Its id, for approving or rejecting it.
+    pub id: i64,
+    /// The agent whose memory it would join.
+    pub agent: String,
+    /// The proposed text.
+    pub text: String,
+    /// The ticket of the run it came from.
+    pub ticket: Option<String>,
+    /// When it was proposed, in Unix seconds.
+    pub created_at: i64,
+}
+
+/// Why a decision on a proposal failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReviewError {
+    /// No such proposal waits for that agent: it was decided already, or never existed.
+    #[error("no such proposal")]
+    NotFound,
+    /// A name is not valid.
+    #[error("{0}")]
+    Invalid(String),
+    /// Memory could not be read or written.
+    #[error("{0}")]
+    Unavailable(String),
+}
+
+/// What a person does with the proposals for agent memory (D146): the only way into an agent
+/// space.
+#[async_trait]
+pub trait MemoryReview: Send + Sync {
+    /// The proposals waiting for `agent` of `workspace`, oldest first.
+    ///
+    /// # Errors
+    /// When a name is invalid or memory cannot be read.
+    async fn pending(
+        &self,
+        workspace: &str,
+        agent: &str,
+    ) -> Result<Vec<PendingProposal>, ReviewError>;
+
+    /// Approves proposal `id`: it becomes an entry of the agent's space.
+    ///
+    /// # Errors
+    /// [`ReviewError::NotFound`] when it is not waiting for that agent.
+    async fn approve(&self, workspace: &str, agent: &str, id: i64) -> Result<(), ReviewError>;
+
+    /// Rejects proposal `id`: it is discarded.
+    ///
+    /// # Errors
+    /// [`ReviewError::NotFound`] when it is not waiting for that agent.
+    async fn reject(&self, workspace: &str, agent: &str, id: i64) -> Result<(), ReviewError>;
+}
+
+fn review_space(workspace: &str, agent: &str) -> Result<SpaceId, ReviewError> {
+    agent_space(workspace, agent).map_err(|e| ReviewError::Invalid(e.to_string()))
+}
+
+fn review_error(error: BrasaError) -> ReviewError {
+    match error {
+        BrasaError::NotFound(_) => ReviewError::NotFound,
+        other => ReviewError::Unavailable(other.to_string()),
+    }
+}
+
+#[async_trait]
+impl MemoryReview for BrasaTools {
+    async fn pending(
+        &self,
+        workspace: &str,
+        agent: &str,
+    ) -> Result<Vec<PendingProposal>, ReviewError> {
+        let space = review_space(workspace, agent)?;
+        let found = self.memory.proposals(&space).await.map_err(review_error)?;
+        Ok(found
+            .into_iter()
+            .map(|p| PendingProposal {
+                id: p.id,
+                agent: agent.to_owned(),
+                text: p.proposal.text,
+                ticket: p.proposal.task.map(|t| t.to_string()),
+                created_at: p.proposal.at.unix(),
+            })
+            .collect())
+    }
+
+    async fn approve(&self, workspace: &str, agent: &str, id: i64) -> Result<(), ReviewError> {
+        let space = review_space(workspace, agent)?;
+        self.memory
+            .approve(&space, id)
+            .await
+            .map(|_| ())
+            .map_err(review_error)
+    }
+
+    async fn reject(&self, workspace: &str, agent: &str, id: i64) -> Result<(), ReviewError> {
+        let space = review_space(workspace, agent)?;
+        self.memory.reject(&space, id).await.map_err(review_error)
+    }
+}
+
+/// Opens `memory.db` at `path` for the person's review of agent proposals: the same file the
+/// orchestrator's Brasa writes (one process, one writer at a time through SQLite's own lock).
+///
+/// # Errors
+/// When the database cannot be opened.
+pub async fn open_review(path: &std::path::Path) -> Result<Arc<dyn MemoryReview>, String> {
+    use brasa_core::Brasa;
+    use brasa_core::application::ports::{NoEvidence, SystemClock};
+    use brasa_core::domain::Policy;
+
+    let store = brasa_sqlite::SqliteStore::open(path)
+        .await
+        .map_err(|e| e.to_string())?;
+    let brasa = Brasa::new(store, NoEvidence, SystemClock, Policy::default());
+    Ok(Arc::new(BrasaTools::new(Arc::new(brasa))))
 }
