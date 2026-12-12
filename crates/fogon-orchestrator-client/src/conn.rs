@@ -58,6 +58,7 @@ pub(crate) enum Wait {
     Open,
 }
 
+#[derive(Clone)]
 pub(crate) struct Connection {
     client: Client,
     base_url: String,

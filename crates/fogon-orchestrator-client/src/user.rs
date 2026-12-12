@@ -21,7 +21,7 @@ use crate::conn::{Connection, Subject, Timeouts, Wait};
 use crate::stream::EventStream;
 
 /// A client of the user routes (and, with an admin token, the token routes).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct UserClient {
     conn: Connection,
     /// The workspace the routes name; none uses the paths without one, which mean the token's
@@ -127,6 +127,13 @@ impl UserClient {
     pub fn with_workspace(mut self, workspace: WorkspaceName) -> Self {
         self.workspace = Some(workspace);
         self
+    }
+
+    /// A copy of this client working in `workspace`; the original keeps its own. The daemon holds
+    /// one client and asks it for the workspace each request names.
+    #[must_use]
+    pub fn in_workspace(&self, workspace: WorkspaceName) -> Self {
+        self.clone().with_workspace(workspace)
     }
 
     /// The workspace the client names, if any.

@@ -36,5 +36,12 @@ export const keys = {
       : (["fogond", "projects", workspace] as const),
   /** The workspaces of the orchestrator (`listWorkspaces`). */
   workspaces: () => ["fogond", "workspaces"] as const,
+  /** The agents, of one workspace when it is named; `agents()` alone is the prefix of every workspace's list. */
+  agents: (workspace?: string) =>
+    workspace === undefined
+      ? (["fogond", "agents"] as const)
+      : (["fogond", "agents", workspace] as const),
+  /** The templates an agent can be created from, in one workspace. */
+  agentTemplates: (workspace?: string) => ["fogond", "agent-templates", workspace] as const,
   syncPlan: () => ["fogond", "sync-plan"] as const,
 };

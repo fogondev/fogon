@@ -1,0 +1,87 @@
+import { buildPath, type components, type FogondClient, keys } from "@fogon/fogond-client";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { useWorkspaceScope } from "../../app/workspace-scope.ts";
+
+export type Agent = components["schemas"]["Agent"];
+export type AgentTemplate = components["schemas"]["AgentTemplate"];
+export type AgentCreate = components["schemas"]["AgentCreate"];
+export type AgentUpdate = components["schemas"]["AgentUpdate"];
+
+/** The template an agent starts from when none is picked (S12): it always ships. */
+export const GENERIC_TEMPLATE = "generic";
+
+/** `1 to 32 characters of a-z0-9-, starting with a letter`: the daemon's rule for an agent's name. */
+const AGENT_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** Whether `value` is a name the daemon accepts for an agent. */
+export function isAgentName(value: string): boolean {
+  return AGENT_NAME.test(value);
+}
+
+/** The path of the agents of `workspace`, or of one of them. */
+export function agentsPath(workspace: string, name?: string): string {
+  return buildPath(name === undefined ? ["agents"] : ["agents", name], { workspace });
+}
+
+/** The agents of one workspace (`listAgents`). */
+export async function fetchAgents(client: FogondClient, workspace: string): Promise<Agent[]> {
+  const doc = await client.get<{ agents: Agent[] }>(agentsPath(workspace));
+  return doc.agents ?? [];
+}
+
+/** The agents of the workspace the human is in; nothing is asked before the workspaces are known. */
+export function useAgents() {
+  const client = useFogond();
+  const connection = useConnectionState();
+  const scope = useWorkspaceScope();
+  const ready = connection.kind === "connected" && !connection.setupMode && scope.settled;
+  return {
+    workspace: scope.current,
+    query: useQuery({
+      queryKey: keys.agents(scope.current),
+      queryFn: () => fetchAgents(client, scope.current),
+      enabled: ready,
+    }),
+  };
+}
+
+/** The templates of the workspace (`listAgentTemplates`). */
+export function useTemplates(workspace: string, enabled = true) {
+  const client = useFogond();
+  const connection = useConnectionState();
+  const ready = connection.kind === "connected" && !connection.setupMode;
+  return useQuery({
+    queryKey: keys.agentTemplates(workspace),
+    queryFn: async () => {
+      const doc = await client.get<{ templates: AgentTemplate[] }>(
+        buildPath(["agent-templates"], { workspace }),
+      );
+      return doc.templates ?? [];
+    },
+    enabled: ready && enabled,
+  });
+}
+
+/** Refreshes every list of agents (and the projects, whose chats follow the default agent). */
+export function useRefreshAgents(): () => Promise<void> {
+  const queryClient = useQueryClient();
+  return async () => {
+    await queryClient.invalidateQueries({ queryKey: keys.agents() });
+  };
+}
+
+/** "claude-code · opus": the provider and, when one is set, the model. */
+export function modelLabel(agent: Agent): string {
+  const { provider, model } = agent.profile;
+  return model === null ? provider : `${provider} · ${model}`;
+}
+
+/** The projects an agent is assigned to as a short line: the first two names, then how many more. */
+export function projectsLine(projects: readonly string[]): string | null {
+  if (projects.length === 0) {
+    return null;
+  }
+  const shown = projects.slice(0, 2).join(", ");
+  return projects.length > 2 ? `${shown} +${projects.length - 2}` : shown;
+}

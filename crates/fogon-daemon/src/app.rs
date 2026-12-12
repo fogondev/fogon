@@ -29,6 +29,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::agents;
 use crate::approvals::{Approvals, Failure as ApprovalFailure};
 use crate::chat::{Chat, ChatFailure, SendInvalid, SendRequest, idempotency_key};
 use crate::engine::FireFailure;
@@ -44,7 +45,7 @@ use crate::swap::Swap;
 use crate::sync;
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "2.2.0";
+pub(crate) const CONTRACT_VERSION: &str = "2.3.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [
@@ -120,6 +121,23 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/workspaces", get(workspaces))
         .route("/v1/projects/{project}", delete(projects::remove))
         .route("/v1/projects/{project}/tickets", post(fire_ticket))
+        .route("/v1/agents", get(agents::list).post(agents::create))
+        .route(
+            "/v1/agents/{agent}",
+            get(agents::get_one)
+                .post(agents::update)
+                .delete(agents::delete),
+        )
+        .route("/v1/agent-templates", get(agents::templates))
+        .route("/v1/projects/{project}/agents", post(agents::assign))
+        .route(
+            "/v1/projects/{project}/agents/{agent}",
+            delete(agents::unassign),
+        )
+        .route(
+            "/v1/projects/{project}/default-agent",
+            post(agents::set_default),
+        )
         .route("/v1/sync/plan", get(sync::plan))
         .route("/v1/sync", post(sync::apply))
         .route("/v1/activity", get(activity))

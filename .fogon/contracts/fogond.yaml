@@ -1,3 +1,7 @@
+# T2.5 (agents in the desktop, S1, S12, D138; 2.3.0, additive): `listAgents`, `createAgent`, `getAgent`, `updateAgent`,
+# `deleteAgent`, `listAgentTemplates`, `assignAgent`, `unassignAgent` and `setDefaultAgent` are new, with the schemas
+# `Agent`, `AgentTemplate`, `AgentCreate`, `AgentUpdate` and `AgentRef`. Writes use `POST` and `DELETE` only (the
+# daemon allows no other method), so an edit is `POST /v1/agents/{agent}`.
 # T1.4 (workspaces in the desktop, D140; still 2.1.0, additive): `GET /v1/workspaces` (`listWorkspaces`) is new, `listProjects`
 # takes an optional `workspace` filter and `ProjectEntry` gains `workspace`.
 # R8 (the orchestrator exit, removal; still 2.1.0, changed in place like R5 and R6): the previous orchestrator's
@@ -71,7 +75,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 2.2.0
+  version: 2.3.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -92,6 +96,7 @@ tags:
   - name: setup
   - name: projects
   - name: sync
+  - name: agents
   - name: kitchen
   - name: service
   - name: activity
@@ -610,6 +615,191 @@ paths:
                   sync_needed: { type: boolean, const: true }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/agents:
+    get:
+      tags: [agents]
+      operationId: listAgents
+      x-fogon-part: AG1
+      summary: The agents of a workspace, by name (D138).
+      description: >-
+        Each agent says the projects it is assigned to and the ones that have it as their default. `workspace` names
+        the workspace (`default` when it is left out); a name that is not a workspace name is `400 invalid_query`.
+        In setup mode this is `409 setup_required`; `502 orchestrator_unavailable` when a remote orchestrator cannot
+        be read or refuses the token.
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceQuery"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agents]
+                properties:
+                  agents:
+                    type: array
+                    items: { $ref: "#/components/schemas/Agent" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [agents, writes]
+      operationId: createAgent
+      x-fogon-part: AG1
+      summary: Creates an agent from a template (S12).
+      description: >-
+        The generic template when `template` is left out, so an agent is never born empty; what the body gives
+        replaces what the template gives. `404 not_found` for an unknown template or workspace, `409 conflict` when the
+        workspace already has an agent of that name, `400 invalid_name` for a name that is not 1 to 32 characters of
+        `a-z0-9-` starting with a letter, `400 invalid_body` for anything else the body gets wrong (an unknown member,
+        `max_parallel_runs` of 0).
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceQuery"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentCreate" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Agent" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/agents/{agent}:
+    parameters:
+      - $ref: "#/components/parameters/Agent"
+      - $ref: "#/components/parameters/WorkspaceQuery"
+    get:
+      tags: [agents]
+      operationId: getAgent
+      x-fogon-part: AG1
+      summary: One agent of the workspace. `404 not_found` when it has none of that name.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Agent" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [agents, writes]
+      operationId: updateAgent
+      x-fogon-part: AG1
+      summary: Edits an agent; what the body names changes, the rest stays.
+      description: >-
+        The template an agent came from and its name never change. `model`, `effort` and `max_parallel_runs` take
+        `null` to clear them (no cap for the last). `404 not_found` when the workspace has no such agent,
+        `400 invalid_body` for an unknown member or a `max_parallel_runs` of 0.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentUpdate" }
+      responses:
+        "200":
+          description: The agent as it is now.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Agent" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [agents, writes]
+      operationId: deleteAgent
+      x-fogon-part: AG1
+      summary: Deletes an agent.
+      description: >-
+        Its assignments and the tickets that named it go with it. `409 conflict` while a project has it as its
+        default (make another one the default first), `404 not_found` when there is no such agent.
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/agent-templates:
+    get:
+      tags: [agents]
+      operationId: listAgentTemplates
+      x-fogon-part: AG1
+      summary: The templates an agent can be created from, by name (S12). `generic` always ships.
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceQuery"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [templates]
+                properties:
+                  templates:
+                    type: array
+                    items: { $ref: "#/components/schemas/AgentTemplate" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects/{project}/agents:
+    parameters:
+      - $ref: "#/components/parameters/Project"
+    post:
+      tags: [agents, writes]
+      operationId: assignAgent
+      x-fogon-part: AG1
+      summary: Assigns an agent of the project's workspace to the project; twice changes nothing.
+      description: >-
+        The workspace is the one the orchestrator holds the project in. `404 not_found` for a project the
+        orchestrator does not hold or an agent that is not in its workspace.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentRef" }
+      responses:
+        "200":
+          description: The agent as it is now.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Agent" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects/{project}/agents/{agent}:
+    parameters:
+      - $ref: "#/components/parameters/Project"
+      - $ref: "#/components/parameters/Agent"
+    delete:
+      tags: [agents, writes]
+      operationId: unassignAgent
+      x-fogon-part: AG1
+      summary: Takes an agent off a project.
+      description: >-
+        `409 conflict` for the project's default agent (choose another default first), `404 not_found` when the
+        agent is not assigned or the project is unknown.
+      responses:
+        "204": { description: Taken off. }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects/{project}/default-agent:
+    parameters:
+      - $ref: "#/components/parameters/Project"
+    post:
+      tags: [agents, writes]
+      operationId: setDefaultAgent
+      x-fogon-part: AG1
+      summary: Makes an agent the default of a project; the project's next tickets go to it.
+      description: The agent is assigned to the project when it was not. `404 not_found` as `assignAgent`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentRef" }
+      responses:
+        "200":
+          description: The agent as it is now.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Agent" }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/sync/plan:
     get:
       tags: [sync]
@@ -1117,11 +1307,17 @@ components:
       required: true
       description: A project name, as `listProjects` returns it.
       schema: { type: string, minLength: 1, maxLength: 64 }
+    WorkspaceQuery:
+      name: workspace
+      in: query
+      required: false
+      description: The workspace the route works in; `default` when it is left out.
+      schema: { type: string, minLength: 1, maxLength: 32, pattern: "^[a-z][a-z0-9-]*$" }
     Agent:
       name: agent
       in: path
       required: true
-      description: An agent name of `factory.yaml`.
+      description: The name of an agent of the workspace, as `listAgents` returns it.
       schema: { type: string, minLength: 1, maxLength: 64 }
     IssueKey:
       name: key
@@ -1370,6 +1566,117 @@ components:
       required: [name]
       properties:
         name: { type: string }
+
+    AgentName:
+      type: string
+      minLength: 1
+      maxLength: 32
+      pattern: "^[a-z][a-z0-9-]*$"
+
+    AgentProfile:
+      type: object
+      required: [provider, model, effort]
+      properties:
+        provider: { type: string, description: "The provider that runs it, such as `claude-code`." }
+        model:
+          type: [string, "null"]
+          description: The model; the provider's own default when null.
+        effort:
+          type: [string, "null"]
+          description: The reasoning effort (`low`, `medium`, `high`); the provider's default when null.
+
+    AgentTalk:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: { type: boolean, description: Whether the agent can be talked to. }
+
+    Agent:
+      type: object
+      required:
+        - workspace
+        - name
+        - template
+        - instructions
+        - skills
+        - profile
+        - max_parallel_runs
+        - talk
+        - projects
+        - default_for
+        - created_at
+        - updated_at
+      properties:
+        workspace: { type: string }
+        name: { $ref: "#/components/schemas/AgentName" }
+        template:
+          type: [string, "null"]
+          description: The template it was created from; an edit never changes it.
+        instructions: { type: string, x-fogon-untrusted: true }
+        skills:
+          type: array
+          items: { type: string }
+        profile: { $ref: "#/components/schemas/AgentProfile" }
+        max_parallel_runs:
+          type: [integer, "null"]
+          minimum: 1
+          description: How many of its runs may be active at once; no cap when null.
+        talk: { $ref: "#/components/schemas/AgentTalk" }
+        projects:
+          type: array
+          description: The projects it is assigned to, by name.
+          items: { type: string }
+        default_for:
+          type: array
+          description: The projects that have it as their default agent.
+          items: { type: string }
+        created_at: { $ref: "#/components/schemas/NullableTimestamp" }
+        updated_at: { $ref: "#/components/schemas/NullableTimestamp" }
+
+    AgentTemplate:
+      type: object
+      required: [name, description]
+      properties:
+        name: { type: string }
+        description: { type: string, x-fogon-untrusted: true }
+
+    AgentCreate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { $ref: "#/components/schemas/AgentName" }
+        template: { type: string, description: The template to start from; `generic` when left out. }
+        instructions: { type: string }
+        skills:
+          type: array
+          items: { type: string }
+        provider: { type: string, minLength: 1 }
+        model: { type: string }
+        effort: { type: string }
+        max_parallel_runs: { type: integer, minimum: 1 }
+        talk: { $ref: "#/components/schemas/AgentTalk" }
+
+    AgentUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        instructions: { type: string }
+        skills:
+          type: array
+          items: { type: string }
+        provider: { type: string, minLength: 1 }
+        model: { type: [string, "null"] }
+        effort: { type: [string, "null"] }
+        max_parallel_runs: { type: [integer, "null"], minimum: 1 }
+        talk: { $ref: "#/components/schemas/AgentTalk" }
+
+    AgentRef:
+      type: object
+      additionalProperties: false
+      required: [agent]
+      properties:
+        agent: { $ref: "#/components/schemas/AgentName" }
 
     ProjectEntry:
       type: object

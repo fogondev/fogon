@@ -271,3 +271,59 @@ async fn a_daemon_that_cannot_reach_the_orchestrator_says_so_and_recovers() {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_agents_of_a_remote_orchestrator_are_managed_through_the_daemon() {
+    let orchestrator = Orchestrator::start().await;
+    let home = Home::new();
+    let daemon = daemon(&home, &orchestrator);
+    // The factory's project is on the orchestrator once the first read of the templates works.
+    until_ok(&daemon, None, "/v1/agent-templates");
+    until_ok(&daemon, None, "/v1/chat/demo");
+
+    let created = daemon.post("/v1/agents", &json!({"name": "remote-helper"}), &[]);
+    assert_eq!(created.status, 201, "{}", created.body);
+    assert_eq!(created.json()["template"], "generic");
+    let with_model = daemon.post(
+        "/v1/agents",
+        &json!({"name": "modeled", "model": "opus"}),
+        &[],
+    );
+    assert_eq!(with_model.status, 201, "{}", with_model.body);
+    assert_eq!(with_model.json()["profile"]["model"], "opus");
+
+    let default = until_ok(&daemon, None, "/v1/agents");
+    let names = |list: &Value| -> Vec<String> {
+        list["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|agent| agent["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(names(&default).contains(&"remote-helper".to_owned()));
+    assert!(names(&default).contains(&"modeled".to_owned()));
+
+    let assigned = daemon.post(
+        "/v1/projects/demo/agents",
+        &json!({"agent": "remote-helper"}),
+        &[],
+    );
+    assert_eq!(assigned.status, 200, "{}", assigned.body);
+    assert_eq!(assigned.json()["projects"], json!(["demo"]));
+    let edited = daemon.post(
+        "/v1/agents/remote-helper",
+        &json!({"instructions": "Be brief."}),
+        &[],
+    );
+    assert_eq!(edited.json()["instructions"], "Be brief.");
+    assert_eq!(
+        daemon
+            .delete("/v1/projects/demo/agents/remote-helper")
+            .status,
+        204
+    );
+    assert_eq!(daemon.delete("/v1/agents/remote-helper").status, 204);
+    let gone = daemon.get("/v1/agents/remote-helper", &[]);
+    assert_eq!(gone.status, 404, "{}", gone.body);
+}

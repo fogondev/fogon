@@ -29,6 +29,7 @@ use fogon_core::work::domain::{DEFAULT_WORKSPACE, Origin, TicketStatus, Workspac
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
 
+use crate::agents::{AgentDesk, LocalDesk, RemoteDesk};
 use crate::approvals::{AgentsSetup, Approvals, Live};
 use crate::chat::Chat;
 use crate::events::EventLog;
@@ -116,6 +117,9 @@ pub(crate) trait WorkspaceList: Send + Sync {
     /// The `default` workspace as the target of a sync (D139): the control plane in this process
     /// or the remote orchestrator, through the same planning and apply code.
     fn sync_target(&self) -> Box<dyn DeclarativeTarget + '_>;
+
+    /// The agents of one workspace (S1, D140), for the desktop.
+    fn desk(&self, workspace: &WorkspaceName) -> Box<dyn AgentDesk>;
 }
 
 /// Local mode: the control plane inside this process.
@@ -134,6 +138,10 @@ impl WorkspaceList for LocalWorkspaces {
     fn sync_target(&self) -> Box<dyn DeclarativeTarget + '_> {
         Box::new(PlaneTarget::new(self.0.clone(), WorkspaceName::default()))
     }
+
+    fn desk(&self, workspace: &WorkspaceName) -> Box<dyn AgentDesk> {
+        Box::new(LocalDesk::new(self.0.clone(), workspace.clone()))
+    }
 }
 
 /// Remote mode: the workspaces the user's token can see.
@@ -148,6 +156,10 @@ impl WorkspaceList for RemoteWorkspaces {
 
     fn sync_target(&self) -> Box<dyn DeclarativeTarget + '_> {
         Box::new(&self.0)
+    }
+
+    fn desk(&self, workspace: &WorkspaceName) -> Box<dyn AgentDesk> {
+        Box::new(RemoteDesk(self.0.in_workspace(workspace.clone())))
     }
 }
 
@@ -338,6 +350,11 @@ impl Engine {
         names.dedup();
         names.insert(0, DEFAULT_WORKSPACE.to_owned());
         Ok(names)
+    }
+
+    /// The agents of `workspace` (S1, D140).
+    pub(crate) fn agent_desk(&self, workspace: &WorkspaceName) -> Box<dyn AgentDesk> {
+        self.reach.workspaces.desk(workspace)
     }
 
     /// What `fogon sync` would change in the orchestrator for `factory` (D95). Reads only.

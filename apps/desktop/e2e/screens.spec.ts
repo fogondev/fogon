@@ -345,6 +345,83 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
   }
 });
 
+/**
+ * A workspace with three agents besides the one the project came with: a reviewer that talks and has limits, an
+ * architect, and a plain one from the generic template. The first two work on the project `fogon`.
+ */
+async function agentsSeed(world: World): Promise<void> {
+  await world.api("POST", "/v1/agents", {
+    name: "reviewer",
+    template: "generic",
+    instructions:
+      "You review pull requests. Read the diff and the ticket, say what to change and why, and approve only what meets the criteria.\n\nNever merge: merging is the human's decision.",
+    skills: ["qa", "security"],
+    profile: { provider: "claude-code", model: "opus", effort: "high" },
+    max_parallel_runs: 2,
+    talk: { enabled: true },
+  });
+  await world.api("POST", "/v1/agents", {
+    name: "architect",
+    template: "generic",
+    skills: ["architecture"],
+    profile: { provider: "claude-code", model: "sonnet" },
+  });
+  await world.api("POST", "/v1/agents", { name: "docs-writer", template: "generic" });
+  await world.api("PUT", "/v1/projects/fogon/agents/reviewer");
+  await world.api("PUT", "/v1/projects/fogon/agents/architect");
+}
+
+test("captures the agents screen, its create dialog and edit panel, and the project's agents", async ({
+  page,
+}) => {
+  test.setTimeout(300_000);
+  const kitchen = new Kitchen([], agentsSeed);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+
+    const table = page.getByRole("table", { name: "Agents" });
+    await page.goto("/agents");
+    await expect(table.getByText("docs-writer")).toBeVisible({ timeout: 30_000 });
+    await capture(page, "agents", async () => {
+      await expect(table.getByText("reviewer")).toBeVisible();
+      await expect(table.getByText("claude-code · opus")).toBeVisible();
+    });
+
+    // The edit panel: beside the list from 1100 px, over it below.
+    await page.goto("/agents/reviewer");
+    const panel = page.getByRole("region", { name: "reviewer" });
+    await capture(page, "agents-edit", async () => {
+      await expect(panel.getByLabel("Instructions")).toBeVisible({ timeout: 30_000 });
+      await expect(panel.getByLabel("Skills")).toHaveValue("qa, security");
+    });
+
+    // The create dialog, open on the generic template.
+    await page.goto("/agents");
+    await expect(table.getByText("docs-writer")).toBeVisible({ timeout: 30_000 });
+    await capture(page, "agents-create", async () => {
+      const dialog = page.getByRole("dialog", { name: "New agent" });
+      if (!(await dialog.isVisible())) {
+        await page.getByRole("button", { name: "New agent" }).click();
+      }
+      await expect(dialog.getByRole("combobox", { name: "Template" })).toContainText("generic");
+      await dialog.getByLabel("Name").fill("release-notes");
+    });
+    await page.keyboard.press("Escape");
+
+    // The project's settings: which agents work on it, and its default.
+    await page.goto("/projects/fogon");
+    const rows = page.getByRole("list", { name: "Agents of the project" });
+    await capture(page, "project-agents", async () => {
+      await expect(rows.getByText("reviewer")).toBeVisible({ timeout: 30_000 });
+      await expect(rows.getByText("docs-writer")).toBeVisible();
+    });
+  } finally {
+    kitchen.stop();
+  }
+});
+
 /** The commit the gates approved on FOGO-1: PR #41 is still at it; PR #42 moved after the checks. */
 const CHECKED = "9c41e0b7d2f86a35c1e4b09d7a62f38e15c0d4a2";
 const MOVED = "e73b5a90c18d42f6b3a07e5d91c26f84ab03d7e1";

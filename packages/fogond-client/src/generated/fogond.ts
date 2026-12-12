@@ -392,6 +392,149 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The agents of a workspace, by name (D138).
+         * @description Each agent says the projects it is assigned to and the ones that have it as their default. `workspace` names the workspace (`default` when it is left out); a name that is not a workspace name is `400 invalid_query`. In setup mode this is `409 setup_required`; `502 orchestrator_unavailable` when a remote orchestrator cannot be read or refuses the token.
+         */
+        get: operations["listAgents"];
+        put?: never;
+        /**
+         * Creates an agent from a template (S12).
+         * @description The generic template when `template` is left out, so an agent is never born empty; what the body gives replaces what the template gives. `404 not_found` for an unknown template or workspace, `409 conflict` when the workspace already has an agent of that name, `400 invalid_name` for a name that is not 1 to 32 characters of `a-z0-9-` starting with a letter, `400 invalid_body` for anything else the body gets wrong (an unknown member, `max_parallel_runs` of 0).
+         */
+        post: operations["createAgent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{agent}": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+            };
+            cookie?: never;
+        };
+        /** One agent of the workspace. `404 not_found` when it has none of that name. */
+        get: operations["getAgent"];
+        put?: never;
+        /**
+         * Edits an agent; what the body names changes, the rest stays.
+         * @description The template an agent came from and its name never change. `model`, `effort` and `max_parallel_runs` take `null` to clear them (no cap for the last). `404 not_found` when the workspace has no such agent, `400 invalid_body` for an unknown member or a `max_parallel_runs` of 0.
+         */
+        post: operations["updateAgent"];
+        /**
+         * Deletes an agent.
+         * @description Its assignments and the tickets that named it go with it. `409 conflict` while a project has it as its default (make another one the default first), `404 not_found` when there is no such agent.
+         */
+        delete: operations["deleteAgent"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The templates an agent can be created from, by name (S12). `generic` always ships. */
+        get: operations["listAgentTemplates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project}/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A project name, as `listProjects` returns it. */
+                project: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Assigns an agent of the project's workspace to the project; twice changes nothing.
+         * @description The workspace is the one the orchestrator holds the project in. `404 not_found` for a project the orchestrator does not hold or an agent that is not in its workspace.
+         */
+        post: operations["assignAgent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project}/agents/{agent}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A project name, as `listProjects` returns it. */
+                project: components["parameters"]["Project"];
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Takes an agent off a project.
+         * @description `409 conflict` for the project's default agent (choose another default first), `404 not_found` when the agent is not assigned or the project is unknown.
+         */
+        delete: operations["unassignAgent"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project}/default-agent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A project name, as `listProjects` returns it. */
+                project: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Makes an agent the default of a project; the project's next tickets go to it.
+         * @description The agent is assigned to the project when it was not. `404 not_found` as `assignAgent`.
+         */
+        post: operations["setDefaultAgent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/sync/plan": {
         parameters: {
             query?: never;
@@ -829,6 +972,65 @@ export interface components {
         Workspace: {
             name: string;
         };
+        AgentName: string;
+        AgentProfile: {
+            /** @description The provider that runs it, such as `claude-code`. */
+            provider: string;
+            /** @description The model; the provider's own default when null. */
+            model: string | null;
+            /** @description The reasoning effort (`low`, `medium`, `high`); the provider's default when null. */
+            effort: string | null;
+        };
+        AgentTalk: {
+            /** @description Whether the agent can be talked to. */
+            enabled: boolean;
+        };
+        Agent: {
+            workspace: string;
+            name: components["schemas"]["AgentName"];
+            /** @description The template it was created from; an edit never changes it. */
+            template: string | null;
+            instructions: string;
+            skills: string[];
+            profile: components["schemas"]["AgentProfile"];
+            /** @description How many of its runs may be active at once; no cap when null. */
+            max_parallel_runs: number | null;
+            talk: components["schemas"]["AgentTalk"];
+            /** @description The projects it is assigned to, by name. */
+            projects: string[];
+            /** @description The projects that have it as their default agent. */
+            default_for: string[];
+            created_at: components["schemas"]["NullableTimestamp"];
+            updated_at: components["schemas"]["NullableTimestamp"];
+        };
+        AgentTemplate: {
+            name: string;
+            description: string;
+        };
+        AgentCreate: {
+            name: components["schemas"]["AgentName"];
+            /** @description The template to start from; `generic` when left out. */
+            template?: string;
+            instructions?: string;
+            skills?: string[];
+            provider?: string;
+            model?: string;
+            effort?: string;
+            max_parallel_runs?: number;
+            talk?: components["schemas"]["AgentTalk"];
+        };
+        AgentUpdate: {
+            instructions?: string;
+            skills?: string[];
+            provider?: string;
+            model?: string | null;
+            effort?: string | null;
+            max_parallel_runs?: number | null;
+            talk?: components["schemas"]["AgentTalk"];
+        };
+        AgentRef: {
+            agent: components["schemas"]["AgentName"];
+        };
         ProjectEntry: {
             name: string;
             /** @description The workspace the orchestrator holds the project in; `default` until it is synced. */
@@ -1258,7 +1460,9 @@ export interface components {
         Chat: string;
         /** @description A project name, as `listProjects` returns it. */
         Project: string;
-        /** @description An agent name of `factory.yaml`. */
+        /** @description The workspace the route works in; `default` when it is left out. */
+        WorkspaceQuery: string;
+        /** @description The name of an agent of the workspace, as `listAgents` returns it. */
         Agent: string;
         /** @description An issue key, such as `FOGO-85`. */
         IssueKey: string;
@@ -1824,6 +2028,249 @@ export interface operations {
                         /** @constant */
                         sync_needed: true;
                     };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listAgents: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        agents: components["schemas"]["Agent"][];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    createAgent: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentCreate"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getAgent: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateAgent: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentUpdate"];
+            };
+        };
+        responses: {
+            /** @description The agent as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteAgent: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listAgentTemplates: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        templates: components["schemas"]["AgentTemplate"][];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    assignAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A project name, as `listProjects` returns it. */
+                project: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentRef"];
+            };
+        };
+        responses: {
+            /** @description The agent as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    unassignAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A project name, as `listProjects` returns it. */
+                project: components["parameters"]["Project"];
+                /** @description The name of an agent of the workspace, as `listAgents` returns it. */
+                agent: components["parameters"]["Agent"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Taken off. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    setDefaultAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A project name, as `listProjects` returns it. */
+                project: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentRef"];
+            };
+        };
+        responses: {
+            /** @description The agent as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Agent"];
                 };
             };
             default: components["responses"]["Error"];
