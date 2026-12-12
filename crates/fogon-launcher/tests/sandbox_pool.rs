@@ -35,6 +35,8 @@ struct FakeSbx {
     refuse_allow: Mutex<Option<String>>,
     /// What `sbx policy log` prints.
     policy_log: Mutex<String>,
+    /// What `sbx policy check` answers for every host, when set.
+    check_answer: Mutex<Option<Result<String, String>>>,
 }
 
 impl FakeSbx {
@@ -74,6 +76,9 @@ impl SbxCli for FakeSbx {
             }
             Some("ls") => Ok(self.listing.lock().unwrap().clone()),
             Some("policy") if word(1) == Some("check") => {
+                if let Some(answer) = self.check_answer.lock().unwrap().clone() {
+                    return answer;
+                }
                 let host = args.last().cloned().unwrap_or_default();
                 if self.allowed_already.lock().unwrap().contains(&host) {
                     Ok("allowed\n".to_owned())
@@ -894,4 +899,120 @@ async fn a_policy_log_that_cannot_be_read_reports_nothing() {
     drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
     *rig.cli.policy_log.lock().unwrap() = "not json".to_owned();
     assert!(rig.pool.blocked("fogon-a").await.is_empty());
+}
+
+// ---- the machine's own policy (B1) and adopted sandboxes (B2) ----
+
+const PROBE: &str = "fogon-egress-probe.invalid";
+
+fn probes(rig: &Rig) -> usize {
+    rig.cli
+        .of("policy")
+        .iter()
+        .filter(|c| c[1] == "check" && c.last().map(String::as_str) == Some(PROBE))
+        .count()
+}
+
+#[tokio::test]
+async fn a_default_deny_machine_is_probed_once_and_reports_egress_enforced() {
+    let rig = rig(4, 15 * MIN);
+    drop(rig.pool.acquire(&request("fogon-a")).await.unwrap());
+    drop(rig.pool.acquire(&request("fogon-b")).await.unwrap());
+    assert_eq!(probes(&rig), 1, "once, on first use");
+    assert!(rig.pool.egress_enforced());
+    assert_eq!(rig.pool.egress_warning(), None);
+}
+
+#[tokio::test]
+async fn a_machine_whose_policy_allows_everything_runs_with_a_warning_and_is_not_enforced() {
+    let rig = rig(4, 15 * MIN);
+    rig.cli
+        .allowed_already
+        .lock()
+        .unwrap()
+        .insert(PROBE.to_owned());
+    let _lease = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    assert!(!rig.pool.egress_enforced());
+    let warning = rig.pool.egress_warning().expect("a warning");
+    assert!(
+        warning.contains("default deny") && warning.contains("sbx policy"),
+        "{warning}"
+    );
+}
+
+#[tokio::test]
+async fn a_policy_that_cannot_be_read_is_not_taken_for_enforced() {
+    let rig = rig(4, 15 * MIN);
+    *rig.cli.check_answer.lock().unwrap() = Some(Err("sbx: not logged in".to_owned()));
+    let _lease = rig.pool.acquire(&request("fogon-a")).await.unwrap();
+    assert!(!rig.pool.egress_enforced());
+    assert!(rig.pool.egress_warning().is_some());
+}
+
+#[tokio::test]
+async fn a_strict_runtime_refuses_every_run_on_a_machine_that_is_not_default_deny() {
+    let rig = rig(4, 15 * MIN);
+    rig.pool.set_strict(true);
+    rig.cli
+        .allowed_already
+        .lock()
+        .unwrap()
+        .insert(PROBE.to_owned());
+    let error = rig
+        .pool
+        .acquire(&request("fogon-a"))
+        .await
+        .expect_err("refused");
+    assert!(error.0.contains("default deny"), "{error}");
+    assert!(rig.cli.of("create").is_empty());
+    // A default-deny machine is fine under the strict option.
+    let ok = rig_again();
+    ok.pool.set_strict(true);
+    assert!(ok.pool.acquire(&request("fogon-a")).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_adopted_sandbox_is_made_again_the_first_time_it_is_idle_and_allow_errors_are_noted() {
+    let rig = rig(4, 15 * MIN);
+    rig.cli
+        .existing
+        .lock()
+        .unwrap()
+        .insert("fogon-a".to_owned());
+    *rig.cli.listing.lock().unwrap() =
+        r#"[{"name":"fogon-a","workspaces":["/w/fogon-a"]}]"#.to_owned();
+    *rig.cli.refuse_allow.lock().unwrap() = Some("github.com".to_owned());
+    let busy = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["crates.io", "github.com"]))
+        .await
+        .unwrap();
+    assert!(rig.cli.of("create").is_empty(), "adopted, not made");
+    let notes = rig.pool.egress_notes();
+    assert!(notes.iter().any(|n| n.contains("github.com")), "{notes:?}");
+    // With a run in it the sandbox stays.
+    let second = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["crates.io", "github.com"]))
+        .await
+        .unwrap();
+    assert!(rig.cli.of("rm").is_empty());
+    drop((busy, second));
+    // Idle: its rules are unknown (a host may have been taken off while the runtime was down).
+    *rig.cli.refuse_allow.lock().unwrap() = None;
+    let _again = rig
+        .pool
+        .acquire(&with_egress("fogon-a", &["crates.io", "github.com"]))
+        .await
+        .unwrap();
+    assert_eq!(rig.cli.of("rm"), [["rm", "-f", "fogon-a"]]);
+    assert_eq!(rig.cli.of("create").len(), 1);
+    assert_eq!(
+        allowed(&rig, "fogon-a")[..2],
+        ["crates.io", "github.com"][..]
+    );
+}
+
+fn rig_again() -> Rig {
+    rig(4, 15 * MIN)
 }

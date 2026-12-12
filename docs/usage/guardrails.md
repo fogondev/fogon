@@ -11,7 +11,7 @@ The scripts `before_start` and `before_done` are enforced (T4.2): see [the scrip
 | --- | --- |
 | `limits.minutes`, `limits.tokens` | **Enforced.** They fold into the limits the runtime already enforces (the run is cut at 120 % with `limit_exceeded`). |
 | `commands` | Carried to the run, **not yet enforced**: the guard checks them in a later task. |
-| `network` | **Enforced** in the `sbx` pair sandbox (T3.6): `network.allow` is the agent's addition to the egress allowlist (see [Egress](orchestrator-and-runtimes.md#egress-denied-by-default-in-the-pair-sandbox)). The `docker` and `host` launchers cannot enforce it and are labelled `reduced-isolation`. |
+| `network` | **Enforced** in the `sbx` pair sandbox (T3.6): `network.allow` is the agent's addition to the egress allowlist, applied as sandbox-scoped allows **on top of the machine's `sbx` policy**: it holds only on a machine whose `sbx` policy is default deny with a minimal machine-wide allow set, and the runtime warns in every run's log when it is not (see [Egress](orchestrator-and-runtimes.md#egress-denied-by-default-in-the-pair-sandbox)). The `docker` and `host` launchers cannot enforce it and are labelled `reduced-isolation`. |
 | `pr` (`max_lines`, `protected_paths`) | **Enforced** when the agent links a pull request (see [Pull request rules](#pull-request-rules)). |
 | Skipping hooks (`--no-verify`) | **Enforced** for every agent, with or without guardrails (see [Hooks stay on](#hooks-stay-on)). |
 | `before_start`, `before_done` | **Enforced** (T4.2). `before_start` runs before the agent starts; `before_done` runs on the agent's `Stop` hook and the run cannot deliver until it passes. See [the scripts](#the-scripts). |

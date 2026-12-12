@@ -207,6 +207,9 @@ struct Entry {
     image: String,
     /// The hosts it was given rules for (what it is allowed to reach beyond the machine's policy).
     egress: BTreeSet<String>,
+    /// Adopted after a restart: what rules it really has is not known (a host may have been taken
+    /// off while the runtime was down), so it is made again the first time it is idle.
+    egress_unknown: bool,
     active: usize,
     last_used: Duration,
     running: bool,
@@ -223,6 +226,35 @@ pub struct SandboxPool {
     state: Mutex<HashMap<String, Entry>>,
     /// How many refusals of each host were already reported, per sandbox.
     reported: Mutex<HashMap<String, BTreeMap<String, u64>>>,
+    /// What the machine's own policy answered for a host that exists nowhere.
+    probe: tokio::sync::OnceCell<Probe>,
+    strict: std::sync::atomic::AtomicBool,
+    notes: Mutex<Vec<String>>,
+}
+
+/// The host the probe asks about: reserved (RFC 6761), so no policy lists it on purpose.
+const PROBE_HOST: &str = "fogon-egress-probe.invalid";
+
+/// What the machine's policy says about the probe host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    /// "No matching allow rule (default deny)": only what is listed gets through.
+    DefaultDeny,
+    /// Allowed: the machine's policy lets everything through.
+    Open,
+    /// Anything else, an error included: not known to be default deny.
+    Unknown,
+}
+
+fn classify_probe(answer: &str) -> Probe {
+    let answer = answer.trim().to_ascii_lowercase();
+    if answer.starts_with("allowed") {
+        Probe::Open
+    } else if answer.contains("default deny") || answer.contains("no matching") {
+        Probe::DefaultDeny
+    } else {
+        Probe::Unknown
+    }
 }
 
 impl fmt::Debug for SandboxPool {
@@ -285,6 +317,9 @@ impl SandboxPool {
             admission: tokio::sync::Mutex::new(()),
             state: Mutex::new(HashMap::new()),
             reported: Mutex::new(HashMap::new()),
+            probe: tokio::sync::OnceCell::new(),
+            strict: std::sync::atomic::AtomicBool::new(false),
+            notes: Mutex::new(Vec::new()),
         })
     }
 
@@ -314,6 +349,7 @@ impl SandboxPool {
     /// project's folder, it cannot be made or prepared, or `max_vms` are running and every one has
     /// a run in it.
     pub async fn acquire(self: &Arc<Self>, request: &SandboxRequest) -> Result<Lease, PoolError> {
+        self.probed().await?;
         if let Some(lease) = self.reuse(request)? {
             return Ok(lease);
         }
@@ -325,6 +361,7 @@ impl SandboxPool {
         self.stop_idle().await;
         self.retire_if_changed(request, &wanted).await?;
         let known = self.lock().contains_key(&request.name);
+        let mut adopted = false;
         if known {
             self.make_room().await?;
             self.widen_egress(request, &wanted).await?;
@@ -339,8 +376,14 @@ impl SandboxPool {
             // Made by an earlier run of this runtime: its rules are asked again (the ones it has
             // are skipped or refused as duplicates, which is fine) and it is taken to have them.
             for host in &wanted {
-                let _ = self.allow(&request.name, host).await;
+                if let Err(why) = self.allow(&request.name, host).await {
+                    self.notes
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(why.0);
+                }
             }
+            adopted = true;
         } else {
             self.make_room().await?;
             self.provision(request).await?;
@@ -351,6 +394,7 @@ impl SandboxPool {
             owner: request.owner.clone(),
             image: request.spec.template.clone(),
             egress: wanted.clone(),
+            egress_unknown: adopted,
             active: 0,
             last_used: now,
             running: true,
@@ -379,7 +423,7 @@ impl SandboxPool {
         if !entry.running {
             return Ok(None);
         }
-        if entry.active == 0 && entry.image != request.spec.template {
+        if entry.active == 0 && (entry.image != request.spec.template || entry.egress_unknown) {
             // Idle with another image than the one asked: it is made again, under the admission.
             return Ok(None);
         }
@@ -421,6 +465,7 @@ impl SandboxPool {
                     if entry.owner == request.owner
                         && entry.active == 0
                         && (entry.image != request.spec.template
+                            || entry.egress_unknown
                             || entry.egress.difference(wanted).next().is_some()) =>
                 {
                     // Not running: no run can take it while it is being removed.
@@ -449,6 +494,64 @@ impl SandboxPool {
                 )))
             }
         }
+    }
+
+    /// Whether the machine's `sbx` policy was found default-deny (the probe of the first use).
+    /// False until probed and when it is open or could not be read.
+    #[must_use]
+    pub fn egress_enforced(&self) -> bool {
+        self.probe.get() == Some(&Probe::DefaultDeny)
+    }
+
+    /// Refuse every run while the machine's policy is not default-deny.
+    pub fn set_strict(&self, strict: bool) {
+        self.strict
+            .store(strict, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// What was refused when the rules of an adopted sandbox were asked again.
+    #[must_use]
+    pub fn egress_notes(&self) -> Vec<String> {
+        self.notes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// What to tell the person about the egress guarantee of this machine, once probed: none when
+    /// the machine's policy is default-deny.
+    #[must_use]
+    pub fn egress_warning(&self) -> Option<String> {
+        let why = match self.probe.get()? {
+            Probe::DefaultDeny => return None,
+            Probe::Open => "it allows a host nobody listed",
+            Probe::Unknown => "it could not be read",
+        };
+        Some(format!(
+            "the machine's sbx policy is not known to be default deny ({why}): a sandbox can reach every host the machine-wide policy allows, so its egress allowlist is not a guarantee. Set the sbx policy to default deny with a minimal global allow set (`sbx policy`) and check it with `sbx policy check network <host>`"
+        ))
+    }
+
+    /// Asks `sbx` once whether a host that exists nowhere is allowed; the answer is kept.
+    async fn probed(&self) -> Result<(), PoolError> {
+        let probe = *self
+            .probe
+            .get_or_init(|| async {
+                match self
+                    .cli
+                    .run(&argv(&["policy", "check", "network", PROBE_HOST]), None)
+                    .await
+                {
+                    Ok(answer) | Err(answer) => classify_probe(&answer),
+                }
+            })
+            .await;
+        if probe != Probe::DefaultDeny && self.strict.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PoolError(
+                "the machine's sbx policy is not default deny and this runtime is strict about egress (strict_egress in sandbox.yaml): set the sbx policy to default deny, or turn the option off".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// The hosts the policy of sandbox `name` refused since the last call, for the run log.

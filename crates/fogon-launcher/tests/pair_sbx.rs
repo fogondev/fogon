@@ -40,7 +40,7 @@ case "$1" in
   policy)
     case "$2" in
       log) cat "$D/policy-log" 2>/dev/null || echo '{{}}';;
-      check) echo 'no matching allow rule (default deny)';;
+      check) if [ -e "$D/open" ]; then echo allowed; else echo 'no matching allow rule (default deny)'; fi;;
     esac;;
   rm) rm -f "$D/made/$3";;
   create) shift; while [ $# -gt 0 ]; do case "$1" in --name) : > "$D/made/$2"; shift 2;; *) shift;; esac; done;;
@@ -490,7 +490,8 @@ async fn the_pair_sandbox_gets_the_owners_hosts_and_reports_what_was_blocked_onc
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().canonicalize().unwrap();
     let launcher = launcher(&dir, 4);
-    assert_eq!(launcher.isolation(), Isolation::Enforced);
+    assert_eq!(launcher.isolation(), Isolation::Reduced, "not probed yet");
+    assert_eq!(launcher.egress_warning(), None);
     std::fs::write(dir.join("go"), "").unwrap();
     let mut owner = owner("alpha");
     owner.egress = vec!["api.anthropic.com".to_owned(), "github.com".to_owned()];
@@ -501,6 +502,12 @@ async fn the_pair_sandbox_gets_the_owners_hosts_and_reports_what_was_blocked_onc
             .unwrap(),
     )
     .await;
+    assert_eq!(
+        launcher.isolation(),
+        Isolation::Enforced,
+        "default-deny machine"
+    );
+    assert_eq!(launcher.egress_warning(), None);
     let name = pair_sandbox_name("fogon-", "default", "coder", "alpha");
     let rules: Vec<String> = calls(&dir)
         .into_iter()
@@ -523,4 +530,23 @@ async fn the_pair_sandbox_gets_the_owners_hosts_and_reports_what_was_blocked_onc
     assert_eq!(blocked[0].host, "evil.example");
     assert_eq!(blocked[0].count, 2);
     assert!(launcher.blocked_hosts(&owner).await.is_empty(), "once");
+}
+
+#[tokio::test]
+async fn on_a_machine_whose_policy_is_open_the_launcher_is_reduced_and_warns() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let launcher = launcher(&dir, 4);
+    std::fs::write(dir.join("go"), "").unwrap();
+    std::fs::write(dir.join("open"), "").unwrap();
+    finish(
+        launcher
+            .launch_for(&run(&dir, "run-a", "alpha", "S"), &owner("alpha"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(launcher.isolation(), Isolation::Reduced);
+    let warning = launcher.egress_warning().expect("warning");
+    assert!(warning.contains("default deny"), "{warning}");
 }

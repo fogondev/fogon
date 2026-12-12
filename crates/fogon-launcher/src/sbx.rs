@@ -341,6 +341,7 @@ impl PairSbxLauncher {
                 idle_stop: Duration::from_secs(u64::from(config.idle_stop_minutes) * 60),
             },
         );
+        pool.set_strict(config.strict_egress);
         Self {
             base,
             config,
@@ -412,9 +413,19 @@ impl Launcher for PairSbxLauncher {
         McpStdio::RunAndInstall
     }
 
-    /// The pair's sandbox is denied everything but the hosts of its allowlist (S7).
+    /// Enforced only once the machine's own `sbx` policy was found default-deny (the pool probes it
+    /// on the first run): the sandbox gets sandbox-scoped allows on top of that policy, so on a
+    /// machine whose policy is open it enforces nothing.
     fn isolation(&self) -> Isolation {
-        Isolation::Enforced
+        if self.pool.egress_enforced() {
+            Isolation::Enforced
+        } else {
+            Isolation::Reduced
+        }
+    }
+
+    fn egress_warning(&self) -> Option<String> {
+        self.pool.egress_warning()
     }
 
     async fn blocked_hosts(&self, owner: &RunOwner) -> Vec<BlockedHost> {

@@ -2148,6 +2148,41 @@ mod egress {
     }
 
     #[test]
+    fn a_launcher_whose_machine_does_not_back_the_allowlist_warns_in_the_log_of_every_run() {
+        let mut rig = rig(Harness::new(), vec![]);
+        rig.executor = RunExecutor::new(
+            ExecutorPorts {
+                link: rig.link.clone(),
+                launcher: Arc::new(
+                    ScriptedLauncher::new(vec![Script::ok(&["text:done"])])
+                        .with_warning("sbx policy is not default deny"),
+                ),
+                driver: Arc::new(StubDriver),
+                workspace: Arc::new(StubWorkspace {
+                    dir: "/work/fogon/FOGO-1".into(),
+                    refuse: None,
+                }),
+                clock: rig.harness.clock.clone(),
+                gateway: None,
+            },
+            ExecutorConfig::default(),
+        );
+        post(&rig, "work", None);
+        let run = run_to_end(&rig);
+        let warnings: Vec<String> = events_of(&rig, &run.id)
+            .into_iter()
+            .filter(|event| event.kind == EventKind::Text && event.payload.contains("default deny"))
+            .map(|event| event.payload)
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("egress warning: "),
+            "{}",
+            warnings[0]
+        );
+    }
+
+    #[test]
     fn a_run_nothing_refused_has_no_egress_event() {
         let rig = rig(Harness::new(), vec![Script::ok(&["text:done"])]);
         post(&rig, "work", None);

@@ -145,6 +145,12 @@ pub trait Launcher: Send + Sync {
         Isolation::Reduced
     }
 
+    /// A standing warning about this launcher's egress guarantee, for the log of every run: the
+    /// machine it runs on does not back the allowlist (S7, T3.6). None: nothing to warn about.
+    fn egress_warning(&self) -> Option<String> {
+        None
+    }
+
     /// The hosts the environment of `owner` refused since the last call (each is reported once
     /// until it is refused again). Best effort: what cannot be read is an empty list, because a
     /// log that cannot be read must not fail a run that has ended.

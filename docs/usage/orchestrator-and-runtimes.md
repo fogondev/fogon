@@ -255,7 +255,11 @@ adopted on its first use (without `before_start`, and taken to be from the image
 
 #### Egress: denied by default in the pair sandbox
 
-The `sbx` pair sandbox (S7, T3.6, D144) is denied everything but an allowlist Fogón computes on the runtime for every run:
+The `sbx` pair sandbox (S7, T3.6, D144) gets an allowlist Fogón computes on the runtime for every run. Fogón adds
+**sandbox-scoped allows on top of the machine's own `sbx` policy**; it never edits that policy. The guarantee "a run
+reaches only these hosts" therefore holds only on a machine whose `sbx` policy is default deny with a minimal
+machine-wide allow set: every host the machine-wide policy allows stays reachable from every Fogón sandbox. Check it
+with `sbx policy check network <host>` (it answers `allowed`, or `no matching allow rule (default deny)`):
 
 - the provider's API: for Claude Code `api.anthropic.com`, `claude.ai` and `platform.claude.com` (the model API and the
   login the CLI refreshes);
@@ -282,8 +286,21 @@ After each run the runtime reads `sbx policy log <sandbox> --json` and adds an `
 reach. Allow a host for the agent with `fogon agent egress allow <agent> <host>`; Fogón never answers `sbx policy
 approval` itself, so the orchestrator stays the source of truth.
 
-Known limits: the allowlist rides on the machine's `sbx` policy, whose own global default is deny; Fogón adds sandbox-scoped
-allows and never edits the global policy. Whether the machine's `sbx` honours `*.` wildcards is `sbx`'s to say when the
+The machine probe: on its first run the runtime asks `sbx policy check network fogon-egress-probe.invalid` (a reserved
+name nothing lists). `no matching allow rule (default deny)` means default deny; `allowed`, or any answer it cannot read,
+means the allowlist is not a guarantee. Then the `sbx` launcher reports `Isolation::Reduced` (not "egress enforced"),
+and every run gets one `text` event in its log starting `egress warning:` that names the fix (set the `sbx` policy to
+default deny with a minimal global allow set). The run still goes ahead, because refusing it would stop every machine
+whose policy was never tightened. A runtime that must not run that way sets `strict_egress: true` in
+`~/.fogon/sandbox.yaml`: every run is then refused until the policy is default deny.
+
+An adopted sandbox (one that exists after a restart) has rules nobody can read back, so it is made again the first
+time it is idle; the allow errors met while asking its rules again are kept in the pool's notes.
+
+An orchestrator older than 1.15.0 refuses an unknown event kind, so the runtime asks `/v1/version` once and, for an
+older one, sends each `egress_blocked` as a `text` event reading `egress blocked: {json}` (same seq).
+
+Known limits: whether the machine's `sbx` honours `*.` wildcards is `sbx`'s to say when the
 rule is applied (an unsupported one fails closed). The `sbx` credential proxy is not used for the model credentials yet
 (follow-up: it needs the service-specific `sbx secret` wiring). The `docker` launcher has no egress proxy and the `host`
 launcher isolates nothing: both register as `reduced-isolation` (`launchers` of the runtime lists it next to the

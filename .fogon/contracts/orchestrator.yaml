@@ -98,8 +98,9 @@
 # Blocked hosts in the run log (S7, T3.6, D144; 1.15.0, additive; 1.14.0 is another task of the train): a runtime whose launcher
 # enforces egress (the `sbx` pair sandbox) adds an `egress_blocked` event for each host the sandbox's policy refused during
 # a run. Its `payload` is JSON text `{"host": string, "reason": string, "count": integer}`: `count` is the refusals since
-# the host was last reported, so a host is reported once per run in which it is refused again. A reader that does not know the
-# kind may ignore it. The allowlist itself is computed on the runtime (provider API, git hosts of the project's repos,
+# the host was last reported, so a host is reported once per run in which it is refused again. An orchestrator older than 1.15.0 refuses an unknown kind, so a
+# runtime asks `/v1/version` once and sends each `egress_blocked` to an older one as a `text` event reading
+# `egress blocked: <json>` (same seq); a reader of 1.15.0 or later should skip a kind it does not know. The allowlist itself is computed on the runtime (provider API, git hosts of the project's repos,
 # registries of the stack, `http` MCP servers, plus the agent's `guardrails.network.allow`); the contract carries no new
 # field for it. A runtime whose launcher cannot enforce egress (`docker`, `host`) lists `reduced-isolation` next to its
 # launcher in `RegisterBody.launchers`.

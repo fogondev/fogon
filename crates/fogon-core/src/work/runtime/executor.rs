@@ -1028,6 +1028,16 @@ impl ActiveRun {
     /// the run (S7, T3.6), so the run log shows what the agent could not reach. The launcher
     /// reports each refusal once, so a second call after an error adds nothing.
     async fn record_blocked_hosts(&mut self) {
+        if let Some(warning) = self.ports.launcher.egress_warning() {
+            self.buffer.push_back(RunEvent::new(
+                self.task.run.id.clone(),
+                self.next_seq,
+                self.ports.clock.now_ms(),
+                EventKind::Text,
+                &format!("egress warning: {warning}"),
+            ));
+            self.next_seq += 1;
+        }
         let owner = owner_of(&self.ports, &self.task, &self.workdir);
         for blocked in self.ports.launcher.blocked_hosts(&owner).await {
             let payload = format!(

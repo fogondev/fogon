@@ -52,6 +52,7 @@ pub struct ScriptedLauncher {
     owners: Mutex<Vec<RunOwner>>,
     mcp_stdio: McpStdio,
     blocked: Mutex<VecDeque<Vec<BlockedHost>>>,
+    warning: Mutex<Option<String>>,
 }
 
 impl ScriptedLauncher {
@@ -80,6 +81,16 @@ impl ScriptedLauncher {
     #[must_use]
     pub fn with_blocked(self, reads: Vec<Vec<BlockedHost>>) -> Self {
         *self.blocked.lock().unwrap() = reads.into();
+        self
+    }
+
+    /// The warning its `egress_warning` gives.
+    ///
+    /// # Panics
+    /// Never, short of a poisoned lock.
+    #[must_use]
+    pub fn with_warning(self, warning: &str) -> Self {
+        *self.warning.lock().unwrap() = Some(warning.to_owned());
         self
     }
 
@@ -115,6 +126,10 @@ impl ScriptedLauncher {
 impl Launcher for ScriptedLauncher {
     fn mcp_stdio(&self) -> McpStdio {
         self.mcp_stdio
+    }
+
+    fn egress_warning(&self) -> Option<String> {
+        self.warning.lock().unwrap().clone()
     }
 
     async fn blocked_hosts(&self, _owner: &RunOwner) -> Vec<BlockedHost> {
