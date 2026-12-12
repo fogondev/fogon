@@ -43,7 +43,7 @@
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.4.0
+  version: 1.5.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
