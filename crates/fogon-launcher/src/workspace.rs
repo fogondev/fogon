@@ -343,8 +343,48 @@ fn is_legacy(dir: &std::path::Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
 }
 
+/// The most entries of a checkout looked at when it is scanned for its stack.
+const MAX_SCANNED: usize = 4_000;
+
+/// The names of the files at the top of `dir` and of each folder in it (the clones of the
+/// project's repositories sit one level down), without entering `.git`, `node_modules`, `target`
+/// or a link. Names only: no file is opened.
+fn scan_stack_files(dir: &std::path::Path) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut seen = 0;
+    let mut folders = vec![(dir.to_owned(), 0)];
+    while let Some((folder, depth)) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_SCANNED {
+                return names.into_iter().collect();
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if kind.is_file() {
+                names.insert(name);
+            } else if kind.is_dir()
+                && depth < 1
+                && !matches!(name.as_str(), ".git" | "node_modules" | "target")
+            {
+                folders.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
 #[async_trait]
 impl Workspace for GitWorkspace {
+    fn stack_files(&self, dir: &std::path::Path) -> Vec<String> {
+        scan_stack_files(dir)
+    }
+
     async fn prepare(&self, project: &str, ticket: &TicketKey) -> Result<PathBuf, WorkspaceError> {
         self.prepare_for(project, None, ticket).await
     }

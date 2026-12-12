@@ -503,6 +503,15 @@ impl ProviderDriver for ClaudeCodeDriver {
         fogon_core::work::runtime::Capabilities::ALL
     }
 
+    /// What the `claude` process reaches besides the project's own hosts: the model API, and the
+    /// two hosts of its login (OAuth token refresh) that Claude Code's network guide lists. The
+    /// optional telemetry hosts are left out: a run works without them (T3.6).
+    fn egress_hosts(&self) -> Vec<String> {
+        ["api.anthropic.com", "claude.ai", "platform.claude.com"]
+            .map(str::to_owned)
+            .into()
+    }
+
     #[allow(clippy::too_many_lines)] // one linear assembly of argv, env and files
     fn invocation(&self, turn: &Turn<'_>) -> Result<Invocation, DriverError> {
         let config = &self.config;

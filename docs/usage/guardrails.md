@@ -11,13 +11,13 @@ The scripts `before_start` and `before_done` are enforced (T4.2): see [the scrip
 | --- | --- |
 | `limits.minutes`, `limits.tokens` | **Enforced.** They fold into the limits the runtime already enforces (the run is cut at 120 % with `limit_exceeded`). |
 | `commands` | Carried to the run, **not yet enforced**: the guard checks them in a later task. |
-| `network` | Carried to the run, **not yet enforced**: the egress policy (S7) uses it in a later task. |
+| `network` | **Enforced** in the `sbx` pair sandbox (T3.6): `network.allow` is the agent's addition to the egress allowlist (see [Egress](orchestrator-and-runtimes.md#egress-denied-by-default-in-the-pair-sandbox)). The `docker` and `host` launchers cannot enforce it and are labelled `reduced-isolation`. |
 | `pr` (`max_lines`, `protected_paths`) | **Enforced** when the agent links a pull request (see [Pull request rules](#pull-request-rules)). |
 | Skipping hooks (`--no-verify`) | **Enforced** for every agent, with or without guardrails (see [Hooks stay on](#hooks-stay-on)). |
 | `before_start`, `before_done` | **Enforced** (T4.2). `before_start` runs before the agent starts; `before_done` runs on the agent's `Stop` hook and the run cannot deliver until it passes. See [the scripts](#the-scripts). |
 
-Setting a field that is not enforced yet is safe, and it is what makes the later tasks need no new config. Until they
-land, do not rely on `commands` or `network` to stop anything.
+Setting a field that is not enforced yet is safe, and it is what makes the later tasks need no new config. Until it
+lands, do not rely on `commands` to stop anything; `network` is enforced only by the `sbx` pair sandbox.
 
 ## The shape
 
@@ -88,7 +88,7 @@ inside the run's container or sandbox, and an `install` command is refused (`mcp
 sandbox (`launcher: sbx`) the `install` runs once when the sandbox is created, never per run. If the install fails the
 sandbox is removed and the run fails naming the server. Changing an agent's servers does not install into a sandbox that
 already exists: remove it (`fogon sandbox`) so it is made again; changing the sandbox image recreates it and so reruns the
-installs. Egress is not part of this: a server's network access follows the sandbox's network rules.
+installs. Egress follows the sandbox's allowlist: the host of an `https` server is added to it automatically (a loopback `http` server needs nothing).
 
 ## Pull request rules
 

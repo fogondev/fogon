@@ -23,6 +23,8 @@ import {
   type AgentMcpServer,
   type AgentUpdate,
   agentsPath,
+  egressList,
+  isEgressHost,
   isSandboxImage,
   useRefreshAgents,
 } from "./data.ts";
@@ -54,6 +56,7 @@ interface Draft {
   cap: string;
   talk: "on" | "off";
   image: string;
+  egress: string;
   mcp: AgentMcpServer[];
 }
 
@@ -67,6 +70,7 @@ function draftOf(agent: Agent): Draft {
     cap: agent.max_parallel_runs === null ? "" : String(agent.max_parallel_runs),
     talk: agent.talk.enabled ? "on" : "off",
     image: agent.sandbox.image ?? "",
+    egress: agent.egress.allow.join(", "),
     mcp: agent.mcp_servers,
   };
 }
@@ -86,13 +90,15 @@ function capOf(text: string): number | null | undefined {
   return Number.isInteger(value) && value >= 1 ? value : undefined;
 }
 
-function updateOf(draft: Draft, unchanged: AgentMcpServer[]): AgentUpdate | null {
+function updateOf(draft: Draft, unchanged: Agent): AgentUpdate | null {
   const cap = capOf(draft.cap);
   const image = draft.image.trim();
+  const hosts = egressList(draft.egress);
   if (
     cap === undefined ||
     draft.provider.trim() === "" ||
-    (image !== "" && !isSandboxImage(image))
+    (image !== "" && !isSandboxImage(image)) ||
+    !hosts.every(isEgressHost)
   ) {
     return null;
   }
@@ -106,7 +112,13 @@ function updateOf(draft: Draft, unchanged: AgentMcpServer[]): AgentUpdate | null
     talk: { enabled: draft.talk === "on" },
     sandbox: { image: image === "" ? null : image },
     // The servers go only when they changed: the daemon replaces the whole list with what it is given.
-    ...(JSON.stringify(draft.mcp) === JSON.stringify(unchanged) ? {} : { mcp_servers: draft.mcp }),
+    ...(JSON.stringify(draft.mcp) === JSON.stringify(unchanged.mcp_servers)
+      ? {}
+      : { mcp_servers: draft.mcp }),
+    // The added hosts go only when they changed: the daemon replaces the whole list with what it is given.
+    ...(JSON.stringify(hosts) === JSON.stringify(egressList(unchanged.egress.allow.join(" ")))
+      ? {}
+      : { egress: { allow: hosts } }),
   };
 }
 
@@ -128,7 +140,7 @@ function useAgentDraft(agent: Agent, workspace: string) {
       setSaved(true);
     },
   });
-  const update = updateOf(draft, agent.mcp_servers);
+  const update = updateOf(draft, agent);
   const dirty = JSON.stringify(draft) !== JSON.stringify(draftOf(agent));
   const submit = () => {
     if (update !== null && dirty) {
@@ -146,6 +158,7 @@ function AgentForm({ state }: { state: AgentDraft }) {
   const providerMissing = draft.provider.trim() === "";
   const image = draft.image.trim();
   const imageInvalid = image !== "" && !isSandboxImage(image);
+  const badHosts = egressList(draft.egress).filter((host) => !isEgressHost(host));
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
     state.submit();
@@ -276,6 +289,33 @@ function AgentForm({ state }: { state: AgentDraft }) {
         ) : (
           <FieldHint id="agent-image-help">
             What its sandboxes start from. A new image applies the next time the sandbox is idle.
+          </FieldHint>
+        )}
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="agent-egress" className="text-body-sm text-ink-muted">
+          Allowed hosts
+        </label>
+        <Input
+          id="agent-egress"
+          value={draft.egress}
+          placeholder="registry.example.com, *.cdn.example.org"
+          onChange={(event) => change("egress", event.target.value)}
+          aria-invalid={badHosts.length > 0}
+          aria-describedby="agent-egress-help"
+          autoComplete="off"
+          spellCheck={false}
+        />
+        {badHosts.length > 0 ? (
+          <FieldError id="agent-egress-help">
+            {badHosts.join(", ")} {badHosts.length === 1 ? "is" : "are"} not a host name. Use a name
+            or a *. wildcard, with no URL or port.
+          </FieldError>
+        ) : (
+          <FieldHint id="agent-egress-help">
+            Its sandbox reaches nothing else than the model API, the git host of the project, the
+            registries of its stack, its http MCP servers and the hosts listed here. Separated by
+            commas.
           </FieldHint>
         )}
       </div>

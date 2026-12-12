@@ -188,6 +188,12 @@ pub trait ProviderDriver: Send + Sync {
     /// [`DriverError`] when the turn cannot be asked for.
     fn invocation(&self, turn: &Turn<'_>) -> Result<Invocation, DriverError>;
 
+    /// The hosts the provider's own process must reach (its API, its login), which the egress
+    /// allowlist of every run includes (S7, T3.6). The default needs none.
+    fn egress_hosts(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The run is over (or never started): the driver forgets what it kept for it, such as the
     /// private file of a run's tool configuration. Idempotent; the default keeps nothing.
     fn release(&self, _run: &RunId) {}

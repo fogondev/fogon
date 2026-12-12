@@ -8,6 +8,7 @@
 mod agent;
 mod claim;
 mod conversation;
+mod egress;
 mod error;
 mod event;
 mod guardrails;
@@ -32,6 +33,7 @@ pub use conversation::{
     Conversation, ConversationMessage, ConversationStatus, DEFAULT_CONVERSATION_TITLE,
     MAX_CONVERSATION_TITLE_CHARS, NewConversationMessage, validate_provider_session,
 };
+pub use egress::{EgressInputs, egress_allowlist, git_host, registry_hosts};
 pub use error::DomainError;
 pub use event::{Accepted, EventKind, MAX_BATCH_EVENTS, MAX_EVENT_BYTES, RunEvent, accept_events};
 pub use guardrails::{
@@ -71,6 +73,8 @@ pub use workspace::{DEFAULT_WORKSPACE, Workspace, WorkspaceName};
 
 #[cfg(test)]
 mod conversation_tests;
+#[cfg(test)]
+mod egress_tests;
 #[cfg(test)]
 mod guardrails_tests;
 #[cfg(test)]

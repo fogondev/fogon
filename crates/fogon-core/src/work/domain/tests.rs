@@ -734,7 +734,7 @@ fn event_kinds_round_trip_through_their_names() {
     for kind in EventKind::ALL {
         assert_eq!(kind.as_str().parse::<EventKind>(), Ok(kind));
     }
-    assert_eq!(EventKind::ALL.len(), 8);
+    assert_eq!(EventKind::ALL.len(), 9);
 }
 
 // ---- project

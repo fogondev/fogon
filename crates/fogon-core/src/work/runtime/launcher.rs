@@ -48,6 +48,43 @@ pub struct RunOwner {
     /// The install commands of the agent's `stdio` MCP servers (S7, T3.5): a launcher that keeps
     /// an environment per owner runs them once, when it makes the environment, never per run.
     pub mcp_installs: Vec<McpInstall>,
+    /// The hosts the environment may reach (S7, T3.6): the allowlist Fogón computed for the run
+    /// (provider API, git hosts, registries, `http` MCP servers) plus the agent's additions,
+    /// sorted. A launcher that enforces egress applies exactly these and no others; the others
+    /// ignore it.
+    pub egress: Vec<String>,
+}
+
+/// A host the egress policy refused while a run was going on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedHost {
+    /// The host that was refused.
+    pub host: String,
+    /// Why (`No matching allow rule (default deny)`, `Denied by local rule`).
+    pub reason: String,
+    /// How many requests were refused since the last time it was read.
+    pub count: u64,
+}
+
+/// Whether a launcher can hold an agent to its egress allowlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Isolation {
+    /// Egress is denied by default and only the allowlist is let through (the `sbx` pair sandbox).
+    Enforced,
+    /// The environment isolates files and processes but cannot enforce egress (`docker` until it
+    /// gets an egress proxy; `host`, which isolates nothing): shown as "reduced isolation".
+    Reduced,
+}
+
+impl Isolation {
+    /// The label people see.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Enforced => "egress enforced",
+            Self::Reduced => "reduced isolation",
+        }
+    }
 }
 
 /// The install command of one `stdio` MCP server.
@@ -100,6 +137,20 @@ pub trait Launcher: Send + Sync {
     /// What this launcher does with `stdio` MCP servers; the default refuses them.
     fn mcp_stdio(&self) -> McpStdio {
         McpStdio::Refused
+    }
+
+    /// Whether this launcher enforces the egress allowlist of [`RunOwner::egress`]; the default
+    /// cannot ([`Isolation::Reduced`]).
+    fn isolation(&self) -> Isolation {
+        Isolation::Reduced
+    }
+
+    /// The hosts the environment of `owner` refused since the last call (each is reported once
+    /// until it is refused again). Best effort: what cannot be read is an empty list, because a
+    /// log that cannot be read must not fail a run that has ended.
+    async fn blocked_hosts(&self, owner: &RunOwner) -> Vec<BlockedHost> {
+        let _ = owner;
+        Vec::new()
     }
 }
 

@@ -22,7 +22,7 @@ use fogon_core::work::application::wire::{
 };
 use fogon_core::work::application::{AgentOverrides, ControlPlane, WorkError};
 use fogon_core::work::domain::{
-    Agent, AgentName, DomainError, McpServer, TalkConfig, TalkSettings, WorkspaceName,
+    Agent, AgentName, DomainError, HostPattern, McpServer, TalkConfig, TalkSettings, WorkspaceName,
     validate_sandbox_image,
 };
 use fogon_orchestrator_client::UserClient;
@@ -163,12 +163,26 @@ impl Entry {
             },
             "sandbox": {"image": dto.sandbox.image},
             "mcp_servers": dto.mcp_servers,
+            "egress": {"allow": egress_allow(agent)},
             "projects": self.projects,
             "default_for": self.default_for,
             "created_at": rfc3339(dto.created_at),
             "updated_at": rfc3339(dto.updated_at),
         })
     }
+}
+
+/// The hosts added to the agent (`guardrails.network.allow`), sorted: the contract's `egress.allow`.
+fn egress_allow(agent: &Agent) -> Vec<String> {
+    let mut hosts: Vec<String> = agent
+        .guardrails
+        .network
+        .allow
+        .iter()
+        .map(|host| host.as_str().to_owned())
+        .collect();
+    hosts.sort();
+    hosts
 }
 
 pub(crate) fn rfc3339(millis: i64) -> Option<String> {
@@ -340,6 +354,13 @@ struct Sandbox {
     image: Option<Option<String>>,
 }
 
+/// The egress of an agent: the hosts added to the ones Fogón computes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Egress {
+    allow: Vec<String>,
+}
+
 /// The body of `POST /v1/agents`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -375,6 +396,8 @@ struct UpdateBody {
     sandbox: Option<Sandbox>,
     /// The whole list: it replaces the agent's servers (an empty one clears them).
     mcp_servers: Option<Vec<McpServerDto>>,
+    /// The whole list of added hosts: it replaces the agent's (an empty one clears them).
+    egress: Option<Egress>,
 }
 
 /// The body that names an agent.
@@ -418,6 +441,20 @@ fn checked_image(sandbox: Option<&Sandbox>) -> Result<(), Response> {
 fn checked_servers(servers: Option<Vec<McpServerDto>>) -> Result<Option<Vec<McpServer>>, Response> {
     servers
         .map(|servers| mcp_servers_from(servers).map_err(|e| invalid_body(&e.to_string())))
+        .transpose()
+}
+
+/// The hosts of a body as the domain takes them (names or `*.` wildcards), or the answer that
+/// names the bad one.
+fn checked_egress(egress: Option<&Egress>) -> Result<Option<Vec<HostPattern>>, Response> {
+    egress
+        .map(|egress| {
+            egress
+                .allow
+                .iter()
+                .map(|host| HostPattern::new(host).map_err(|e| invalid_body(&e.to_string())))
+                .collect()
+        })
         .transpose()
 }
 
@@ -562,6 +599,10 @@ pub(crate) async fn update(
         Ok(servers) => servers,
         Err(response) => return response,
     };
+    let egress = match checked_egress(request.egress.as_ref()) {
+        Ok(egress) => egress,
+        Err(response) => return response,
+    };
     let desk = engine.agent_desk(&workspace);
     let result = async {
         let mut agent = entry(&*desk, &name).await?.agent;
@@ -602,6 +643,9 @@ pub(crate) async fn update(
         }
         if let Some(servers) = mcp_servers {
             agent.mcp_servers = servers;
+        }
+        if let Some(hosts) = egress {
+            agent.guardrails.network.allow = hosts;
         }
         desk.target().edit_agent(&agent).await?;
         entry(&*desk, &name).await

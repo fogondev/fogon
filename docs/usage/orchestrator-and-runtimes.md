@@ -253,6 +253,42 @@ Both keys go in `~/.fogon/sandbox.yaml`. The pool's state is in memory: after a 
 adopted on its first use (without `before_start`, and taken to be from the image of that run), and the ones left running are not tracked until used. The
 `docker` launcher is unchanged: one container per run.
 
+#### Egress: denied by default in the pair sandbox
+
+The `sbx` pair sandbox (S7, T3.6, D144) is denied everything but an allowlist Fogón computes on the runtime for every run:
+
+- the provider's API: for Claude Code `api.anthropic.com`, `claude.ai` and `platform.claude.com` (the model API and the
+  login the CLI refreshes);
+- the git host of each repository of the project, read from its URL (`github.com` also brings `api.github.com`);
+- the package registries of the stack, from the lockfiles and manifests found one folder down in the run's checkout:
+  `package.json`, `pnpm-lock.yaml`, `yarn.lock` (`registry.npmjs.org`), `Cargo.toml`, `Cargo.lock` (`crates.io`,
+  `index.crates.io`, `static.crates.io`), `requirements.txt`, `pyproject.toml`, `uv.lock` (`pypi.org`,
+  `files.pythonhosted.org`), `go.mod` (`proxy.golang.org`, `sum.golang.org`);
+- the host of each declared `https` MCP server (a loopback `http` one and `stdio` ones add nothing);
+- the agent's own additions: `guardrails.network.allow` of the agent and of its project (`fogon agent egress allow`,
+  the **Allowed hosts** field of the agent panel, `guardrails.network.allow` in `fogon.yaml`). A host is a name or a `*.`
+  wildcard; no URL and no port.
+
+The list is sorted and deduplicated. When a pair's sandbox is made, each host the machine's own policy does not already
+allow (`sbx policy check network <host>`) gets `sbx policy allow network --sandbox <sandbox> <host>`; the creation
+arguments of the sandbox are unchanged. A rule `sbx` refuses **fails the run closed**: a new sandbox is removed and the
+run fails naming the host. A host added to the agent later is applied to the running sandbox at once (it only widens,
+even with a run in it); a host taken off makes an idle sandbox be removed and made again with exactly the list asked (a
+busy one keeps its rules until it is idle). A sandbox that exists after a restart is adopted and its rules are asked
+again.
+
+After each run the runtime reads `sbx policy log <sandbox> --json` and adds an `egress_blocked` event to the run
+(`{"host", "reason", "count"}`, only what is new since the last read), so the run log shows what the agent could not
+reach. Allow a host for the agent with `fogon agent egress allow <agent> <host>`; Fogón never answers `sbx policy
+approval` itself, so the orchestrator stays the source of truth.
+
+Known limits: the allowlist rides on the machine's `sbx` policy, whose own global default is deny; Fogón adds sandbox-scoped
+allows and never edits the global policy. Whether the machine's `sbx` honours `*.` wildcards is `sbx`'s to say when the
+rule is applied (an unsupported one fails closed). The `sbx` credential proxy is not used for the model credentials yet
+(follow-up: it needs the service-specific `sbx secret` wiring). The `docker` launcher has no egress proxy and the `host`
+launcher isolates nothing: both register as `reduced-isolation` (`launchers` of the runtime lists it next to the
+launcher's name) and do not enforce the allowlist.
+
 If a runtime is killed, its runs are marked `lost` once their lease (60 s without a heartbeat) lapses.
 
 Exit codes of every command: 0 when done, 1 when it failed, 2 on a usage error.

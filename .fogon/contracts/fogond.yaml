@@ -1,3 +1,8 @@
+# T3.6 (egress additions per agent, S7, D144; 2.14.0, additive; 2.13.0 is another task of the train): `Agent` carries `egress`
+# (`{allow: [host]}`: the hosts added to the ones Fogón computes, sorted, lowercased; empty by default) and `AgentUpdate` takes
+# it as the whole list (`{allow: []}` clears it; absent keeps it). A host is a name (`registry.example.com`) or a `*.` wildcard
+# of at least two labels, no URL, no port: a bad one is `400 invalid_body` and nothing changes.
+#
 # T3.5 (MCP servers per agent, S7, D144; 2.12.0, additive): `Agent` carries
 # `mcp_servers` (`AgentMcpServer`: the servers it declares besides `fogon`, which is always present and never listed),
 # which `createAgent` and `updateAgent` take (naming the list replaces it, `[]` clears it, a body without it leaves it). A
@@ -120,7 +125,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 2.12.0
+  version: 2.14.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -2027,6 +2032,7 @@ components:
         - talk
         - sandbox
         - mcp_servers
+        - egress
         - projects
         - default_for
         - created_at
@@ -2049,6 +2055,7 @@ components:
         talk: { $ref: "#/components/schemas/AgentTalk" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" } }
+        egress: { $ref: "#/components/schemas/AgentEgress" }
         projects:
           type: array
           description: The projects it is assigned to, by name.
@@ -2086,6 +2093,17 @@ components:
         sandbox: { $ref: "#/components/schemas/AgentSandboxUpdate" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" }, description: The whole list; it replaces the agent's servers. }
 
+    AgentEgress:
+      type: object
+      additionalProperties: false
+      required: [allow]
+      description: The hosts an agent may reach besides the ones Fogón computes (provider API, git hosts, registries, `http` MCP servers).
+      properties:
+        allow:
+          type: array
+          maxItems: 200
+          items: { type: string, maxLength: 253, description: "A host name or a `*.domain` wildcard; no URL, no port." }
+
     AgentSandboxUpdate:
       type: object
       additionalProperties: false
@@ -2107,6 +2125,7 @@ components:
         talk: { $ref: "#/components/schemas/AgentTalk" }
         sandbox: { $ref: "#/components/schemas/AgentSandboxUpdate" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" }, description: The whole list; it replaces the agent's servers. }
+        egress: { $ref: "#/components/schemas/AgentEgress" }
 
     Conversation:
       type: object

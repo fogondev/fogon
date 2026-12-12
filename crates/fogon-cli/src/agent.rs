@@ -9,7 +9,7 @@ use clap::{ArgGroup, Args, Subcommand};
 use fogon_core::factory::application::CredentialStore;
 use fogon_core::work::application::{AgentOverrides, WorkError};
 use fogon_core::work::domain::{
-    Agent, AgentName, McpServer, McpTransport, SecretName, TalkSettings, TicketKey,
+    Agent, AgentName, HostPattern, McpServer, McpTransport, SecretName, TalkSettings, TicketKey,
     validate_sandbox_image,
 };
 use fogon_orchestrator_client::UserClient;
@@ -45,6 +45,15 @@ pub(crate) enum AgentCommand {
     /// lists the tools the agent may call: any tool not listed is blocked and logged.
     #[command(subcommand)]
     Mcp(McpCommand),
+    /// The hosts an agent may reach besides the ones Fogón computes: list, allow and remove them.
+    ///
+    /// Egress is denied by default in the agent's sandbox. Fogón allows the provider's API, the
+    /// git hosts of the project, the registries of its stack and the hosts of the agent's `http`
+    /// MCP servers; `allow` adds a host (a name like `registry.example.com`, or `*.example.org`
+    /// for its subdomains: no URL, no port) and needs an admin token. A sandbox with a run in it
+    /// takes a new host at once; a host taken off waits until the sandbox is idle.
+    #[command(subcommand)]
+    Egress(EgressCommand),
     /// Remove an agent (needs an admin token); refused while a project has it as its default.
     Rm(NameArgs),
     /// List the templates an agent can be created from: name and description.
@@ -82,6 +91,27 @@ pub(crate) enum McpCommand {
     Add(McpAddArgs),
     /// Remove an MCP server from an agent. `fogon` cannot be removed.
     Rm(McpRmArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum EgressCommand {
+    /// List the hosts added to an agent (the ones Fogón computes are not listed).
+    Ls(NameArgs),
+    /// Allow hosts for an agent.
+    Allow(EgressHostsArgs),
+    /// Take hosts off an agent's additions.
+    Rm(EgressHostsArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct EgressHostsArgs {
+    /// The agent's name.
+    agent: String,
+    /// The hosts: names or `*.domain` wildcards.
+    #[arg(required = true, value_name = "HOST")]
+    hosts: Vec<String>,
+    #[command(flatten)]
+    conn: Conn,
 }
 
 #[derive(Debug, Args)]
@@ -260,6 +290,13 @@ enum Action {
     Create(Create),
     /// The image to set (none: clear it).
     SetSandboxImage(AgentName, Option<String>),
+    EgressLs(AgentName),
+    /// Hosts to add (`true`) or take off (`false`).
+    Egress {
+        agent: AgentName,
+        hosts: Vec<HostPattern>,
+        allow: bool,
+    },
     McpLs(AgentName),
     McpAdd {
         agent: AgentName,
@@ -329,6 +366,11 @@ fn parse(command: AgentCommand) -> Result<(Conn, Action), Problem> {
         AgentCommand::Ls(args) => (args.conn, Action::Ls(args.project)),
         AgentCommand::Show(args) => (args.conn, Action::Show(name(&args.name)?)),
         AgentCommand::Rm(args) => (args.conn, Action::Rm(name(&args.name)?)),
+        AgentCommand::Egress(EgressCommand::Ls(args)) => {
+            (args.conn, Action::EgressLs(name(&args.name)?))
+        }
+        AgentCommand::Egress(EgressCommand::Allow(args)) => egress_action(args, true, name)?,
+        AgentCommand::Egress(EgressCommand::Rm(args)) => egress_action(args, false, name)?,
         AgentCommand::Mcp(McpCommand::Ls(args)) => (args.conn, Action::McpLs(name(&args.name)?)),
         AgentCommand::Mcp(McpCommand::Rm(args)) => {
             if args.name == FOGON_SERVER {
@@ -514,6 +556,27 @@ async fn execute(
         },
         Action::Create(create) => create_agent(err, client, create).await,
         Action::SetSandboxImage(name, image) => set_sandbox_image(err, client, &name, image).await,
+        Action::EgressLs(name) => match client.agent(&name).await {
+            Ok(agent) => {
+                let hosts = egress_additions(&agent);
+                if hosts.is_empty() {
+                    say(
+                        out,
+                        "no additions: only the hosts Fogón computes are allowed",
+                    );
+                }
+                for host in hosts {
+                    say(out, &host);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => refused(err, &error),
+        },
+        Action::Egress {
+            agent,
+            hosts,
+            allow,
+        } => change_egress(err, client, &agent, &hosts, allow).await,
         Action::McpLs(name) => match client.agent(&name).await {
             Ok(agent) => {
                 say(out, &format!("{FOGON_SERVER}  (always present)"));
@@ -657,6 +720,85 @@ fn describe(server: &McpServer) -> String {
     line
 }
 
+/// The `egress` command of one agent with its hosts checked: a bad one is a usage error before
+/// anything is sent.
+fn egress_action(
+    args: EgressHostsArgs,
+    allow: bool,
+    name: impl Fn(&str) -> Result<AgentName, Problem>,
+) -> Result<(Conn, Action), Problem> {
+    let agent = name(&args.agent)?;
+    let hosts = args
+        .hosts
+        .iter()
+        .map(|host| HostPattern::new(host).map_err(|error| Problem::Usage(error.to_string())))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((
+        args.conn,
+        Action::Egress {
+            agent,
+            hosts,
+            allow,
+        },
+    ))
+}
+
+/// The hosts added to an agent: its own `guardrails.network.allow`, sorted.
+fn egress_additions(agent: &Agent) -> Vec<String> {
+    let mut hosts: Vec<String> = agent
+        .guardrails
+        .network
+        .allow
+        .iter()
+        .map(|host| host.as_str().to_owned())
+        .collect();
+    hosts.sort();
+    hosts
+}
+
+/// Adds hosts to the agent's `guardrails.network.allow` or takes them off; everything else of the
+/// agent is written back as it was.
+async fn change_egress(
+    err: &mut dyn Write,
+    client: &UserClient,
+    name: &AgentName,
+    hosts: &[HostPattern],
+    allow: bool,
+) -> ExitCode {
+    let mut agent = match client.agent(name).await {
+        Ok(agent) => agent,
+        Err(error) => return refused(err, &error),
+    };
+    let list = &mut agent.guardrails.network.allow;
+    if allow {
+        for host in hosts {
+            if !list.contains(host) {
+                list.push(host.clone());
+            }
+        }
+    } else if let Some(missing) = hosts.iter().find(|host| !list.contains(host)) {
+        return failed(
+            err,
+            &format!("{} is not on the list of agent {name}", missing.as_str()),
+        );
+    } else {
+        list.retain(|host| !hosts.contains(host));
+    }
+    match client.edit_agent(&agent).await {
+        Ok(_) => {
+            let names: Vec<&str> = hosts.iter().map(HostPattern::as_str).collect();
+            let verb = if allow { "allowed" } else { "removed" };
+            let to = if allow { "for" } else { "from" };
+            say(
+                err,
+                &format!("{verb} {} {to} agent {name}", names.join(", ")),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => refused(err, &error),
+    }
+}
+
 /// Reads the agent, lets `change` edit its servers, and writes it back; everything else of the
 /// agent is written as it was. `change` answers the line to say, or why it refuses.
 async fn change_servers(
@@ -769,6 +911,22 @@ async fn list(
     ExitCode::SUCCESS
 }
 
+/// The `egress additions:` line of `show`.
+fn say_egress(out: &mut dyn Write, agent: &Agent) {
+    let additions = egress_additions(agent);
+    say(
+        out,
+        &format!(
+            "egress additions: {}",
+            if additions.is_empty() {
+                "(none)".to_owned()
+            } else {
+                additions.join(", ")
+            }
+        ),
+    );
+}
+
 fn show(out: &mut dyn Write, agent: &Agent) {
     say(out, &format!("name: {}", agent.name));
     say(out, &format!("workspace: {}", agent.workspace));
@@ -832,6 +990,7 @@ fn show(out: &mut dyn Write, agent: &Agent) {
             agent.sandbox_image.as_deref().unwrap_or("(the machine's)")
         ),
     );
+    say_egress(out, agent);
     let names: Vec<&str> = std::iter::once(FOGON_SERVER)
         .chain(agent.mcp_servers.iter().map(|s| s.name.as_str()))
         .collect();

@@ -1337,6 +1337,7 @@ export interface components {
             talk: components["schemas"]["AgentTalk"];
             sandbox: components["schemas"]["AgentSandbox"];
             mcp_servers: components["schemas"]["AgentMcpServer"][];
+            egress: components["schemas"]["AgentEgress"];
             /** @description The projects it is assigned to, by name. */
             projects: string[];
             /** @description The projects that have it as their default agent. */
@@ -1363,6 +1364,10 @@ export interface components {
             /** @description The whole list; it replaces the agent's servers. */
             mcp_servers?: components["schemas"]["AgentMcpServer"][];
         };
+        /** @description The hosts an agent may reach besides the ones Fogón computes (provider API, git hosts, registries, `http` MCP servers). */
+        AgentEgress: {
+            allow: string[];
+        };
         AgentSandboxUpdate: {
             /** @description The image; null clears it */
             image?: string | null;
@@ -1378,6 +1383,7 @@ export interface components {
             sandbox?: components["schemas"]["AgentSandboxUpdate"];
             /** @description The whole list; it replaces the agent's servers. */
             mcp_servers?: components["schemas"]["AgentMcpServer"][];
+            egress?: components["schemas"]["AgentEgress"];
         };
         Conversation: {
             id: string;

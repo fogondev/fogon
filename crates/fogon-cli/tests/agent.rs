@@ -640,3 +640,71 @@ fn removing_or_declaring_fogon_is_refused_and_a_bad_server_is_refused_before_any
         "fogon  (always present)"
     );
 }
+
+#[test]
+fn egress_hosts_are_allowed_listed_shown_and_removed_and_a_bad_one_is_refused() {
+    let rig = Rig::start();
+    assert_eq!(rig.agent(&["create", "dev"]).status.code(), Some(0));
+    let empty = text(&rig.agent(&["egress", "ls", "dev"]).stdout);
+    assert!(empty.contains("no additions"), "{empty}");
+
+    let allowed = rig.agent(&[
+        "egress",
+        "allow",
+        "dev",
+        "Registry.Example.com",
+        "*.cdn.example.org",
+    ]);
+    assert_eq!(allowed.status.code(), Some(0), "{}", text(&allowed.stderr));
+    assert!(
+        text(&allowed.stderr)
+            .contains("allowed registry.example.com, *.cdn.example.org for agent dev")
+    );
+    // Allowing a host twice changes nothing.
+    let again = rig.agent(&["egress", "allow", "dev", "registry.example.com"]);
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+
+    let listed = text(&rig.agent(&["egress", "ls", "dev"]).stdout);
+    assert_eq!(
+        listed.lines().collect::<Vec<_>>(),
+        ["*.cdn.example.org", "registry.example.com"],
+        "sorted, once each"
+    );
+    let shown = text(&rig.agent(&["show", "dev"]).stdout);
+    assert!(
+        shown.contains("egress additions: *.cdn.example.org, registry.example.com"),
+        "{shown}"
+    );
+    // The rest of the agent is written back as it was.
+    assert!(shown.contains("template: generic"), "{shown}");
+
+    let removed = rig.agent(&["egress", "rm", "dev", "registry.example.com"]);
+    assert_eq!(removed.status.code(), Some(0), "{}", text(&removed.stderr));
+    let listed = text(&rig.agent(&["egress", "ls", "dev"]).stdout);
+    assert_eq!(listed.lines().collect::<Vec<_>>(), ["*.cdn.example.org"]);
+    let missing = rig.agent(&["egress", "rm", "dev", "registry.example.com"]);
+    assert_ne!(missing.status.code(), Some(0));
+    assert!(
+        text(&missing.stderr).contains("not on the list"),
+        "{}",
+        text(&missing.stderr)
+    );
+
+    for bad in [
+        "https://evil.example",
+        "host.example:8080",
+        "*.com",
+        "two words",
+        "--all",
+    ] {
+        let refused = rig.agent(&["egress", "allow", "dev", "--", bad]);
+        assert_ne!(refused.status.code(), Some(0), "{bad}");
+        assert!(!text(&refused.stderr).is_empty(), "{bad}");
+    }
+    let still = text(&rig.agent(&["egress", "ls", "dev"]).stdout);
+    assert_eq!(
+        still.lines().collect::<Vec<_>>(),
+        ["*.cdn.example.org"],
+        "nothing bad was kept"
+    );
+}
