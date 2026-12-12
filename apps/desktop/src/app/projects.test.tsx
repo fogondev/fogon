@@ -408,7 +408,9 @@ describe("opening a folder (S2)", () => {
       plan: () =>
         Response.json(
           plan({
-            changes: [{ action: "update", kind: "agent", target: "alpha-agent", detail: "model: opus" }],
+            changes: [
+              { action: "update", kind: "agent", target: "alpha-agent", detail: "model: opus" },
+            ],
             notes: ["agent_profiles in factory.yaml are deprecated (D139)"],
           }),
         ),
