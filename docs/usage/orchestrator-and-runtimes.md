@@ -169,6 +169,8 @@ never prints the token.
 3. **A file you pass explicitly**: `--token-file <path>`. There is no default path and nothing is read without the flag.
    The file must be a regular file (a symbolic link is refused), owned by the user running the runtime, with mode 0600 or
    stricter (`chmod 600`); anything else is refused and the message says what is wrong. One trailing newline is ignored.
+   Keep it in a directory only you can write: the checks run on the opened file and the token is read from it, but a
+   directory others can write lets them replace the path before it is opened (for example with a pipe that never ends).
 
 If none has a token, `serve` fails and lists these three ways. The token is never an argument (it would show in `ps`),
 never written to a log and never part of an error message.
