@@ -22,6 +22,7 @@ mod proposal;
 mod run;
 mod secret;
 mod ticket;
+mod trigger;
 mod workspace;
 
 pub use agent::{
@@ -69,6 +70,10 @@ pub use secret::{
 pub use ticket::{
     Creation, MAX_CHAIN_DEPTH, MAX_CREATED_PER_RUN, MAX_TITLE_CHARS, Origin, Ticket, TicketDraft,
     TicketResult, TicketSession, TicketStatus, WorkspaceTicket, derive_parent_status, title_from,
+};
+pub use trigger::{
+    DEFAULT_BODY_TEMPLATE, DEFAULT_TITLE_TEMPLATE, MAX_DELIVERY_BYTES, MAX_TEMPLATE_CHARS,
+    MAX_TRIGGER_LIST, Trigger, TriggerEvent, TriggerName, TriggerSource, is_delivery_id,
 };
 pub use workspace::{DEFAULT_WORKSPACE, Workspace, WorkspaceName};
 

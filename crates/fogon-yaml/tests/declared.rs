@@ -11,7 +11,7 @@
 use fogon_core::factory::application::{Declared, DeclaredAgent, DeclaredProject};
 use fogon_core::work::domain::{
     AgentName, AgentProfile, CanCreate, CommandPattern, GuardScript, Guardrails, HostPattern,
-    KeyPrefix, PathPattern, Repo, TalkConfig, WorkspaceName,
+    KeyPrefix, PathPattern, Repo, TalkConfig, Trigger, TriggerName, TriggerSource, WorkspaceName,
 };
 use fogon_yaml::{parse_declared, render_declared};
 
@@ -185,6 +185,7 @@ fn file(agents: Vec<DeclaredAgent>) -> Declared {
             agents: Some(vec![AgentName::new("dev").unwrap()]),
             guardrails: None,
         }],
+        triggers: Vec::new(),
     }
 }
 
@@ -508,6 +509,71 @@ fn the_harness_of_an_agent_is_read_written_and_checked() {
     let bad = text.replace("harness: guided", "harness: heavy");
     let message = parse_declared("x", &bad).unwrap_err().to_string();
     assert!(message.contains("harness"), "{message}");
+}
+
+fn trigger(title: &str, body: &str) -> Trigger {
+    Trigger::new(
+        WorkspaceName::new("acme").unwrap(),
+        TriggerName::new("issues").unwrap(),
+        TriggerSource::Github,
+        AgentName::new("dev").unwrap(),
+        "shop",
+        &["acme/shop".to_owned(), "acme/web".to_owned()],
+        &["issues.opened".to_owned(), "pull_request".to_owned()],
+        title,
+        body,
+        0,
+    )
+    .unwrap()
+}
+
+#[test]
+fn triggers_round_trip_with_their_templates_and_the_file_has_no_secret_to_hold() {
+    for (title, body) in [
+        ("", ""),
+        (
+            "{{repo}} #{{number}}",
+            "{{event}} by {{sender}}\n{{url}}\n\n{{text}}",
+        ),
+        (
+            "quotes \" and \\ and # and: colons {{title}}",
+            "one line {{url}}",
+        ),
+    ] {
+        let mut declared = file(vec![agent("Be careful.\n")]);
+        declared.triggers = vec![trigger(title, body)];
+        let text = render_declared(&declared);
+        assert!(text.contains("triggers:\n  - name: \"issues\""), "{text}");
+        assert!(!text.contains("secret") && !text.contains("fgw_"), "{text}");
+        assert_eq!(parse_declared("x", &text).unwrap(), declared, "{text}");
+        let again = render_declared(&parse_declared("x", &text).unwrap());
+        assert_eq!(again, text);
+    }
+}
+
+#[test]
+fn a_file_without_triggers_renders_and_reads_as_it_did() {
+    let declared = file(vec![agent("x")]);
+    let text = render_declared(&declared);
+    assert!(!text.contains("triggers"), "{text}");
+    assert!(parse_declared("x", &text).unwrap().triggers.is_empty());
+}
+
+#[test]
+fn a_bad_trigger_is_refused_by_name_and_a_secret_key_is_an_unknown_key() {
+    let head = "schema: 1\nworkspace: acme\ntriggers:\n  - name: t\n    source: github\n    agent: dev\n    project: shop\n";
+    let refuse = |tail: &str| {
+        parse_declared("x", &format!("{head}{tail}"))
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(refuse("    events: []\n").contains("trigger t"));
+    assert!(refuse("    events: [Issues]\n").contains("invalid event"));
+    assert!(refuse("    events: [issues]\n    repos: [nope]\n").contains("owner/name"));
+    assert!(refuse("    events: [issues]\n    title: \"{{nope}}\"\n").contains("nope"));
+    assert!(refuse("    events: [issues]\n    secret: fgw_x\n").contains("secret"));
+    let wrong_source = head.replace("github", "carrier-pigeon");
+    assert!(parse_declared("x", &format!("{wrong_source}    events: [issues]\n")).is_err());
 }
 
 #[test]

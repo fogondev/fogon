@@ -10,6 +10,7 @@ mod error;
 mod ports;
 mod prompts;
 mod secrets;
+mod triggers;
 pub mod wire;
 
 pub use audit::{Actor, ActorKind, AuditEntry, AuditLog, AuditOutcome, AuditQuery, NoAuditLog};
@@ -30,13 +31,17 @@ pub use ports::{
     EmptyPromptSource, EventBus, IdSource, NewTicket, NewWorkspaceTicket, NoAgentTemplates,
     NoPullStats, NoTools, NoopEventBus, NoopQueueWaker, ParentLink, PromptPack, PromptSource,
     ProposalDecision, PullStats, PullStatsError, QueueWaker, StaticPullStats, TicketFilter,
-    ToolHost, WorkStore,
+    ToolHost, TriggerDelivery, WorkStore,
 };
 pub use prompts::{
     HarnessCatalog, HarnessPromptSource, MemoryPacks, RenderedHarness, StaticHarnessCatalog,
     task_name,
 };
 pub use secrets::{SecretService, SecretStore};
+pub use triggers::{
+    Applied, Fired, PollReport, RepoEventSource, RepoEvents, TriggerPoller, TriggerService,
+    TriggerStore,
+};
 
 #[cfg(test)]
 #[path = "tests/agent_templates.rs"]
@@ -75,6 +80,9 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/ticket_agents.rs"]
 mod ticket_agents_tests;
+#[cfg(test)]
+#[path = "tests/triggers.rs"]
+mod triggers_tests;
 #[cfg(test)]
 #[path = "tests/turns.rs"]
 mod turns_tests;

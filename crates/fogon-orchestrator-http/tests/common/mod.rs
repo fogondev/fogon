@@ -15,7 +15,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use fogon_core::work::application::{
-    AuthService, ControlPlane, EmptyPromptSource, Ports, SecretService, TokenKind,
+    AuthService, ControlPlane, EmptyPromptSource, Ports, SecretService, TokenKind, TriggerService,
 };
 use fogon_core::work::domain::{AgentProfile, KeyPrefix, Project, WorkspaceName};
 use fogon_core::work::testing::{
@@ -81,6 +81,7 @@ pub async fn world_with(long_poll_ms: u64) -> World {
         .secret;
     let audit_log = Arc::new(InMemoryAuditLog::default());
     let secret_store = Arc::new(InMemorySecretStore::default());
+    let triggers = TriggerService::new(work_store.clone(), plane.clone(), clock.clone());
     let secrets = SecretService::new(
         secret_store.clone(),
         work_store,
@@ -90,6 +91,7 @@ pub async fn world_with(long_poll_ms: u64) -> World {
     let api = OrchestratorApi::new(plane.clone(), auth.clone(), waker, hub.clone())
         .with_audit_log(audit_log.clone())
         .with_secrets(secrets)
+        .with_triggers(triggers)
         .with_long_poll_ms(long_poll_ms);
     let router = api.router();
     plane

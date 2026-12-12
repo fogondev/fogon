@@ -136,6 +136,20 @@ The value is read from standard input (never an argument) and encrypted on your 
 standard input is the token and the rest is the value). All three need an admin token. Exit code 0 when done, 1 when it
 failed, 2 on a usage error (a value that is empty or has a line break included).
 
+## `fogon trigger`
+
+```sh
+fogon trigger add <NAME> --agent <a> --project <p> --event <e>... [--repo <owner/name>]... [--title <t>] [--body <b>] --orchestrator <url>
+fogon trigger ls --orchestrator <url>
+fogon trigger rotate-secret <NAME> --orchestrator <url>
+fogon trigger rm <NAME> --orchestrator <url>
+```
+
+Wakes an agent from GitHub; see [triggers.md](triggers.md). `add` prints the webhook path and the secret once on
+standard output; `rotate-secret` prints a new secret. Same `--workspace` and `--token-stdin` as `fogon agent`. Writes
+need an admin token. Exit code 0 when done, 1 when it failed, 2 on a usage error. `fogon orchestrator serve
+--poll-github <SECS>` (30 to 60) polls GitHub with the local `gh` instead of waiting for webhooks.
+
 ## `fogon agent`
 
 ```sh
@@ -332,6 +346,14 @@ projects:
     default_agent: "dev"
     agents: ["dev"]
     guardrails: {}          # optional; `{}` clears the project's, absent keeps them
+triggers:                   # optional, see triggers.md; never a secret
+  - name: "issues"
+    source: "github"
+    agent: "dev"            # assigned to the project below
+    project: "shop"
+    repos: ["acme/shop"]
+    events: ["issues.opened", "pull_request"]
+    title: "{{repo}}: {{title}}"
 ```
 
 What the file owns, and what it leaves alone:
@@ -348,6 +370,8 @@ What the file owns, and what it leaves alone:
   agent off the project; the project's `agents` key itself is the only way apply unassigns.
 - **The rendered system prompt is not in the file.** `fogon sync` renders it (D133); export leaves it out and apply
   keeps what the orchestrator has, so the two never fight.
+- **A trigger it lists is owned whole** (its agent, project, repositories, events and templates). The webhook secret
+  is never in the file: a new trigger gets one the orchestrator makes, and `fogon trigger rotate-secret` shows it.
 - **Nothing is deleted.** An agent or project the file does not list is left alone (there is no `--prune` yet).
 - An unknown key is an error at every level, so a typo is caught. The export is in canonical order (agents and
   projects by name, repositories by URL, assigned agents by name), so it is stable and diffs cleanly.

@@ -97,6 +97,8 @@ pub enum Origin {
     Conversation,
     /// An agent created it from a run, through `fogon-mcp` (S13, T7.2, D160).
     Agent,
+    /// A trigger woke the agent: a signed webhook or a poll of the source (S13, T8.1).
+    Trigger,
 }
 
 impl Origin {
@@ -109,6 +111,7 @@ impl Origin {
             Self::Api => "api",
             Self::Conversation => "conversation",
             Self::Agent => "agent",
+            Self::Trigger => "trigger",
         }
     }
 
@@ -123,6 +126,7 @@ impl Origin {
             "api" => Ok(Self::Api),
             "conversation" => Ok(Self::Conversation),
             "agent" => Ok(Self::Agent),
+            "trigger" => Ok(Self::Trigger),
             other => Err(DomainError::Unknown {
                 kind: "origin",
                 name: crate::shared::domain::quote(other),

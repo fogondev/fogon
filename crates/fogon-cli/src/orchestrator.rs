@@ -64,6 +64,10 @@ struct ServeArgs {
     /// Create an operator token and print it once on stdout.
     #[arg(long)]
     init_token: bool,
+    /// Read the GitHub events of the repositories the triggers list every SECS seconds (30 to 60),
+    /// through the `gh` of this machine: for an orchestrator with no public URL. Off by default.
+    #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(30..=60))]
+    poll_github: Option<u64>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -205,6 +209,7 @@ fn serve(out: &mut dyn Write, err: &mut dyn Write, args: &ServeArgs, env: Env<'_
     };
     let tuning = ServerTuning {
         clock_scale: test_time_scale(),
+        poll_github: args.poll_github.map(std::time::Duration::from_secs),
     };
     runtime.block_on(async {
         let server = match build_orchestrator_server_tuned(&path, None, tuning).await {

@@ -19,8 +19,8 @@ use crate::work::domain::{
     Guardrails, HostPattern, KeyPrefix, Lease, McpServer, McpTransport, Message, MessageId,
     NetworkRules, Origin, Outcome, PathPattern, PrRules, Project, ProposedTicket, Repo,
     Requirements, Run, RunEvent, RunId, RunStatus, RunUsage, SecretName, TalkConfig, TalkSettings,
-    Ticket, TicketId, TicketResult, TicketSession, TicketStatus, WorkspaceName, WorkspaceTicket,
-    validate_mcp_servers,
+    Ticket, TicketId, TicketResult, TicketSession, TicketStatus, Trigger, TriggerName,
+    TriggerSource, WorkspaceName, WorkspaceTicket, validate_mcp_servers,
 };
 
 fn unknown(kind: &'static str, name: &str) -> DomainError {
@@ -2094,6 +2094,150 @@ impl PutAgentBody {
 pub struct AgentRefBody {
     /// The agent's name.
     pub agent: String,
+}
+
+// ---- triggers (S13, D159)
+
+/// A trigger as the API shows it: never its secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerDto {
+    /// Its name.
+    pub name: String,
+    /// Where its events come from (`github`).
+    pub source: String,
+    /// The agent it wakes.
+    pub agent: String,
+    /// The project its tickets belong to.
+    pub project: String,
+    /// The repositories it listens to; none means every one.
+    pub repos: Vec<String>,
+    /// The events it reacts to.
+    pub events: Vec<String>,
+    /// The ticket title template.
+    pub title: String,
+    /// The ticket description template.
+    pub body: String,
+    /// The path of its webhook on the orchestrator.
+    pub webhook_path: String,
+    /// When it was created, Unix milliseconds.
+    pub created_at: i64,
+}
+
+impl From<&Trigger> for TriggerDto {
+    fn from(trigger: &Trigger) -> Self {
+        Self {
+            name: trigger.name.to_string(),
+            source: trigger.source.as_str().to_owned(),
+            agent: trigger.agent.to_string(),
+            project: trigger.project.clone(),
+            repos: trigger.repos.clone(),
+            events: trigger.events.clone(),
+            title: trigger.title.clone(),
+            body: trigger.body.clone(),
+            webhook_path: format!(
+                "/v1/workspaces/{}/triggers/{}/{}",
+                trigger.workspace,
+                trigger.name,
+                trigger.source.as_str()
+            ),
+            created_at: trigger.created_at,
+        }
+    }
+}
+
+impl TriggerDto {
+    /// The trigger of `workspace` this shows.
+    ///
+    /// # Errors
+    /// [`DomainError`] for a trigger the domain would not accept.
+    pub fn into_trigger(self, workspace: WorkspaceName) -> Result<Trigger, DomainError> {
+        Trigger::new(
+            workspace,
+            TriggerName::new(&self.name)?,
+            TriggerSource::parse(&self.source)?,
+            AgentName::new(&self.agent)?,
+            &self.project,
+            &self.repos,
+            &self.events,
+            &self.title,
+            &self.body,
+            self.created_at,
+        )
+    }
+}
+
+impl From<&Trigger> for PutTriggerBody {
+    fn from(trigger: &Trigger) -> Self {
+        Self {
+            source: trigger.source.as_str().to_owned(),
+            agent: trigger.agent.to_string(),
+            project: trigger.project.clone(),
+            repos: trigger.repos.clone(),
+            events: trigger.events.clone(),
+            title: trigger.title.clone(),
+            body: trigger.body.clone(),
+        }
+    }
+}
+
+/// The body of `PUT /triggers/{name}`: the whole configuration of the trigger. Never a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutTriggerBody {
+    /// Where its events come from; only `github`.
+    pub source: String,
+    /// The agent it wakes.
+    pub agent: String,
+    /// The project its tickets belong to.
+    pub project: String,
+    /// The repositories, `owner/name`; none means every one.
+    #[serde(default)]
+    pub repos: Vec<String>,
+    /// The events, `kind` or `kind.action`.
+    #[serde(default)]
+    pub events: Vec<String>,
+    /// The ticket title template; empty takes the default.
+    #[serde(default)]
+    pub title: String,
+    /// The ticket description template; empty takes the default.
+    #[serde(default)]
+    pub body: String,
+}
+
+impl PutTriggerBody {
+    /// The trigger of `workspace` called `name` the body describes, created at `now`.
+    ///
+    /// # Errors
+    /// [`DomainError`] for an invalid name, source, event, repository or template.
+    pub fn into_trigger(
+        self,
+        workspace: WorkspaceName,
+        name: &str,
+        now: i64,
+    ) -> Result<Trigger, DomainError> {
+        Trigger::new(
+            workspace,
+            TriggerName::new(name)?,
+            TriggerSource::parse(&self.source)?,
+            AgentName::new(&self.agent)?,
+            &self.project,
+            &self.repos,
+            &self.events,
+            &self.title,
+            &self.body,
+            now,
+        )
+    }
+}
+
+/// The answer of `PUT /triggers/{name}`: the trigger, and its webhook secret only when this call
+/// created it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedTriggerDto {
+    /// The trigger.
+    pub trigger: TriggerDto,
+    /// The secret to give GitHub, shown once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
 }
 
 // ---- conversations (S9, D145)

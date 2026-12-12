@@ -26,8 +26,8 @@ use crate::schema::{
     Routing, RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes,
     SchemaMigrations, SkillLoads, SyncChanges, SyncRuns, WorkAgentProjects, WorkAgents,
     WorkConversationMessages, WorkConversationTurns, WorkConversations, WorkMessages, WorkProjects,
-    WorkRunEvents, WorkRuns, WorkTicketProposals, WorkTickets, WorkWorkspaceTickets, Workflows,
-    Workspaces,
+    WorkRunEvents, WorkRuns, WorkTicketProposals, WorkTickets, WorkTriggerDeliveries,
+    WorkTriggerSecrets, WorkTriggers, WorkWorkspaceTickets, Workflows, Workspaces,
 };
 
 /// One schema statement of a migration.
@@ -214,6 +214,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_agent_harness(),
         add_workspace_tickets(),
         add_agent_ticket_creation(),
+        add_triggers(),
     ]
 }
 
@@ -475,6 +476,79 @@ fn add_workspace_tickets() -> Migration {
                     .table(WorkWorkspaceTickets::Table)
                     .col(WorkWorkspaceTickets::Key)
                     .unique()
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// Migration 41: triggers (S13, T8.1, D159). `work_triggers` holds which source and events wake
+/// which agent; `work_trigger_secrets` the secret that signs a trigger's webhook, apart from the
+/// configuration so nothing that lists a trigger reads it; `work_trigger_deliveries` one row per
+/// delivery id a trigger answered, so a redelivery finds its ticket. No foreign keys, as in
+/// migration 30: the store deletes a trigger's rows together. Additive: no pre-migration backup,
+/// but a build that does not know this migration refuses the file (`NewerSchema`).
+fn add_triggers() -> Migration {
+    Migration {
+        version: 41,
+        name: "add_triggers",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(WorkTriggers::Table)
+                    .col(text_col(WorkTriggers::Workspace))
+                    .col(text_col(WorkTriggers::Name))
+                    .col(text_col(WorkTriggers::Source))
+                    .col(text_col(WorkTriggers::Agent))
+                    .col(text_col(WorkTriggers::Project))
+                    .col(text_col(WorkTriggers::Repos))
+                    .col(text_col(WorkTriggers::Events))
+                    .col(text_col(WorkTriggers::Title))
+                    .col(text_col(WorkTriggers::Body))
+                    .col(big_col(WorkTriggers::CreatedAt))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkTriggers::Workspace)
+                            .col(WorkTriggers::Name),
+                    )
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(WorkTriggerSecrets::Table)
+                    .col(text_col(WorkTriggerSecrets::Workspace))
+                    .col(text_col(WorkTriggerSecrets::Name))
+                    .col(text_col(WorkTriggerSecrets::Secret))
+                    .col(big_col(WorkTriggerSecrets::UpdatedAt))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkTriggerSecrets::Workspace)
+                            .col(WorkTriggerSecrets::Name),
+                    )
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(WorkTriggerDeliveries::Table)
+                    .col(text_col(WorkTriggerDeliveries::Workspace))
+                    .col(text_col(WorkTriggerDeliveries::Trigger))
+                    .col(text_col(WorkTriggerDeliveries::Delivery))
+                    .col(text_col(WorkTriggerDeliveries::Ticket))
+                    .col(big_col(WorkTriggerDeliveries::At))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkTriggerDeliveries::Workspace)
+                            .col(WorkTriggerDeliveries::Trigger)
+                            .col(WorkTriggerDeliveries::Delivery),
+                    )
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_triggers_agent")
+                    .table(WorkTriggers::Table)
+                    .col(WorkTriggers::Workspace)
+                    .col(WorkTriggers::Agent)
                     .take(),
             ),
         ],

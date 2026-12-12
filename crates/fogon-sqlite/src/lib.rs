@@ -14,6 +14,7 @@ mod proposals;
 mod schema;
 mod secrets;
 mod store;
+mod triggers;
 mod turns;
 mod work;
 mod work_auth;

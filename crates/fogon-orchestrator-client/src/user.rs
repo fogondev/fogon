@@ -2,13 +2,13 @@
 //! `ControlPlane` port of `fogond`.
 
 use fogon_core::work::application::wire::{
-    AgentDto, AgentRefBody, AgentTemplateDto, AuditEntryDto, ConversationDto,
+    AgentDto, AgentRefBody, AgentTemplateDto, AppliedTriggerDto, AuditEntryDto, ConversationDto,
     ConversationMessageDto, CreateAgentBody, CreateRegistrationBody, CreateTicketBody,
     CreateTokenBody, CreateWorkspaceBody, CreateWorkspaceTicketBody, GuardrailsDto, McpServerDto,
     MessageDto, MoveTicketBody, OpenConversationBody, PostConversationMessageBody, PostMessageBody,
     PostedDto, ProfileDto, ProjectDto, ProjectStatsDto, ProposalDto, PutAgentBody, PutSecretBody,
-    RunDto, RuntimeDto, SandboxDto, SecretDto, SetWorkspacePrefixBody, TalkDto, TicketDto,
-    TokenDto, WorkspaceDto, WorkspaceTicketDto,
+    PutTriggerBody, RunDto, RuntimeDto, SandboxDto, SecretDto, SetWorkspacePrefixBody, TalkDto,
+    TicketDto, TokenDto, TriggerDto, WorkspaceDto, WorkspaceTicketDto,
 };
 use fogon_core::work::application::{
     AgentOverrides, ConversationFilter, CreateTicket, CreateWorkspaceTicket, OpenConversation,
@@ -17,7 +17,7 @@ use fogon_core::work::application::{
 use fogon_core::work::domain::{
     Agent, AgentName, Conversation, ConversationId, ConversationMessage, DomainError, Message,
     Project, Run, RunEvent, RunId, SecretName, SecretScope, Ticket, TicketKey, TicketStatus,
-    WorkspaceName,
+    Trigger, TriggerName, WorkspaceName,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -1108,6 +1108,68 @@ impl UserClient {
             )
             .await
             .map(|_| ())
+    }
+
+    /// The triggers of the workspace, by name; never a secret.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn triggers(&self) -> Result<Vec<TriggerDto>, WorkError> {
+        #[derive(Deserialize)]
+        struct Triggers {
+            triggers: Vec<TriggerDto>,
+        }
+        let found: Triggers = self.get(&self.scoped("/triggers")).await?;
+        Ok(found.triggers)
+    }
+
+    /// Creates a trigger or replaces the configuration of one that exists (S13). A new one comes
+    /// back with its webhook secret, shown once. Needs an admin token.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when the agent or project is not in the workspace;
+    /// [`WorkError::Conflict`] when the agent is not assigned to the project;
+    /// [`WorkError::Domain`] for a bad event, repository or template.
+    pub async fn put_trigger(
+        &self,
+        name: &TriggerName,
+        trigger: &Trigger,
+    ) -> Result<AppliedTriggerDto, WorkError> {
+        self.send(
+            Method::PUT,
+            &self.scoped(&format!("/triggers/{name}")),
+            &PutTriggerBody::from(trigger),
+        )
+        .await
+    }
+
+    /// Deletes a trigger. Needs an admin token.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when there is no such trigger.
+    pub async fn delete_trigger(&self, name: &TriggerName) -> Result<(), WorkError> {
+        self.no_body(Method::DELETE, &format!("/triggers/{name}"))
+            .await
+    }
+
+    /// A new webhook secret for a trigger, shown once; the old one stops working. Needs an admin
+    /// token.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] when there is no such trigger.
+    pub async fn rotate_trigger_secret(&self, name: &TriggerName) -> Result<String, WorkError> {
+        #[derive(Deserialize)]
+        struct Rotated {
+            secret: String,
+        }
+        let rotated: Rotated = self
+            .send(
+                Method::POST,
+                &self.scoped(&format!("/triggers/{name}/secret")),
+                &serde_json::json!({}),
+            )
+            .await?;
+        Ok(rotated.secret)
     }
 
     /// Removes a runtime by id or name: its tokens stop working and its runs are released.

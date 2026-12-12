@@ -25,7 +25,7 @@ use fogon_core::work::application::wire::{
 use fogon_core::work::application::{
     AuditLog, AuditQuery, AuthError, AuthService, Completion, ControlPlane, CreateTicket,
     CreateWorkspaceTicket, NoAuditLog, NoTools, PostMessage, Principal, QueueWaker,
-    RegisterRuntime, SecretService, TicketFilter, TokenKind, ToolHost,
+    RegisterRuntime, SecretService, TicketFilter, TokenKind, ToolHost, TriggerService,
 };
 use fogon_core::work::domain::{
     AgentName, ClaimRequest, DEFAULT_WORKSPACE, DomainError, KeyPrefix, Origin, Project, RunId,
@@ -39,6 +39,7 @@ use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::ReceiverStream;
 
 mod conversations;
+mod triggers;
 
 use crate::audit::AuditSlot;
 use crate::caller::{
@@ -48,7 +49,7 @@ use crate::error::ApiError;
 use crate::hub::{EventHub, Logged, Start, Subject};
 
 /// The contract version this server implements (`info.version` of `orchestrator.yaml`).
-pub const CONTRACT_VERSION: &str = "1.17.0";
+pub const CONTRACT_VERSION: &str = "1.18.0";
 
 /// A JSON body of most routes.
 const BODY_MAX: usize = 1024 * 1024;
@@ -76,6 +77,7 @@ pub(crate) struct Shared {
     pub(crate) long_poll_max_ms: u64,
     pub(crate) audit: Arc<dyn AuditLog>,
     pub(crate) secrets: Option<SecretService>,
+    pub(crate) triggers: Option<TriggerService>,
 }
 
 /// The orchestrator's HTTP face: the use cases it serves and the hub its streams read.
@@ -104,6 +106,7 @@ impl OrchestratorApi {
                 long_poll_max_ms: LONG_POLL_MAX_MS,
                 audit: Arc::new(NoAuditLog),
                 secrets: None,
+                triggers: None,
             }),
         }
     }
@@ -129,6 +132,13 @@ impl OrchestratorApi {
         self.rebuilt(|shared| shared.secrets = Some(secrets))
     }
 
+    /// Serves the triggers (S13): their configuration and the signed webhooks that wake agents.
+    /// Without it the trigger routes answer `501`.
+    #[must_use]
+    pub fn with_triggers(self, triggers: TriggerService) -> Self {
+        self.rebuilt(|shared| shared.triggers = Some(triggers))
+    }
+
     /// Caps the long-poll lower than the protocol's 30 s (tests use a short one).
     #[must_use]
     pub fn with_long_poll_ms(self, max_ms: u64) -> Self {
@@ -145,6 +155,7 @@ impl OrchestratorApi {
             long_poll_max_ms: self.shared.long_poll_max_ms,
             audit: self.shared.audit.clone(),
             secrets: self.shared.secrets.clone(),
+            triggers: self.shared.triggers.clone(),
         };
         change(&mut shared);
         Self {
@@ -341,6 +352,7 @@ fn agent_routes() -> Router<Arc<Shared>> {
             put(reassign_ticket),
         )
         .merge(secret_routes())
+        .merge(triggers::routes())
 }
 
 /// The secret routes (S6): an administrator of the workspace stores the ciphertexts of a secret and
@@ -983,8 +995,12 @@ async fn delete_agent(
     // Its secrets go with it: an agent created later with the same name must not inherit them.
     if let Some(secrets) = &shared.secrets {
         secrets
-            .forget_scope(&caller.workspace, &SecretScope::Agent(name))
+            .forget_scope(&caller.workspace, &SecretScope::Agent(name.clone()))
             .await?;
+    }
+    // Its triggers go with it: a trigger of an agent that is gone would wake nobody.
+    if let Some(triggers) = &shared.triggers {
+        triggers.forget_agent(&caller.workspace, &name).await?;
     }
     no_content()
 }
