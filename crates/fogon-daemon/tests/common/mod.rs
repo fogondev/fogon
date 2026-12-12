@@ -360,3 +360,13 @@ impl Daemon {
         self.send("POST", path, &headers, body.to_string().as_bytes())
     }
 }
+
+impl Daemon {
+    /// An authenticated `DELETE`.
+    pub(crate) fn delete(&self, path: &str) -> Reply {
+        let bearer = format!("Bearer {}", self.token);
+        let host = self.host();
+        let headers = [("Host", host.as_str()), ("Authorization", bearer.as_str())];
+        self.send("DELETE", path, &headers, b"")
+    }
+}

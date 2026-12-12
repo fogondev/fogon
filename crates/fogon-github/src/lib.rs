@@ -1,5 +1,5 @@
 //! GitHub adapter: implements the [`Forge`] port (the reads of `fogon check` and of the pass) with the
-//! `gh` CLI, coded against `.fogon/contracts/github.yaml` 1.3.0.
+//! `gh` CLI, coded against `.fogon/contracts/github.yaml` 1.4.0.
 //!
 //! Every operation is one `gh api --method GET <path>` run as a process with an argument vector
 //! (never a shell), with a clean environment, at the absolute path recorded at install. Fogón never
@@ -7,6 +7,7 @@
 //! before `gh` runs; a call is killed after 60 seconds; a response is read up to 8 MiB; `gh`'s
 //! stderr and the response body never reach an error.
 
+mod events;
 mod run;
 
 use std::path::PathBuf;
@@ -21,6 +22,8 @@ use fogon_core::pass::application::{MergeError, PullMerger};
 use serde::Deserialize;
 
 use run::{Call, Gh};
+
+mod stats;
 
 /// Most rules read for a branch; more is an error, never a silent cut.
 const MAX_RULES: usize = 100;
@@ -42,7 +45,7 @@ pub enum GhError {
 /// The `gh` backend of the [`Forge`] port.
 #[derive(Debug, Clone)]
 pub struct GhForge {
-    gh: Gh,
+    pub(crate) gh: Gh,
 }
 
 impl GhForge {
@@ -88,7 +91,7 @@ fn name_ok(text: &str) -> bool {
 }
 
 /// `owner/repo` as `(owner, repo)`, each `[A-Za-z0-9._-]{1,100}`.
-fn split_repo(repo: &str) -> Result<(&str, &str), ForgeError> {
+pub(crate) fn split_repo(repo: &str) -> Result<(&str, &str), ForgeError> {
     match repo.split_once('/') {
         Some((owner, name)) if name_ok(owner) && name_ok(name) => Ok((owner, name)),
         _ => Err(ForgeError),

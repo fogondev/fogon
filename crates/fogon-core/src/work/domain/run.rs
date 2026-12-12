@@ -1,5 +1,7 @@
+use super::agent::AgentName;
+use super::conversation::Conversation;
 use super::error::DomainError;
-use super::ids::{RunId, TicketId};
+use super::ids::{ConversationId, RunId, TicketId};
 use super::project::AgentProfile;
 
 /// Extra time past the watchdog's limit before the orchestrator asks the runtime to stop.
@@ -213,9 +215,55 @@ pub struct Run {
     pub finished_at: Option<i64>,
     /// The revision the store checks before it writes.
     pub rev: u64,
+    /// The conversation this run is a turn of (S9, D145); none for a run of a ticket. A turn is
+    /// never a ticket's: its `ticket` holds the conversation's id and no ticket has that id.
+    pub conversation: Option<ConversationId>,
+    /// The agent the run was queued for (L51, D154): its ticket's agent (or the project's default)
+    /// when the run was queued, and the conversation's agent for a turn. Caps, history and
+    /// execution read it instead of the ticket, so a reassigned ticket never moves a run that is
+    /// already in play. None for a run queued before it existed whose ticket named no agent, and
+    /// for a project that has none; such a run counts for no agent.
+    pub agent: Option<AgentName>,
 }
 
 impl Run {
+    /// A queued turn of a conversation: the agent answers it read-only (the `talk` profile). Its
+    /// `ticket` carries the conversation's id, so every place that names a run names a thing; the
+    /// store keeps turns apart from the runs of tickets.
+    #[must_use]
+    pub fn enqueue_turn(
+        id: RunId,
+        conversation: &Conversation,
+        project: &str,
+        profile: &AgentProfile,
+        now: i64,
+    ) -> Self {
+        let mut run = Self::enqueue(
+            id,
+            TicketId::new(conversation.id.as_str()),
+            project,
+            profile,
+            now,
+        )
+        .for_agent(Some(conversation.agent.clone()));
+        run.retry_lost = false;
+        run.conversation = Some(conversation.id.clone());
+        run
+    }
+
+    /// The run, queued for `agent` (the snapshot of L51).
+    #[must_use]
+    pub fn for_agent(mut self, agent: Option<AgentName>) -> Self {
+        self.agent = agent;
+        self
+    }
+
+    /// Whether this is the turn of a conversation.
+    #[must_use]
+    pub fn is_turn(&self) -> bool {
+        self.conversation.is_some()
+    }
+
     /// A queued run of the ticket, with what the profile asks of a runtime.
     #[must_use]
     pub fn enqueue(
@@ -246,6 +294,8 @@ impl Run {
             started_at: None,
             finished_at: None,
             rev: 0,
+            conversation: None,
+            agent: None,
         }
     }
 

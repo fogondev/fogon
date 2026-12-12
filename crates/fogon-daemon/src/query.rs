@@ -22,6 +22,20 @@ fn first<'a>(pairs: &'a Pairs, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
+/// The `workspace` filter of `GET /v1/projects`: a workspace name, or none for every workspace.
+///
+/// # Errors
+/// The fixed message when the value is not a workspace name.
+pub(crate) fn workspace(pairs: &Pairs) -> Result<Option<String>, &'static str> {
+    first(pairs, "workspace")
+        .map(|text| {
+            fogon_core::work::domain::WorkspaceName::new(text)
+                .map(|name| name.to_string())
+                .map_err(|_| "the workspace filter is not valid")
+        })
+        .transpose()
+}
+
 /// `^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$`, the contract's pattern (stricter than [`IssueKey`]).
 fn issue_key(text: &str) -> Option<IssueKey> {
     let (prefix, number) = text.split_once('-')?;

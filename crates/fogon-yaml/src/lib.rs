@@ -5,16 +5,21 @@
 //! tags turned into types. Error messages never contain a value from the file, only its location,
 //! the kind of problem and key names (escaped and truncated).
 
+mod agent_templates;
 pub mod atomic;
 mod chat;
+mod declared;
 mod dto;
 mod errors;
 mod folders;
+mod guardrails;
 mod render;
 mod skills;
 mod templates;
 
+pub use agent_templates::{EmbeddedAgentTemplates, parse_agent_template};
 pub use chat::{MAX_BLOCK_BYTES, Unreadable, read_header};
+pub use declared::{parse_declared, render_declared};
 pub use folders::{DiskFiles, DiskFolders, DiskProbe, FolderEntry, parse_project, render_project};
 pub use render::render_factory;
 pub use skills::EmbeddedSkillPack;

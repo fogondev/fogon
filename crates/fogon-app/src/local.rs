@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fogon_core::chat::control::{ControlApi, ControlEvent, ControlEvents};
+use fogon_core::factory::application::PlaneTarget;
 use fogon_core::work::application::{
     Clock, ControlPlane, CreateTicket, DomainEvent, EmptyPromptSource, EventBus, Ports,
     PostMessage, Posted, PromptSource, QueueWaker, TicketFilter, ToolHost, WorkError, WorkStore,
 };
 use fogon_core::work::domain::{
-    Message, Project, Run, RunEvent, RunId, Ticket, TicketKey, TicketStatus,
+    Message, Project, Run, RunEvent, RunId, Ticket, TicketKey, TicketStatus, WorkspaceName,
 };
 use fogon_core::work::runtime::LocalLink;
 use fogon_sqlite::SqliteWorkStore;
@@ -74,6 +75,12 @@ impl LocalControl {
     #[must_use]
     pub fn new(plane: ControlPlane, bus: LocalBus) -> Self {
         Self { plane, bus }
+    }
+
+    /// The `default` workspace of this control plane as the target of `fogon sync` (D139).
+    #[must_use]
+    pub fn sync_target(&self) -> PlaneTarget {
+        PlaneTarget::new(self.plane.clone(), WorkspaceName::default())
     }
 }
 
@@ -216,9 +223,9 @@ pub async fn build_local_wired(
     };
     // The work tools need the control plane and the plane needs the prompt source: the tools get
     // a plane with no prompts (they never claim a run).
-    let bare = ControlPlane::new(plane_ports(Arc::new(EmptyPromptSource)));
+    let bare = crate::control_plane(plane_ports(Arc::new(EmptyPromptSource)));
     let (prompts, tools) = crate::orchestrator::agent_ports(wiring, &bare).await?;
-    let plane = ControlPlane::new(plane_ports(prompts));
+    let plane = crate::control_plane(plane_ports(prompts));
     let core = Core {
         plane,
         bus,
@@ -237,7 +244,7 @@ pub async fn build_local_wired(
 pub async fn open_local_config(state_path: &Path) -> Result<LocalControl, WorkError> {
     let store: Arc<dyn WorkStore> = Arc::new(SqliteWorkStore::open(state_path).await?);
     let bus = LocalBus::default();
-    let plane = ControlPlane::new(Ports {
+    let plane = crate::control_plane(Ports {
         store,
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidIds),
@@ -259,7 +266,7 @@ pub fn build_local_over(
 ) -> LocalNode {
     let waker = Arc::new(NotifyWaker::default());
     let bus = LocalBus::default();
-    let control_plane = ControlPlane::new(Ports {
+    let control_plane = crate::control_plane(Ports {
         store,
         clock: clock.clone(),
         ids: Arc::new(UuidIds),

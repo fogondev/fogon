@@ -25,10 +25,42 @@ export const keys = {
     chat === undefined
       ? (["fogond", "chat-messages", project] as const)
       : (["fogond", "chat-messages", project, chat] as const),
+  /** The conversations of one project (or of the workspace); `conversations()` alone is the prefix of every list. */
+  conversations: (workspace?: string, project?: string) =>
+    workspace === undefined
+      ? (["fogond", "conversations"] as const)
+      : (["fogond", "conversations", workspace, project ?? null] as const),
+  /** One conversation (`getConversation`): its budget and whether it is open. */
+  conversation: (id: string) => ["fogond", "conversation", id] as const,
+  /** The thread of one conversation. */
+  conversationMessages: (id: string) => ["fogond", "conversation-messages", id] as const,
+  /** The ticket proposals of one conversation. */
+  conversationProposals: (id: string) => ["fogond", "conversation-proposals", id] as const,
   approvals: (status?: string) => ["fogond", "approvals", status] as const,
   problems: (project?: string) => ["fogond", "problems", project] as const,
   setup: (...parts: string[]) => ["fogond", "setup", ...parts] as const,
   doctor: () => ["fogond", "doctor"] as const,
-  projects: () => ["fogond", "projects"] as const,
+  /** The projects, of one workspace when it is named; `projects()` alone is the prefix of every workspace's list. */
+  projects: (workspace?: string) =>
+    workspace === undefined
+      ? (["fogond", "projects"] as const)
+      : (["fogond", "projects", workspace] as const),
+  /** The workspaces of the orchestrator (`listWorkspaces`). */
+  workspaces: () => ["fogond", "workspaces"] as const,
+  /** The agents, of one workspace when it is named; `agents()` alone is the prefix of every workspace's list. */
+  agents: (workspace?: string) =>
+    workspace === undefined
+      ? (["fogond", "agents"] as const)
+      : (["fogond", "agents", workspace] as const),
+  /** The templates an agent can be created from, in one workspace. */
+  agentTemplates: (workspace?: string) => ["fogond", "agent-templates", workspace] as const,
+  /** What an agent proposed for its memory and a person has not decided (`listAgentMemoryProposals`). */
+  agentMemory: (workspace: string, agent: string) =>
+    ["fogond", "agent-memory", workspace, agent] as const,
+  /** The secrets of one workspace and its runtimes (`listSecrets`); `secrets()` alone is the prefix of every workspace. */
+  secrets: (workspace?: string) =>
+    workspace === undefined
+      ? (["fogond", "secrets"] as const)
+      : (["fogond", "secrets", workspace] as const),
   syncPlan: () => ["fogond", "sync-plan"] as const,
 };

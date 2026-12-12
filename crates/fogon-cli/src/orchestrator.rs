@@ -11,12 +11,14 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand, ValueEnum};
 use fogon_app::{ServerTuning, build_orchestrator_server_tuned};
 use fogon_core::factory::application::CredentialStore;
+use fogon_core::work::application::TokenKind;
+use fogon_core::work::domain::WorkspaceName;
 use fogon_orchestrator_client::UserClient;
 use tokio::net::TcpListener;
 
 pub(crate) use connect::{
-    admin_token, keep, keychain_problem, orchestrator_url, runtime_key, shutdown_signal,
-    test_time_scale, token_from_stdin,
+    admin_token, keep, keychain_problem, orchestrator_url, runtime_identity_key, runtime_key,
+    shutdown_signal, test_time_scale, token_from_stdin,
 };
 
 use crate::say;
@@ -45,7 +47,7 @@ enum OrchestratorCommand {
     /// proxy in front (runtimes and clients refuse plain http to anything but loopback). It prints
     /// `listening on <url>` on stderr.
     ///
-    /// `--init-token` creates an admin token and prints it, alone, on stdout: it is shown once and
+    /// `--init-token` creates an operator token and prints it, alone, on stdout: it is shown once and
     /// only its hash is kept. Use it on the first start (or to get back in); every run adds one.
     /// Exit code 0 after a clean stop, 1 when it could not start, 2 on a usage error.
     Serve(ServeArgs),
@@ -59,9 +61,13 @@ struct ServeArgs {
     /// Address to listen on (default 127.0.0.1:7410; port 0 lets the system pick one).
     #[arg(long, value_name = "ADDR", default_value = DEFAULT_BIND)]
     bind: SocketAddr,
-    /// Create an admin token and print it once on stdout.
+    /// Create an operator token and print it once on stdout.
     #[arg(long)]
     init_token: bool,
+    /// Read the GitHub events of the repositories the triggers list every SECS seconds (30 to 60),
+    /// through the `gh` of this machine: for an orchestrator with no public URL. Off by default.
+    #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(30..=60))]
+    poll_github: Option<u64>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -103,6 +109,10 @@ struct CreateArgs {
     /// Make a user token an admin one.
     #[arg(long)]
     admin: bool,
+    /// Work in this workspace (D140): the token is made or revoked there. The operator may name any;
+    /// an admin only its own. Without it, the workspace of the token that asks.
+    #[arg(long, value_name = "WORKSPACE")]
+    workspace: Option<String>,
     /// Read the admin token from one line of standard input.
     #[arg(long)]
     token_stdin: bool,
@@ -115,6 +125,10 @@ struct RevokeArgs {
     /// The orchestrator (`https`, or `http` on loopback).
     #[arg(long, value_name = "URL")]
     orchestrator: String,
+    /// Work in this workspace (D140): the token is made or revoked there. The operator may name any;
+    /// an admin only its own. Without it, the workspace of the token that asks.
+    #[arg(long, value_name = "WORKSPACE")]
+    workspace: Option<String>,
     /// Read the admin token from one line of standard input.
     #[arg(long)]
     token_stdin: bool,
@@ -142,12 +156,12 @@ pub(crate) fn run(
     }
 }
 
-fn failed(err: &mut dyn Write, message: &str) -> ExitCode {
+pub(crate) fn failed(err: &mut dyn Write, message: &str) -> ExitCode {
     say(err, &format!("error: {message}"));
     ExitCode::FAILURE
 }
 
-fn usage(err: &mut dyn Write, message: &str) -> ExitCode {
+pub(crate) fn usage(err: &mut dyn Write, message: &str) -> ExitCode {
     say(err, &format!("error: {message}"));
     ExitCode::from(USAGE)
 }
@@ -195,6 +209,7 @@ fn serve(out: &mut dyn Write, err: &mut dyn Write, args: &ServeArgs, env: Env<'_
     };
     let tuning = ServerTuning {
         clock_scale: test_time_scale(),
+        poll_github: args.poll_github.map(std::time::Duration::from_secs),
     };
     runtime.block_on(async {
         let server = match build_orchestrator_server_tuned(&path, None, tuning).await {
@@ -204,13 +219,15 @@ fn serve(out: &mut dyn Write, err: &mut dyn Write, args: &ServeArgs, env: Env<'_
             }
         };
         if args.init_token {
-            match server.bootstrap_admin("init").await {
-                Ok(token) => {
-                    let _ = writeln!(out, "{token}");
+            // The bootstrap token is the operator's (D140): it belongs to no workspace and acts
+            // as the administrator of all of them.
+            match server.auth.issue(TokenKind::Operator, "init", None).await {
+                Ok(issued) => {
+                    let _ = writeln!(out, "{}", issued.secret);
                     let _ = out.flush();
                 }
                 Err(error) => {
-                    return failed(err, &format!("cannot create the admin token: {error}"));
+                    return failed(err, &format!("cannot create the operator token: {error}"));
                 }
             }
         }
@@ -244,20 +261,31 @@ fn serve(out: &mut dyn Write, err: &mut dyn Write, args: &ServeArgs, env: Env<'_
     })
 }
 
-/// A client for the admin commands, or the exit code that says why not.
-fn client(
+/// A client for the admin commands, or the exit code that says why not. With `workspace` it works
+/// under `/v1/workspaces/{workspace}` (D140); without, as the caller's own workspace.
+pub(crate) fn client(
     err: &mut dyn Write,
     store: &dyn CredentialStore,
     url: &str,
     token_stdin: bool,
+    workspace: Option<&str>,
 ) -> Result<UserClient, ExitCode> {
+    // Checked before anything is read or sent.
+    let workspace = workspace
+        .map(WorkspaceName::new)
+        .transpose()
+        .map_err(|error| usage(err, &format!("--workspace: {error}")))?;
     let url = orchestrator_url(url).map_err(|message| usage(err, &message))?;
     let token = admin_token(store, &url, token_stdin, &mut crate::login::stdin_line)
         .map_err(|message| failed(err, &message))?;
-    UserClient::new(&url, &token).map_err(|error| usage(err, &error.to_string()))
+    let client = UserClient::new(&url, &token).map_err(|error| usage(err, &error.to_string()))?;
+    Ok(match workspace {
+        Some(workspace) => client.with_workspace(workspace),
+        None => client,
+    })
 }
 
-fn current_thread() -> Option<tokio::runtime::Runtime> {
+pub(crate) fn current_thread() -> Option<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -283,7 +311,13 @@ fn create(
     if args.admin && args.kind != Kind::User {
         return usage(err, "--admin only applies to user tokens");
     }
-    let client = match client(err, store, &args.orchestrator, args.token_stdin) {
+    let client = match client(
+        err,
+        store,
+        &args.orchestrator,
+        args.token_stdin,
+        args.workspace.as_deref(),
+    ) {
         Ok(client) => client,
         Err(code) => return code,
     };
@@ -310,7 +344,13 @@ fn create(
 }
 
 fn revoke(err: &mut dyn Write, args: &RevokeArgs, store: &dyn CredentialStore) -> ExitCode {
-    let client = match client(err, store, &args.orchestrator, args.token_stdin) {
+    let client = match client(
+        err,
+        store,
+        &args.orchestrator,
+        args.token_stdin,
+        args.workspace.as_deref(),
+    ) {
         Ok(client) => client,
         Err(code) => return code,
     };

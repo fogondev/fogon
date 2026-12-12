@@ -387,7 +387,7 @@ impl PassHub {
             events,
             setup,
             tuning,
-            probe: CliProbe::from_process(),
+            probe: CliProbe::of_daemon(),
             access: AsyncMutex::new(None),
             slots: Arc::new(Semaphore::new(READS)),
             inner: Mutex::new(Inner::default()),

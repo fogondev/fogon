@@ -1,9 +1,12 @@
 import type { ReactNode } from "react";
 import { Navigate, type RouteObject, useParams } from "react-router";
 import { Activity } from "../screens/activity/Activity.tsx";
+import { Agents } from "../screens/agents/Agents.tsx";
 import { Chat } from "../screens/chat/Chat.tsx";
 import { ChatHome } from "../screens/chat/ChatHome.tsx";
 import { Pass } from "../screens/pass/Pass.tsx";
+import { ProjectSettings } from "../screens/projects/ProjectSettings.tsx";
+import { Secrets } from "../screens/secrets/Secrets.tsx";
 import { Service } from "../screens/service/Service.tsx";
 import { Welcome } from "../screens/welcome/Welcome.tsx";
 import { NotFound } from "./NotFound.tsx";
@@ -62,7 +65,7 @@ export function appRoutes({ gallery }: { gallery: boolean }): RouteObject[] {
           ),
         },
         {
-          path: "chat/:project/:chat",
+          path: "chat/:project/:conversation",
           element: (
             <Guard param="project" kind="name">
               <Chat />
@@ -71,6 +74,24 @@ export function appRoutes({ gallery }: { gallery: boolean }): RouteObject[] {
         },
         { path: "service", element: <Service /> },
         { path: "activity", element: <Activity /> },
+        { path: "secrets", element: <Secrets /> },
+        { path: "agents", element: <Agents /> },
+        {
+          path: "agents/:agent",
+          element: (
+            <Guard param="agent" kind="name">
+              <Agents />
+            </Guard>
+          ),
+        },
+        {
+          path: "projects/:project",
+          element: (
+            <Guard param="project" kind="name">
+              <ProjectSettings />
+            </Guard>
+          ),
+        },
         {
           path: "pass/:key",
           element: (

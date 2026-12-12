@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fogon_core::shared::domain::check_repo_url;
-use fogon_core::work::domain::TicketKey;
-use fogon_core::work::runtime::{Workspace, WorkspaceError, workdir};
+use fogon_core::work::domain::{AgentName, ConversationId, TicketKey};
+use fogon_core::work::runtime::{Workspace, WorkspaceError, talk_workdir, workdir_for};
 
 /// A staging copy this much older belongs to no running clone (CISO Q3).
 const STALE_AFTER: Duration = Duration::from_secs(600);
@@ -131,6 +131,49 @@ fn clone(url: &str, into: &Path, git_env: &[(String, String)]) -> Result<(), Str
     }
 }
 
+/// Puts the checkout at `clone_dir` on the default branch of its origin, fetched now: the
+/// conversation reads what is on the default branch today. Git runs with the repository's hooks,
+/// file-system monitor and external transports switched off at command-line scope, so nothing in
+/// the checkout's own configuration runs.
+fn refresh_default_branch(clone_dir: &Path, git_env: &[(String, String)]) -> Result<(), String> {
+    let git = |args: &[&str]| -> Result<(), String> {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "protocol.ext.allow=never",
+            ])
+            .arg("-C")
+            .arg(clone_dir)
+            .args(args)
+            .envs(git_env.iter().map(|(k, v)| (k, v)))
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let reason = String::from_utf8_lossy(&output.stderr);
+            Err(reason.lines().last().unwrap_or("git failed").to_owned())
+        }
+    };
+    git(&["fetch", "--quiet", "--prune", "origin"])?;
+    // The remote's default branch can move: ask which it is now; keep the last answer when the
+    // remote does not say.
+    let _ = git(&["remote", "set-head", "origin", "--auto"]);
+    git(&[
+        "checkout",
+        "--quiet",
+        "--force",
+        "--detach",
+        "refs/remotes/origin/HEAD",
+    ])
+}
+
 /// The runtime's workspace: `<root>/work/<project>/<KEY>/`, with the project's repositories
 /// cloned into it.
 #[derive(Debug, Clone)]
@@ -182,7 +225,63 @@ impl GitWorkspace {
         self.root.join(".staging")
     }
 
-    fn prepare_blocking(&self, project: &str, ticket: &TicketKey) -> Result<PathBuf, String> {
+    /// The directory of a conversation: every repository of the project cloned when missing and
+    /// then fetched, with its default branch checked out (never a ticket's branch).
+    fn prepare_talk_blocking(
+        &self,
+        project: &str,
+        agent: Option<&AgentName>,
+        conversation: &ConversationId,
+    ) -> Result<PathBuf, String> {
+        let plain = |name: &str| {
+            !name.is_empty()
+                && !name.starts_with('.')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        };
+        if !plain(project) || !plain(conversation.as_str()) {
+            return Err(format!("{project:?} is not a plain project name"));
+        }
+        let dir = talk_workdir(&self.root, project, agent, conversation);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create {}: {}", dir.display(), e.kind()))?;
+        let dir = dir
+            .canonicalize()
+            .map_err(|e| format!("cannot resolve {}: {}", dir.display(), e.kind()))?;
+        let staging = self.staging();
+        private_dir(&staging)?;
+        let staging = staging
+            .canonicalize()
+            .map_err(|e| format!("cannot resolve {}: {}", staging.display(), e.kind()))?;
+        let mut notes = Vec::new();
+        for url in self.repos_of(project) {
+            let step = clone_missing(&dir, &staging, &url, &self.git_env).and_then(|_| {
+                let target = dir.join(clone_name(&url)?);
+                // A link where the clone goes is something else's: it is left alone.
+                if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
+                    refresh_default_branch(&target, &self.git_env)
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(reason) = step {
+                notes.push(format!("{url} not ready: {reason}"));
+            }
+        }
+        if notes.is_empty() {
+            Ok(dir)
+        } else {
+            Err(notes.join("; "))
+        }
+    }
+
+    fn prepare_blocking(
+        &self,
+        project: &str,
+        agent: Option<&AgentName>,
+        ticket: &TicketKey,
+    ) -> Result<PathBuf, String> {
         let plain = |name: &str| {
             !name.is_empty()
                 && !name.starts_with('.')
@@ -193,7 +292,23 @@ impl GitWorkspace {
         if !plain(project) {
             return Err(format!("{project:?} is not a plain project name"));
         }
-        let dir = workdir(&self.root, project, ticket);
+        // Each agent of a ticket works in its own directory (T2.2); an agent name is already
+        // plain (lowercase letters, digits and dashes).
+        let dir = workdir_for(&self.root, project, agent, ticket);
+        if agent.is_some() {
+            // A ticket's directory from before agents moves to the first agent that prepares it
+            // (migration 27 gave every such ticket its project's default agent), so the upgrade
+            // leaves no work in progress behind.
+            let legacy = workdir_for(&self.root, project, None, ticket);
+            if !dir.exists() && is_legacy(&legacy) {
+                if let Some(parent) = dir.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("cannot create {}: {}", parent.display(), e.kind()))?;
+                }
+                std::fs::rename(&legacy, &dir)
+                    .map_err(|e| format!("cannot move {}: {}", legacy.display(), e.kind()))?;
+            }
+        }
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create {}: {}", dir.display(), e.kind()))?;
         let dir = dir
@@ -222,14 +337,88 @@ impl GitWorkspace {
     }
 }
 
+/// Whether `dir` is a ticket directory of the layout from before agents: a real directory, never
+/// a link (a link is left alone, like a link where a clone goes).
+fn is_legacy(dir: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
+}
+
+/// The most entries of a checkout looked at when it is scanned for its stack.
+const MAX_SCANNED: usize = 4_000;
+
+/// The names of the files at the top of `dir` and of each folder in it (the clones of the
+/// project's repositories sit one level down), without entering `.git`, `node_modules`, `target`
+/// or a link. Names only: no file is opened.
+fn scan_stack_files(dir: &std::path::Path) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut seen = 0;
+    let mut folders = vec![(dir.to_owned(), 0)];
+    while let Some((folder, depth)) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_SCANNED {
+                return names.into_iter().collect();
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if kind.is_file() {
+                names.insert(name);
+            } else if kind.is_dir()
+                && depth < 1
+                && !matches!(name.as_str(), ".git" | "node_modules" | "target")
+            {
+                folders.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
 #[async_trait]
 impl Workspace for GitWorkspace {
+    fn stack_files(&self, dir: &std::path::Path) -> Vec<String> {
+        scan_stack_files(dir)
+    }
+
     async fn prepare(&self, project: &str, ticket: &TicketKey) -> Result<PathBuf, WorkspaceError> {
+        self.prepare_for(project, None, ticket).await
+    }
+
+    async fn prepare_for(
+        &self,
+        project: &str,
+        agent: Option<&AgentName>,
+        ticket: &TicketKey,
+    ) -> Result<PathBuf, WorkspaceError> {
         let this = self.clone();
-        let (project, ticket) = (project.to_owned(), ticket.clone());
-        tokio::task::spawn_blocking(move || this.prepare_blocking(&project, &ticket))
-            .await
-            .map_err(|e| WorkspaceError(e.to_string()))?
-            .map_err(WorkspaceError)
+        let (project, agent, ticket) = (project.to_owned(), agent.cloned(), ticket.clone());
+        tokio::task::spawn_blocking(move || {
+            this.prepare_blocking(&project, agent.as_ref(), &ticket)
+        })
+        .await
+        .map_err(|e| WorkspaceError(e.to_string()))?
+        .map_err(WorkspaceError)
+    }
+
+    async fn prepare_talk(
+        &self,
+        project: &str,
+        agent: Option<&AgentName>,
+        conversation: &ConversationId,
+    ) -> Result<PathBuf, WorkspaceError> {
+        let this = self.clone();
+        let (project, agent, conversation) =
+            (project.to_owned(), agent.cloned(), conversation.clone());
+        tokio::task::spawn_blocking(move || {
+            this.prepare_talk_blocking(&project, agent.as_ref(), &conversation)
+        })
+        .await
+        .map_err(|e| WorkspaceError(e.to_string()))?
+        .map_err(WorkspaceError)
     }
 }

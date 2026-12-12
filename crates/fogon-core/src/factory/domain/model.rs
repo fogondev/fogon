@@ -19,9 +19,31 @@ pub struct Factory {
     pub(crate) attribution: bool,
     pub(crate) stack_commands: StackCommands,
     pub(crate) telemetry: Option<bool>,
+    /// The projects that came from an opened folder's `.fogon/project.yaml` (D93, D151), by name.
+    pub(crate) folder_projects: Vec<Name>,
 }
 
 impl Factory {
+    /// Whether the project came from an opened folder: the orchestrator owns its name and
+    /// repositories after `fogon project add` seeded them (D151).
+    #[must_use]
+    pub fn is_folder_project(&self, name: &str) -> bool {
+        self.folder_projects.iter().any(|n| n.as_str() == name)
+    }
+
+    /// The factory with these projects marked as folder projects (tests).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_folder_projects(mut self, names: &[&str]) -> Self {
+        self.folder_projects = names.iter().filter_map(|n| n.parse().ok()).collect();
+        self
+    }
+
+    /// Marks the projects that came from opened folders.
+    pub(crate) fn mark_folder_projects(&mut self, names: Vec<Name>) {
+        self.folder_projects = names;
+    }
+
     /// The orchestrator and how to reach it.
     #[must_use]
     pub fn orchestrator(&self) -> &Orchestrator {
@@ -150,6 +172,12 @@ impl OrchestratorMode {
     }
 }
 
+/// The directories where the installers of the tools Fogón runs (`sbx`, `docker`, `gh`, `claude`)
+/// put them: Homebrew on Apple silicon, then Homebrew on Intel, Docker Desktop and Linux. They are
+/// searched after `PATH` to resolve a tool to an absolute path, because a daemon the desktop app
+/// starts has `PATH=/usr/bin:/bin`; the `PATH` of the processes Fogón starts is never widened.
+pub const TOOL_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+
 /// How the local runtime isolates the agent (D118).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LauncherKind {
@@ -271,6 +299,13 @@ impl Provider {
     /// does not gets the skills inlined in the `guided` prompt (D104).
     #[must_use]
     pub fn loads_skills_on_demand(self) -> bool {
+        matches!(self, Self::ClaudeCode)
+    }
+
+    /// Whether Fogón has a driver that runs this provider's agent (D147). `init` and the machine
+    /// check offer only these; the others stay valid in `factory.yaml` but are never proposed.
+    #[must_use]
+    pub fn has_driver(self) -> bool {
         matches!(self, Self::ClaudeCode)
     }
 }
@@ -616,5 +651,12 @@ mod tests {
         assert!(Provider::ClaudeCode.loads_skills_on_demand());
         assert!(!Provider::Codex.loads_skills_on_demand());
         assert!(!Provider::Gemini.loads_skills_on_demand());
+    }
+
+    #[test]
+    fn only_claude_code_has_a_driver() {
+        assert!(Provider::ClaudeCode.has_driver());
+        assert!(!Provider::Codex.has_driver());
+        assert!(!Provider::Gemini.has_driver());
     }
 }

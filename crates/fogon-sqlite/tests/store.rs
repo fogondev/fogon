@@ -99,7 +99,23 @@ async fn ac1_open_creates_file_and_directory_and_applies_migration_1() {
         .fetch_all(&mut conn)
         .await
         .expect("select");
-    assert_eq!(rows.len(), 23);
+    assert_eq!(rows.len(), 41);
+    assert_eq!(rows[39].get::<String, _>(1), "add_agent_ticket_creation");
+    assert_eq!(rows[40].get::<String, _>(1), "add_triggers");
+    assert_eq!(rows[38].get::<String, _>(1), "add_workspace_tickets");
+    assert_eq!(rows[36].get::<String, _>(1), "add_agent_mcp_servers");
+    assert_eq!(rows[35].get::<String, _>(1), "add_agent_sandbox_image");
+    assert_eq!(rows[34].get::<String, _>(1), "add_run_agents");
+    assert_eq!(rows[33].get::<String, _>(1), "add_ticket_proposals");
+    assert_eq!(rows[32].get::<String, _>(1), "add_secrets");
+    assert_eq!(rows[31].get::<String, _>(1), "add_talk_settings");
+    assert_eq!(rows[29].get::<String, _>(1), "add_conversations");
+    assert_eq!(rows[28].get::<String, _>(1), "add_guardrails");
+    assert_eq!(rows[27].get::<String, _>(1), "add_audit_log");
+    assert_eq!(rows[26].get::<String, _>(1), "add_ticket_agents");
+    assert_eq!(rows[25].get::<String, _>(1), "add_agents");
+    assert_eq!(rows[24].get::<String, _>(1), "add_workspace_to_auth");
+    assert_eq!(rows[23].get::<String, _>(1), "add_workspaces");
     assert_eq!(rows[22].get::<String, _>(1), "drop_collected_work");
     assert_eq!(rows[21].get::<String, _>(1), "add_work_project_config");
     assert_eq!(rows[20].get::<String, _>(1), "add_auth_tables");

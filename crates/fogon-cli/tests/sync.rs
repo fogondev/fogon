@@ -87,7 +87,9 @@ fn apply_with_the_fingerprint_creates_the_project_and_the_next_plan_is_empty() {
     assert_eq!(applied.status.code(), Some(0), "{}", text(&applied.stderr));
     let shown = text(&applied.stdout);
     assert!(shown.contains("create project web"), "{shown}");
-    assert!(shown.contains("Applied 1 changes."), "{shown}");
+    // The agent of the legacy profile and the project: two changes (D139).
+    assert!(shown.contains("create agent default"), "{shown}");
+    assert!(shown.contains("Applied 2 changes."), "{shown}");
     let next = text(&sync(&machine, &[]).stdout);
     assert!(next.contains("No changes."), "{next}");
 }
@@ -187,4 +189,190 @@ fn a_remote_orchestrator_without_a_token_says_how_to_log_in() {
     let said = text(&run.stderr);
     assert!(said.contains("fogon login"), "{said}");
     assert!(said.contains("FOGON_ORCHESTRATOR_TOKEN"), "{said}");
+}
+
+// ---- T2.4c: sync is a client of the agent API (D139)
+
+/// A remote orchestrator the machine is logged in to, with `projects` in its `factory.yaml`.
+struct Remote {
+    machine: Machine,
+    server: Server,
+    dir: tempfile::TempDir,
+}
+
+impl Remote {
+    fn start(projects: &[(&str, &str)]) -> Self {
+        let machine = Machine::new();
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::start(&machine, dir.path(), &[]);
+        let remote = Self {
+            machine,
+            server,
+            dir,
+        };
+        remote.write(&remote.factory(projects, ""));
+        let login = remote.machine.run(
+            &["login", "--token-stdin"],
+            &format!("{}\n", remote.server.admin),
+        );
+        assert_eq!(login.status.code(), Some(0), "{}", text(&login.stderr));
+        remote
+    }
+
+    /// `extra` goes into the `default` agent profile (`    model: opus\n`).
+    fn factory(&self, projects: &[(&str, &str)], extra: &str) -> String {
+        factory(
+            &format!("mode: remote\n  url: {}", self.server.url),
+            projects,
+        )
+        .replace(
+            "    provider: claude-code\nprojects:",
+            &format!("    provider: claude-code\n{extra}projects:"),
+        )
+    }
+
+    fn write(&self, yaml: &str) {
+        write_factory(&self.machine, yaml);
+    }
+
+    fn plan(&self) -> String {
+        let plan = self.machine.run(&["sync"], "");
+        assert_eq!(plan.status.code(), Some(0), "{}", text(&plan.stderr));
+        text(&plan.stdout)
+    }
+
+    /// Plans, then applies the plan; returns the output of the apply.
+    fn apply(&self) -> String {
+        let plan = self.plan();
+        let applied = self
+            .machine
+            .run(&["sync", "--apply", &fingerprint(&plan)], "");
+        assert_eq!(applied.status.code(), Some(0), "{}", text(&applied.stderr));
+        text(&applied.stdout)
+    }
+
+    fn client(&self) -> UserClient {
+        UserClient::new(&self.server.url, &self.server.admin).unwrap()
+    }
+
+    fn with_token(&self, args: &[&str]) -> std::process::Output {
+        let mut all = args.to_vec();
+        all.extend_from_slice(&["--orchestrator", &self.server.url, "--token-stdin"]);
+        self.machine.run(&all, &format!("{}\n", self.server.admin))
+    }
+}
+
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Runtime::new().unwrap().block_on(future)
+}
+
+#[test]
+fn sync_creates_the_agent_of_the_legacy_profile_and_makes_it_the_default_of_its_projects() {
+    let remote = Remote::start(&[("web", "WEB"), ("api", "API")]);
+    let plan = remote.plan();
+    assert!(plan.contains("+ create default"), "{plan}");
+    let applied = remote.apply();
+    assert!(applied.contains("create agent default"), "{applied}");
+    let client = remote.client();
+    let agents = block_on(client.agents()).unwrap();
+    let names: Vec<_> = agents.iter().map(|agent| agent.name.to_string()).collect();
+    assert_eq!(names, ["default"], "one agent per legacy profile in use");
+    for project in block_on(client.projects()).unwrap() {
+        assert_eq!(
+            project.default_agent.as_ref().map(ToString::to_string),
+            Some("default".to_owned()),
+            "{}",
+            project.name
+        );
+        let assigned = block_on(client.project_agents(&project.name)).unwrap();
+        assert_eq!(assigned.len(), 1, "{}", project.name);
+        assert_eq!(assigned[0].name.as_str(), "default");
+        // The rendered prompt is the project's, and the default agent's profile carries it.
+        let prompt = project.profile.system_prompt.unwrap();
+        assert!(
+            prompt.contains(&format!("project \"{}\"", project.name)),
+            "{prompt}"
+        );
+    }
+    // A second sync is a no-op.
+    assert!(remote.plan().contains("No changes."));
+}
+
+#[test]
+fn an_agent_edited_through_the_api_survives_a_resync() {
+    let remote = Remote::start(&[("web", "WEB")]);
+    remote.apply();
+    let client = remote.client();
+    let mut agent = block_on(client.agents()).unwrap().remove(0);
+    agent.instructions = "Edited in the app.".to_owned();
+    agent.max_parallel_runs = Some(4);
+    agent.talk.enabled = !agent.talk.enabled;
+    block_on(client.edit_agent(&agent)).unwrap();
+    let plan = remote.plan();
+    assert!(plan.contains("No changes."), "{plan}");
+    let kept = block_on(client.agents()).unwrap().remove(0);
+    assert_eq!(kept.instructions, "Edited in the app.");
+    assert_eq!(kept.max_parallel_runs, Some(4));
+    assert_eq!(kept.talk.enabled, agent.talk.enabled);
+}
+
+#[test]
+fn a_model_in_the_legacy_profile_reaches_the_agent_and_the_note_names_it() {
+    let remote = Remote::start(&[("web", "WEB")]);
+    remote.apply();
+    remote.write(&remote.factory(&[("web", "WEB")], "    model: sonnet\n"));
+    let plan = remote.plan();
+    assert!(plan.contains("~ update default"), "{plan}");
+    assert!(plan.contains("model: (unset) → sonnet"), "{plan}");
+    assert!(
+        plan.contains("agent_profiles in factory.yaml are deprecated (D139): run `fogon export` and remove them; until then sync overwrites these fields of: default"),
+        "{plan}"
+    );
+    remote.apply();
+    let agent = block_on(remote.client().agents()).unwrap().remove(0);
+    assert_eq!(agent.profile.model.as_deref(), Some("sonnet"));
+    assert!(remote.plan().contains("No changes."));
+}
+
+#[test]
+fn an_export_after_sync_applies_as_a_no_op() {
+    let remote = Remote::start(&[("web", "WEB"), ("api", "API")]);
+    remote.apply();
+    let exported = remote.with_token(&["export", "--workspace", "default"]);
+    assert_eq!(
+        exported.status.code(),
+        Some(0),
+        "{}",
+        text(&exported.stderr)
+    );
+    let file = remote.dir.path().join("exported.yaml");
+    fs::write(&file, text(&exported.stdout)).unwrap();
+    let applied = remote.with_token(&["apply", "-f", file.to_str().unwrap()]);
+    assert_eq!(applied.status.code(), Some(0), "{}", text(&applied.stderr));
+    assert!(
+        text(&applied.stdout).contains("No changes."),
+        "{}",
+        text(&applied.stdout)
+    );
+    // And sync still has nothing to do after the apply.
+    assert!(remote.plan().contains("No changes."));
+}
+
+#[test]
+fn a_guided_legacy_profile_survives_the_export_that_migrates_it() {
+    let remote = Remote::start(&[("web", "WEB")]);
+    remote.write(&remote.factory(&[("web", "WEB")], "    harness: guided\n"));
+    remote.apply();
+    let exported = remote.with_token(&["export", "--workspace", "default"]);
+    assert_eq!(
+        exported.status.code(),
+        Some(0),
+        "{}",
+        text(&exported.stderr)
+    );
+    assert!(
+        text(&exported.stdout).contains("harness: \"guided\""),
+        "{}",
+        text(&exported.stdout)
+    );
 }

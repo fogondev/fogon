@@ -2,11 +2,17 @@
 //!
 //! Driving adapter. In the MVP it runs the use cases of `fogon-core` in process (D41).
 
+mod agent;
+mod apply;
+mod audit;
 mod build_info;
 mod check;
 mod config;
+mod credentials;
 mod doctor;
+mod export;
 mod guard;
+mod hook;
 mod init;
 mod init_project;
 mod login;
@@ -16,10 +22,14 @@ mod permissions;
 mod project;
 mod runtime;
 mod sandbox;
+mod secret;
 mod stats;
 mod store;
 mod sync;
+mod ticket;
+mod trigger;
 mod turn_meter;
+mod workspace;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -116,6 +126,9 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         policy: Option<PathBuf>,
     },
+    /// Hooks of the agent run by Claude Code, never by a person.
+    #[command(subcommand, hide = true)]
+    Hook(hook::HookCommand),
     /// The `PostToolUse` hook of the turn meter (E-002, toggle `turn_meter`): reads the hook event on
     /// stdin and prints the JSON that adds one line of context after the tool call: its number,
     /// the tokens used so far and the time since the run started, all read from the session
@@ -147,8 +160,77 @@ enum Command {
     /// Run the orchestrator as a server, and manage its tokens (S5b).
     ///
     /// `serve` runs the control plane and its HTTP API; `token create` and `token revoke` need an
-    /// admin token. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    /// admin token (and take `--workspace`). Exit code 0 when done, 1 when it failed, 2 on a usage error.
     Orchestrator(orchestrator::OrchestratorArgs),
+    /// Create and list the workspaces of an orchestrator (D140).
+    ///
+    /// A workspace groups projects, tickets, runtimes and tokens; a token of one reaches nothing of
+    /// another. `create` needs the operator token (the one `fogon orchestrator serve --init-token`
+    /// prints); `ls` shows what the token can see. Exit code 0 when done, 1 when it failed, 2 on a
+    /// usage error.
+    #[command(subcommand)]
+    Workspace(workspace::WorkspaceCommand),
+    /// Create, list and assign the agents of a workspace (D138).
+    ///
+    /// An agent is created from a template, assigned to one or more projects (one of them is each
+    /// project's default) and can be given a ticket with `take`. Reading needs a member's token,
+    /// writing an admin's; `--workspace` picks the workspace. Exit code 0 when done, 1 when it
+    /// failed, 2 on a usage error.
+    #[command(subcommand)]
+    Agent(agent::AgentCommand),
+    /// List and create the tickets of a workspace and of its projects (S5, D142).
+    ///
+    /// A workspace ticket (`ACME-N`, from the workspace's own counter) is the inbox, an epic or a
+    /// plan: no code run ever starts from one. A project ticket (`CHK-N`) is code work, and may be
+    /// the child of a workspace ticket (two levels only); a parent's state is derived from its
+    /// children. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    #[command(subcommand)]
+    Ticket(ticket::TicketCommand),
+    /// Set, list and delete the secrets of agents and projects, end to end encrypted (S6, D143).
+    ///
+    /// A secret is encrypted on this machine to the public key of each runtime that may use it;
+    /// the orchestrator keeps ciphertext only, and a runtime decrypts it at run time into the
+    /// environment of the agent process (never the prompt, redacted from the events). `set` reads
+    /// the value from standard input. Writing needs an admin token; `--workspace` picks the
+    /// workspace. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    #[command(subcommand)]
+    Secret(secret::SecretCommand),
+    /// Create, list and delete the triggers that wake an agent from GitHub (S13, D159).
+    ///
+    /// A trigger turns a GitHub webhook (an issue opened, a pull request, a comment) into a ticket
+    /// for an agent, with its run queued; the agent's maximum of parallel runs applies. The
+    /// orchestrator checks the HMAC signature of each delivery with the trigger's secret, shown
+    /// once when the trigger is created. Writing needs an admin token; `--workspace` picks the
+    /// workspace. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    #[command(subcommand)]
+    Trigger(trigger::TriggerCommand),
+    /// Put the agents and projects of a file into a workspace of an orchestrator (D139).
+    ///
+    /// `-f` names the file (see `fogon export`: `schema: 1`, the workspace, its agents and its
+    /// projects). It prints the plan, then runs it in this order: agents, projects, assignments,
+    /// default agents, and last the agents taken off a project. `--dry-run` prints the plan and
+    /// changes nothing. It is idempotent: applying a file twice, or the export of the live state,
+    /// changes nothing. A field the file does not set is kept as the orchestrator has it
+    /// (`max_concurrent_runs`, `default_agent` and `agents` of a project are optional); an agent
+    /// the file lists is owned whole, and its `template` never changes an agent that exists. The
+    /// rendered system prompt of a project is not in the file: `fogon sync` owns it. Nothing is
+    /// ever deleted: an agent or project the file does not list is left alone, and `--prune` does
+    /// not exist yet. Needs an admin token; remote orchestrators only (for a local one, run
+    /// `fogon orchestrator serve`). Exit code 0 when applied or nothing to do, 1 when blocked,
+    /// refused or failed, 2 on a usage error or a file that is not valid.
+    Apply(apply::ApplyArgs),
+    /// Write the agents and projects of a workspace as a file for `fogon apply` (D139).
+    ///
+    /// The file is in canonical order (agents and projects by name), so exporting twice gives the
+    /// same text and `fogon apply -f` of it is a no-op. It goes to standard output unless `-o`
+    /// names a file. Needs a member token. Exit code 0 when written, 1 when it failed.
+    Export(export::ExportArgs),
+    /// Show who did what in a workspace of an orchestrator (S3, D140).
+    ///
+    /// One line per state-changing request, newest first, refused ones included: time, the label of
+    /// the token, action, subject and outcome. Needs an admin token; `--workspace` picks the
+    /// workspace and `--limit` the page. Exit code 0 when done, 1 when it failed, 2 on a usage error.
+    Audit(audit::AuditArgs),
     /// Register this machine as a runtime of an orchestrator and serve it (S5b).
     ///
     /// The runtime connects out to the orchestrator and listens on no port. Its token lives in the
@@ -297,6 +379,7 @@ fn permissions_command(
     err: &mut dyn Write,
     command: PermissionsCommand,
     config: &std::path::Path,
+    store: &dyn fogon_core::factory::application::CredentialStore,
 ) -> ExitCode {
     let home = std::env::var("HOME").ok();
     match command {
@@ -322,7 +405,13 @@ fn permissions_command(
                 no_os_sandbox,
                 open_commands,
             };
-            permissions::install(out, err, args, config, home.as_deref())
+            permissions::install(
+                (out, err),
+                args,
+                config,
+                home.as_deref(),
+                (&ProcessEnvironment, store),
+            )
         }
         PermissionsCommand::Check { dir } => permissions::check(out, err, dir, home.as_deref()),
     }
@@ -441,13 +530,22 @@ fn main() -> ExitCode {
             return memory::run(&mut out, &mut err, args, home_dir.as_deref());
         }
         Some(Command::Permissions(command)) => {
-            return permissions_command(&mut out, &mut err, command, &config);
+            return permissions_command(&mut out, &mut err, command, &config, &*keychain);
         }
         Some(
             Command::Sandbox(_)
             | Command::TurnMeter { .. }
+            | Command::Hook(_)
             | Command::Check(_)
             | Command::Orchestrator(_)
+            | Command::Workspace(_)
+            | Command::Agent(_)
+            | Command::Ticket(_)
+            | Command::Secret(_)
+            | Command::Trigger(_)
+            | Command::Audit(_)
+            | Command::Apply(_)
+            | Command::Export(_)
             | Command::Runtime(_),
         )
         | None => {
@@ -480,6 +578,7 @@ fn before_keychain(cli: &mut Cli, config: &Path, home: Option<&Path>) -> Option<
     match cli.command.take() {
         Some(Command::Sandbox(args)) => Some(sandbox::run(out, err, args, config, home)),
         Some(Command::Check(args)) => Some(check::run(out, err, &args)),
+        Some(Command::Hook(command)) => Some(hook::run(&mut std::io::stderr(), command)),
         Some(Command::TurnMeter { tokens, minutes }) => Some(turn_meter::run(
             out,
             &mut std::io::stdin().lock(),
@@ -509,6 +608,14 @@ fn remote_command(
             };
             Some(orchestrator::run(out, err, args, env))
         }
+        Some(Command::Workspace(command)) => Some(workspace::run(out, err, command, keychain)),
+        Some(Command::Agent(command)) => Some(agent::run(out, err, command, keychain)),
+        Some(Command::Ticket(command)) => Some(ticket::run(out, err, command, keychain)),
+        Some(Command::Secret(command)) => Some(secret::run(out, err, command, keychain)),
+        Some(Command::Trigger(command)) => Some(trigger::run(out, err, command, keychain)),
+        Some(Command::Audit(args)) => Some(audit::run(out, err, &args, keychain)),
+        Some(Command::Apply(args)) => Some(apply::run(out, err, &args, keychain)),
+        Some(Command::Export(args)) => Some(export::run(out, err, &args, keychain)),
         Some(Command::Runtime(args)) => {
             let env = runtime::Env {
                 home,

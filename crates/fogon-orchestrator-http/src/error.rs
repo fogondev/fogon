@@ -13,7 +13,7 @@ pub(crate) struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
-    extra: Option<(&'static str, Value)>,
+    extra: Vec<(&'static str, Value)>,
 }
 
 impl ApiError {
@@ -22,7 +22,7 @@ impl ApiError {
             status,
             code,
             message: message.to_owned(),
-            extra: None,
+            extra: Vec::new(),
         }
     }
 
@@ -56,7 +56,7 @@ impl ApiError {
             "protocol_unsupported",
             "this server speaks Fogon-Protocol 1",
         );
-        error.extra = Some(("supported", json!([1])));
+        error.extra = vec![("supported", json!([1]))];
         error
     }
 
@@ -69,7 +69,7 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut error = json!({"code": self.code, "message": self.message});
-        if let Some((name, value)) = self.extra {
+        for (name, value) in self.extra {
             error[name] = value;
         }
         let mut response = (self.status, Json(json!({"error": error}))).into_response();
@@ -101,9 +101,18 @@ impl From<DomainError> for ApiError {
             }
             DomainError::SeqGap { expected_seq } => {
                 let mut gap = Self::new(StatusCode::CONFLICT, "seq_gap", &message);
-                gap.extra = Some(("expected_seq", json!(expected_seq)));
+                gap.extra = vec![("expected_seq", json!(expected_seq))];
                 gap
             }
+            DomainError::BudgetExhausted { spent, budget } => {
+                let mut refused = Self::new(StatusCode::CONFLICT, "budget_exhausted", &message);
+                refused.extra = vec![
+                    ("spent_tokens", json!(spent)),
+                    ("budget_tokens", json!(budget)),
+                ];
+                refused
+            }
+            DomainError::AgentDeleted => Self::new(StatusCode::CONFLICT, "agent_deleted", &message),
             DomainError::BatchTooLarge => {
                 Self::new(StatusCode::PAYLOAD_TOO_LARGE, "batch_too_large", &message)
             }
@@ -132,6 +141,11 @@ impl From<WorkError> for ApiError {
                 StatusCode::CONFLICT,
                 "conflict",
                 "the request conflicts with the current state",
+            ),
+            WorkError::Forbidden(_) => Self::new(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "this token cannot do that",
             ),
             WorkError::Unavailable(_) => Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -208,7 +222,18 @@ mod tests {
             (WorkError::Corrupt("row".into()).into(), 500, "internal"),
             (DomainError::BatchTooLarge.into(), 413, "batch_too_large"),
             (DomainError::EmptyMessage.into(), 400, "empty_message"),
+            (
+                DomainError::BudgetExhausted {
+                    spent: 5,
+                    budget: 5,
+                }
+                .into(),
+                409,
+                "budget_exhausted",
+            ),
+            (DomainError::AgentDeleted.into(), 409, "agent_deleted"),
             (AuthError::Forbidden.into(), 403, "forbidden"),
+            (WorkError::Forbidden("x".into()).into(), 403, "forbidden"),
             (AuthError::Unauthorized.into(), 401, "unauthorized"),
         ];
         for (error, status, code) in cases {

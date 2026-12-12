@@ -1,4 +1,4 @@
-//! The `gh` check and `gemini_installed` against shell stubs (FOGO-95).
+//! The `gh` check against shell stubs (FOGO-95).
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)] // test code may panic
 
@@ -125,7 +125,7 @@ fn a_slow_gh_is_killed_with_its_whole_group() {
 }
 
 #[test]
-fn a_gh_only_in_a_relative_entry_is_not_found_and_gemini_follows_the_path() {
+fn a_gh_only_in_a_relative_entry_is_not_found() {
     let (bin, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let marker = bin.path().join("ran");
     stub(
@@ -137,18 +137,6 @@ fn a_gh_only_in_a_relative_entry_is_not_found_and_gemini_follows_the_path() {
     machine.search_path = "bin:.:".into();
     assert!(!machine.gh_status(Duration::from_secs(1)).installed);
     assert!(!marker.exists());
-
-    let mut machine = probe(bin.path(), home.path());
-    assert!(!machine.gemini_installed());
-    stub(
-        bin.path(),
-        "gemini",
-        &format!("/usr/bin/touch {}", marker.display()),
-    );
-    assert!(machine.gemini_installed());
-    machine.search_path = "gemini".into();
-    assert!(!machine.gemini_installed());
-    assert!(!marker.exists(), "gemini was run");
 }
 
 #[test]

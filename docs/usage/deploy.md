@@ -96,9 +96,10 @@ unit with them would not start. The agents are confined by their containers, not
   reach the socket is root on the machine: the agents' hardening would protect nothing. A host process under a
   dedicated user keeps the socket out of every container. If you still want it in compose, mount `/var/run/docker.sock`
   only into a runtime-only host you are willing to treat as a single trust domain, never next to other services.
-- **The token needs a keychain.** `fogon runtime register` keeps the runtime's token in the system keychain (D129), which
-  on Linux is the Secret Service: the user running the runtime needs a session with a running keyring (for example
-  `gnome-keyring-daemon`). A headless server without one cannot register today; a token file would be a new decision.
+- **Where the token lives.** `fogon runtime register` keeps the runtime's token in the system keychain (D129), which
+  on Linux is the Secret Service. A headless server without a keyring registers with `--save-token` (a new 0600 file, or `-` piped into `systemd-creds encrypt`) and gives the token
+  to the runtime as a systemd credential (`LoadCredentialEncrypted=fogon-runtime-token:/etc/credstore.encrypted/fogon-runtime-token`,
+  see `deploy/fogon-runtime.service`) or, explicitly, with `--token-file` on that 0600 file (D143, D155); see [the runtime's token](orchestrator-and-runtimes.md).
 - **The provider credential** is the runtime's own configuration, in `~/.config/fogon/runtime.env` (mode 0600), passed
   with `--pass-env`; it never goes through the orchestrator. On a server prefer an API key
   (`ANTHROPIC_API_KEY=...` and `--pass-env ANTHROPIC_API_KEY`, with `--docker-login-volume none` so no login is mounted)

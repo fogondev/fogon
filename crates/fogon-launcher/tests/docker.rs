@@ -619,3 +619,53 @@ fn a_run_file_is_written_inside_the_container_and_its_content_is_only_in_the_env
     assert!(!text.contains("S3CRET"), "no secret on the command line");
     assert!(plan.env.names().contains(&"FOGON_FILE_0"));
 }
+
+#[tokio::test]
+async fn the_docker_launcher_keeps_one_container_per_run_whoever_owns_it() {
+    use fogon_core::work::runtime::RunOwner;
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = fake_launcher(dir.path(), "exit 0");
+    let owner = RunOwner {
+        workspace: "default".to_owned(),
+        agent: "coder".to_owned(),
+        project: "fogon".to_owned(),
+        before_start: Some("make setup".to_owned()),
+        mcp_installs: vec![],
+        image: None,
+        egress: vec![],
+    };
+    // The same agent in the same project twice: two runs, two containers, no shared state.
+    for id in ["run-1", "run-2"] {
+        let mut run = tmp_invocation(dir.path());
+        run.env.insert("FOGON_RUN_ID".to_owned(), id.to_owned());
+        let mut process = launcher.launch_for(&run, &owner).await.unwrap();
+        while process.next_line().await.is_some() {}
+        process.wait().await;
+    }
+    let runs: Vec<String> = log(dir.path())
+        .into_iter()
+        .filter(|line| line.starts_with("run "))
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    for (line, id) in runs.iter().zip(["run-1", "run-2"]) {
+        let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        let name = after(&words, "--name");
+        assert_eq!(name.len(), 1, "{line}");
+        assert!(name[0].contains(id), "{line}");
+        assert!(
+            !line.contains("make setup"),
+            "the container never runs before_start: {line}"
+        );
+    }
+    assert_ne!(runs[0], runs[1]);
+}
+
+/// S7: a container per run runs a `stdio` MCP server of the image, but nothing installs one.
+#[test]
+fn a_container_per_run_runs_stdio_mcp_servers_but_installs_none() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        fogon_core::work::runtime::Launcher::mcp_stdio(&launcher(dir.path())),
+        fogon_core::work::runtime::McpStdio::Run
+    );
+}

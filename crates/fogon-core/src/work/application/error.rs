@@ -25,6 +25,10 @@ pub enum WorkError {
     /// The step can be read again and retried.
     #[error("conflict: {0}")]
     Conflict(String),
+    /// The caller is known but not allowed to do this (a member editing an agent): `403`. It is
+    /// not an availability problem, so a client must not retry it nor call the service down.
+    #[error("not allowed: {0}")]
+    Forbidden(String),
     /// The store cannot be reached or written.
     #[error("work store unavailable: {0}")]
     Unavailable(String),

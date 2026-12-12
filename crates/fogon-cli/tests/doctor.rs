@@ -13,16 +13,12 @@ use std::process::Output;
 
 use support::{Machine, Server, text};
 
-/// A fake `sbx`: `FAKE_LS` is what `ls` prints, `FAKE_POLICY` what `policy ls --wide` prints (the
-/// plain `policy ls` is a summary with no rule hosts, as the real one) and
-/// `FAKE_CLAUDE` the answer of `exec <sandbox> claude --version` (`fail` fails).
+/// A fake `sbx`: `FAKE_JSON` is what `ls --json` prints (the pair sandboxes and their mounts) and
+/// `FAKE_TEMPLATE` what `template ls` prints.
 const FAKE_SBX: &str = r#"#!/bin/sh
 case "$1" in
-  ls) if [ "$2" = --json ] && [ -n "$FAKE_JSON" ]; then printf '%s\n' "$FAKE_JSON"; else printf '%s\n' "$FAKE_LS"; fi ;;
-  policy) if [ "$3" = --wide ]; then printf '%s\n' "$FAKE_POLICY"; else echo 'local added sandbox:fogon-web network allow:2'; fi ;;
-  exec)
-    if [ "$FAKE_CLAUDE" = fail ]; then exit 1; fi
-    echo "$FAKE_CLAUDE" ;;
+  ls) if [ "$2" = --json ]; then printf '%s\n' "$FAKE_JSON"; else printf 'NAME AGENT STATUS\n'; fi ;;
+  template) printf '%s\n' "$FAKE_TEMPLATE" ;;
 esac
 exit 0
 "#;
@@ -55,169 +51,133 @@ fn fake_sbx(machine: &Machine) -> PathBuf {
     path
 }
 
-const RULES: &str =
-    "fogon-web  allow  localhost:47830\nfogon-web  allow  host.docker.internal:47830";
-
 fn doctor(machine: &Machine, env: &[(&str, &str)]) -> Output {
     let mut command = machine.command();
     command.arg("doctor").envs(env.iter().copied());
     command.output().unwrap()
 }
 
-fn sbx_env<'a>(
-    sbx: &'a str,
-    ls: &'a str,
-    policy: &'a str,
-    claude: &'a str,
-) -> Vec<(&'a str, &'a str)> {
+const TEMPLATE: &str = "REPOSITORY TAG\nfogon-sandbox dev";
+
+/// The name the runtime gives to the sandbox of `web`.
+fn pair_name() -> String {
+    fogon_launcher::sandbox_name::pair_sandbox_name("fogon-", "default", "claude", "web")
+}
+
+fn work_root(machine: &Machine) -> String {
+    machine
+        .home
+        .path()
+        .join(".local/share/fogon/work")
+        .display()
+        .to_string()
+}
+
+fn sbx_env<'a>(sbx: &'a str, json: &'a str, template: &'a str) -> Vec<(&'a str, &'a str)> {
     vec![
         ("FOGON_SBX", sbx),
-        ("FAKE_LS", ls),
-        ("FAKE_POLICY", policy),
-        ("FAKE_CLAUDE", claude),
+        ("FAKE_JSON", json),
+        ("FAKE_TEMPLATE", template),
     ]
 }
 
 #[test]
-fn local_with_a_running_sandbox_a_claude_and_the_gateway_rule_is_healthy() {
+fn a_pair_sandbox_that_mounts_only_its_project_and_the_template_make_it_healthy() {
     let machine = Machine::new();
     write_factory(&machine, "mode: local", &["web"]);
     let sbx = fake_sbx(&machine);
-    let env = sbx_env(
-        sbx.to_str().unwrap(),
-        "NAME AGENT STATUS\nfogon-web claude running",
-        RULES,
-        "2.1.0 (Claude Code)",
+    let json = format!(
+        r#"[{{"name":"{}","workspaces":["{}/web"]}}]"#,
+        pair_name(),
+        work_root(&machine)
     );
-    let run = doctor(&machine, &env);
+    let run = doctor(&machine, &sbx_env(sbx.to_str().unwrap(), &json, TEMPLATE));
     let shown = text(&run.stdout);
     assert_eq!(run.status.code(), Some(0), "{shown}{}", text(&run.stderr));
-    assert!(
-        shown.contains("orchestrator: local, inside fogond"),
-        "{shown}"
-    );
     assert!(shown.contains("ok   runtime local"), "{shown}");
     assert!(
-        shown.contains("ok   sandbox web: fogon-web, running"),
+        shown.contains("ok   sandboxes: template fogon-sandbox:dev"),
         "{shown}"
     );
     assert!(
-        shown.contains("ok   claude in sandbox web: 2.1.0 (Claude Code)"),
+        shown.contains(&format!("ok   sandbox {}", pair_name())),
         "{shown}"
     );
-    assert!(shown.contains("ok   gateway rule web"), "{shown}");
+    assert!(!shown.contains("FAIL"), "{shown}");
 }
 
 #[test]
-fn a_sandbox_that_still_mounts_the_whole_root_fails_and_names_the_recreate_command() {
+fn no_sandbox_at_all_is_healthy_because_the_runtime_makes_them_on_demand() {
     let machine = Machine::new();
     write_factory(&machine, "mode: local", &["web"]);
     let sbx = fake_sbx(&machine);
-    let root = machine.home.path().join(".local/share/fogon/work");
-    let wide = format!(
-        r#"[{{"name":"fogon-web","workspaces":["{}"]}}]"#,
-        root.display()
+    let run = doctor(&machine, &sbx_env(sbx.to_str().unwrap(), "[]", TEMPLATE));
+    let shown = text(&run.stdout);
+    assert_eq!(run.status.code(), Some(0), "{shown}");
+    assert!(!shown.contains("fogon sandbox up"), "{shown}");
+}
+
+#[test]
+fn a_missing_template_fails_and_says_to_build_it() {
+    let machine = Machine::new();
+    write_factory(&machine, "mode: local", &["web"]);
+    let sbx = fake_sbx(&machine);
+    let run = doctor(
+        &machine,
+        &sbx_env(sbx.to_str().unwrap(), "[]", "REPOSITORY TAG"),
     );
-    let mut env = sbx_env(
-        sbx.to_str().unwrap(),
-        "NAME AGENT STATUS\nfogon-web claude running",
-        RULES,
-        "2.1.0",
+    let shown = text(&run.stdout);
+    assert_eq!(run.status.code(), Some(1), "{shown}");
+    assert!(shown.contains("FAIL sandboxes: "), "{shown}");
+    assert!(shown.contains("fogon sandbox build"), "{shown}");
+}
+
+#[test]
+fn a_pair_sandbox_mounting_two_projects_fails_and_says_to_remove_it() {
+    let machine = Machine::new();
+    write_factory(&machine, "mode: local", &["web", "api"]);
+    let sbx = fake_sbx(&machine);
+    let root = work_root(&machine);
+    let json = format!(
+        r#"[{{"name":"{}","workspaces":["{root}/web","{root}/api"]}}]"#,
+        pair_name()
     );
-    env.push(("FAKE_JSON", &wide));
-    let run = doctor(&machine, &env);
+    let run = doctor(&machine, &sbx_env(sbx.to_str().unwrap(), &json, TEMPLATE));
     let shown = text(&run.stdout);
     assert_eq!(run.status.code(), Some(1), "{shown}");
     assert!(
-        shown.contains("FAIL mounts of sandbox fogon-web"),
+        shown.contains(&format!("FAIL sandbox {}", pair_name())),
         "{shown}"
     );
-    assert!(shown.contains("fogon sandbox up web"), "{shown}");
-    // Its own folder only: healthy.
-    let own = format!(
+    assert!(
+        shown.contains(&format!("sbx rm {}", pair_name())),
+        "{shown}"
+    );
+    // The whole root is as wrong.
+    let wide = format!(r#"[{{"name":"{}","workspaces":["{root}"]}}]"#, pair_name());
+    let run = doctor(&machine, &sbx_env(sbx.to_str().unwrap(), &wide, TEMPLATE));
+    assert_eq!(run.status.code(), Some(1), "{}", text(&run.stdout));
+}
+
+#[test]
+fn an_old_per_project_sandbox_is_a_note_not_a_failure() {
+    let machine = Machine::new();
+    write_factory(&machine, "mode: local", &["web"]);
+    let sbx = fake_sbx(&machine);
+    let json = format!(
         r#"[{{"name":"fogon-web","workspaces":["{}/web"]}}]"#,
-        root.display()
+        work_root(&machine)
     );
-    env.pop();
-    env.push(("FAKE_JSON", &own));
-    assert_eq!(doctor(&machine, &env).status.code(), Some(0));
-}
-
-#[test]
-fn a_gateway_rule_of_a_sandbox_with_a_longer_name_is_not_this_sandboxs() {
-    let machine = Machine::new();
-    write_factory(&machine, "mode: local", &["web"]);
-    let sbx = fake_sbx(&machine);
-    let env = sbx_env(
-        sbx.to_str().unwrap(),
-        "NAME AGENT STATUS\nfogon-web claude running",
-        "fogon-web-2  allow  localhost:47830\nfogon-web-2  allow  host.docker.internal:47830",
-        "2.1.0",
-    );
-    let run = doctor(&machine, &env);
+    let run = doctor(&machine, &sbx_env(sbx.to_str().unwrap(), &json, TEMPLATE));
+    let shown = text(&run.stdout);
+    assert_eq!(run.status.code(), Some(0), "{shown}");
     assert!(
-        text(&run.stdout).contains("FAIL gateway rule web"),
-        "{}",
-        text(&run.stdout)
+        shown.contains(
+            "fogon-web is no longer used since D149: remove it with `fogon sandbox down --remove web`"
+        ),
+        "{shown}"
     );
-}
-
-#[test]
-fn a_project_without_a_sandbox_fails_and_says_how_to_make_it() {
-    let machine = Machine::new();
-    write_factory(&machine, "mode: local", &["web"]);
-    let sbx = fake_sbx(&machine);
-    let env = sbx_env(sbx.to_str().unwrap(), "NAME AGENT STATUS", "", "x");
-    let run = doctor(&machine, &env);
-    assert_eq!(run.status.code(), Some(1));
-    assert!(
-        text(&run.stdout)
-            .contains("FAIL sandbox web: the project has no sandbox: run 'fogon sandbox up web'"),
-        "{}",
-        text(&run.stdout)
-    );
-}
-
-#[test]
-fn a_missing_gateway_rule_or_claude_fails() {
-    let machine = Machine::new();
-    write_factory(&machine, "mode: local", &["web"]);
-    let sbx = fake_sbx(&machine);
-    let ls = "NAME AGENT STATUS\nfogon-web claude running";
-    let no_rule = doctor(&machine, &sbx_env(sbx.to_str().unwrap(), ls, "", "2.1.0"));
-    assert_eq!(no_rule.status.code(), Some(1));
-    assert!(
-        text(&no_rule.stdout).contains("FAIL gateway rule web"),
-        "{}",
-        text(&no_rule.stdout)
-    );
-    let no_claude = doctor(&machine, &sbx_env(sbx.to_str().unwrap(), ls, RULES, "fail"));
-    assert_eq!(no_claude.status.code(), Some(1));
-    assert!(
-        text(&no_claude.stdout).contains("FAIL claude in sandbox web"),
-        "{}",
-        text(&no_claude.stdout)
-    );
-}
-
-#[test]
-fn a_stopped_sandbox_fails() {
-    let machine = Machine::new();
-    write_factory(&machine, "mode: local", &["web"]);
-    let sbx = fake_sbx(&machine);
-    let env = sbx_env(
-        sbx.to_str().unwrap(),
-        "NAME AGENT STATUS\nfogon-web claude stopped",
-        RULES,
-        "x",
-    );
-    let run = doctor(&machine, &env);
-    assert_eq!(run.status.code(), Some(1));
-    assert!(
-        text(&run.stdout).contains("is stopped"),
-        "{}",
-        text(&run.stdout)
-    );
+    assert!(!shown.contains("FAIL"), "{shown}");
 }
 
 #[test]

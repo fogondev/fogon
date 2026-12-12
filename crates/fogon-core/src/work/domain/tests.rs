@@ -43,6 +43,7 @@ fn request(runtime: &str) -> ClaimRequest {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }
 }
 
@@ -733,7 +734,7 @@ fn event_kinds_round_trip_through_their_names() {
     for kind in EventKind::ALL {
         assert_eq!(kind.as_str().parse::<EventKind>(), Ok(kind));
     }
-    assert_eq!(EventKind::ALL.len(), 8);
+    assert_eq!(EventKind::ALL.len(), 9);
 }
 
 // ---- project
@@ -756,4 +757,230 @@ fn a_run_takes_its_requirements_from_the_profile() {
     profile.limits_minutes = Some(30);
     assert_eq!(profile.requirements().runtime.as_deref(), Some("mac"));
     assert_eq!(profile.max_minutes(), 30);
+}
+
+#[test]
+fn a_workspace_name_is_lowercase_letters_digits_and_dashes_from_a_letter() {
+    for good in ["default", "a", "team-1", "a1-b2-c3", &"a".repeat(32)] {
+        assert_eq!(WorkspaceName::new(good).expect(good).as_str(), good);
+    }
+    for bad in [
+        "",
+        "1team",
+        "-team",
+        "Team",
+        "team_a",
+        "team a",
+        "équipo",
+        &"a".repeat(33),
+    ] {
+        assert!(
+            matches!(WorkspaceName::new(bad), Err(DomainError::Invalid(_))),
+            "{bad}"
+        );
+    }
+    let message = WorkspaceName::new("Bad").unwrap_err().to_string();
+    assert!(message.contains("\"Bad\""), "{message}");
+}
+
+#[test]
+fn the_default_workspace_is_named_default() {
+    assert_eq!(DEFAULT_WORKSPACE, "default");
+    assert_eq!(WorkspaceName::default().as_str(), "default");
+    assert_eq!(WorkspaceName::default().to_string(), "default");
+    assert_eq!(
+        WorkspaceName::new(DEFAULT_WORKSPACE).expect("valid"),
+        WorkspaceName::default()
+    );
+}
+
+#[test]
+fn a_new_project_lands_in_the_default_workspace_and_can_move() {
+    let project = Project::new(
+        "fogon",
+        KeyPrefix::new("FOGO").expect("prefix"),
+        AgentProfile::new("claude-code"),
+    );
+    assert_eq!(project.workspace, WorkspaceName::default());
+    let team = WorkspaceName::new("team").expect("name");
+    let moved = project.clone().in_workspace(team.clone());
+    assert_eq!(moved.workspace, team);
+    assert_eq!(
+        (moved.name.as_str(), moved.key_prefix.as_str()),
+        ("fogon", "FOGO")
+    );
+}
+
+#[test]
+fn an_agent_name_follows_the_workspace_name_rule() {
+    for good in ["developer", "a", "dev-2", &"a".repeat(32)] {
+        assert_eq!(AgentName::new(good).expect(good).as_str(), good);
+    }
+    for bad in ["", "2dev", "-dev", "Dev", "dev_a", "dev a", &"a".repeat(33)] {
+        assert!(
+            matches!(AgentName::new(bad), Err(DomainError::Invalid(_))),
+            "{bad}"
+        );
+    }
+    let message = AgentName::new("Bad").unwrap_err().to_string();
+    assert!(
+        message.contains("agent name") && message.contains("\"Bad\""),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_agent_of_a_project_is_named_after_it_and_always_valid() {
+    let none = |_: &str| false;
+    for (project, expected) in [
+        ("fogon", "fogon-agent"),
+        ("My_Project.v2", "my-project-v2-agent"),
+        ("1st", "p-1st-agent"),
+        ("", "p--agent"),
+        ("ñandú", "p--and--agent"),
+        (&"a".repeat(40), &format!("{}-agent", "a".repeat(26))),
+    ] {
+        let name = AgentName::derived_from(project, none);
+        assert_eq!(name.as_str(), expected, "{project}");
+        assert!(AgentName::new(name.as_str()).is_ok(), "{project}");
+    }
+    // A taken name moves to the next free counter, still within 32 characters.
+    let taken = |name: &str| name == "fogon-agent" || name == "fogon-agent-2";
+    assert_eq!(
+        AgentName::derived_from("fogon", taken).as_str(),
+        "fogon-agent-3"
+    );
+    let long = "a".repeat(40);
+    let first = format!("{}-agent", "a".repeat(26));
+    let next = AgentName::derived_from(&long, |name| name == first);
+    assert_eq!(next.as_str(), format!("{}-agent-2", "a".repeat(24)));
+}
+
+#[test]
+fn a_new_agent_has_no_template_and_a_new_project_no_default_agent() {
+    let agent = Agent::new(
+        WorkspaceName::default(),
+        AgentName::new("dev").expect("name"),
+        AgentProfile::new("claude-code"),
+        NOW,
+    );
+    assert_eq!(agent.template, None);
+    assert!(agent.instructions.is_empty() && agent.skills.is_empty());
+    assert_eq!((agent.created_at, agent.updated_at), (NOW, NOW));
+    assert_eq!(agent.max_parallel_runs, None);
+    assert!(!agent.talk.enabled);
+    let project = Project::new(
+        "fogon",
+        KeyPrefix::new("FOGO").expect("prefix"),
+        AgentProfile::new("claude-code"),
+    );
+    assert_eq!(project.default_agent, None);
+}
+
+#[test]
+fn a_sandbox_image_is_optional_and_must_be_one_token_of_bounded_length() {
+    let mut agent = Agent::new(
+        WorkspaceName::default(),
+        AgentName::new("dev").expect("name"),
+        AgentProfile::new("claude-code"),
+        NOW,
+    );
+    assert_eq!(agent.sandbox_image, None, "absent: the machine's image");
+    agent.validate().expect("no image is valid");
+    for good in [
+        "fogon-sandbox:dev",
+        "registry.local:5000/team/img@sha256:abc",
+    ] {
+        agent.sandbox_image = Some(good.to_owned());
+        agent.validate().expect(good);
+    }
+    for bad in [
+        "",
+        " ",
+        "two words",
+        " lead",
+        "tab\there",
+        "new\nline",
+        "nul\0",
+        "--rm",
+        "-t",
+    ] {
+        agent.sandbox_image = Some(bad.to_owned());
+        let error = agent.validate().expect_err(bad).to_string();
+        assert!(error.contains("sandbox.image"), "{error}");
+    }
+    agent.sandbox_image = Some("a".repeat(257));
+    assert!(agent.validate().is_err(), "too long");
+    agent.sandbox_image = Some("a".repeat(256));
+    agent.validate().expect("at the bound");
+}
+
+#[test]
+fn a_harness_is_optional_and_lean_or_guided() {
+    let mut agent = Agent::new(
+        WorkspaceName::default(),
+        AgentName::new("dev").expect("name"),
+        AgentProfile::new("claude-code"),
+        NOW,
+    );
+    assert_eq!(agent.harness, None, "absent: the profile's, else lean");
+    agent.validate().expect("no harness is valid");
+    for good in ["lean", "guided"] {
+        agent.harness = Some(good.to_owned());
+        agent.validate().expect(good);
+    }
+    for bad in ["", "Lean", "heavy", " guided"] {
+        agent.harness = Some(bad.to_owned());
+        let error = agent.validate().expect_err(bad).to_string();
+        assert!(error.contains("harness"), "{error}");
+    }
+}
+
+#[test]
+fn can_create_defaults_by_level_and_reads_back_by_name() {
+    // D160: an agent of a whole workspace (assigned to no project) creates in its workspace and
+    // its projects; an agent of projects creates nothing, until its can_create says otherwise.
+    assert_eq!(CanCreate::default_for(0), CanCreate::Workspace);
+    assert_eq!(CanCreate::default_for(1), CanCreate::None);
+    assert_eq!(CanCreate::default_for(3), CanCreate::None);
+    for (text, value) in [
+        ("none", CanCreate::None),
+        ("projects", CanCreate::Projects),
+        ("workspace", CanCreate::Workspace),
+    ] {
+        assert_eq!(CanCreate::parse(text).expect(text), value);
+        assert_eq!(value.as_str(), text);
+    }
+    for bad in ["", "all", "Workspace", " none"] {
+        let error = CanCreate::parse(bad).expect_err(bad).to_string();
+        assert!(error.contains("can_create"), "{error}");
+    }
+    let mut agent = Agent::new(
+        WorkspaceName::default(),
+        AgentName::new("dev").expect("name"),
+        AgentProfile::new("claude-code"),
+        NOW,
+    );
+    assert_eq!(agent.can_create, None, "absent: the default of its level");
+    assert_eq!(agent.creates(0), CanCreate::Workspace);
+    assert_eq!(agent.creates(2), CanCreate::None);
+    agent.can_create = Some(CanCreate::Projects);
+    assert_eq!(agent.creates(0), CanCreate::Projects);
+    assert_eq!(agent.creates(2), CanCreate::Projects);
+}
+
+#[test]
+fn a_ticket_made_by_an_agent_has_the_agent_origin_and_a_chain_depth() {
+    assert_eq!(Origin::Agent.as_str(), "agent");
+    assert_eq!(Origin::parse("agent").expect("origin"), Origin::Agent);
+    let human = ticket(TicketStatus::Todo);
+    assert_eq!(human.creation, None);
+    assert_eq!(human.chain_depth(), 0);
+    let mut made = ticket(TicketStatus::Todo);
+    made.creation = Some(Creation {
+        agent: AgentName::new("architect").expect("name"),
+        run: RunId::new("r1"),
+        depth: 2,
+    });
+    assert_eq!(made.chain_depth(), 2);
 }

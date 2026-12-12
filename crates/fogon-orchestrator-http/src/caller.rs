@@ -3,13 +3,15 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts, Request};
+use axum::extract::{FromRequestParts, RawPathParams, Request};
 use axum::http::HeaderMap;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::request::Parts;
-use fogon_core::work::application::{Access, Principal, authorize};
+use fogon_core::work::application::{Access, Principal, authorize_in};
+use fogon_core::work::domain::WorkspaceName;
 use serde::de::DeserializeOwned;
 
+use crate::audit::AuditSlot;
 use crate::error::ApiError;
 use crate::server::Shared;
 
@@ -41,10 +43,20 @@ role!(AsAdmin, Access::Admin, false);
 /// A caller that passed the protocol, the token and the scope of its route.
 pub(crate) struct Caller<R: Role> {
     pub(crate) principal: Principal,
+    /// The scope of the route (D140): the workspace its path names (`/v1/workspaces/{ws}/…`), or
+    /// the principal's own for the alias paths (`default` for the operator, who has none).
+    pub(crate) workspace: WorkspaceName,
+    audit: AuditSlot,
     role: PhantomData<R>,
 }
 
 impl<R: Role> Caller<R> {
+    /// Names what this request acts on in the audit trail, for a write whose path does not say
+    /// (an agent just created). Only a value the handler validated.
+    pub(crate) fn audit_subject(&self, subject: &str) {
+        self.audit.subject(subject);
+    }
+
     /// The runtime's id and name (a runtime route's caller always is one).
     pub(crate) fn runtime(&self) -> Result<(&str, &str), ApiError> {
         match &self.principal {
@@ -77,11 +89,55 @@ impl<R: Role> FromRequestParts<Arc<Shared>> for Caller<R> {
         check_protocol(&parts.headers, R::NEEDS_PROTOCOL)?;
         let secret = bearer(&parts.headers).ok_or_else(ApiError::unauthorized)?;
         let principal = state.auth.authenticate(secret).await?;
-        authorize(&principal, R::ACCESS)?;
+        // Known before anything can refuse the request, so a refusal is attributed.
+        let audit = AuditSlot::from_request_parts(parts, state)
+            .await
+            .unwrap_or_default();
+        audit.identify(&principal);
+        let workspace = scope(parts, state, &principal).await?;
+        audit.scoped(&workspace);
+        authorize_in(&principal, R::ACCESS, &workspace)?;
         Ok(Self {
             principal,
+            workspace,
+            audit,
             role: PhantomData,
         })
+    }
+}
+
+/// The path parameter that names a workspace.
+const WORKSPACE_PARAM: &str = "ws";
+
+/// The workspace a route works in, resolved once for every handler. A path that names none is the
+/// alias of the caller's own workspace. A path that names one is reachable by a member of it and by
+/// the operator, when it exists; for anybody else it answers 404, exactly as an unknown one does,
+/// so no caller learns which other workspaces exist.
+async fn scope(
+    parts: &mut Parts,
+    state: &Arc<Shared>,
+    principal: &Principal,
+) -> Result<WorkspaceName, ApiError> {
+    let named = RawPathParams::from_request_parts(parts, state)
+        .await
+        .ok()
+        .and_then(|params| {
+            params
+                .iter()
+                .find(|(key, _)| *key == WORKSPACE_PARAM)
+                .map(|(_, value)| value.to_owned())
+        });
+    let Some(named) = named else {
+        return Ok(principal.workspace_or_default());
+    };
+    let workspace = WorkspaceName::new(&named).map_err(|_| ApiError::not_found())?;
+    match principal.workspace() {
+        Some(own) if *own == workspace => Ok(workspace),
+        Some(_) => Err(ApiError::not_found()),
+        None => match state.plane.workspace(&workspace).await? {
+            Some(_) => Ok(workspace),
+            None => Err(ApiError::not_found()),
+        },
     }
 }
 
@@ -131,16 +187,33 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for Q<T> {
     }
 }
 
-/// A path value that fails with the stable JSON error, never axum's text.
+/// A path value that fails with the stable JSON error, never axum's text. The workspace segment
+/// of a namespaced path is not one of its values: [`Caller`] reads it.
 pub(crate) struct P<T>(pub(crate) T);
 
 impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for P<T> {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
-        axum::extract::Path::<T>::from_request_parts(parts, state)
+        use serde::de::value::{Error, SeqDeserializer, StrDeserializer};
+
+        let invalid = || ApiError::invalid("a path value is not valid");
+        let params = RawPathParams::from_request_parts(parts, state)
             .await
-            .map(|axum::extract::Path(value)| Self(value))
-            .map_err(|_| ApiError::invalid("a path value is not valid"))
+            .map_err(|_| invalid())?;
+        let values: Vec<&str> = params
+            .iter()
+            .filter(|(key, _)| *key != WORKSPACE_PARAM)
+            .map(|(_, value)| value)
+            .collect();
+        let value = match values.as_slice() {
+            [one] => T::deserialize(StrDeserializer::<Error>::new(one)),
+            many => T::deserialize(SeqDeserializer::<_, Error>::new(
+                many.iter()
+                    .copied()
+                    .map(serde::de::IntoDeserializer::into_deserializer),
+            )),
+        };
+        value.map(Self).map_err(|_| invalid())
     }
 }

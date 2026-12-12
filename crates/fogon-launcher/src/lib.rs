@@ -16,11 +16,15 @@ pub mod host;
 mod process;
 mod run_files;
 pub mod sandbox_facts;
+pub mod sandbox_name;
+pub mod sandbox_pool;
 pub mod sbx;
+pub mod sbx_program;
 pub mod workspace;
 
 pub use docker::DockerLauncher;
 pub use gateway::Gateway;
 pub use host::HostLauncher;
-pub use sbx::{ProjectSbxLauncher, SbxLauncher, gateway_rules};
+pub use sbx::{PairSbxLauncher, SbxLauncher, gateway_rules};
+pub use sbx_program::{docker_program, sbx_program};
 pub use workspace::GitWorkspace;

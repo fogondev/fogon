@@ -15,7 +15,9 @@ use fogon_core::factory::application::{
     CheckStatus, CliLogin, CredentialKey, DoctorReport, ProviderProbe,
 };
 use fogon_core::factory::application::{FolderProbe, FolderProject, ProjectFolders};
-use fogon_core::factory::domain::{Factory, OrchestratorMode, Provider};
+use fogon_core::factory::domain::{OrchestratorMode, Provider};
+
+use crate::view::ProjectsView;
 use fogon_core::shared::domain::{is_cf, origin_url, same_repository, strip_remote_url};
 use fogon_host_runtime::{CliProbe, GH_DEADLINE};
 use fogon_orchestrator_client::normalize_base_url;
@@ -41,7 +43,7 @@ pub(crate) async fn serialized<T>(lock: &Mutex<()>, work: impl Future<Output = T
 /// `GET /v1/setup/check`.
 pub(crate) async fn setup_check(State(app): State<Arc<App>>) -> Response {
     let body = serialized(&app.check_lock, async {
-        tokio::task::spawn_blocking(|| check_body(&CliProbe::from_process(), GH_DEADLINE)).await
+        tokio::task::spawn_blocking(|| check_body(&CliProbe::of_daemon(), GH_DEADLINE)).await
     })
     .await;
     match body {
@@ -56,9 +58,11 @@ pub(crate) async fn setup_check(State(app): State<Arc<App>>) -> Response {
 
 /// The provider CLIs and `gh` of `probe`'s machine. No output of any CLI, no token.
 fn check_body(probe: &CliProbe, deadline: Duration) -> Value {
-    let mut providers: Vec<Value> = probe
+    // Only the providers Fogón can run (D147).
+    let providers: Vec<Value> = probe
         .probe()
         .iter()
+        .filter(|cli| cli.provider.has_driver())
         .map(|cli| {
             let name = match cli.provider {
                 Provider::ClaudeCode => "claude",
@@ -73,11 +77,6 @@ fn check_body(probe: &CliProbe, deadline: Duration) -> Value {
             json!({"name": name, "installed": cli.installed, "signed_in": signed_in})
         })
         .collect();
-    providers.push(json!({
-        "name": "gemini",
-        "installed": probe.gemini_installed(),
-        "signed_in": Value::Null,
-    }));
     let gh = probe.gh_status(deadline);
     json!({
         "providers": providers,
@@ -199,8 +198,12 @@ pub(crate) async fn inspect(State(app): State<Arc<App>>, body: Bytes) -> Respons
             );
         }
     };
-    let (project, linked_repos) =
-        match_project(app.factory().as_deref(), folder.home_repo.as_deref());
+    // The projects the orchestrator holds, not only the ones a file lists.
+    let view = match &app.engine {
+        Some(engine) => Some(engine.refresh_projects().await),
+        None => None,
+    };
+    let (project, linked_repos) = match_project(view.as_deref(), folder.home_repo.as_deref());
     Json(json!({
         "path": folder.path,
         "git_root": folder.git_root,
@@ -220,15 +223,18 @@ fn invalid_body() -> Response {
     )
 }
 
-/// The first project, in file order, whose home repo is `origin`: its name and its other repos.
-/// Nothing without a factory or an origin.
-fn match_project(factory: Option<&Factory>, origin: Option<&str>) -> (Option<String>, Vec<String>) {
-    let found = factory.zip(origin).and_then(|(factory, origin)| {
-        factory.projects().iter().find(|project| {
+/// The first project, in the view's order, whose home repo is `origin`: its name and its other
+/// repos. Nothing without a view or an origin.
+fn match_project(
+    view: Option<&ProjectsView>,
+    origin: Option<&str>,
+) -> (Option<String>, Vec<String>) {
+    let found = view.zip(origin).and_then(|(view, origin)| {
+        view.projects.iter().find(|project| {
             project
                 .repos
                 .iter()
-                .any(|repo| repo.home && same_repository(origin, &repo.url))
+                .any(|(url, home)| *home && same_repository(origin, url))
         })
     });
     match found {
@@ -237,8 +243,8 @@ fn match_project(factory: Option<&Factory>, origin: Option<&str>) -> (Option<Str
             project
                 .repos
                 .iter()
-                .filter(|repo| !repo.home)
-                .map(|repo| repo.url.clone())
+                .filter(|(_, home)| !home)
+                .map(|(url, _)| url.clone())
                 .collect(),
         ),
         None => (None, Vec::new()),
@@ -325,6 +331,30 @@ mod tests {
 
     /// The list of opened folders: the inspect never reads it.
     const NO_LIST: &str = "/nonexistent/folders.yaml";
+
+    #[test]
+    fn the_machine_check_lists_only_the_providers_fogon_can_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        for name in ["claude", "codex", "gemini"] {
+            let path = bin.path().join(name);
+            std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let probe = CliProbe {
+            search_path: bin.path().as_os_str().to_owned(),
+            ..CliProbe::default()
+        };
+        let body = check_body(&probe, Duration::from_millis(10));
+        let names: Vec<&str> = body["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["claude"]);
+        assert_eq!(body["providers"][0]["installed"], true);
+    }
 
     #[tokio::test]
     async fn runs_are_one_at_a_time() {
@@ -434,5 +464,54 @@ mod tests {
         std::fs::remove_file(&config).unwrap();
         std::os::unix::fs::symlink(&target, &config).unwrap();
         assert_eq!(read(), None);
+    }
+
+    #[test]
+    fn a_folder_matches_a_project_the_orchestrator_holds_by_its_home_repo() {
+        use fogon_core::shared::domain::Name;
+
+        let project =
+            |name: &str, repos: &[(&str, bool)]| fogon_core::factory::application::ViewProject {
+                name: name.parse::<Name>().unwrap(),
+                repos: repos
+                    .iter()
+                    .map(|(url, home)| ((*url).to_owned(), *home))
+                    .collect(),
+                provider: "claude-code".to_owned(),
+                model: None,
+                effort: None,
+                limits: None,
+                agent: name.to_owned(),
+                profile: None,
+                base_branch: "develop".to_owned(),
+                done_criteria: Vec::new(),
+            };
+        let view = ProjectsView {
+            projects: vec![
+                project("other", &[("https://github.com/example/other", true)]),
+                project(
+                    "shop",
+                    &[
+                        ("https://github.com/example/shop", true),
+                        ("https://github.com/example/shop-docs", false),
+                    ],
+                ),
+            ],
+        };
+        assert_eq!(
+            match_project(Some(&view), Some("git@github.com:example/shop.git")),
+            (
+                Some("shop".to_owned()),
+                vec!["https://github.com/example/shop-docs".to_owned()]
+            )
+        );
+        assert_eq!(
+            match_project(Some(&view), Some("https://github.com/example/none")),
+            (None, vec![])
+        );
+        assert_eq!(
+            match_project(None, Some("https://github.com/example/shop")),
+            (None, vec![])
+        );
     }
 }

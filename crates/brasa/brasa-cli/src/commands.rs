@@ -46,7 +46,7 @@ async fn run_async(cli: &Args, out: &mut dyn Write) -> Result<(), String> {
         .space
         .clone()
         .or_else(|| std::env::var("BRASA_SPACE").ok())
-        .unwrap_or_else(|| "default".to_owned());
+        .unwrap_or_else(|| "default/default".to_owned());
     let space = SpaceId::new(space).map_err(|e| e.to_string())?;
     let store = SqliteStore::open(db).await.map_err(|e| e.to_string())?;
     let memory = Brasa::new(store, NoEvidence, SystemClock, Policy::default());

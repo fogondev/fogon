@@ -72,7 +72,62 @@ impl Gh {
         self.run(&all, cap, keep_cut)
     }
 
+    /// A conditional read of the events of a repository for the poll of a local orchestrator
+    /// (S13, D159): `gh api --method GET -i [-H 'If-None-Match: <etag>'] <path>`. The answer is the
+    /// status line and headers, a blank line and the body; a `304` (the etag still holds) is
+    /// [`Polled::NotModified`], whether `gh` exits with an error for it or not.
+    pub(crate) fn get_conditional(&self, path: &str, etag: Option<&str>) -> Result<Polled, Call> {
+        let header = etag.map(|etag| format!("If-None-Match: {etag}"));
+        let mut args = vec!["api", "--method", "GET", "-i"];
+        if let Some(header) = &header {
+            args.extend(["-H", header]);
+        }
+        args.push(path);
+        let raw = self.run_raw(&args, MAX_RESPONSE)?;
+        let status = http_status(&raw.body);
+        if status == Some(304) || (!raw.success && has_status(&raw.stderr, 304)) {
+            return Ok(Polled::NotModified);
+        }
+        if !raw.exited || raw.too_big {
+            return Err(Call::Failed);
+        }
+        match status {
+            Some(200) if raw.success => split_response(&raw.body)
+                .map(|(head, body)| Polled::Fresh {
+                    etag: header_value(head, "etag"),
+                    body: body.to_vec(),
+                })
+                .ok_or(Call::Failed),
+            _ if !raw.success && has_404(&raw.stderr) => Err(Call::NotFound),
+            _ => Err(Call::Failed),
+        }
+    }
+
     fn run(&self, args: &[&str], cap: usize, keep_cut: bool) -> Result<Vec<u8>, Call> {
+        let raw = self.run_raw(args, cap)?;
+        match raw {
+            // A cut log is closed early, so `gh` may exit with an error: the part read is kept.
+            Raw {
+                exited: true,
+                too_big: true,
+                ..
+            } if keep_cut => Ok(raw.body),
+            Raw {
+                exited: true,
+                success: true,
+                too_big: false,
+                ..
+            } => Ok(raw.body),
+            Raw {
+                exited: true,
+                success: false,
+                ..
+            } if has_404(&raw.stderr) => Err(Call::NotFound),
+            _ => Err(Call::Failed),
+        }
+    }
+
+    fn run_raw(&self, args: &[&str], cap: usize) -> Result<Raw, Call> {
         let mut command = Command::new(&self.path);
         command
             .args(args)
@@ -105,14 +160,82 @@ impl Gh {
         };
         let (body, too_big) = out.join().map_err(|_| Call::Failed)?;
         let (stderr, _) = err.join().map_err(|_| Call::Failed)?;
-        match status {
-            // A cut log is closed early, so `gh` may exit with an error: the part read is kept.
-            _ if keep_cut && too_big && status.is_some() => Ok(body),
-            Some(status) if status.success() && !too_big => Ok(body),
-            Some(status) if !status.success() && has_404(&stderr) => Err(Call::NotFound),
-            _ => Err(Call::Failed),
-        }
+        Ok(Raw {
+            exited: status.is_some(),
+            success: status.is_some_and(|status| status.success()),
+            body,
+            stderr,
+            too_big,
+        })
     }
+}
+
+/// What `gh` printed and how it ended.
+struct Raw {
+    /// It exited by itself (it was not killed at the deadline).
+    exited: bool,
+    /// It exited with code 0.
+    success: bool,
+    body: Vec<u8>,
+    stderr: Vec<u8>,
+    too_big: bool,
+}
+
+/// What a conditional read found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Polled {
+    /// `304`: nothing changed since the etag.
+    NotModified,
+    /// `200`: the body, and the etag to ask with next time.
+    Fresh { etag: Option<String>, body: Vec<u8> },
+}
+
+/// The status code of the first line of a `gh api -i` answer (`HTTP/2.0 304 Not Modified`).
+fn http_status(output: &[u8]) -> Option<u16> {
+    let line = output.split(|b| *b == b'\n').next()?;
+    let line = std::str::from_utf8(line).ok()?;
+    let rest = line.strip_prefix("HTTP/")?;
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// `HTTP 304` in `gh`'s error line, as it prints it for a status it treats as a failure.
+fn has_status(stderr: &[u8], code: u16) -> bool {
+    String::from_utf8_lossy(stderr).contains(&format!("HTTP {code}"))
+}
+
+/// The head (status line and headers) and the body of an answer printed with `-i`.
+fn split_response(output: &[u8]) -> Option<(&[u8], &[u8])> {
+    let crlf = output
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| (i, 4));
+    let lf = output.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2));
+    let (at, width) = match (crlf, lf) {
+        (Some(a), Some(b)) => {
+            if a.0 <= b.0 {
+                a
+            } else {
+                b
+            }
+        }
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return None,
+    };
+    Some((&output[..at], &output[at + width..]))
+}
+
+/// The value of a header of `head`, by name without regard to case; only a printable ASCII one.
+fn header_value(head: &[u8], name: &str) -> Option<String> {
+    let text = std::str::from_utf8(head).ok()?;
+    text.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        let value = value.trim();
+        (key.trim().eq_ignore_ascii_case(name)
+            && (1..=200).contains(&value.len())
+            && value.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+        .then(|| value.to_owned())
+    })
 }
 
 /// Kills `child` with its whole process group (on macOS `gh`'s keyring helper may outlive it), or

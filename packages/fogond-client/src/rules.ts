@@ -239,6 +239,8 @@ export function cacheEffects(
       return [
         { kind: "set", key: keys.kitchenState(), data: d },
         inv(keys.projects()),
+        inv(keys.workspaces()),
+        inv(keys.agents()),
         inv(keys.syncPlan()),
         inv(["fogond", "chat"]),
       ];

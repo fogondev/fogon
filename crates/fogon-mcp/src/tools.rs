@@ -58,7 +58,7 @@ fn object(schema: serde_json::Value) -> Arc<JsonObject> {
 }
 
 /// What the agent adds to what Brasa's server says at start.
-pub(crate) const INSTRUCTIONS: &str = "You work on one ticket. `get_ticket` tells you its title, description and thread. When you finish a turn, call `deliver_result` once: outcome `done` for an answer, `review` for a change a person must look at (with its pull requests), `blocked` for a question you need answered. Call `link_pr` for each pull request you open. If something you cannot fix is broken (a credential, a missing file, a tool that fails in silence), call `report_problem` once and carry on with what you can do. Never put secrets or file contents in any of them.";
+pub(crate) const INSTRUCTIONS: &str = "You work on one ticket. `get_ticket` tells you its title, description and thread. When you finish a turn, call `deliver_result` once: outcome `done` for an answer, `review` for a change a person must look at (with its pull requests), `blocked` for a question you need answered. Call `link_pr` for each pull request you open. When work belongs to another agent or project, `create_ticket` hands it over (only where you are allowed to). If something you cannot fix is broken (a credential, a missing file, a tool that fails in silence), call `report_problem` once and carry on with what you can do. Never put secrets or file contents in any of them.";
 
 fn get_ticket() -> Tool {
     Tool::new(
@@ -99,14 +99,109 @@ fn link_pr() -> Tool {
     )
 }
 
+fn criteria_schema() -> serde_json::Value {
+    json!({
+        "type": "array", "minItems": 1, "maxItems": 20,
+        "items": {"type": "string", "minLength": 1, "maxLength": 500},
+        "description": "How a person will know it is done: one checkable line each."
+    })
+}
+
+/// `propose_ticket` (S9, T5.4): the only way a conversation turns into work. It stores a proposal;
+/// nothing is created until a person confirms it in the app.
+fn propose_ticket() -> Tool {
+    Tool::new(
+        "propose_ticket",
+        "Propose a ticket for the work the person and you agreed on. It does NOT create anything: the person sees the proposal in the app and confirms or rejects it, and only a confirmation makes the ticket and starts the work, from the ticket alone (not from this conversation), so put everything the work needs in the description. Propose when the person wants the change made; do not propose while the conversation is still open-ended. The agent of a whole workspace may add `children`: one ticket per project.",
+        object(json!({
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "minLength": 1, "maxLength": 120, "description": "One line."},
+                "description": {"type": "string", "maxLength": 8000, "description": "What to do and why, with what the work needs to know. Plain text."},
+                "acceptance_criteria": criteria_schema(),
+                "children": {
+                    "type": "array", "maxItems": 10,
+                    "description": "Only for the agent of a whole workspace: a ticket for each project involved.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "project": {"type": "string", "minLength": 1, "maxLength": 100},
+                            "title": {"type": "string", "minLength": 1, "maxLength": 120},
+                            "description": {"type": "string", "maxLength": 8000},
+                            "acceptance_criteria": criteria_schema()
+                        },
+                        "required": ["project", "title", "acceptance_criteria"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["title", "acceptance_criteria"],
+            "additionalProperties": false
+        })),
+    )
+}
+
+/// `create_ticket` (S13, T7.2, D160): how an agent hands work to another. The orchestrator checks
+/// what this agent may create and where; the server only says what the tool takes.
+fn create_ticket() -> Tool {
+    Tool::new(
+        "create_ticket",
+        "Hand work to another agent: create a ticket with a structured body. Only for work that is outside your own ticket and that someone else must do; do not use it for what you can do yourself. `project` names the project the work is for (it goes straight to the queue, for that project's agent or the `agent` you name); leave it out for a ticket of the whole workspace (planning, it starts no work). The orchestrator refuses it when you are not allowed to create there, when this ticket is already two tickets deep in a chain of tickets made by agents, after ten tickets in one run, and in a run that reads text from outside. Put everything the work needs in the description: the other agent sees the ticket only.",
+        object(json!({
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "minLength": 1, "maxLength": 120, "description": "One line."},
+                "description": {"type": "string", "maxLength": 8000, "description": "What to do and why, with what the work needs to know. Plain text."},
+                "acceptance_criteria": criteria_schema(),
+                "project": {"type": "string", "minLength": 1, "maxLength": 100, "description": "The project the work is for, in your workspace; absent: a ticket of the workspace."},
+                "agent": {"type": "string", "minLength": 1, "maxLength": 32, "description": "Optional: an agent assigned to that project; absent: the project's default agent."}
+            },
+            "required": ["title", "acceptance_criteria"],
+            "additionalProperties": false
+        })),
+    )
+}
+
 /// Every tool the agent has: the work tools and Brasa's memory tools.
 pub(crate) fn all() -> Vec<Tool> {
-    let mut tools = vec![get_ticket(), deliver_result(), link_pr(), problem_tool()];
+    let mut tools = vec![
+        get_ticket(),
+        deliver_result(),
+        link_pr(),
+        create_ticket(),
+        problem_tool(),
+    ];
     tools.extend(BrasaServer::tool_definitions());
+    tools
+}
+
+/// Everything a conversation turn may list, before the filter: [`all`] and `propose_ticket`.
+fn with_talk_tools() -> Vec<Tool> {
+    let mut tools = all();
+    tools.push(propose_ticket());
     tools
 }
 
 /// The instructions the server gives its client.
 pub(crate) fn instructions() -> String {
     format!("{INSTRUCTIONS}\n\n{PROBLEM_INSTRUCTIONS}")
+}
+
+/// The tools of a conversation turn (S9, T5.2, T5.4): the memory reads, and `propose_ticket`,
+/// which creates nothing until a person confirms it. Nothing else writes or delivers. The host that answers the calls refuses the rest too (`WorkTools`).
+pub(crate) const TALK_TOOLS: [&str; 3] = ["recall", "context_pack", "propose_ticket"];
+
+/// The tools of a conversation: the memory reads and `propose_ticket`, which only stores a
+/// proposal for a person to confirm. `propose_ticket` is not a tool of a work run.
+pub(crate) fn talk() -> Vec<Tool> {
+    with_talk_tools()
+        .into_iter()
+        .filter(|tool| TALK_TOOLS.contains(&tool.name.as_ref()))
+        .collect()
+}
+
+/// What a conversation adds to what Brasa's server says at start.
+pub(crate) fn talk_instructions() -> String {
+    "You are in a conversation: there is no ticket, and nothing here changes anything. `recall` and `context_pack` read the project's memory; use them when earlier work could answer the question. When the person wants a change made, call `propose_ticket` once the request is clear: it only offers the ticket, and a person confirms it in the app before any work starts."
+        .to_owned()
 }

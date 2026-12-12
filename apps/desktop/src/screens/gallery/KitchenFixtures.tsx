@@ -7,6 +7,7 @@ import {
   IssueLink,
   OrderUp,
   PassLamp,
+  ProposalCard,
   QuickReply,
   Rail,
   RailTicket,
@@ -14,6 +15,7 @@ import {
   TicketLog,
   TicketPaper,
   Timestamp,
+  TokenBudget,
   useArrivals,
 } from "@fogon/ui";
 import type { StatusKey } from "@fogon/ui-tokens/status";
@@ -204,6 +206,54 @@ export function QuickReplyFixture() {
       <QuickReply>What is blocking FOGO-14?</QuickReply>
       <QuickReply>Summarize yesterday</QuickReply>
       <QuickReply disabled>Sending…</QuickReply>
+    </div>
+  );
+}
+
+export function ProposalCardFixture() {
+  return (
+    <div className="flex max-w-xl flex-col gap-4">
+      <ProposalCard
+        title="Retry the sync on a transient error"
+        description="The sync gives up on the first network error. It should retry before it reports a problem."
+        criteria={[
+          "It retries up to three times with a pause",
+          "Each retry leaves a line in the log",
+        ]}
+        state="pending"
+        actions={
+          <>
+            <Button variant="primary" size="sm">
+              Confirm
+            </Button>
+            <Button size="sm" variant="ghost">
+              Reject
+            </Button>
+          </>
+        }
+      />
+      <ProposalCard
+        title="Retry the sync on a transient error"
+        criteria={["It retries up to three times with a pause"]}
+        state="confirmed"
+        outcome="Created FOGO-7 and queued its work."
+      />
+      <ProposalCard
+        title="Rewrite the sync in Go"
+        criteria={["It is in Go"]}
+        state="rejected"
+        outcome="Nothing was created."
+      />
+    </div>
+  );
+}
+
+export function TokenBudgetFixture() {
+  return (
+    <div className="flex flex-col gap-3">
+      <TokenBudget spent={12_400} budget={200_000} />
+      <TokenBudget spent={160_000} budget={200_000} />
+      <TokenBudget spent={200_000} budget={200_000} />
     </div>
   );
 }

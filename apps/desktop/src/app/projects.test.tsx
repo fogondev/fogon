@@ -21,7 +21,6 @@ afterEach(() => {
 });
 
 const enc = new TextEncoder();
-const SESSION = { id: "s1", created_at: "2026-12-09T12:00:00Z" };
 
 type Json = Record<string, unknown>;
 
@@ -139,15 +138,65 @@ function mount(setup: Setup = {}, path = "/chat") {
       projects = projects.filter((p) => p.name !== name);
       return setup.remove?.(name) ?? Response.json({ name, sync_needed: true }, { status: 200 });
     }
-    if (/^\/v1\/chat\/[a-z-]+$/.test(url.pathname) && method === "GET") {
+    if (url.pathname === "/v1/agents") {
       return Response.json({
-        project: url.pathname.split("/")[3],
-        agent: "fogon",
-        chats: [{ ...SESSION, agent_state: "idle", perspectives: [] }],
+        agents: [
+          {
+            workspace: "default",
+            name: "fogon",
+            template: "generic",
+            instructions: "",
+            skills: [],
+            profile: {},
+            max_parallel_runs: null,
+            talk: { enabled: true },
+            projects: projects.map((p) => p.name),
+            default_for: projects.map((p) => p.name),
+            created_at: "2026-12-09T12:00:00Z",
+            updated_at: "2026-12-09T12:00:00Z",
+          },
+        ],
       });
     }
-    if (/^\/v1\/chat\/[a-z-]+\/chats\/s1\/messages$/.test(url.pathname) && method === "GET") {
-      return Response.json({ messages: [], next_cursor: null });
+    if (url.pathname === "/v1/conversations" && method === "GET") {
+      return Response.json({
+        conversations: [
+          {
+            id: "s1",
+            workspace: "default",
+            agent: "fogon",
+            project: url.searchParams.get("project"),
+            title: "New conversation",
+            status: "open",
+            agent_deleted: false,
+            spent_tokens: 0,
+            budget_tokens: 200000,
+            created_at: "2026-12-09T12:00:00Z",
+            updated_at: "2026-12-09T12:00:00Z",
+          },
+        ],
+      });
+    }
+    if (/^\/v1\/conversations\/s1$/.test(url.pathname)) {
+      return Response.json({
+        id: "s1",
+        workspace: "default",
+        agent: "fogon",
+        project: "alpha",
+        title: "New conversation",
+        status: "open",
+        agent_deleted: false,
+        spent_tokens: 0,
+        budget_tokens: 200000,
+        created_at: "2026-12-09T12:00:00Z",
+        updated_at: "2026-12-09T12:00:00Z",
+      });
+    }
+    if (/^\/v1\/conversations\/s1\/messages$/.test(url.pathname) && method === "GET") {
+      return Response.json({ messages: [] });
+    }
+    if (/^\/v1\/conversations\/s1\/proposals$/.test(url.pathname)) {
+      return Response.json({ proposals: [] });
     }
     return failure(404, "not_found", "x");
   });
@@ -265,7 +314,7 @@ describe("the chat of a project", () => {
       "/chat/alpha",
     );
     expect(await screen.findByText("alpha is not synced yet")).toBeTruthy();
-    expect(calls.some((c) => c.path === "/v1/chat/alpha")).toBe(false);
+    expect(calls.some((c) => c.path.startsWith("/v1/conversations"))).toBe(false);
     await user.click(screen.getByRole("button", { name: "Review the sync" }));
     expect(await screen.findByRole("list", { name: "Sync plan" })).toBeTruthy();
   });
@@ -399,6 +448,28 @@ describe("opening a folder (S2)", () => {
     expect(await within(dialog).findByText("Synced: 1 change applied")).toBeTruthy();
     const post = calls.find((c) => c.method === "POST" && c.path === "/v1/sync");
     expect(post?.body).toEqual({ fingerprint: "0123456789abcdef" });
+  });
+
+  it("shows the notes of a plan, such as the deprecation of agent_profiles", async () => {
+    const user = userEvent.setup();
+    mount({
+      bring: () => Response.json({ name: "alpha", path: "/x", created: [], sync_needed: true }),
+      plan: () =>
+        Response.json(
+          plan({
+            changes: [
+              { action: "update", kind: "agent", target: "alpha-agent", detail: "model: opus" },
+            ],
+            notes: ["agent_profiles in factory.yaml are deprecated (D139)"],
+          }),
+        ),
+    });
+    await openFolder(user, "/Users/me/alpha");
+    const dialog = await screen.findByRole("dialog");
+    await user.click(await within(dialog).findByRole("button", { name: "Open project" }));
+    const list = await within(dialog).findByRole("list", { name: "Sync plan" });
+    expect(within(list).getByText(/update agent/)).toBeTruthy();
+    expect(within(dialog).getByText(/agent_profiles in factory.yaml are deprecated/)).toBeTruthy();
   });
 
   it("cannot apply a plan with blockers", async () => {

@@ -11,11 +11,12 @@ use async_trait::async_trait;
 use super::testing::{Script, ScriptedLauncher, StubDriver, StubWorkspace};
 use super::*;
 use crate::work::application::{
-    Completion, EventsAck, HeartbeatReply, NoopQueueWaker, PostMessage, RunTask, WorkError,
+    Completion, EventsAck, HeartbeatReply, NoopQueueWaker, OpenConversation, PostMessage, RunTask,
+    WorkError,
 };
 use crate::work::domain::{
-    ClaimRequest, DomainError, EventKind, Origin, Run, RunEvent, RunId, RunStatus, TicketKey,
-    TicketStatus,
+    AgentName, Author, ClaimRequest, DomainError, EventKind, McpServer, McpTransport, Origin, Run,
+    RunEvent, RunId, RunStatus, TicketKey, TicketStatus, WorkspaceName,
 };
 use crate::work::testing::{Harness, block_on};
 
@@ -85,6 +86,7 @@ fn claim(rig: &Rig) -> RunTask {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: true,
     }))
     .expect("claim")
     .expect("a task")
@@ -130,6 +132,19 @@ fn ticket_status(rig: &Rig, key: &str) -> TicketStatus {
     block_on(rig.harness.plane.ticket(&key.parse().expect("key")))
         .expect("ticket")
         .status
+}
+
+#[test]
+fn a_launch_names_the_workspace_agent_and_project_that_own_the_run() {
+    let rig = rig(Harness::new(), vec![Script::ok(&["session:s-1"])]);
+    post(&rig, "hello", None);
+    let _ = run_to_end(&rig);
+    let owners = rig.launcher.owners();
+    assert_eq!(owners.len(), 1);
+    assert_eq!(owners[0].workspace, "default");
+    assert_eq!(owners[0].project, "fogon");
+    assert_ne!(owners[0].agent, "");
+    assert_eq!(owners[0].before_start, None);
 }
 
 #[test]
@@ -515,6 +530,134 @@ fn a_run_is_cut_at_120_percent_of_its_minutes() {
     assert_eq!(closed.failure.expect("failure").code, "limit_exceeded");
 }
 
+/// Applies guardrails to the project of the harness, as an operator would.
+fn guard_project(rig: &Rig, edit: impl FnOnce(&mut crate::work::domain::Guardrails)) {
+    let mut project = block_on(rig.harness.plane.projects())
+        .expect("projects")
+        .remove(0);
+    edit(&mut project.guardrails);
+    block_on(rig.harness.plane.apply_project(project)).expect("apply");
+}
+
+#[test]
+fn a_run_is_cut_at_120_percent_of_the_guardrail_minutes() {
+    // The profile sets no limit (the 240 minute default); the project's guardrails do.
+    let rig = rig(Harness::new(), vec![Script::ok(&["text:a"])]);
+    guard_project(&rig, |g| g.limits.minutes = Some(10));
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    assert_eq!(task.run.max_minutes, 10);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    for _ in 0..48 {
+        rig.harness.clock.advance(15_000);
+        block_on(rig.link.heartbeat()).expect("heartbeat");
+    }
+    assert_eq!(
+        run.check_limit(),
+        Signal::Continue,
+        "exactly 120% is still inside"
+    );
+    rig.harness.clock.advance(1);
+    block_on(rig.link.heartbeat()).expect("heartbeat");
+    let signal = run.check_limit();
+    assert_eq!(signal, Signal::Stop(StopReason::Limit));
+    block_on(run.abort(signal).expect("an abort").run());
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert_eq!(closed.failure.expect("failure").code, "limit_exceeded");
+}
+
+#[test]
+fn a_turn_is_cut_when_it_passes_what_is_left_of_the_conversation_budget() {
+    let rig = rig(
+        Harness::new(),
+        vec![Script::ok(&["usage:500", "usage:501"])],
+    );
+    let mut agent = block_on(rig.harness.plane.agent(
+        &WorkspaceName::default(),
+        &AgentName::new("fogon-agent").expect("agent"),
+    ))
+    .expect("agent")
+    .expect("the default agent");
+    agent.talk_settings.budget_tokens = Some(500);
+    block_on(rig.harness.plane.put_agent(agent)).expect("put");
+    let conversation = block_on(rig.harness.plane.open_conversation(
+        &WorkspaceName::default(),
+        OpenConversation {
+            agent: AgentName::new("fogon-agent").expect("agent"),
+            project: Some("fogon".to_owned()),
+            title: None,
+        },
+    ))
+    .expect("open");
+    block_on(rig.harness.plane.post_conversation_message(
+        &WorkspaceName::default(),
+        &conversation.id,
+        "hello",
+    ))
+    .expect("post");
+    let task = claim(&rig);
+    assert!(task.run.is_turn());
+    assert_eq!(task.prompt.budget_tokens, Some(500));
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    assert_eq!(
+        run.check_limit(),
+        Signal::Continue,
+        "exactly the budget is still inside"
+    );
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    let signal = run.check_limit();
+    assert_eq!(signal, Signal::Stop(StopReason::BudgetExhausted));
+    block_on(run.abort(signal).expect("an abort").run());
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert_eq!(closed.failure.expect("failure").code, "budget_exhausted");
+    let thread = block_on(rig.harness.plane.conversation_messages_in(
+        &WorkspaceName::default(),
+        &conversation.id,
+        0,
+        10,
+    ))
+    .expect("thread");
+    let last = thread.last().expect("a line");
+    assert_eq!(last.author, Author::Agent);
+    assert!(last.text.contains("token budget"), "{}", last.text);
+}
+
+#[test]
+fn a_run_is_cut_at_120_percent_of_the_guardrail_tokens() {
+    // No profile token limit and no prompt source: the guardrails alone put the ceiling.
+    let rig = rig(
+        Harness::new(),
+        vec![Script::ok(&["usage:1200", "usage:1201"])],
+    );
+    guard_project(&rig, |g| g.limits.tokens = Some(1_000));
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    assert_eq!(task.prompt.max_tokens, Some(1_000));
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    assert_eq!(run.check_limit(), Signal::Continue);
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    let signal = run.check_limit();
+    assert_eq!(signal, Signal::Stop(StopReason::TokenLimit));
+    block_on(run.abort(signal).expect("an abort").run());
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert_eq!(closed.failure.expect("failure").code, "limit_exceeded");
+}
+
 #[test]
 fn a_flush_error_keeps_the_events_for_the_next_try() {
     struct Down(Arc<dyn RuntimeLink>, AtomicBool);
@@ -584,6 +727,7 @@ fn a_run_for_another_provider_is_refused_without_launching() {
         free_slots: 1,
         providers: vec!["codex".to_owned()],
         labels: vec![],
+        talk: true,
     }))
     .unwrap()
     .unwrap();
@@ -874,4 +1018,1179 @@ fn an_agent_that_prints_the_run_secret_produces_events_without_it() {
         everything.contains("the key is"),
         "the rest of the text stays"
     );
+}
+
+/// A workspace that remembers what the executor asked it to prepare.
+struct RecordingWorkspace {
+    seen: std::sync::Mutex<Vec<(String, Option<String>, String)>>,
+}
+
+#[async_trait]
+impl Workspace for RecordingWorkspace {
+    async fn prepare(
+        &self,
+        project: &str,
+        ticket: &TicketKey,
+    ) -> Result<std::path::PathBuf, WorkspaceError> {
+        self.prepare_for(project, None, ticket).await
+    }
+
+    async fn prepare_for(
+        &self,
+        project: &str,
+        agent: Option<&crate::work::domain::AgentName>,
+        ticket: &TicketKey,
+    ) -> Result<std::path::PathBuf, WorkspaceError> {
+        self.seen.lock().unwrap().push((
+            project.to_owned(),
+            agent.map(ToString::to_string),
+            ticket.to_string(),
+        ));
+        Ok(workdir_for(
+            std::path::Path::new("/runtime"),
+            project,
+            agent,
+            ticket,
+        ))
+    }
+}
+
+#[test]
+fn a_run_prepares_the_directory_of_the_agent_of_its_ticket() {
+    let harness = Harness::new();
+    let link = local_link(&harness);
+    let workspace = Arc::new(RecordingWorkspace {
+        seen: std::sync::Mutex::new(Vec::new()),
+    });
+    let launcher = Arc::new(ScriptedLauncher::new(vec![Script::ok(&["session:s1"])]));
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher,
+            driver: Arc::new(StubDriver),
+            workspace: workspace.clone(),
+            clock: harness.clock.clone(),
+            gateway: None,
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher: Arc::new(ScriptedLauncher::new(vec![])),
+        link,
+    };
+    post(&rig, "work", None);
+    let task = claim(&rig);
+    drop(block_on(rig.executor.begin(task)).expect("begin"));
+    assert_eq!(
+        *workspace.seen.lock().unwrap(),
+        [(
+            "fogon".to_owned(),
+            Some("fogon-agent".to_owned()),
+            "FOGO-1".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn two_agents_on_the_same_ticket_key_never_share_a_directory() {
+    use crate::work::domain::AgentName;
+    let root = std::path::Path::new("/runtime");
+    let key: TicketKey = "FOGO-1".parse().expect("key");
+    let a = AgentName::new("alpha").expect("name");
+    let b = AgentName::new("beta").expect("name");
+    let first = workdir_for(root, "fogon", Some(&a), &key);
+    let second = workdir_for(root, "fogon", Some(&b), &key);
+    assert_eq!(
+        first,
+        std::path::Path::new("/runtime/work/fogon/alpha/FOGO-1")
+    );
+    assert_ne!(first, second);
+    // Another project keeps its own tree, and a ticket with no agent keeps the old layout.
+    assert_ne!(first, workdir_for(root, "shop", Some(&a), &key));
+    assert_eq!(
+        workdir_for(root, "fogon", None, &key),
+        workdir(root, "fogon", &key)
+    );
+    assert!(
+        first.starts_with(root.join("work")),
+        "under the runtime's own root"
+    );
+}
+
+// ---- secrets (S6, D143)
+
+mod secrets {
+    use super::*;
+    use crate::work::domain::{RunSecret, SecretName, SecretScope};
+
+    /// A link that gives the run these secrets and otherwise is the local one.
+    struct SecretLink {
+        inner: Arc<dyn RuntimeLink>,
+        secrets: Vec<RunSecret>,
+    }
+
+    #[async_trait]
+    impl RuntimeLink for SecretLink {
+        async fn claim(&self, request: &ClaimRequest) -> Result<Option<RunTask>, WorkError> {
+            self.inner.claim(request).await
+        }
+        async fn heartbeat(&self) -> Result<HeartbeatReply, WorkError> {
+            self.inner.heartbeat().await
+        }
+        async fn start(&self, run: &RunId) -> Result<Run, WorkError> {
+            self.inner.start(run).await
+        }
+        async fn events(&self, run: &RunId, batch: &[RunEvent]) -> Result<EventsAck, WorkError> {
+            self.inner.events(run, batch).await
+        }
+        async fn tool(&self, run: &RunId, call: &ToolCall) -> Result<ToolReply, WorkError> {
+            self.inner.tool(run, call).await
+        }
+        async fn secrets(&self, _run: &RunId) -> Result<Vec<RunSecret>, WorkError> {
+            Ok(self.secrets.clone())
+        }
+        async fn complete(&self, run: &RunId, c: Completion) -> Result<Run, WorkError> {
+            self.inner.complete(run, c).await
+        }
+    }
+
+    /// Opens `enc:<plain>` and refuses anything else.
+    struct Opener;
+
+    impl SecretOpener for Opener {
+        fn open(&self, ciphertext: &str) -> Result<String, String> {
+            ciphertext
+                .strip_prefix("enc:")
+                .map(str::to_owned)
+                .ok_or_else(|| "not for this key".to_owned())
+        }
+    }
+
+    fn secret(name: &str, ciphertext: Option<&str>) -> RunSecret {
+        RunSecret {
+            scope: SecretScope::Project("fogon".to_owned()),
+            name: SecretName::new(name).expect("name"),
+            ciphertext: ciphertext.map(str::to_owned),
+        }
+    }
+
+    fn secret_rig(secrets: Vec<RunSecret>, opener: bool, script: Script) -> Rig {
+        let harness = Harness::new();
+        let link: Arc<dyn RuntimeLink> = Arc::new(SecretLink {
+            inner: local_link(&harness),
+            secrets,
+        });
+        let mut rig = rig_with(harness, vec![script], link, None);
+        rig.executor = rig
+            .executor
+            .with_secrets(opener.then(|| Arc::new(Opener) as Arc<dyn SecretOpener>));
+        rig
+    }
+
+    fn ended(rig: &Rig) -> Run {
+        post(rig, "work", None);
+        let task = claim(rig);
+        let Begun::Ended(run) = block_on(rig.executor.begin(task)).expect("begin") else {
+            panic!("the run should have ended");
+        };
+        *run
+    }
+
+    #[test]
+    fn a_secret_reaches_the_run_in_its_environment_and_nowhere_else() {
+        let rig = secret_rig(
+            vec![secret("API_KEY", Some("enc:hunter2-value"))],
+            true,
+            Script::ok(&["text:done"]),
+        );
+        post(&rig, "use the key", None);
+        let _ = run_to_end(&rig);
+        let launched = rig.launcher.launched();
+        assert_eq!(launched.len(), 1);
+        let invocation = &launched[0];
+        assert_eq!(
+            invocation.env.get("API_KEY").map(String::as_str),
+            Some("hunter2-value")
+        );
+        assert!(invocation.args.iter().all(|arg| !arg.contains("hunter2")));
+        assert!(
+            !invocation
+                .stdin
+                .as_deref()
+                .unwrap_or_default()
+                .contains("hunter2")
+        );
+        assert!(
+            invocation
+                .files
+                .iter()
+                .all(|f| !f.content.contains("hunter2"))
+        );
+        assert!(!format!("{invocation:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn the_run_gets_the_names_of_its_secrets_and_never_their_values() {
+        let rig = secret_rig(
+            vec![
+                secret("API_KEY", Some("enc:hunter2-value")),
+                secret("DB_PASSWORD", Some("enc:another-value")),
+            ],
+            true,
+            Script::ok(&["text:done"]),
+        );
+        post(&rig, "use the key", None);
+        let _ = run_to_end(&rig);
+        let launched = rig.launcher.launched();
+        assert_eq!(
+            launched[0]
+                .env
+                .get("FOGON_SECRET_NAMES")
+                .map(String::as_str),
+            Some("API_KEY,DB_PASSWORD")
+        );
+    }
+
+    #[test]
+    fn a_run_without_secrets_gets_no_list_of_names() {
+        let rig = secret_rig(vec![], true, Script::ok(&["text:done"]));
+        post(&rig, "work", None);
+        let _ = run_to_end(&rig);
+        assert!(
+            !rig.launcher.launched()[0]
+                .env
+                .contains_key("FOGON_SECRET_NAMES")
+        );
+    }
+
+    #[test]
+    fn a_secret_an_agent_sends_through_its_tools_is_redacted_before_it_leaves_the_runtime() {
+        let harness = Harness::new();
+        let local = LocalLink::new(harness.plane.clone(), "local", Arc::new(NoopQueueWaker))
+            .with_tools(Arc::new(Echo));
+        let link: Arc<dyn RuntimeLink> = Arc::new(SecretLink {
+            inner: Arc::new(local),
+            secrets: vec![secret("API_KEY", Some("enc:hunter2-value"))],
+        });
+        let in_flight = InFlightSecrets::default();
+        // The gateway calls through this one.
+        let gateway_link = RedactingLink::new(link.clone(), in_flight.clone());
+        let mut rig = rig_with(harness, vec![Script::ok(&["text:done"])], link, None);
+        rig.executor = rig
+            .executor
+            .with_secrets(Some(Arc::new(Opener) as Arc<dyn SecretOpener>))
+            .with_in_flight(in_flight.clone());
+        post(&rig, "use the key", None);
+        let task = claim(&rig);
+        let id = task.run.id.clone();
+        let run = active(block_on(rig.executor.begin(task)).expect("begin"));
+        let call = ToolCall {
+            tool: "deliver_result".to_owned(),
+            arguments: r#"{"summary":"the key is hunter2-value"}"#.to_owned(),
+        };
+        let reply = block_on(gateway_link.tool(&id, &call)).expect("a reply");
+        assert!(!reply.content.contains("hunter2"), "{}", reply.content);
+        assert!(
+            reply.content.contains("[redacted:API_KEY]"),
+            "{}",
+            reply.content
+        );
+        // The run's hold ends with it.
+        drop(run);
+        assert_eq!(in_flight.len(), 0);
+    }
+
+    #[test]
+    fn every_secret_value_is_redacted_from_the_events_and_the_result() {
+        let rig = secret_rig(
+            vec![secret("API_KEY", Some("enc:hunter2-value"))],
+            true,
+            Script::ok(&[
+                "text:the key is hunter2-value, twice hunter2-value",
+                "text:quoted \\\"hunter2-value\\\"",
+            ]),
+        );
+        post(&rig, "echo it", None);
+        let run = run_to_end(&rig);
+        let events = events_of(&rig, &run.id);
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0].payload,
+            "the key is [redacted:API_KEY], twice [redacted:API_KEY]"
+        );
+        for event in &events {
+            assert!(!event.payload.contains("hunter2"), "{}", event.payload);
+        }
+        let ticket = block_on(rig.harness.plane.ticket(&"FOGO-1".parse().unwrap())).unwrap();
+        let summary = ticket.result.expect("a result").summary;
+        assert!(!summary.contains("hunter2"), "{summary}");
+        assert!(summary.contains("[redacted:API_KEY]"));
+    }
+
+    #[test]
+    fn a_secret_not_encrypted_to_this_runtime_fails_the_run_naming_it_and_launches_nothing() {
+        let rig = secret_rig(
+            vec![
+                secret("API_KEY", Some("enc:fine")),
+                secret("DB_PASSWORD", None),
+            ],
+            true,
+            Script::ok(&[]),
+        );
+        let run = ended(&rig);
+        assert_eq!(run.status, RunStatus::Failed);
+        let failure = run.failure.expect("failure");
+        assert_eq!(failure.code, "secret_missing");
+        assert!(failure.text.contains("DB_PASSWORD"), "{}", failure.text);
+        assert!(
+            failure.text.contains("local"),
+            "names the runtime: {}",
+            failure.text
+        );
+        assert!(
+            !failure.text.contains("API_KEY"),
+            "only the missing one: {}",
+            failure.text
+        );
+        assert_eq!(rig.launcher.launched().len(), 0);
+    }
+
+    fn executor_with(rig: &Rig, launcher: Arc<ScriptedLauncher>) -> RunExecutor {
+        RunExecutor::new(
+            ExecutorPorts {
+                link: rig.link.clone(),
+                launcher,
+                driver: Arc::new(StubDriver),
+                workspace: Arc::new(StubWorkspace {
+                    dir: "/work/fogon/FOGO-1".into(),
+                    refuse: None,
+                }),
+                clock: rig.harness.clock.clone(),
+                gateway: None,
+            },
+            ExecutorConfig::default(),
+        )
+        .with_secrets(Some(Arc::new(Opener) as Arc<dyn SecretOpener>))
+    }
+
+    fn declare(rig: &Rig, servers: Vec<McpServer>) {
+        let project = block_on(rig.harness.plane.projects())
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let mut agent = block_on(
+            rig.harness
+                .plane
+                .agent(&project.workspace, &project.default_agent.unwrap()),
+        )
+        .unwrap()
+        .unwrap();
+        agent.mcp_servers = servers;
+        block_on(rig.harness.plane.put_agent(agent)).unwrap();
+    }
+
+    fn stdio(name: &str, secret: &str, install: Option<&str>) -> McpServer {
+        McpServer {
+            name: name.to_owned(),
+            transport: McpTransport::Stdio {
+                command: "npx".to_owned(),
+                args: vec![],
+                install: install.map(str::to_owned),
+            },
+            secrets: vec![SecretName::new(secret).unwrap()],
+            tools: vec!["search".to_owned()],
+        }
+    }
+
+    #[test]
+    fn a_declared_server_whose_secret_the_run_does_not_hold_fails_the_run_naming_it() {
+        let rig = secret_rig(
+            vec![secret("API_KEY", Some("enc:fine"))],
+            true,
+            Script::ok(&[]),
+        );
+        declare(&rig, vec![stdio("acme", "ACME_TOKEN", None)]);
+        let run = ended(&rig);
+        assert_eq!(run.status, RunStatus::Failed);
+        let failure = run.failure.expect("failure");
+        assert_eq!(failure.code, "secret_missing");
+        assert!(
+            failure.text.contains("ACME_TOKEN") && failure.text.contains("acme"),
+            "{}",
+            failure.text
+        );
+        assert!(!failure.text.contains("API_KEY"), "{}", failure.text);
+        assert_eq!(rig.launcher.launched().len(), 0);
+    }
+
+    #[test]
+    fn a_declared_server_whose_secret_the_run_holds_runs_and_the_owner_carries_its_install() {
+        let rig = secret_rig(
+            vec![secret("ACME_TOKEN", Some("enc:tok"))],
+            true,
+            Script::ok(&["text:done"]),
+        );
+        declare(
+            &rig,
+            vec![stdio("acme", "ACME_TOKEN", Some("npm i -g acme"))],
+        );
+        post(&rig, "work", None);
+        let _ = run_to_end(&rig);
+        let owners = rig.launcher.owners();
+        assert_eq!(
+            owners[0].mcp_installs,
+            vec![McpInstall {
+                server: "acme".to_owned(),
+                command: "npm i -g acme".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_launcher_with_no_isolation_refuses_a_stdio_server() {
+        let rig = secret_rig(
+            vec![secret("ACME_TOKEN", Some("enc:tok"))],
+            true,
+            Script::ok(&["text:done"]),
+        );
+        let host = Arc::new(
+            ScriptedLauncher::new(vec![Script::ok(&["text:done"])])
+                .with_mcp_stdio(McpStdio::Refused),
+        );
+        let mut rig = rig;
+        rig.executor = executor_with(&rig, host.clone());
+        declare(&rig, vec![stdio("acme", "ACME_TOKEN", None)]);
+        let run = ended(&rig);
+        let failure = run.failure.expect("failure");
+        assert_eq!(failure.code, "mcp_stdio_unsupported");
+        assert!(failure.text.contains("acme"), "{}", failure.text);
+        assert_eq!(host.launched().len(), 0);
+    }
+
+    #[test]
+    fn a_launcher_that_cannot_install_refuses_a_server_with_an_install_command() {
+        let rig = secret_rig(
+            vec![secret("ACME_TOKEN", Some("enc:tok"))],
+            true,
+            Script::ok(&[]),
+        );
+        let docker = Arc::new(
+            ScriptedLauncher::new(vec![Script::ok(&["text:done"])]).with_mcp_stdio(McpStdio::Run),
+        );
+        let mut rig = rig;
+        rig.executor = executor_with(&rig, docker.clone());
+        declare(
+            &rig,
+            vec![stdio("acme", "ACME_TOKEN", Some("npm i -g acme"))],
+        );
+        let run = ended(&rig);
+        let failure = run.failure.expect("failure");
+        assert_eq!(failure.code, "mcp_install_unsupported");
+        assert!(failure.text.contains("acme"), "{}", failure.text);
+        assert_eq!(docker.launched().len(), 0);
+    }
+
+    #[test]
+    fn a_runtime_without_a_key_cannot_read_the_secrets_of_a_run() {
+        let rig = secret_rig(
+            vec![secret("API_KEY", Some("enc:x"))],
+            false,
+            Script::ok(&[]),
+        );
+        let run = ended(&rig);
+        let failure = run.failure.expect("failure");
+        assert_eq!(failure.code, "secret_key_missing");
+        assert!(failure.text.contains("API_KEY"));
+        assert_eq!(rig.launcher.launched().len(), 0);
+    }
+
+    #[test]
+    fn a_ciphertext_the_key_cannot_open_fails_the_run_without_leaking_it() {
+        let rig = secret_rig(
+            vec![secret("API_KEY", Some("garbage"))],
+            true,
+            Script::ok(&[]),
+        );
+        let run = ended(&rig);
+        let failure = run.failure.expect("failure");
+        assert_eq!(failure.code, "secret_undecryptable");
+        assert!(failure.text.contains("API_KEY") && failure.text.contains("local"));
+        assert!(!failure.text.contains("garbage"));
+        assert_eq!(rig.launcher.launched().len(), 0);
+    }
+}
+
+// ---- before_start and before_done (S8, T4.2)
+
+fn script_of(text: &str) -> Script {
+    Script::ok(&[text])
+}
+
+fn failing(code: i32, output: &str) -> Script {
+    Script {
+        lines: vec![output.to_owned()],
+        exit: code,
+        stderr: String::new(),
+    }
+}
+
+fn guard_scripts(rig: &Rig, start: &[&str], done: &[&str]) {
+    guard_project(rig, |g| {
+        g.before_start = start
+            .iter()
+            .map(|s| crate::work::domain::GuardScript::new(s).expect("script"))
+            .collect();
+        g.before_done = done
+            .iter()
+            .map(|s| crate::work::domain::GuardScript::new(s).expect("script"))
+            .collect();
+    });
+}
+
+#[test]
+fn a_failing_before_start_fails_the_run_before_the_agent_launches_with_the_output() {
+    let rig = rig(
+        Harness::new(),
+        vec![failing(3, "npm ERR! boom"), script_of("text:never")],
+    );
+    guard_scripts(&rig, &["make deps"], &[]);
+    post(&rig, "hello", None);
+    let task = claim(&rig);
+    let Begun::Ended(closed) = block_on(rig.executor.begin(task)).expect("begin") else {
+        panic!("the agent must not start");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    let failure = closed.failure.expect("failure");
+    assert_eq!(failure.code, "before_start_failed");
+    assert!(failure.text.contains("make deps"), "{}", failure.text);
+    assert!(failure.text.contains("npm ERR! boom"), "{}", failure.text);
+    assert!(failure.text.contains('3'), "{}", failure.text);
+    let launched = rig.launcher.launched();
+    assert_eq!(
+        launched.len(),
+        1,
+        "only the script was launched, not the agent"
+    );
+    assert_eq!(launched[0].program, "sh");
+    assert!(launched[0].args.iter().any(|a| a.contains("make deps")));
+    assert_eq!(
+        launched[0].cwd,
+        std::path::PathBuf::from("/work/fogon/FOGO-1")
+    );
+    assert_eq!(
+        rig.launcher.owners().len(),
+        1,
+        "it runs where the run's owner runs"
+    );
+}
+
+#[test]
+fn a_passing_before_start_runs_every_script_in_order_and_then_launches_the_agent() {
+    let rig = rig(
+        Harness::new(),
+        vec![script_of("one"), script_of("two"), script_of("text:hi")],
+    );
+    guard_scripts(&rig, &["make deps", "make seed"], &[]);
+    post(&rig, "hello", None);
+    let run = run_to_end(&rig);
+    assert_eq!(run.status, RunStatus::Succeeded);
+    let launched = rig.launcher.launched();
+    assert_eq!(launched.len(), 3);
+    assert!(launched[0].args.iter().any(|a| a.contains("make deps")));
+    assert!(launched[1].args.iter().any(|a| a.contains("make seed")));
+    assert_eq!(launched[2].program, "stub-agent");
+}
+
+#[test]
+fn a_before_start_failure_never_shows_the_secret_of_the_run() {
+    let harness = Harness::new();
+    let gateway = Arc::new(RecordingGateway::default());
+    let link = local_link(&harness);
+    let launcher = Arc::new(ScriptedLauncher::new(vec![failing(
+        1,
+        "token s3cret leaked",
+    )]));
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: launcher.clone(),
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: Some(gateway.clone()),
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher,
+        link,
+    };
+    guard_scripts(&rig, &["make deps"], &[]);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let Begun::Ended(closed) = block_on(rig.executor.begin(task)).expect("begin") else {
+        panic!("the agent must not start");
+    };
+    let text = closed.failure.expect("failure").text;
+    assert!(!text.contains("s3cret"), "{text}");
+    assert!(text.contains("[redacted]"), "{text}");
+    assert!(
+        gateway.open.lock().unwrap().is_empty(),
+        "the access is revoked"
+    );
+}
+
+#[test]
+fn a_run_without_guardrails_launches_only_the_agent() {
+    let rig = rig(Harness::new(), vec![script_of("text:hi")]);
+    post(&rig, "hello", None);
+    let run = run_to_end(&rig);
+    assert_eq!(run.status, RunStatus::Succeeded);
+    let launched = rig.launcher.launched();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].program, "stub-agent");
+}
+
+/// A gateway that plays what the `Stop` hook reports.
+#[derive(Default)]
+struct DoneGateway {
+    required: std::sync::Mutex<Vec<String>>,
+    state: std::sync::Mutex<Option<DoneState>>,
+}
+
+impl ToolGateway for DoneGateway {
+    fn open(&self, _run: &RunId) -> ToolAccess {
+        ToolAccess {
+            url: "http://127.0.0.1:1".to_owned(),
+            secret: "s3cret".to_owned(),
+        }
+    }
+
+    fn revoke(&self, _run: &RunId) {}
+
+    fn require_before_done(&self, run: &RunId) {
+        self.required.lock().unwrap().push(run.to_string());
+    }
+
+    fn before_done(&self, _run: &RunId) -> DoneState {
+        self.state
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(DoneState::Pending)
+    }
+}
+
+fn done_rig(state: Option<DoneState>, with_gateway: bool) -> (Rig, Arc<DoneGateway>) {
+    let harness = Harness::new();
+    let gateway = Arc::new(DoneGateway::default());
+    *gateway.state.lock().unwrap() = state;
+    let link = local_link(&harness);
+    let launcher = Arc::new(ScriptedLauncher::new(vec![script_of("text:all done")]));
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: launcher.clone(),
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: with_gateway.then(|| gateway.clone() as Arc<dyn ToolGateway>),
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher,
+        link,
+    };
+    (rig, gateway)
+}
+
+#[test]
+fn a_run_whose_before_done_failed_ends_failed_with_the_output() {
+    let (rig, gateway) = done_rig(Some(DoneState::Failed("2 tests failed".to_owned())), true);
+    guard_scripts(&rig, &[], &["make check"]);
+    post(&rig, "hello", None);
+    let run = run_to_end(&rig);
+    assert_eq!(
+        gateway.required.lock().unwrap().len(),
+        1,
+        "required for the run"
+    );
+    assert_eq!(run.status, RunStatus::Failed);
+    let failure = run.failure.expect("failure");
+    assert_eq!(failure.code, "before_done_failed");
+    assert!(failure.text.contains("2 tests failed"), "{}", failure.text);
+    assert_eq!(ticket_status(&rig, "FOGO-1"), TicketStatus::Blocked);
+}
+
+#[test]
+fn a_run_whose_stop_hook_never_reported_cannot_succeed() {
+    let (rig, _gateway) = done_rig(None, true);
+    guard_scripts(&rig, &[], &["make check"]);
+    post(&rig, "hello", None);
+    let run = run_to_end(&rig);
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.failure.expect("failure").code, "before_done_failed");
+}
+
+#[test]
+fn a_run_whose_before_done_passed_succeeds() {
+    let (rig, _gateway) = done_rig(Some(DoneState::Passed), true);
+    guard_scripts(&rig, &[], &["make check"]);
+    post(&rig, "hello", None);
+    let run = run_to_end(&rig);
+    assert_eq!(run.status, RunStatus::Succeeded);
+}
+
+#[test]
+fn before_done_scripts_without_a_gateway_refuse_the_run() {
+    let (rig, _gateway) = done_rig(Some(DoneState::Passed), false);
+    guard_scripts(&rig, &[], &["make check"]);
+    post(&rig, "hello", None);
+    let task = claim(&rig);
+    let Begun::Ended(closed) = block_on(rig.executor.begin(task)).expect("begin") else {
+        panic!("the agent must not start");
+    };
+    assert_eq!(closed.failure.expect("failure").code, "before_done_failed");
+    assert_eq!(rig.launcher.launched().len(), 0);
+}
+
+#[test]
+fn a_run_without_before_done_never_asks_the_gateway() {
+    let (rig, gateway) = done_rig(Some(DoneState::Failed("x".to_owned())), true);
+    post(&rig, "hello", None);
+    let run = run_to_end(&rig);
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert!(gateway.required.lock().unwrap().is_empty());
+}
+
+// ---- the scripts before the agent are bounded, cancellable and lease-aware
+
+/// A process that never speaks (a stand-in for `sleep 99999`): it ends only when stopped. The
+/// double gives up after many polls so a missing watch fails the test instead of hanging it.
+struct Hanging {
+    polls: u32,
+    stopped: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl Process for Hanging {
+    async fn next_line(&mut self) -> Option<String> {
+        std::future::poll_fn(|cx| {
+            self.polls += 1;
+            if self.stopped.load(std::sync::atomic::Ordering::SeqCst) || self.polls > 50 {
+                std::task::Poll::Ready(None)
+            } else {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        })
+        .await
+    }
+
+    async fn wait(&mut self) -> ProcessExit {
+        ProcessExit {
+            code: if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                None
+            } else {
+                Some(0)
+            },
+            stderr_tail: String::new(),
+        }
+    }
+
+    fn canceller(&self) -> Arc<dyn Canceller> {
+        Arc::new(HangingCanceller(self.stopped.clone()))
+    }
+}
+
+struct HangingCanceller(Arc<AtomicBool>);
+
+#[async_trait]
+impl Canceller for HangingCanceller {
+    async fn terminate(&self, _grace: Duration) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
+struct HangingLauncher {
+    stopped: Arc<AtomicBool>,
+    launches: std::sync::atomic::AtomicU32,
+}
+
+#[async_trait]
+impl Launcher for HangingLauncher {
+    async fn launch(&self, _invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
+        self.launches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(Hanging {
+            polls: 0,
+            stopped: self.stopped.clone(),
+        }))
+    }
+}
+
+/// A guard that interrupts at once with `with`, remembering the budget it was given.
+struct Interrupts {
+    with: StartInterrupt,
+    seen: Arc<std::sync::Mutex<Vec<Duration>>>,
+}
+
+#[async_trait]
+impl StartGuard for Interrupts {
+    async fn interrupted(&mut self, within: Duration) -> StartInterrupt {
+        self.seen.lock().unwrap().push(within);
+        self.with
+    }
+}
+
+fn hanging_rig() -> (Rig, Arc<HangingLauncher>) {
+    let harness = Harness::new();
+    let link = local_link(&harness);
+    let launcher = Arc::new(HangingLauncher::default());
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: launcher.clone(),
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: None,
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher: Arc::new(ScriptedLauncher::default()),
+        link,
+    };
+    guard_scripts(&rig, &["sleep 99999"], &[]);
+    post(&rig, "hello", None);
+    (rig, launcher)
+}
+
+#[test]
+fn a_before_start_that_hangs_fails_the_run_at_its_budget_and_kills_the_script() {
+    let (rig, launcher) = hanging_rig();
+    let task = claim(&rig);
+    let minutes = task.run.max_minutes.min(MAX_BEFORE_START_MINUTES);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut guard = Interrupts {
+        with: StartInterrupt::TimedOut,
+        seen: seen.clone(),
+    };
+    let Begun::Ended(closed) =
+        block_on(rig.executor.begin_watched(task, &mut guard)).expect("begin")
+    else {
+        panic!("the agent must not start");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    let failure = closed.failure.expect("failure");
+    assert_eq!(failure.code, "before_start_failed");
+    assert!(failure.text.contains("timed out after"), "{}", failure.text);
+    assert!(failure.text.contains("sleep 99999"), "{}", failure.text);
+    assert!(
+        launcher.stopped.load(Ordering::SeqCst),
+        "the script was terminated"
+    );
+    assert_eq!(
+        launcher.launches.load(Ordering::SeqCst),
+        1,
+        "no agent launched"
+    );
+    assert_eq!(
+        seen.lock().unwrap()[0],
+        Duration::from_secs(u64::from(minutes) * 60)
+    );
+    assert!(minutes <= MAX_BEFORE_START_MINUTES);
+}
+
+#[test]
+fn a_cancel_during_before_start_closes_the_run_cancelled_and_kills_the_script() {
+    let (rig, launcher) = hanging_rig();
+    let task = claim(&rig);
+    let mut guard = Interrupts {
+        with: StartInterrupt::Cancelled,
+        seen: Arc::default(),
+    };
+    let Begun::Ended(closed) =
+        block_on(rig.executor.begin_watched(task, &mut guard)).expect("begin")
+    else {
+        panic!("the agent must not start");
+    };
+    assert_eq!(closed.status, RunStatus::Cancelled);
+    assert!(launcher.stopped.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_lost_lease_during_before_start_kills_the_script_and_reports_nothing() {
+    let (rig, launcher) = hanging_rig();
+    let task = claim(&rig);
+    let mut guard = Interrupts {
+        with: StartInterrupt::LeaseLost,
+        seen: Arc::default(),
+    };
+    let result = block_on(rig.executor.begin_watched(task, &mut guard));
+    assert!(matches!(result, Err(WorkError::LeaseLost { .. })));
+    assert!(launcher.stopped.load(Ordering::SeqCst));
+}
+
+/// T5.2: a conversation turn runs in the directory `prepare_talk` gives, resumes the session the
+/// first turn recorded and its reply lands in the thread; a ticket run next to it is unchanged.
+#[test]
+fn a_conversation_turn_runs_in_the_talk_directory_resumes_and_replies() {
+    use crate::work::application::OpenConversation;
+    use crate::work::domain::{AgentName, WorkspaceName};
+    let rig = rig(
+        Harness::new(),
+        vec![
+            Script::ok(&["session:s1", "text:It syncs."]),
+            Script::ok(&["text:Again."]),
+        ],
+    );
+    let ws = WorkspaceName::default();
+    let conversation = block_on(rig.harness.plane.open_conversation(
+        &ws,
+        OpenConversation {
+            agent: AgentName::new("fogon-agent").unwrap(),
+            project: Some("fogon".to_owned()),
+            title: None,
+        },
+    ))
+    .unwrap();
+    for text in ["how does sync work?", "and failures?"] {
+        block_on(
+            rig.harness
+                .plane
+                .post_conversation_message(&ws, &conversation.id, text),
+        )
+        .unwrap();
+        let run = run_to_end(&rig);
+        assert!(run.is_turn());
+        assert_eq!(run.status, RunStatus::Succeeded);
+    }
+    let launched = rig.launcher.launched();
+    assert_eq!(launched[0].cwd, std::path::Path::new("/work/fogon/FOGO-1"));
+    assert!(!launched[0].args.iter().any(|a| a == "--resume"));
+    assert_eq!(
+        launched[1].args,
+        ["--resume", "s1"],
+        "the second turn resumes"
+    );
+    assert_eq!(launched[1].stdin.as_deref(), Some("and failures?"));
+    let thread = block_on(
+        rig.harness
+            .plane
+            .conversation_messages_in(&ws, &conversation.id, 0, 50),
+    )
+    .unwrap();
+    let agent: Vec<&str> = thread
+        .iter()
+        .filter(|m| m.author != crate::work::domain::Author::Human)
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(agent, ["It syncs.", "Again."]);
+}
+
+/// T5.2: a work run is as before: a ticket, its directory from `prepare_for`, no conversation.
+#[test]
+fn a_work_run_still_prepares_its_ticket_directory_and_is_not_a_turn() {
+    let rig = rig(
+        Harness::new(),
+        vec![Script::ok(&["session:s1", "text:done"])],
+    );
+    post(&rig, "build it", None);
+    let run = run_to_end(&rig);
+    assert!(!run.is_turn());
+    assert!(run.conversation.is_none());
+    assert_eq!(
+        rig.launcher.launched()[0].cwd,
+        std::path::Path::new("/work/fogon/FOGO-1")
+    );
+}
+
+/// S7, T3.6: the owner of a run carries the allowlist Fogón computed, and what the launcher
+/// refused during the run reaches the run log once.
+mod egress {
+    use super::*;
+    use crate::work::domain::{HostPattern, Repo};
+    use crate::work::runtime::BlockedHost;
+
+    fn configure(rig: &Rig, additions: &[&str], servers: Vec<McpServer>) {
+        let mut project = block_on(rig.harness.plane.projects())
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        project.repos = vec![Repo {
+            url: "https://github.com/acme/shop.git".to_owned(),
+            home: true,
+        }];
+        let agent_name = project.default_agent.clone().unwrap();
+        let workspace = project.workspace.clone();
+        block_on(rig.harness.plane.apply_project(project)).unwrap();
+        let mut agent = block_on(rig.harness.plane.agent(&workspace, &agent_name))
+            .unwrap()
+            .unwrap();
+        agent.mcp_servers = servers;
+        agent.guardrails.network.allow = additions
+            .iter()
+            .map(|host| HostPattern::new(host).unwrap())
+            .collect();
+        block_on(rig.harness.plane.put_agent(agent)).unwrap();
+    }
+
+    fn blocked(host: &str, count: u64) -> BlockedHost {
+        BlockedHost {
+            host: host.to_owned(),
+            reason: "No matching allow rule (default deny)".to_owned(),
+            count,
+        }
+    }
+
+    #[test]
+    fn the_owner_carries_the_provider_the_git_host_the_http_servers_and_the_additions() {
+        let rig = rig(Harness::new(), vec![Script::ok(&["text:done"])]);
+        let search = McpServer {
+            name: "search".to_owned(),
+            transport: McpTransport::Http {
+                url: "https://mcp.example.org/v1".to_owned(),
+            },
+            secrets: Vec::new(),
+            tools: vec!["find".to_owned()],
+        };
+        configure(&rig, &["*.npmjs.org", "extra.example.com"], vec![search]);
+        post(&rig, "work", None);
+        let _ = run_to_end(&rig);
+        assert_eq!(
+            rig.launcher.owners()[0].egress,
+            [
+                "*.npmjs.org",
+                "api.github.com",
+                "api.stub.test",
+                "extra.example.com",
+                "github.com",
+                "mcp.example.org",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_agent_with_no_additions_gets_just_the_computed_list() {
+        let rig = rig(Harness::new(), vec![Script::ok(&["text:done"])]);
+        configure(&rig, &[], Vec::new());
+        post(&rig, "work", None);
+        let _ = run_to_end(&rig);
+        assert_eq!(
+            rig.launcher.owners()[0].egress,
+            ["api.github.com", "api.stub.test", "github.com"]
+        );
+    }
+
+    #[test]
+    fn the_hosts_the_launcher_refused_reach_the_run_log_once_each() {
+        let rig = rig(Harness::new(), vec![Script::ok(&["text:done"])]);
+        let launcher = Arc::new(
+            ScriptedLauncher::new(vec![Script::ok(&["text:done"])]).with_blocked(vec![vec![
+                blocked("evil.example", 3),
+                blocked("say \"hi\".example", 1),
+            ]]),
+        );
+        let mut rig = rig;
+        rig.executor = RunExecutor::new(
+            ExecutorPorts {
+                link: rig.link.clone(),
+                launcher,
+                driver: Arc::new(StubDriver),
+                workspace: Arc::new(StubWorkspace {
+                    dir: "/work/fogon/FOGO-1".into(),
+                    refuse: None,
+                }),
+                clock: rig.harness.clock.clone(),
+                gateway: None,
+            },
+            ExecutorConfig::default(),
+        );
+        post(&rig, "work", None);
+        let run = run_to_end(&rig);
+        let events: Vec<RunEvent> = events_of(&rig, &run.id)
+            .into_iter()
+            .filter(|event| event.kind == EventKind::EgressBlocked)
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0].payload,
+            r#"{"host":"evil.example","reason":"No matching allow rule (default deny)","count":3}"#
+        );
+        assert!(
+            events[1].payload.contains(r#""host":"say \"hi\".example""#),
+            "{}",
+            events[1].payload
+        );
+    }
+
+    #[test]
+    fn a_launcher_whose_machine_does_not_back_the_allowlist_warns_in_the_log_of_every_run() {
+        let mut rig = rig(Harness::new(), vec![]);
+        rig.executor = RunExecutor::new(
+            ExecutorPorts {
+                link: rig.link.clone(),
+                launcher: Arc::new(
+                    ScriptedLauncher::new(vec![Script::ok(&["text:done"])])
+                        .with_warning("sbx policy is not default deny"),
+                ),
+                driver: Arc::new(StubDriver),
+                workspace: Arc::new(StubWorkspace {
+                    dir: "/work/fogon/FOGO-1".into(),
+                    refuse: None,
+                }),
+                clock: rig.harness.clock.clone(),
+                gateway: None,
+            },
+            ExecutorConfig::default(),
+        );
+        post(&rig, "work", None);
+        let run = run_to_end(&rig);
+        let warnings: Vec<String> = events_of(&rig, &run.id)
+            .into_iter()
+            .filter(|event| event.kind == EventKind::Text && event.payload.contains("default deny"))
+            .map(|event| event.payload)
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("egress warning: "),
+            "{}",
+            warnings[0]
+        );
+    }
+
+    #[test]
+    fn a_run_nothing_refused_has_no_egress_event() {
+        let rig = rig(Harness::new(), vec![Script::ok(&["text:done"])]);
+        post(&rig, "work", None);
+        let run = run_to_end(&rig);
+        assert!(
+            events_of(&rig, &run.id)
+                .iter()
+                .all(|event| event.kind != EventKind::EgressBlocked)
+        );
+    }
 }

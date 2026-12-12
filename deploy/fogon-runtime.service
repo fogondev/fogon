@@ -6,8 +6,10 @@
 #
 # Register it once first (docs/usage/deploy.md): `fogon runtime register ...` stores the runtime's
 # token in the Secret Service of the user session, and the service reads it from there, so the user
-# session needs a running keyring (gnome-keyring, KeePassXC...). The unit runs as a plain user, never
-# as root, and listens on no port. The launcher `docker` needs the user to be in the `docker`
+# session needs a running keyring (gnome-keyring, KeePassXC...). Without a keyring, register with
+# `--save-token - | systemd-creds encrypt --name=fogon-runtime-token - <file>` and give the unit the token
+# as the systemd credential fogon-runtime-token (see LoadCredential below; docs/usage/deploy.md).
+# The unit runs as a plain user, never as root, and listens on no port. The launcher `docker` needs the user to be in the `docker`
 # group (which is root-equivalent on that machine: use a dedicated user).
 [Unit]
 Description=Fogon runtime
@@ -18,6 +20,10 @@ After=network-online.target
 Type=simple
 # `--launcher`, `--image` and the rest come from the registration (~/.fogon/runtime.json) unless given here.
 ExecStart=%h/.local/bin/fogon runtime serve --launcher docker --image fogon-agent:latest --pass-env CLAUDE_CODE_OAUTH_TOKEN
+# The runtime's token without a keyring (D143): `$CREDENTIALS_DIRECTORY/fogon-runtime-token`. Uncomment one;
+# the file holds only the token (mode 0600), and no secret belongs in this unit file.
+#LoadCredentialEncrypted=fogon-runtime-token:%h/.config/fogon/runtime-token.cred
+#LoadCredential=fogon-runtime-token:%h/.config/fogon/runtime-token
 # The provider credential, as CLAUDE_CODE_OAUTH_TOKEN=..., in a file only this user can read.
 EnvironmentFile=-%h/.config/fogon/runtime.env
 Restart=on-failure

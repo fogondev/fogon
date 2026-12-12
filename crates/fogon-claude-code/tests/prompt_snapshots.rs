@@ -17,7 +17,7 @@ use fogon_core::work::application::{
     StaticHarnessCatalog, WorkError,
 };
 use fogon_core::work::domain::{ClaimRequest, Message, Origin, Ticket};
-use fogon_core::work::runtime::{ProviderDriver as _, Turn};
+use fogon_core::work::runtime::{ProviderDriver as _, Turn, TurnSecrets};
 use fogon_core::work::testing::{Harness, block_on};
 
 struct Memory;
@@ -75,6 +75,7 @@ fn task(harness: HarnessProfile, session: Option<&str>) -> RunTask {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }))
     .unwrap()
     .unwrap();
@@ -98,6 +99,7 @@ fn render(task: &RunTask) -> String {
         resume: task.session.as_deref(),
         session_lost: false,
         access: None,
+        secrets: TurnSecrets::default(),
     })
     .unwrap();
     let system = invocation

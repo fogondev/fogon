@@ -16,6 +16,8 @@ use fogon_yaml::parse_project;
 
 use crate::say;
 
+mod secrets;
+
 /// The longest `--wait`: one hour.
 const MAX_WAIT: u64 = 3600;
 /// The pull request branch lookup and the project file are small; a bound keeps a hostile file out.
@@ -143,13 +145,119 @@ fn pull_of_branch(gh: &Path, repo: &str, branch: &str) -> Result<u64, String> {
     }
 }
 
-fn print(out: &mut dyn Write, verdict: &Verdict, json: bool) {
+fn print(out: &mut dyn Write, verdict: &Verdict, json: bool, scan: Option<&[secrets::Finding]>) {
     if json {
-        let text = serde_json::to_string_pretty(verdict).unwrap_or_else(|_| "{}".to_owned());
+        let mut value = serde_json::to_value(verdict).unwrap_or_else(|_| serde_json::json!({}));
+        if let (Some(findings), Some(object)) = (scan, value.as_object_mut()) {
+            let rows: Vec<serde_json::Value> = findings
+                .iter()
+                .map(|f| {
+                    serde_json::json!({"name": f.name, "file": f.file, "line": f.line, "spelling": f.describe_spelling()})
+                })
+                .collect();
+            object.insert(
+                "secret_scan".to_owned(),
+                serde_json::json!({"outcome": if rows.is_empty() { "pass" } else { "fail" }, "findings": rows}),
+            );
+        }
+        let text = serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_owned());
         say(out, &text);
     } else {
         let _ = write!(out, "{}", verdict.table());
+        if let Some(findings) = scan {
+            if findings.is_empty() {
+                say(out, "Secret scan: PASS");
+            } else {
+                say(
+                    out,
+                    "Secret scan: FAIL (a secret of this run is in the diff)",
+                );
+                for finding in findings {
+                    say(out, &format!("  {}", finding.describe()));
+                }
+            }
+        }
     }
+}
+
+/// Prints the verdict and the scan; a secret in the diff fails whatever the verdict.
+fn report(
+    out: &mut dyn Write,
+    verdict: &Verdict,
+    json: bool,
+    scan: Option<&[secrets::Finding]>,
+) -> ExitCode {
+    print(out, verdict, json, scan);
+    if scan.is_some_and(|findings| !findings.is_empty()) {
+        return ExitCode::from(1);
+    }
+    exit_code(verdict.outcome)
+}
+
+/// `gh pr diff <number> --repo <repo>`: the unified diff of the pull request.
+fn pull_diff(gh: &Path, repo: &str, number: u64) -> Result<String, String> {
+    let output = std::process::Command::new(gh)
+        .args([
+            "pr",
+            "diff",
+            &number.to_string(),
+            "--repo",
+            repo,
+            "--color",
+            "never",
+        ])
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_COLOR", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|_| "gh could not run".to_owned())?;
+    if !output.status.success() {
+        return Err(format!(
+            "the diff of {repo}#{number} could not be read, so the secret scan could not run"
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The secret scan: `Ok(None)` outside a run (skipped, said in one line), the findings inside one.
+fn secret_scan(
+    err: &mut dyn Write,
+    gh: &Path,
+    repo: &str,
+    number: u64,
+) -> Result<Option<Vec<secrets::Finding>>, String> {
+    let list = std::env::var(secrets::NAMES_VAR).ok();
+    let Some(names) = secrets::names(list.as_deref()) else {
+        say(
+            err,
+            &format!(
+                "secret scan skipped: not inside a run ({} is not set)",
+                secrets::NAMES_VAR
+            ),
+        );
+        return Ok(None);
+    };
+    let held = secrets::Held::read(&names, &|name| std::env::var(name).ok());
+    for name in &held.short {
+        say(
+            err,
+            &format!(
+                "secret scan: {name} is shorter than {} bytes and is not scanned",
+                secrets::MIN_LEN
+            ),
+        );
+    }
+    for name in &held.unset {
+        say(
+            err,
+            &format!("secret scan: {name} is listed but not set here and is not scanned"),
+        );
+    }
+    if held.count() == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    let diff = pull_diff(gh, repo, number)?;
+    Ok(Some(held.scan(&diff)))
 }
 
 fn exit_code(outcome: Outcome) -> ExitCode {
@@ -190,7 +298,7 @@ pub(crate) fn run(out: &mut dyn Write, err: &mut dyn Write, args: &CheckArgs) ->
             Err(why) => return unchecked(err, &why),
         }
     };
-    let Ok(forge) = GhForge::new(gh) else {
+    let Ok(forge) = GhForge::new(gh.clone()) else {
         return unchecked(err, "gh is not an executable file");
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -235,6 +343,9 @@ pub(crate) fn run(out: &mut dyn Write, err: &mut dyn Write, args: &CheckArgs) ->
         );
         std::thread::sleep(poll.min(left));
     };
-    print(out, &verdict, args.json);
-    exit_code(verdict.outcome)
+    let scan = match secret_scan(err, &gh, &target.repo, number) {
+        Ok(scan) => scan,
+        Err(why) => return unchecked(err, &why),
+    };
+    report(out, &verdict, args.json, scan.as_deref())
 }

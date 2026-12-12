@@ -52,11 +52,13 @@ describe("the event → cache rules (AC23)", () => {
     expect(cacheEffects(hello, { previousEpoch: "b" })).toHaveLength(1);
   });
 
-  it("sets the kitchen state and refetches the projects, the sync plan and the chats (a sync changes the roster)", () => {
+  it("sets the kitchen state and refetches the projects, the agents, the sync plan and the chats (a sync changes the roster)", () => {
     const data = { open: true };
     expect(cacheEffects(ev("kitchen.changed", data))).toEqual([
       { kind: "set", key: ["fogond", "kitchen-state"], data },
       { kind: "invalidate", key: ["fogond", "projects"] },
+      { kind: "invalidate", key: ["fogond", "workspaces"] },
+      { kind: "invalidate", key: ["fogond", "agents"] },
       { kind: "invalidate", key: ["fogond", "sync-plan"] },
       { kind: "invalidate", key: ["fogond", "chat"] },
     ]);

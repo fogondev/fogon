@@ -52,7 +52,8 @@ fn serve() -> Result<(), String> {
         .build()
         .map_err(|e| format!("runtime: {e}"))?;
     runtime.block_on(async {
-        let running = FogonServer::new(gateway)
+        let talk = std::env::var("FOGON_TALK").is_ok_and(|v| v.trim() == "1");
+        let running = FogonServer::new(gateway, talk)
             .serve(rmcp::transport::stdio())
             .await
             .map_err(|e| format!("start: {e}"))?;

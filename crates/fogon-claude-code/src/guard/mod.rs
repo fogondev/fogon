@@ -6,11 +6,13 @@
 mod arguments;
 mod bash;
 mod git_scope;
+mod mcp;
 mod open;
 mod paths;
 mod policy;
 mod protected;
 mod shell;
+mod talk;
 
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -224,7 +226,13 @@ fn first<'a>(input: &'a Map<String, Value>, keys: [&str; 2]) -> Result<&'a str, 
 }
 
 fn decide(tool: &str, input: &Map<String, Value>, policy: &Policy, ctx: &Context) -> Check {
-    if FREE_TOOLS.contains(&tool) || tool.starts_with("mcp__") {
+    if policy.is_talk() {
+        talk::check_tool(tool)?;
+    }
+    if tool.starts_with("mcp__") {
+        return mcp::check_tool(tool, policy);
+    }
+    if FREE_TOOLS.contains(&tool) {
         return Ok(());
     }
     match tool {

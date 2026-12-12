@@ -185,3 +185,69 @@ fn the_memory_pack_goes_in_the_pack_and_a_broken_memory_never_stops_the_turn() {
     let pack = block_on(broken.pack(&ticket, &project, &[message])).unwrap();
     assert!(pack.memory.is_none());
 }
+
+fn agent_of(project: &WorkProject, name: &str) -> crate::work::domain::Agent {
+    crate::work::domain::Agent::new(
+        project.workspace.clone(),
+        crate::work::domain::AgentName::new(name).unwrap(),
+        project.profile.clone(),
+        0,
+    )
+}
+
+#[test]
+fn the_default_agent_without_instructions_or_skills_gets_the_prompt_it_always_had() {
+    let harness = Harness::new();
+    let (project, ticket) = work_project(&harness);
+    let agent = agent_of(&project, "fogon-agent");
+    let src = source(HarnessProfile::Lean);
+    let before = block_on(src.pack(&ticket, &project, &[])).unwrap();
+    let with_agent = block_on(src.pack_for(&ticket, &project, Some(&agent), &[])).unwrap();
+    assert_eq!(with_agent, before);
+    check_snapshot("system_lean.txt", &with_agent.system);
+}
+
+#[test]
+fn an_agent_adds_its_instructions_and_skill_names_before_the_tools_section() {
+    let harness = Harness::new();
+    let (mut project, ticket) = work_project(&harness);
+    project.profile.system_prompt = Some("You are the specialist.".to_owned());
+    let mut agent = agent_of(&project, "reviewer");
+    agent.instructions = "  Review security first.\nNever skip tests.  ".to_owned();
+    agent.skills = vec!["security".to_owned(), "qa".to_owned()];
+    let empty = HarnessPromptSource::new(Arc::new(StaticHarnessCatalog::default()));
+    let pack = block_on(empty.pack_for(&ticket, &project, Some(&agent), &[])).unwrap();
+    let system = pack.system;
+    assert!(system.starts_with("You are the specialist."), "{system}");
+    let instructions = system
+        .find("## Instructions of the agent \"reviewer\"\n\nReview security first.\nNever skip tests.\n")
+        .unwrap_or_else(|| panic!("instructions missing: {system}"));
+    let skills = system
+        .find("You work with these skills: security, qa.")
+        .unwrap_or_else(|| panic!("skills missing: {system}"));
+    let tools = system.find("## Tools of the work").expect("tools");
+    assert!(instructions < skills && skills < tools, "{system}");
+}
+
+#[test]
+fn the_catalog_of_a_project_speaks_for_its_default_agent_only() {
+    let harness = Harness::new();
+    let (mut project, ticket) = work_project(&harness);
+    project.default_agent = Some(crate::work::domain::AgentName::new("fogon-agent").unwrap());
+    project.profile.system_prompt = Some("You are the other one.".to_owned());
+    let src = source(HarnessProfile::Lean);
+    let other = agent_of(&project, "other");
+    let pack = block_on(src.pack_for(&ticket, &project, Some(&other), &[])).unwrap();
+    assert!(
+        pack.system.starts_with("You are the other one."),
+        "{}",
+        pack.system
+    );
+    assert_eq!(
+        pack.max_tokens, None,
+        "its own profile's limit, not the catalog's"
+    );
+    let own = agent_of(&project, "fogon-agent");
+    let pack = block_on(src.pack_for(&ticket, &project, Some(&own), &[])).unwrap();
+    assert_eq!(pack.max_tokens, Some(400_000));
+}

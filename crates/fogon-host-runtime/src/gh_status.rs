@@ -24,24 +24,18 @@ pub struct GhStatus {
 }
 
 impl CliProbe {
-    /// Whether `gemini` is on the search path (its login is not visible, so not asked).
-    #[must_use]
-    pub fn gemini_installed(&self) -> bool {
-        find("gemini", &self.search_path).is_some()
-    }
-
     /// The absolute path of the `gh` that [`Self::gh_status`] would run, so a caller that reads
     /// GitHub through `gh` uses the very binary that was checked. `None` when there is none.
     #[must_use]
     pub fn gh_path(&self) -> Option<std::path::PathBuf> {
-        find("gh", &self.search_path)
+        find("gh", &self.lookup_path())
     }
 
     /// Whether `gh` is installed and signed in to github.com. Runs `gh` only when it is found
     /// by an absolute path, with a clean environment, and gives up at `deadline`.
     #[must_use]
     pub fn gh_status(&self, deadline: Duration) -> GhStatus {
-        let Some(gh) = find("gh", &self.search_path) else {
+        let Some(gh) = find("gh", &self.lookup_path()) else {
             return GhStatus {
                 installed: false,
                 signed_in: false,

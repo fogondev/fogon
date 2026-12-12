@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use super::agent::AgentName;
 use super::error::DomainError;
 use super::ids::{RunId, TicketId};
 use super::project::DEFAULT_MAX_CONCURRENT_RUNS;
@@ -18,6 +19,9 @@ pub struct ClaimRequest {
     pub providers: Vec<String>,
     /// Its labels.
     pub labels: Vec<String>,
+    /// Whether it runs conversation turns (S9): an older runtime does not, and would run a turn as
+    /// a ticket's work with the project's guard instead of the closed `talk` profile.
+    pub talk: bool,
 }
 
 /// What the queue knows about the runs already active: how many per project and which tickets.
@@ -26,6 +30,9 @@ pub struct ClaimContext {
     max_by_project: HashMap<String, u32>,
     active_by_project: HashMap<String, u32>,
     active_tickets: HashSet<TicketId>,
+    /// The active runs of each agent, by the agent each run was queued for (L51).
+    active_by_agent: HashMap<AgentName, u32>,
+    max_by_agent: HashMap<AgentName, u32>,
 }
 
 impl ClaimContext {
@@ -34,15 +41,41 @@ impl ClaimContext {
     pub fn new(max_by_project: HashMap<String, u32>, active: &[Run]) -> Self {
         let mut active_by_project: HashMap<String, u32> = HashMap::new();
         let mut active_tickets = HashSet::new();
+        let mut active_by_agent: HashMap<AgentName, u32> = HashMap::new();
         for run in active.iter().filter(|run| run.status.is_active()) {
             *active_by_project.entry(run.project.clone()).or_default() += 1;
             active_tickets.insert(run.ticket.clone());
+            if let Some(agent) = &run.agent {
+                *active_by_agent.entry(agent.clone()).or_default() += 1;
+            }
         }
         Self {
             max_by_project,
             active_by_project,
             active_tickets,
+            active_by_agent,
+            max_by_agent: HashMap::new(),
         }
+    }
+
+    /// Adds the agents' caps (`max_parallel_runs`; an agent with no entry has none). A run counts
+    /// for the agent it was queued for (`Run::agent`, L51): reassigning its ticket afterwards
+    /// moves nothing, and the claim reads no ticket for it. A run with no agent is counted for
+    /// none and capped by none.
+    #[must_use]
+    pub fn with_agent_caps(mut self, max_by_agent: HashMap<AgentName, u32>) -> Self {
+        self.max_by_agent = max_by_agent;
+        self
+    }
+
+    fn has_agent_room(&self, run: &Run) -> bool {
+        let Some(agent) = &run.agent else {
+            return true;
+        };
+        let Some(limit) = self.max_by_agent.get(agent) else {
+            return true;
+        };
+        self.active_by_agent.get(agent).copied().unwrap_or(0) < *limit
     }
 
     fn has_room(&self, project: &str) -> bool {
@@ -69,13 +102,15 @@ fn eligible(request: &ClaimRequest, run: &Run, context: &ClaimContext) -> bool {
             .as_ref()
             .is_none_or(|label| request.labels.contains(label))
         && context.has_room(&run.project)
+        && context.has_agent_room(run)
         && !context.active_tickets.contains(&run.ticket)
 }
 
 /// The claim policy: the oldest queued run (by `queued_at`, then id) that the runtime can take.
 /// Its provider is supported, it names no other runtime, its label is among the runtime's, its
 /// project has fewer active runs than `max_concurrent_runs` (default 1), and its ticket has no
-/// active run. `None` when nothing qualifies or the runtime has no free slot.
+/// active run, and its agent has fewer active runs than its `max_parallel_runs` (none: no cap).
+/// `None` when nothing qualifies or the runtime has no free slot.
 #[must_use]
 pub fn plan(request: &ClaimRequest, queued: &[Run], context: &ClaimContext) -> Option<RunId> {
     if request.free_slots == 0 {
@@ -129,4 +164,10 @@ pub fn apply_claim(
         stamp.ttl_ms,
     )?;
     Ok((run, ticket))
+}
+
+/// The agent a ticket's runs belong to: the one it names, else the project's default.
+#[must_use]
+pub fn agent_of(ticket: &Ticket, project_default: Option<&AgentName>) -> Option<AgentName> {
+    ticket.agent.clone().or_else(|| project_default.cloned())
 }

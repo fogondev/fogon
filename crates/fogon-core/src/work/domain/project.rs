@@ -1,5 +1,9 @@
+use super::agent::AgentName;
+use super::error::DomainError;
+use super::guardrails::Guardrails;
 use super::key::KeyPrefix;
 use super::run::Requirements;
+use super::workspace::WorkspaceName;
 
 /// Runs a project may have active at once unless its configuration says otherwise.
 pub const DEFAULT_MAX_CONCURRENT_RUNS: u32 = 1;
@@ -76,9 +80,11 @@ pub struct Repo {
 /// A project as the orchestrator keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
-    /// Its name.
+    /// Its name: unique across the whole orchestrator (D148).
     pub name: String,
-    /// The prefix of its ticket keys: unique, and fixed once it has tickets.
+    /// The workspace it belongs to; `default` unless set.
+    pub workspace: WorkspaceName,
+    /// The prefix of its ticket keys: unique across the orchestrator, and fixed once it has tickets.
     pub key_prefix: KeyPrefix,
     /// Active runs it may have at once.
     pub max_concurrent_runs: u32,
@@ -86,6 +92,12 @@ pub struct Project {
     pub repos: Vec<Repo>,
     /// Its agent.
     pub profile: AgentProfile,
+    /// The agent that takes its tickets unless one names another; none until the project is
+    /// applied (D138).
+    pub default_agent: Option<AgentName>,
+    /// What the platform enforces around every run of the project (S8); an agent's own layer
+    /// merges with it ([`Guardrails::layered`]).
+    pub guardrails: Guardrails,
 }
 
 impl Project {
@@ -94,10 +106,28 @@ impl Project {
     pub fn new(name: &str, key_prefix: KeyPrefix, profile: AgentProfile) -> Self {
         Self {
             name: name.to_owned(),
+            workspace: WorkspaceName::default(),
             key_prefix,
             max_concurrent_runs: DEFAULT_MAX_CONCURRENT_RUNS,
             repos: Vec::new(),
             profile,
+            default_agent: None,
+            guardrails: Guardrails::default(),
         }
+    }
+
+    /// Checks what a store must not keep.
+    ///
+    /// # Errors
+    /// [`DomainError::Invalid`] when its guardrails are not valid.
+    pub fn validate(&self) -> Result<(), DomainError> {
+        self.guardrails.validate()
+    }
+
+    /// The same project in another workspace.
+    #[must_use]
+    pub fn in_workspace(mut self, workspace: WorkspaceName) -> Self {
+        self.workspace = workspace;
+        self
     }
 }

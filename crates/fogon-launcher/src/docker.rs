@@ -13,7 +13,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use async_trait::async_trait;
-use fogon_core::work::runtime::{Invocation, LaunchError, Launcher, Process};
+use fogon_core::work::runtime::{Invocation, LaunchError, Launcher, McpStdio, Process};
 use tokio::process::Command;
 
 use crate::env_file::{self, EnvFile};
@@ -77,7 +77,7 @@ impl DockerLauncher {
     #[must_use]
     pub fn new(image: &str, env_dir: PathBuf, home: &Path) -> Self {
         Self {
-            program: "docker".to_owned(),
+            program: crate::docker_program(),
             image: image.to_owned(),
             user: None,
             cpus: "2".to_owned(),
@@ -452,6 +452,10 @@ impl Stop for ContainerStop {
 
 #[async_trait]
 impl Launcher for DockerLauncher {
+    fn mcp_stdio(&self) -> McpStdio {
+        McpStdio::Run
+    }
+
     async fn launch(&self, invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

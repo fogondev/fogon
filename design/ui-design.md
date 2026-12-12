@@ -349,6 +349,7 @@ Every shared component that links takes `renderLink`, a `RenderLink` that receiv
 | `IconButton` | An action shown only as a 16 px Lucide icon; its `label` is its name and its native tooltip. | `label` (required), `variant`, `size` | `icon-buttons` |
 | `BUTTON_VARIANTS` | Every button variant in order, for the gallery and tests (not to pick a variant at run time). | — | `buttons` |
 | `CONTROL_SIZES` | Every `ControlSize` (`xs` 24, `sm` 32, `default` 36, `lg` 40, `xl` 48 px), for the gallery and tests. Heights come only through `size`, never a class. | — | `buttons` |
+| `Checkbox` | One option the human ticks (a runtime to encrypt a secret to), with a visible label and a quiet line under it. Several of them are a group under a labelled heading; two to four exclusive choices are a `SegmentedControl`. | `label`, `description`, `checked`/`defaultChecked`, `onCheckedChange`, `disabled` | `checkbox` |
 | `Input` · `Textarea` | A text field, with a visible label; on error `aria-invalid` and a `FieldError`. A `Textarea` has no resize grip; give it `rows`. | `size`, `leading` (an icon), `trailing` (a unit, a clear button), `fieldClassName` (the width) | `inputs` |
 | `SearchInput` | A search or filter field: icon, placeholder, a clear button, Esc clears. The placeholder names what it filters (`Station`, `Issue`), never a sample value that reads as cut off. | `label`, `value`, `onValueChange`, `clearLabel`, `fieldClassName` | `search-input` |
 | `Select` | A choice of five or more options (never a native `<select>`; for two to four, a `SegmentedControl`). | `options` (`SelectOption`; `all` for "no filter", never `""`), `value`, `onValueChange`, `label`, `size` | `select` |
@@ -433,6 +434,8 @@ The agent's chat, from Andrew's ChiefChat board.
 | `Bubble` | What the human said: the bubble fill, Andrew's 16 16 4 16 shape, the thread's message size. Everyone else's messages are plain text beside their avatar. | `children` (`BubbleProps`: any `div` attribute) | `bubble` |
 | `AnswerOption` | One answer an agent card offers, tinted with the fire: one click answers the question. Not for actions that are not an answer (those are `Button`s). | `onClick`, `disabled` (`AnswerOptionProps`) | `answer-option` |
 | `QuickReply` | A reply ready to send over the composer: a quiet outline pill. | `onClick`, `disabled` (`QuickReplyProps`) | `quick-reply` |
+| `ProposalCard` | A ticket the agent proposes inside a conversation: title, words, acceptance criteria and, while pending, the person's Confirm and Reject; after the decision, the link to the ticket it made. Not for a card that asks a question (`AnswerOption`). | `title`, `description`, `criteria`, `state` (`ProposalState`), `more`, `actions`, `outcome` (`ProposalCardProps`) | `proposal-card` |
+| `TokenBudget` | What a conversation has spent of its token budget: a thin bar and "12.4k of 200k tokens", in the failure ink once spent. Not for a cost (`formatCost`). | `spent`, `budget` (`TokenBudgetProps`) | `token-budget` |
 
 ### Overlays and disclosure
 

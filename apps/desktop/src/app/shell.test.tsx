@@ -473,3 +473,21 @@ describe("the zoom in the sidebar footer", () => {
     expect(within(sidebar()).getByRole("button", { name: "Zoom: 100%" })).toBeTruthy();
   });
 });
+
+describe("the version in the sidebar footer", () => {
+  const shown = `${__FOGON_VERSION__} (${__FOGON_COMMIT__})`;
+
+  it("names the app's version and the commit it was built from", () => {
+    windowOf(1440);
+    renderAt("/service");
+    const line = within(sidebar()).getByText(shown).parentElement;
+    expect(line?.textContent).toBe(`Fogón version ${shown}`);
+  });
+
+  it("is not on the rail", () => {
+    windowOf(820);
+    renderAt("/service");
+    expect(mode()).toBe("rail");
+    expect(within(sidebar()).queryByText(shown)).toBeNull();
+  });
+});

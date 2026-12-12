@@ -4,11 +4,11 @@ use std::fmt;
 
 use async_trait::async_trait;
 use fogon_core::work::application::wire::{
-    ClaimBody, CompletionDto, EventDto, EventsAckDto, EventsBatchDto, HeartbeatDto, RegisterBody,
-    RegisteredDto, RunDto, TaskDto,
+    ClaimBody, CompletionDto, EventDto, EventsAckDto, EventsBatchDto, HeartbeatDto, PutKeyBody,
+    RegisterBody, RegisteredDto, RunDto, RunSecretDto, TaskDto,
 };
 use fogon_core::work::application::{Completion, EventsAck, HeartbeatReply, RunTask, WorkError};
-use fogon_core::work::domain::{ClaimRequest, Run, RunEvent, RunId};
+use fogon_core::work::domain::{ClaimRequest, Run, RunEvent, RunId, RunSecret};
 use fogon_core::work::runtime::{RuntimeLink, ToolCall, ToolReply};
 use reqwest::Method;
 use reqwest::StatusCode;
@@ -68,6 +68,8 @@ pub struct RuntimeSpec {
     pub launchers: Vec<String>,
     /// How many runs at once.
     pub capacity: u32,
+    /// Its public `age` key (S6): what clients encrypt its secrets to.
+    pub public_key: Option<String>,
 }
 
 /// The [`RuntimeLink`] of a runtime that is not in the orchestrator's process: it only ever calls
@@ -75,9 +77,42 @@ pub struct RuntimeSpec {
 #[derive(Debug)]
 pub struct RuntimeClient {
     conn: Connection,
+    /// Whether the orchestrator knows the `egress_blocked` event kind (contract 1.15.0), asked once.
+    egress_kind: std::sync::Mutex<Option<bool>>,
 }
 
 impl RuntimeClient {
+    /// Whether the orchestrator takes `egress_blocked` events: it says so in its version, asked
+    /// once. One that cannot be asked is taken as older, which is always safe.
+    async fn orchestrator_knows_egress(&self) -> bool {
+        let kept = *self
+            .egress_kind
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(known) = kept {
+            return known;
+        }
+        let answer: Result<Value, WorkError> = self
+            .conn
+            .json(
+                Method::GET,
+                "/v1/version",
+                None::<&()>,
+                Wait::Request,
+                Subject::default(),
+            )
+            .await;
+        let known = answer
+            .ok()
+            .and_then(|v| v.get("version")?.as_str().map(knows_egress_kind))
+            .unwrap_or(false);
+        *self
+            .egress_kind
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(known);
+        known
+    }
+
     /// A link with the token a registration gave (or a stored one).
     ///
     /// # Errors
@@ -98,6 +133,7 @@ impl RuntimeClient {
     ) -> Result<Self, ConfigError> {
         Ok(Self {
             conn: Connection::new(base_url, runtime_token, timeouts)?,
+            egress_kind: std::sync::Mutex::new(None),
         })
     }
 
@@ -121,6 +157,7 @@ impl RuntimeClient {
             providers: spec.providers.clone(),
             launchers: spec.launchers.clone(),
             capacity: spec.capacity,
+            public_key: spec.public_key.clone(),
         };
         let done: RegisteredDto = conn
             .json(
@@ -141,6 +178,27 @@ impl RuntimeClient {
             long_poll_max_ms: done.long_poll_max_ms,
         };
         Ok((client, registration))
+    }
+
+    /// Gives the orchestrator the runtime's public `age` key (S6): for a runtime that registered
+    /// without one, or that has a new one. Secrets made for an older key stop opening.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] when the server cannot be reached or refuses the token or the
+    /// key.
+    pub async fn put_key(&self, public_key: &str) -> Result<(), WorkError> {
+        self.conn
+            .send(
+                Method::PUT,
+                "/v1/runtime/key",
+                Some(&PutKeyBody {
+                    public_key: public_key.to_owned(),
+                }),
+                Wait::Request,
+                Subject::default(),
+            )
+            .await
+            .map(|_| ())
     }
 
     /// The runtime leaves: its token stops working and the runs it holds go back.
@@ -175,6 +233,26 @@ pub enum RegisterError {
 fn subject(run: &RunId) -> Subject<'_> {
     Subject {
         run: Some(run.as_str()),
+    }
+}
+
+/// Whether a contract version (`1.15.0`) is at least 1.15.0, the one that added the
+/// `egress_blocked` event kind. Anything that is not `major.minor...` is taken as older.
+fn knows_egress_kind(version: &str) -> bool {
+    let mut parts = version.split('.').map(|part| part.parse::<u64>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) >= (1, 15),
+        _ => false,
+    }
+}
+
+/// What an orchestrator older than 1.15.0 can store: an `egress_blocked` event becomes a `text`
+/// one carrying the same JSON after `egress blocked: `. The seq is untouched, so the order
+/// the orchestrator demands holds, and the batch is not refused for an unknown kind.
+fn for_older_orchestrator(events: &mut [EventDto]) {
+    for event in events.iter_mut().filter(|e| e.kind == "egress_blocked") {
+        "text".clone_into(&mut event.kind);
+        event.payload = format!("egress blocked: {}", event.payload);
     }
 }
 
@@ -249,7 +327,12 @@ impl RuntimeLink for RuntimeClient {
     }
 
     async fn events(&self, run: &RunId, batch: &[RunEvent]) -> Result<EventsAck, WorkError> {
-        let dtos: Vec<EventDto> = batch.iter().map(EventDto::from).collect();
+        let mut dtos: Vec<EventDto> = batch.iter().map(EventDto::from).collect();
+        if dtos.iter().any(|e| e.kind == "egress_blocked")
+            && !self.orchestrator_knows_egress().await
+        {
+            for_older_orchestrator(&mut dtos);
+        }
         let mut last = EventsAck {
             acked_seq: batch.first().map_or(0, |e| e.seq.saturating_sub(1)),
             cancel: false,
@@ -297,6 +380,26 @@ impl RuntimeLink for RuntimeClient {
         }
     }
 
+    async fn secrets(&self, run: &RunId) -> Result<Vec<RunSecret>, WorkError> {
+        let reply: Value = self
+            .conn
+            .json(
+                Method::GET,
+                &format!("/v1/runs/{run}/secrets"),
+                None::<&()>,
+                Wait::Request,
+                subject(run),
+            )
+            .await?;
+        let unreadable =
+            || WorkError::Unavailable("the orchestrator sent unreadable secrets".to_owned());
+        let list: Vec<RunSecretDto> =
+            serde_json::from_value(reply["secrets"].clone()).map_err(|_| unreadable())?;
+        list.into_iter()
+            .map(|dto| RunSecret::try_from(dto).map_err(|_| unreadable()))
+            .collect()
+    }
+
     async fn complete(&self, run: &RunId, completion: Completion) -> Result<Run, WorkError> {
         let dto: RunDto = self
             .conn
@@ -309,5 +412,51 @@ impl RuntimeLink for RuntimeClient {
             )
             .await?;
         Ok(Run::try_from(dto)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(seq: u64, kind: &str, payload: &str) -> EventDto {
+        EventDto {
+            run: None,
+            seq,
+            at: 1,
+            kind: kind.to_owned(),
+            payload: payload.to_owned(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn the_egress_kind_is_known_from_contract_1_15_0() {
+        for newer in ["1.15.0", "1.15.3", "1.16.0", "2.0.0", "1.100.0"] {
+            assert!(knows_egress_kind(newer), "{newer}");
+        }
+        for older in ["1.14.0", "1.13.9", "0.99.0", "", "garbage", "1"] {
+            assert!(!knows_egress_kind(older), "{older}");
+        }
+    }
+
+    #[test]
+    fn an_older_orchestrator_gets_text_in_place_of_an_egress_event_with_its_seq_kept() {
+        let mut batch = vec![
+            event(5, "text", "hi"),
+            event(
+                6,
+                "egress_blocked",
+                r#"{"host":"x.example","reason":"r","count":2}"#,
+            ),
+        ];
+        for_older_orchestrator(&mut batch);
+        assert_eq!(batch[0], event(5, "text", "hi"));
+        assert_eq!(batch[1].seq, 6);
+        assert_eq!(batch[1].kind, "text");
+        assert_eq!(
+            batch[1].payload,
+            r#"egress blocked: {"host":"x.example","reason":"r","count":2}"#
+        );
     }
 }

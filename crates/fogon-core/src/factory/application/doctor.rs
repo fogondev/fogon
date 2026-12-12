@@ -1,5 +1,5 @@
 //! `fogon doctor`: what has to be true for a task to run, as pure checks over facts the entry point
-//! gathered (the orchestrator, its runtimes and, per project, its sandbox). Reads only: nothing is
+//! gathered (the orchestrator, its runtimes and the sandboxes). Reads only: nothing is
 //! written and no check starts an agent.
 
 use async_trait::async_trait;
@@ -79,26 +79,41 @@ pub enum OrchestratorAccess<'a> {
     Skip(&'a str),
 }
 
-/// What the entry point found about the sandbox of one project (launcher `sbx`, D82).
+/// One sandbox of `sbx` that carries Fogón's prefix (D149).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SandboxFact {
-    /// The project.
-    pub project: String,
-    /// The sandbox's name; none when the project has no sandbox yet.
-    pub sandbox: Option<String>,
-    /// Whether it is running.
-    pub running: bool,
-    /// `claude --version` inside it, or why it could not be asked.
-    pub claude: Result<String, String>,
-    /// Whether the network rule that lets the agent reach the runtime's gateway is there.
-    pub gateway_rule: bool,
+pub enum SandboxFact {
+    /// The sandbox of a (workspace, agent, project) pair the runtime makes on demand.
+    Pair {
+        /// Its name.
+        name: String,
+        /// Why it cannot be used (it mounts more than its project's folder); none when it can.
+        problem: Option<String>,
+    },
+    /// An old per-project sandbox `<prefix><project>`: nothing uses it since D149.
+    Legacy {
+        /// Its name.
+        name: String,
+        /// The project its name ends with.
+        project: String,
+    },
+}
+
+/// What the entry point found about the sandboxes (launcher `sbx`, D82, D149).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxFacts {
+    /// The template image the sandboxes start from.
+    pub template: String,
+    /// Whether `sbx` has it loaded.
+    pub template_present: bool,
+    /// The existing sandboxes with Fogón's prefix.
+    pub sandboxes: Vec<SandboxFact>,
 }
 
 /// How `run_doctor` checks the sandboxes.
 #[derive(Clone, Copy)]
 pub enum SandboxAccess<'a> {
-    /// The facts of every project.
-    Facts(&'a [SandboxFact]),
+    /// The facts of the sandboxes.
+    Facts(&'a SandboxFacts),
     /// Not checked, and why (a remote orchestrator, the host launcher, no `sbx`).
     Skip(&'a str),
 }
@@ -114,9 +129,10 @@ pub struct DoctorInputs<'a> {
 }
 
 /// Checks that Fogón can work with its orchestrator, that a runtime online runs every provider the
-/// profiles ask for, and that each project has a sandbox with `claude` and the gateway rule.
+/// profiles ask for, and that the sandbox template is loaded and no pair sandbox holds more than its project's folder.
 pub async fn run_doctor(factory: &Factory, inputs: &DoctorInputs<'_>) -> DoctorReport {
     let mut checks = Vec::new();
+    let mut notes = Vec::new();
     match inputs.orchestrator {
         OrchestratorAccess::Connect(probe) => {
             orchestrator_checks(probe, factory, &mut checks).await;
@@ -138,7 +154,7 @@ pub async fn run_doctor(factory: &Factory, inputs: &DoctorInputs<'_>) -> DoctorR
         }),
     }
     match inputs.sandboxes {
-        SandboxAccess::Facts(facts) => sandbox_checks(factory, facts, &mut checks),
+        SandboxAccess::Facts(facts) => sandbox_checks(facts, &mut checks, &mut notes),
         SandboxAccess::Skip(reason) => checks.push(Check {
             name: "sandboxes".to_owned(),
             status: CheckStatus::Skipped(reason.to_owned()),
@@ -147,10 +163,7 @@ pub async fn run_doctor(factory: &Factory, inputs: &DoctorInputs<'_>) -> DoctorR
     if let Some(host) = inputs.host {
         host_checks(factory, host, &mut checks);
     }
-    DoctorReport {
-        checks,
-        notes: Vec::new(),
-    }
+    DoctorReport { checks, notes }
 }
 
 fn passed(name: &str, detail: &str) -> Check {
@@ -228,52 +241,41 @@ fn runtime_check(runtimes: &[RuntimeFact], provider: Provider) -> Check {
     )
 }
 
-fn sandbox_checks(factory: &Factory, facts: &[SandboxFact], checks: &mut Vec<Check>) {
-    for project in factory.projects() {
-        let name = project.name.as_str();
-        let Some(fact) = facts.iter().find(|fact| fact.project == name) else {
-            checks.push(failed(
+fn sandbox_checks(facts: &SandboxFacts, checks: &mut Vec<Check>, notes: &mut Vec<String>) {
+    checks.push(if facts.template_present {
+        passed(
+            "sandboxes",
+            &format!(
+                "template {}; the runtime makes one sandbox per workspace, agent and project on demand",
+                facts.template
+            ),
+        )
+    } else {
+        failed(
+            "sandboxes",
+            format!(
+                "the template {} is not loaded: run 'fogon sandbox build'",
+                facts.template
+            ),
+        )
+    });
+    for fact in &facts.sandboxes {
+        match fact {
+            SandboxFact::Pair {
+                name,
+                problem: None,
+            } => checks.push(passed(
                 &format!("sandbox {name}"),
-                "not looked at".to_owned(),
-            ));
-            continue;
-        };
-        let Some(sandbox) = &fact.sandbox else {
-            checks.push(failed(
-                &format!("sandbox {name}"),
-                format!("the project has no sandbox: run 'fogon sandbox up {name}'"),
-            ));
-            continue;
-        };
-        if fact.running {
-            checks.push(passed(
-                &format!("sandbox {name}"),
-                &format!("{sandbox}, running"),
-            ));
-        } else {
-            checks.push(failed(
-                &format!("sandbox {name}"),
-                format!("{sandbox} is stopped: run 'fogon sandbox up {name}'"),
-            ));
-            continue;
+                "mounts only its project's folder",
+            )),
+            SandboxFact::Pair {
+                name,
+                problem: Some(problem),
+            } => checks.push(failed(&format!("sandbox {name}"), problem.clone())),
+            SandboxFact::Legacy { name, project } => notes.push(format!(
+                "{name} is no longer used since D149: remove it with `fogon sandbox down --remove {project}`"
+            )),
         }
-        checks.push(match &fact.claude {
-            Ok(version) => passed(&format!("claude in sandbox {name}"), version),
-            Err(reason) => failed(&format!("claude in sandbox {name}"), reason.clone()),
-        });
-        checks.push(if fact.gateway_rule {
-            passed(
-                &format!("gateway rule {name}"),
-                "the agent can reach the runtime's tools",
-            )
-        } else {
-            failed(
-                &format!("gateway rule {name}"),
-                format!(
-                    "the sandbox has no network rule for the runtime's gateway: run 'fogon sandbox up {name}'"
-                ),
-            )
-        });
     }
 }
 

@@ -1,7 +1,7 @@
 # Fogón's orchestrator on a server (R7). Step by step: docs/usage/deploy.md.
 #
 #   docker compose -f deploy/compose.yaml build
-#   docker compose -f deploy/compose.yaml --profile bootstrap run --rm -T bootstrap   # prints the admin token, once
+#   docker compose -f deploy/compose.yaml --profile bootstrap run --rm -T bootstrap   # prints the operator token, once
 #   docker compose -f deploy/compose.yaml up -d
 #
 # The token comes from a one-shot service that exits: it never reaches the logs of the server and no
@@ -39,7 +39,7 @@ services:
     pids_limit: 256
     mem_limit: 1g
 
-  # One-shot: creates an admin token, prints it alone on stdout and exits (no port, no restart).
+  # One-shot: creates the operator token (D140), prints it alone on stdout and exits (no port, no restart).
   # `docker compose --profile bootstrap run --rm -T bootstrap`, with the orchestrator stopped.
   bootstrap:
     profiles: ["bootstrap"]

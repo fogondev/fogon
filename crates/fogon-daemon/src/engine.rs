@@ -3,16 +3,16 @@
 //! orchestrator's event stream (D130) instead of polling it, and turns what changed into the
 //! daemon's own events (FOGO-85 "3. Service (board)", "Event stream").
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fogon_core::chat::control::{ControlApi, ControlEvent};
 use fogon_core::factory::application::{
-    ApplyReport, Clock, ConfigTarget, DoctorInputs, DoctorReport, OrchestratorAccess,
-    OrchestratorProbe, RuntimeFact, SandboxAccess, SkillPack, SyncContext, SyncError, SyncPlan,
-    apply_sync, desired_projects, plan_sync, run_doctor,
+    ApplyReport, Clock, DeclarativeTarget, DoctorInputs, DoctorReport, OrchestratorAccess,
+    OrchestratorProbe, PlaneTarget, RuntimeFact, SandboxAccess, SkillPack, SyncContext, SyncError,
+    SyncPlan, apply_sync, desired_projects, plan_sync, run_doctor,
 };
 use fogon_core::factory::domain::{Factory, StateScope, Timestamp};
 use fogon_core::metrics::application::{
@@ -25,19 +25,24 @@ use fogon_core::metrics::domain::{
 };
 use fogon_core::shared::domain::{Name, format_rfc3339, quote};
 use fogon_core::work::application::{CreateTicket, DomainEvent, WorkError};
-use fogon_core::work::domain::{Origin, TicketStatus};
+use fogon_core::work::domain::{DEFAULT_WORKSPACE, Origin, TicketStatus, WorkspaceName};
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
 
+use crate::agents::{AgentDesk, LocalDesk, RemoteDesk};
 use crate::approvals::{AgentsSetup, Approvals, Live};
 use crate::chat::Chat;
+use crate::conversations::{ConversationDesk, LocalConversations, RemoteConversations};
 use crate::events::EventLog;
 use crate::pass::{ActionFailure, MergeRequest, PassFailure, PassHub, PassSetup, Round, Tuning};
 use crate::problems::Problems;
-use crate::projects::{pass_setup, roster};
 use crate::swap::Swap;
 use crate::tickets::{RunRefusals, TicketPrs};
+use crate::view::{ProjectsView, pass_setup_of};
 use crate::work::{Roster, SCOPE, WorkMetrics, WorkView, board_status};
+use crate::workspace_tickets::{
+    LocalWorkspaceTickets, RemoteWorkspaceTickets, WorkspaceTicketDesk,
+};
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 /// How long a read of the work answers the requests that follow it.
@@ -104,6 +109,109 @@ pub(crate) struct Reach {
     pub(crate) destination: String,
     /// What the doctor checks: the daemon itself (local) or a probe of the remote orchestrator.
     pub(crate) doctor: DoctorSource,
+    /// Where the workspaces are listed from (D140).
+    pub(crate) workspaces: Arc<dyn WorkspaceList>,
+}
+
+/// The names of the workspaces of the orchestrator.
+#[async_trait::async_trait]
+pub(crate) trait WorkspaceList: Send + Sync {
+    async fn names(&self) -> Result<Vec<String>, WorkError>;
+
+    /// The `default` workspace as the target of a sync (D139): the control plane in this process
+    /// or the remote orchestrator, through the same planning and apply code.
+    fn sync_target(&self) -> Box<dyn DeclarativeTarget + '_>;
+
+    /// The agents of one workspace (S1, D140), for the desktop.
+    fn desk(&self, workspace: &WorkspaceName) -> Box<dyn AgentDesk>;
+
+    /// The conversations of one workspace (S9, D145), for the desktop.
+    fn conversations(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk>;
+
+    /// The workspace tickets of one workspace (S5, D142), for the desktop.
+    fn workspace_tickets(&self, workspace: &WorkspaceName) -> Box<dyn WorkspaceTicketDesk>;
+
+    /// The secrets of one workspace (S6, D143), for the desktop: a client of the orchestrator
+    /// that encrypts to its runtimes' keys. `None` in local mode, which has no runtime keys.
+    fn secrets(&self, workspace: &WorkspaceName) -> Option<fogon_orchestrator_client::UserClient>;
+}
+
+/// Local mode: the control plane inside this process.
+pub(crate) struct LocalWorkspaces(
+    pub(crate) fogon_core::work::application::ControlPlane,
+    /// The agents' memory proposals, when this machine has the memory (D146).
+    pub(crate) Option<Arc<dyn fogon_brasa::MemoryReview>>,
+);
+
+#[async_trait::async_trait]
+impl WorkspaceList for LocalWorkspaces {
+    async fn names(&self) -> Result<Vec<String>, WorkError> {
+        let found = self.0.workspaces().await?;
+        Ok(found
+            .into_iter()
+            .map(|workspace| workspace.name.to_string())
+            .collect())
+    }
+
+    fn sync_target(&self) -> Box<dyn DeclarativeTarget + '_> {
+        Box::new(PlaneTarget::new(self.0.clone(), WorkspaceName::default()))
+    }
+
+    fn desk(&self, workspace: &WorkspaceName) -> Box<dyn AgentDesk> {
+        Box::new(LocalDesk::new(
+            self.0.clone(),
+            workspace.clone(),
+            self.1.clone(),
+        ))
+    }
+
+    fn conversations(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk> {
+        Box::new(LocalConversations::new(self.0.clone(), workspace.clone()))
+    }
+
+    fn workspace_tickets(&self, workspace: &WorkspaceName) -> Box<dyn WorkspaceTicketDesk> {
+        Box::new(LocalWorkspaceTickets::new(
+            self.0.clone(),
+            workspace.clone(),
+        ))
+    }
+
+    fn secrets(&self, _workspace: &WorkspaceName) -> Option<fogon_orchestrator_client::UserClient> {
+        None
+    }
+}
+
+/// Remote mode: the workspaces the user's token can see.
+pub(crate) struct RemoteWorkspaces(pub(crate) fogon_orchestrator_client::UserClient);
+
+#[async_trait::async_trait]
+impl WorkspaceList for RemoteWorkspaces {
+    async fn names(&self) -> Result<Vec<String>, WorkError> {
+        let found = self.0.workspaces().await?;
+        Ok(found.into_iter().map(|workspace| workspace.name).collect())
+    }
+
+    fn sync_target(&self) -> Box<dyn DeclarativeTarget + '_> {
+        Box::new(&self.0)
+    }
+
+    fn desk(&self, workspace: &WorkspaceName) -> Box<dyn AgentDesk> {
+        Box::new(RemoteDesk(self.0.in_workspace(workspace.clone())))
+    }
+
+    fn conversations(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk> {
+        Box::new(RemoteConversations(self.0.in_workspace(workspace.clone())))
+    }
+
+    fn workspace_tickets(&self, workspace: &WorkspaceName) -> Box<dyn WorkspaceTicketDesk> {
+        Box::new(RemoteWorkspaceTickets(
+            self.0.in_workspace(workspace.clone()),
+        ))
+    }
+
+    fn secrets(&self, workspace: &WorkspaceName) -> Option<fogon_orchestrator_client::UserClient> {
+        Some(self.0.in_workspace(workspace.clone()))
+    }
 }
 
 /// What the doctor asks about the orchestrator.
@@ -146,30 +254,10 @@ impl OrchestratorProbe for RemoteProbe {
     }
 }
 
-/// The control port as the target of a sync.
-struct ControlTarget(Arc<dyn ControlApi>);
-
-#[async_trait::async_trait]
-impl ConfigTarget for ControlTarget {
-    async fn projects(&self) -> Result<Vec<fogon_core::work::domain::Project>, WorkError> {
-        self.0.projects().await
-    }
-
-    async fn apply_project(
-        &self,
-        project: fogon_core::work::domain::Project,
-    ) -> Result<(), WorkError> {
-        self.0.apply_project(project).await
-    }
-
-    async fn has_tickets(&self, project: &str) -> Result<bool, WorkError> {
-        let filter = fogon_core::work::application::TicketFilter {
-            project: Some(project.to_owned()),
-            status: None,
-        };
-        Ok(!self.0.tickets(&filter, 1).await?.is_empty())
-    }
-}
+/// How long a read of the orchestrator's projects serves the readers that poll.
+const PROJECTS_FRESH: Duration = Duration::from_secs(2);
+/// How long the readers that poll wait before asking an orchestrator that did not answer again.
+const BACK_OFF: Duration = Duration::from_secs(5);
 
 /// The control port, the state and what they need to answer the board.
 pub(crate) struct Engine {
@@ -182,6 +270,15 @@ pub(crate) struct Engine {
     status: Mutex<Status>,
     /// The projects and agents of the factory as the board reads them.
     roster: Swap<Roster>,
+    /// The projects the orchestrator holds, as every reader sees them (T2.4e).
+    projects: Swap<ProjectsView>,
+    /// Projects a file stopped listing that the orchestrator still holds until the next sync
+    /// archives them: the readers do not see them.
+    withdrawn: Mutex<HashSet<String>>,
+    /// One read of the orchestrator's projects at a time, so an older read never replaces a newer.
+    reading: tokio::sync::Mutex<()>,
+    /// When the projects were last read from the orchestrator, and whether it answered.
+    last_read: Mutex<Option<(Instant, bool)>>,
     /// The last read of the work and when it was taken.
     view: tokio::sync::Mutex<Option<(Instant, Arc<WorkView>)>>,
     /// Something happened since the last read.
@@ -232,6 +329,7 @@ impl Engine {
         let scope = StateScope::new(SCOPE).unwrap_or_else(|_| unreachable_scope());
         let tickets = Arc::new(TicketPrs::new(control.clone()));
         let pass = PassHub::new((tickets, events.clone()), setup, Tuning::from_env());
+        let seed = ProjectsView::of_factory(&source.factory.get());
         let approvals = source.file.as_ref().map(|(path, agents)| {
             Approvals::new(
                 (
@@ -240,14 +338,14 @@ impl Engine {
                     scope.clone(),
                     events.clone(),
                 ),
-                (*source.factory.get()).clone(),
+                (&source.factory.get(), &seed),
                 path.clone(),
                 agents,
             )
         });
         let problems = Problems::new(store.clone(), control.clone(), events.clone());
         let chat = Arc::new(Chat::new(control.clone(), events.clone(), chat_roster));
-        let roster = Swap::new(Arc::new(Roster::of(&source.factory.get())));
+        let roster = Swap::new(Arc::new(Roster::of(&seed)));
         Self {
             control,
             store,
@@ -256,6 +354,10 @@ impl Engine {
             events,
             status: Mutex::new(Status::default()),
             roster,
+            projects: Swap::new(Arc::new(seed)),
+            withdrawn: Mutex::new(HashSet::new()),
+            reading: tokio::sync::Mutex::new(()),
+            last_read: Mutex::new(None),
             view: tokio::sync::Mutex::new(None),
             dirty: AtomicBool::new(true),
             chat,
@@ -273,38 +375,183 @@ impl Engine {
         &self.chat
     }
 
-    /// Puts a reloaded factory in front of everything the engine read from it: the chat roster,
-    /// the pass's repositories and the stations of the board. The projects reach the orchestrator
-    /// too.
-    pub(crate) fn reload(&self, factory: &Arc<Factory>) {
+    /// Puts a reloaded factory in front of everything the engine read from it. The projects reach
+    /// the orchestrator, and the readers see what it holds once it has them.
+    pub(crate) fn reload(self: &Arc<Self>, factory: &Arc<Factory>) {
+        let before = self.source.factory.get();
+        {
+            let mut withdrawn = self
+                .withdrawn
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let now: HashSet<&str> = factory.projects().iter().map(|p| p.name.as_str()).collect();
+            withdrawn.retain(|name| !now.contains(name.as_str()));
+            withdrawn.extend(
+                before
+                    .projects()
+                    .iter()
+                    .map(|project| project.name.as_str())
+                    .filter(|name| !now.contains(name))
+                    .map(str::to_owned),
+            );
+        }
         self.source.factory.set(factory.clone());
-        self.chat.reload(roster(factory));
-        self.pass.reload(&pass_setup(factory));
-        self.roster.set(Arc::new(Roster::of(factory)));
         self.dirty.store(true, Ordering::SeqCst);
-        let (control, factory) = (self.control.clone(), factory.clone());
-        tokio::spawn(async move { apply_projects(control.as_ref(), &factory).await });
+        // What the files list is in front of the readers now; the orchestrator's answer follows.
+        let seen = self.projects.get();
+        let mut view = ProjectsView::of_factory(factory);
+        view.projects.extend(
+            seen.projects
+                .iter()
+                .filter(|p| {
+                    !self.is_withdrawn(p.name.as_str())
+                        && !factory.projects().iter().any(|f| f.name == p.name)
+                })
+                .cloned(),
+        );
+        self.show(factory, view);
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let factory = engine.source.factory.get();
+            apply_projects(engine.control.as_ref(), &factory).await;
+            engine.refresh_projects().await;
+        });
+    }
+
+    fn is_withdrawn(&self, name: &str) -> bool {
+        self.withdrawn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(name)
+    }
+
+    /// Puts `view` in front of every part that read the projects.
+    fn show(&self, factory: &Factory, view: ProjectsView) {
+        if *self.projects.get() == view {
+            return;
+        }
+        self.chat.reload(view.chat_roster());
+        self.pass.reload(&pass_setup_of(&view));
+        self.roster.set(Arc::new(Roster::of(&view)));
+        if let Some(approvals) = &self.approvals {
+            approvals.retarget(factory, &view);
+        }
+        self.projects.set(Arc::new(view));
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+
+    /// The projects as the readers see them, read from the orchestrator now. When it cannot be
+    /// reached the last view stays.
+    pub(crate) async fn refresh_projects(&self) -> Arc<ProjectsView> {
+        let _one_read = self.reading.lock().await;
+        let held = self.control.projects().await;
+        *self
+            .last_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), held.is_ok()));
+        // The readers keep the last view; those that poll back off (`recent_projects`).
+        let Ok(held) = held else {
+            return self.projects.get();
+        };
+        {
+            // A withdrawn project the orchestrator no longer holds is gone for good.
+            let mut withdrawn = self
+                .withdrawn
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            withdrawn.retain(|name| held.iter().any(|project| &project.name == name));
+        }
+        let factory = self.source.factory.get();
+        let held: Vec<_> = held
+            .into_iter()
+            .filter(|project| !self.is_withdrawn(&project.name))
+            .collect();
+        self.show(&factory, ProjectsView::of_orchestrator(&held, &factory));
+        self.projects.get()
+    }
+
+    /// The projects for a reader that polls (the kitchen, the chat, the approvals, the list): the
+    /// last view when the orchestrator was read under [`PROJECTS_FRESH`] ago, or failed under [`BACK_OFF`]
+    /// ago, so that polls do not queue round trips on a slow or unreachable orchestrator; else a
+    /// read now. Writes call [`Self::refresh_projects`], which always reads.
+    pub(crate) async fn recent_projects(&self) -> Arc<ProjectsView> {
+        let last = *self
+            .last_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, answered)) = last
+            && at.elapsed() < if answered { PROJECTS_FRESH } else { BACK_OFF }
+        {
+            return self.projects.get();
+        }
+        self.refresh_projects().await
     }
 
     /// Puts the factory's projects on the orchestrator now (what a reload does in the background).
     pub(crate) async fn apply_factory(&self) {
         apply_projects(self.control.as_ref(), &self.source.factory.get()).await;
+        self.refresh_projects().await;
     }
 
-    /// The names of the projects the orchestrator knows.
-    pub(crate) async fn synced(&self) -> Result<HashSet<String>, ServiceError> {
+    /// The projects the orchestrator knows, each with its workspace.
+    pub(crate) async fn synced(&self) -> Result<HashMap<String, String>, ServiceError> {
         let projects = self
             .control
             .projects()
             .await
             .map_err(|_| ServiceError::State)?;
-        Ok(projects.into_iter().map(|project| project.name).collect())
+        Ok(projects
+            .into_iter()
+            .map(|project| (project.name, project.workspace.to_string()))
+            .collect())
+    }
+
+    /// The workspaces of the orchestrator: `default` first, then the others by name. `default`
+    /// is always there, as the paths without a workspace mean it.
+    pub(crate) async fn workspaces(&self) -> Result<Vec<String>, ServiceError> {
+        let mut names = self
+            .reach
+            .workspaces
+            .names()
+            .await
+            .map_err(|_| ServiceError::State)?;
+        names.retain(|name| name != DEFAULT_WORKSPACE);
+        names.sort();
+        names.dedup();
+        names.insert(0, DEFAULT_WORKSPACE.to_owned());
+        Ok(names)
+    }
+
+    /// The agents of `workspace` (S1, D140).
+    pub(crate) fn agent_desk(&self, workspace: &WorkspaceName) -> Box<dyn AgentDesk> {
+        self.reach.workspaces.desk(workspace)
+    }
+
+    /// The conversations of `workspace` (S9, D145).
+    pub(crate) fn conversation_desk(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk> {
+        self.reach.workspaces.conversations(workspace)
+    }
+
+    /// The workspace tickets of `workspace` (S5, D142).
+    pub(crate) fn workspace_ticket_desk(
+        &self,
+        workspace: &WorkspaceName,
+    ) -> Box<dyn WorkspaceTicketDesk> {
+        self.reach.workspaces.workspace_tickets(workspace)
+    }
+
+    /// The secrets client of `workspace`, when the orchestrator is remote (S6, D143).
+    pub(crate) fn secrets(
+        &self,
+        workspace: &WorkspaceName,
+    ) -> Option<fogon_orchestrator_client::UserClient> {
+        self.reach.workspaces.secrets(workspace)
     }
 
     /// What `fogon sync` would change in the orchestrator for `factory` (D95). Reads only.
     pub(crate) async fn sync_plan(&self, factory: &Factory) -> Result<SyncPlan, SyncError> {
-        let target = ControlTarget(self.control.clone());
-        plan_sync(&self.sync_context(factory, &target)).await
+        let target = self.reach.workspaces.sync_target();
+        plan_sync(&self.sync_context(factory, &*target)).await
     }
 
     /// Applies the plan whose fingerprint is `expected`, the way `fogon sync --apply` does.
@@ -313,14 +560,14 @@ impl Engine {
         factory: &Factory,
         expected: &str,
     ) -> Result<ApplyReport, SyncError> {
-        let target = ControlTarget(self.control.clone());
-        apply_sync(&self.sync_context(factory, &target), expected).await
+        let target = self.reach.workspaces.sync_target();
+        apply_sync(&self.sync_context(factory, &*target), expected).await
     }
 
     fn sync_context<'a>(
         &'a self,
         factory: &'a Factory,
-        target: &'a ControlTarget,
+        target: &'a dyn DeclarativeTarget,
     ) -> SyncContext<'a> {
         SyncContext {
             factory,
@@ -357,20 +604,21 @@ impl Engine {
             DoctorSource::Remote(probe) => OrchestratorAccess::Connect(probe.as_ref()),
         };
         // The same facts `fogon doctor` gathers (one implementation, in the launcher crate).
-        let (facts, skip) = if fogon_core::factory::application::uses_sandboxes(factory) {
-            match sandbox_facts(factory, home).await {
-                Ok(facts) => (facts, None),
-                Err(reason) => (Vec::new(), Some(reason)),
+        let (facts, skip): (
+            Option<fogon_core::factory::application::SandboxFacts>,
+            Option<String>,
+        ) = if fogon_core::factory::application::uses_sandboxes(factory) {
+            match sandbox_facts(home).await {
+                Ok(facts) => (Some(facts), None),
+                Err(reason) => (None, Some(reason)),
             }
         } else {
-            (
-                Vec::new(),
-                Some("the host launcher has no sandbox".to_owned()),
-            )
+            (None, Some("the host launcher has no sandbox".to_owned()))
         };
-        let sandboxes = match &skip {
-            Some(reason) => SandboxAccess::Skip(reason),
-            None => SandboxAccess::Facts(&facts),
+        let sandboxes = match (&skip, &facts) {
+            (Some(reason), _) => SandboxAccess::Skip(reason),
+            (None, Some(facts)) => SandboxAccess::Facts(facts),
+            (None, None) => SandboxAccess::Skip("sandboxes were not looked at"),
         };
         run_doctor(
             factory,
@@ -418,6 +666,7 @@ impl Engine {
     }
 
     async fn metrics(&self) -> Result<WorkMetrics, ServiceError> {
+        self.recent_projects().await;
         let view = self.view().await.map_err(|_| ServiceError::State)?;
         Ok(WorkMetrics {
             view,
@@ -455,6 +704,7 @@ impl Engine {
         loop {
             let factory = self.source.factory.get();
             apply_projects(self.control.as_ref(), &factory).await;
+            self.refresh_projects().await;
             match self.control.events(last.as_deref()).await {
                 Ok(mut stream) => {
                     self.refresh().await;
@@ -1000,22 +1250,16 @@ fn board_json(board: &Board, collected_at: Option<Timestamp>) -> Value {
     })
 }
 
-/// What `sbx` says about the sandbox of each project, asked off the async threads.
+/// What `sbx` says about the sandboxes, asked off the async threads.
 async fn sandbox_facts(
-    factory: &Factory,
     home: Option<&std::path::Path>,
-) -> Result<Vec<fogon_core::factory::application::SandboxFact>, String> {
+) -> Result<fogon_core::factory::application::SandboxFacts, String> {
     let home = home.ok_or("HOME is not set")?.to_path_buf();
-    let projects: Vec<String> = factory
-        .projects()
-        .iter()
-        .map(|project| project.name.as_str().to_owned())
-        .collect();
     tokio::task::spawn_blocking(move || {
         let file = home.join(".fogon").join("sandbox.yaml");
         let settings = fogon_launcher::config::SandboxConfig::load(&file, &home)
             .map_err(|error| format!("sandbox.yaml: {error}"))?;
-        fogon_launcher::sandbox_facts::sandbox_facts(&settings, &projects)
+        fogon_launcher::sandbox_facts::sandbox_facts(&settings)
     })
     .await
     .map_err(|error| format!("the sandbox check did not finish: {error}"))?

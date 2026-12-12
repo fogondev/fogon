@@ -15,10 +15,13 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use fogon_core::work::application::{
-    AuthService, ControlPlane, EmptyPromptSource, Ports, TokenKind,
+    AuthService, ControlPlane, EmptyPromptSource, Ports, SecretService, TokenKind, TriggerService,
 };
-use fogon_core::work::domain::{AgentProfile, KeyPrefix, Project};
-use fogon_core::work::testing::{FixedClock, InMemoryAuthStore, InMemoryWorkStore, SequentialIds};
+use fogon_core::work::domain::{AgentProfile, KeyPrefix, Project, WorkspaceName};
+use fogon_core::work::testing::{
+    FixedClock, InMemoryAuditLog, InMemoryAuthStore, InMemorySecretStore, InMemoryWorkStore,
+    SequentialIds, StaticAgentTemplates,
+};
 use fogon_orchestrator_http::{EventHub, OrchestratorApi, Sha256Tokens, TokioWaker};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -30,10 +33,13 @@ pub struct World {
     pub plane: ControlPlane,
     pub auth: AuthService,
     pub auth_store: Arc<InMemoryAuthStore>,
+    pub audit_log: Arc<InMemoryAuditLog>,
+    pub secret_store: Arc<InMemorySecretStore>,
     pub clock: Arc<FixedClock>,
     pub hub: Arc<EventHub>,
     pub admin: String,
     pub user: String,
+    pub operator: String,
 }
 
 pub async fn world_with(long_poll_ms: u64) -> World {
@@ -41,14 +47,16 @@ pub async fn world_with(long_poll_ms: u64) -> World {
     let hub = Arc::new(EventHub::with_epoch("0badcafe"));
     let waker = Arc::new(TokioWaker::default());
     let ids = Arc::new(SequentialIds::default());
+    let work_store = Arc::new(InMemoryWorkStore::default());
     let plane = ControlPlane::new(Ports {
-        store: Arc::new(InMemoryWorkStore::default()),
+        store: work_store.clone(),
         clock: clock.clone(),
         ids: ids.clone(),
         bus: hub.clone(),
         waker: waker.clone(),
         prompts: Arc::new(EmptyPromptSource),
-    });
+    })
+    .with_templates(Arc::new(StaticAgentTemplates::generic()));
     let auth_store = Arc::new(InMemoryAuthStore::default());
     let auth = AuthService::new(
         auth_store.clone(),
@@ -66,7 +74,24 @@ pub async fn world_with(long_poll_ms: u64) -> World {
         .await
         .expect("user")
         .secret;
+    let operator = auth
+        .issue(TokenKind::Operator, "operator", None)
+        .await
+        .expect("operator")
+        .secret;
+    let audit_log = Arc::new(InMemoryAuditLog::default());
+    let secret_store = Arc::new(InMemorySecretStore::default());
+    let triggers = TriggerService::new(work_store.clone(), plane.clone(), clock.clone());
+    let secrets = SecretService::new(
+        secret_store.clone(),
+        work_store,
+        auth_store.clone(),
+        clock.clone(),
+    );
     let api = OrchestratorApi::new(plane.clone(), auth.clone(), waker, hub.clone())
+        .with_audit_log(audit_log.clone())
+        .with_secrets(secrets)
+        .with_triggers(triggers)
         .with_long_poll_ms(long_poll_ms);
     let router = api.router();
     plane
@@ -83,10 +108,13 @@ pub async fn world_with(long_poll_ms: u64) -> World {
         plane,
         auth,
         auth_store,
+        audit_log,
+        secret_store,
         clock,
         hub,
         admin,
         user,
+        operator,
     }
 }
 
@@ -165,6 +193,66 @@ impl World {
             .as_str()
             .expect("token")
             .to_owned()
+    }
+
+    /// Makes a workspace exist for the work and the auth side, and returns an administrator
+    /// token and a project of it named `{name}-project` (prefix `name` upper-cased).
+    pub async fn workspace(&self, name: &str) -> String {
+        let workspace = WorkspaceName::new(name).expect("workspace name");
+        self.plane
+            .create_workspace(workspace.clone())
+            .await
+            .expect("workspace");
+        self.auth_store.add_workspace(&workspace);
+        self.plane
+            .apply_project(
+                Project::new(
+                    &format!("{name}-project"),
+                    KeyPrefix::new(&name.to_uppercase()).expect("prefix"),
+                    AgentProfile::new("claude-code"),
+                )
+                .in_workspace(workspace.clone()),
+            )
+            .await
+            .expect("project");
+        self.auth
+            .issue_in(TokenKind::Admin, Some(&workspace), "ws admin", None)
+            .await
+            .expect("admin")
+            .secret
+    }
+
+    /// Registers a runtime with a registration token the administrator `admin` issued and returns
+    /// its token and id.
+    pub async fn register_with(&self, admin: &str, name: &str) -> (String, String) {
+        let registration = self
+            .call(
+                Method::POST,
+                "/v1/runtimes/tokens",
+                admin,
+                Some(json!({"label": "boot"})),
+            )
+            .await
+            .body["token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+        let reply = self
+            .call(
+                Method::POST,
+                "/v1/runtimes/register",
+                &registration,
+                Some(json!({
+                    "name": name, "labels": ["mac"], "providers": ["claude-code"],
+                    "launchers": ["host"], "capacity": 2
+                })),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+        (
+            reply.body["token"].as_str().expect("token").to_owned(),
+            reply.body["runtime_id"].as_str().expect("id").to_owned(),
+        )
     }
 
     /// Registers a runtime and returns its token and id.

@@ -8,11 +8,13 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use fogon_claude_code::{ClaudeCodeConfig, GuardConfig};
 use fogon_launcher::config::{DEFAULT_GATEWAY_PORT, SandboxConfig};
 use fogon_launcher::env_file;
-use fogon_launcher::{DockerLauncher, HostLauncher, ProjectSbxLauncher, SbxLauncher};
+use fogon_launcher::sandbox_pool::{ProcessSbx, SystemClock};
+use fogon_launcher::{DockerLauncher, HostLauncher, PairSbxLauncher, SbxLauncher};
 
 use crate::runtime::{
     ClaudeCodeSetup, LauncherKind, RuntimeParts, RuntimeSettings, claude_code_parts,
@@ -252,6 +254,27 @@ pub fn production_runtime(
     })
 }
 
+/// The launcher of one microVM per (workspace, agent, project) pair (D141).
+fn pair_launcher(setup: &ProductionSetup, config: &SandboxConfig) -> PairSbxLauncher {
+    let program = fogon_launcher::sbx_program();
+    let base = SbxLauncher {
+        program: program.clone(),
+        sandbox: String::new(),
+        workspaces: config.workspaces.clone(),
+        env_dir: env_file::dir_of(&setup.home),
+        home: setup.home.clone(),
+        env_file: Some(config.env_file.clone()),
+        pass_env: config.pass_env.clone(),
+    };
+    PairSbxLauncher::new(
+        base,
+        config.clone(),
+        setup.gateway_port,
+        Arc::new(ProcessSbx { program }),
+        Arc::new(SystemClock::new()),
+    )
+}
+
 /// [`production_runtime`] with the way the bridge's address is found given (tests).
 ///
 /// # Errors
@@ -281,18 +304,7 @@ pub fn production_runtime_with(
             }
             LauncherKind::Docker(docker)
         }
-        Placement::Sbx(config) => LauncherKind::SbxPerProject(ProjectSbxLauncher {
-            base: SbxLauncher {
-                program: "sbx".to_owned(),
-                sandbox: String::new(),
-                workspaces: config.workspaces.clone(),
-                env_dir: env_file::dir_of(&setup.home),
-                home: setup.home.clone(),
-                env_file: Some(config.env_file.clone()),
-                pass_env: config.pass_env.clone(),
-            },
-            prefix: config.prefix.clone(),
-        }),
+        Placement::Sbx(config) => LauncherKind::SbxPerPair(pair_launcher(setup, config)),
     };
     let mut claude = setup.claude.clone();
     let host = matches!(setup.placement, Placement::Host(_));
@@ -347,6 +359,11 @@ pub fn production_runtime_with(
     .with_gateway_bind(setup.gateway_port, setup.from_sandbox(), bind);
     let mut settings = RuntimeSettings::new(&setup.name);
     settings.slots = setup.max_concurrent;
+    // Every run needs a microVM and `max_vms` is all that run at once: claiming more runs than
+    // that would claim work the runtime cannot start (D141).
+    if let Placement::Sbx(config) = &setup.placement {
+        settings.slots = settings.slots.min(config.max_vms);
+    }
     Ok((parts, settings))
 }
 
@@ -358,7 +375,7 @@ mod tests {
 
     use fogon_core::work::application::PostMessage;
     use fogon_core::work::domain::{ClaimRequest, Origin};
-    use fogon_core::work::runtime::{Invocation, ToolAccess, Turn};
+    use fogon_core::work::runtime::{Invocation, ToolAccess, Turn, TurnSecrets};
     use fogon_core::work::testing::Harness;
 
     use super::*;
@@ -402,6 +419,7 @@ mod tests {
                 free_slots: 1,
                 providers: vec!["claude-code".to_owned()],
                 labels: Vec::new(),
+                talk: false,
             })
             .await
             .unwrap()
@@ -418,6 +436,7 @@ mod tests {
                 resume: None,
                 session_lost: false,
                 access: Some(&access),
+                secrets: TurnSecrets::default(),
             })
             .unwrap()
     }
@@ -450,6 +469,24 @@ mod tests {
         assert_eq!(gateway.bind, IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_eq!(setup.root(), Path::new("/Users/dev/.local/share/fogon"));
         assert!(parts.repos.is_some(), "claims tell the workspace the repos");
+    }
+
+    #[test]
+    fn a_sandbox_runtime_never_claims_more_runs_than_it_has_vms_for() {
+        let config = SandboxConfig::parse("max_vms: 2\n", &home()).unwrap();
+        let setup = ProductionSetup::new(home(), Placement::Sbx(Box::new(config)), 8);
+        let (_, settings) = production_runtime(&setup).unwrap();
+        assert_eq!(
+            settings.slots, 2,
+            "max_vms caps the free slots of the claim"
+        );
+        // The other launchers keep the configured concurrency.
+        let (_, docker) = production_runtime_with(&docker_setup(false), &|_| None).unwrap();
+        assert_eq!(docker.slots, 1);
+        let mut many = docker_setup(false);
+        many.max_concurrent = 8;
+        let (_, docker) = production_runtime_with(&many, &|_| None).unwrap();
+        assert_eq!(docker.slots, 8);
     }
 
     #[tokio::test]

@@ -11,10 +11,11 @@ use brasa_core::Brasa;
 use brasa_core::application::ports::{NoEvidence, SystemClock as BrasaClock};
 use brasa_core::domain::Policy;
 use brasa_sqlite::SqliteStore;
-use fogon_brasa::{BrasaTools, WorkTools};
+use fogon_brasa::{BrasaTools, ProjectWorkspaces, WorkTools};
 use fogon_core::work::application::{
-    AuthError, AuthService, Clock, ControlPlane, EmptyPromptSource, HarnessCatalog,
-    HarnessPromptSource, MemoryPacks, NoTools, Ports, PromptSource, TokenKind, ToolHost, WorkError,
+    AuditLog, AuthError, AuthService, Clock, ControlPlane, EmptyPromptSource, HarnessCatalog,
+    HarnessPromptSource, MemoryPacks, NoTools, Ports, PromptSource, SecretService, TokenKind,
+    ToolHost, TriggerPoller, TriggerService, WorkError,
 };
 use fogon_orchestrator_http::{EventHub, OrchestratorApi, Sha256Tokens, TokioWaker};
 use fogon_sqlite::SqliteWorkStore;
@@ -61,11 +62,17 @@ impl Clock for ScaledClock {
 pub struct ServerTuning {
     /// How many times faster than real time the control plane's clock runs (1 in production).
     pub clock_scale: u32,
+    /// Read the events of the repositories the triggers list through the user's `gh`, this often
+    /// (S13, D159: the poll of a local orchestrator). `None`: no polling, only signed webhooks.
+    pub poll_github: Option<Duration>,
 }
 
 impl Default for ServerTuning {
     fn default() -> Self {
-        Self { clock_scale: 1 }
+        Self {
+            clock_scale: 1,
+            poll_github: None,
+        }
     }
 }
 
@@ -86,20 +93,55 @@ pub struct AgentWiring {
     pub reading_outside: Vec<String>,
 }
 
+/// The workspace of a project, read from the control plane: the first segment of its Brasa
+/// space (D146).
+struct PlaneWorkspaces(ControlPlane);
+
+#[async_trait::async_trait]
+impl ProjectWorkspaces for PlaneWorkspaces {
+    async fn workspace_of(&self, project: &str) -> Result<Option<String>, String> {
+        let projects = self.0.projects().await.map_err(|e| e.to_string())?;
+        Ok(projects
+            .into_iter()
+            .find(|p| p.name == project)
+            .map(|p| p.workspace.to_string()))
+    }
+
+    async fn default_agent_of(&self, project: &str) -> Result<Option<String>, String> {
+        let projects = self.0.projects().await.map_err(|e| e.to_string())?;
+        Ok(projects
+            .into_iter()
+            .find(|p| p.name == project)
+            .and_then(|p| p.default_agent)
+            .map(|a| a.to_string()))
+    }
+
+    async fn projects_in(&self, workspace: &str) -> Result<Vec<String>, String> {
+        let projects = self.0.projects().await.map_err(|e| e.to_string())?;
+        Ok(projects
+            .into_iter()
+            .filter(|p| p.workspace.to_string() == workspace)
+            .map(|p| p.name)
+            .collect())
+    }
+}
+
 /// The prompt source and the tool host the orchestrator serves agents with.
 pub(crate) async fn agent_ports(
     wiring: &AgentWiring,
     plane: &ControlPlane,
 ) -> Result<(Arc<dyn PromptSource>, Arc<dyn ToolHost>), WorkError> {
     let mut prompts = HarnessPromptSource::new(wiring.catalog.clone());
-    let mut tools = WorkTools::new(plane.clone());
+    let mut tools = WorkTools::new(plane.clone()).reading_outside(wiring.reading_outside.clone());
     if let Some(path) = &wiring.memory_db {
         let store = SqliteStore::open(path)
             .await
             .map_err(|error| WorkError::Unavailable(format!("the memory database: {error}")))?;
         let brasa = Brasa::new(store, NoEvidence, BrasaClock, Policy::default());
         let memory = Arc::new(
-            BrasaTools::new(Arc::new(brasa)).reading_outside(wiring.reading_outside.clone()),
+            BrasaTools::new(Arc::new(brasa))
+                .reading_outside(wiring.reading_outside.clone())
+                .in_workspaces(Arc::new(PlaneWorkspaces(plane.clone()))),
         );
         prompts = prompts.with_memory(memory.clone() as Arc<dyn MemoryPacks>);
         tools = tools.with_memory(memory);
@@ -117,6 +159,7 @@ pub struct OrchestratorServer {
     hub: Arc<EventHub>,
     api: OrchestratorApi,
     sweep_every: Duration,
+    poller: Option<(Arc<TriggerPoller>, Duration)>,
 }
 
 /// Builds the server over the state database at `state_path` (created and migrated when missing).
@@ -185,7 +228,7 @@ async fn build_server(
             tools.unwrap_or_else(|| Arc::new(NoTools)),
         ),
         Agents::Wired(wiring) => {
-            let bare = ControlPlane::new(Ports {
+            let bare = crate::control_plane(Ports {
                 store: store.clone(),
                 clock: clock.clone(),
                 ids: ids.clone(),
@@ -196,7 +239,7 @@ async fn build_server(
             agent_ports(&wiring, &bare).await?
         }
     };
-    let control_plane = ControlPlane::new(Ports {
+    let control_plane = crate::control_plane(Ports {
         store: store.clone(),
         clock: clock.clone(),
         ids: ids.clone(),
@@ -204,16 +247,43 @@ async fn build_server(
         waker: waker.clone(),
         prompts,
     });
+    let audit: Arc<dyn AuditLog> = store.clone();
+    // The secrets are end-to-end encrypted ciphertext in the same state database (S6, D143).
+    let secrets = SecretService::new(store.clone(), store.clone(), store.clone(), clock.clone());
+    // The triggers (S13): GitHub webhooks that wake agents, with their secrets and deliveries in the
+    // same state database.
+    let triggers = TriggerService::new(store.clone(), control_plane.clone(), clock.clone());
+    let poller = poller_for(&triggers, &control_plane, tuning);
     let auth = AuthService::new(store, Arc::new(Sha256Tokens), clock, ids);
     let api = OrchestratorApi::new(control_plane.clone(), auth.clone(), waker, hub.clone())
-        .with_tools(tools);
+        .with_tools(tools)
+        .with_audit_log(audit)
+        .with_secrets(secrets)
+        .with_triggers(triggers);
     Ok(OrchestratorServer {
         control_plane,
         auth,
         hub,
         api,
         sweep_every: tuning.sweep_every(),
+        poller,
     })
+}
+
+/// The poller of GitHub events, when asked for and there is a usable `gh` (never a real one in
+/// tests: it is off unless the tuning turns it on).
+fn poller_for(
+    triggers: &TriggerService,
+    plane: &ControlPlane,
+    tuning: ServerTuning,
+) -> Option<(Arc<TriggerPoller>, Duration)> {
+    let every = tuning.poll_github?;
+    let gh = fogon_host_runtime::CliProbe::from_process().gh_path()?;
+    let source = Arc::new(fogon_github::GhForge::new(gh).ok()?);
+    Some((
+        Arc::new(TriggerPoller::new(triggers.clone(), plane.clone(), source)),
+        every,
+    ))
 }
 
 impl OrchestratorServer {
@@ -253,6 +323,16 @@ impl OrchestratorServer {
                 }
             })
         };
+        let poller = self.poller.clone().map(|(poller, every)| {
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(every);
+                loop {
+                    tick.tick().await;
+                    // A repository that cannot be read is tried again by the next pass.
+                    let _ = poller.poll_once().await;
+                }
+            })
+        });
         let hub = self.hub.clone();
         let result = axum::serve(listener, self.router())
             .with_graceful_shutdown(async move {
@@ -261,6 +341,9 @@ impl OrchestratorServer {
             })
             .await;
         sweeper.abort();
+        if let Some(poller) = poller {
+            poller.abort();
+        }
         result
     }
 }
@@ -277,7 +360,11 @@ mod tests {
         assert!(clock.now_ms() - first >= 20_000, "20 ms are 20 s at 1000x");
         assert_eq!(ServerTuning::default().sweep_every(), SERVER_SWEEP_EVERY);
         assert_eq!(
-            ServerTuning { clock_scale: 10 }.sweep_every(),
+            ServerTuning {
+                clock_scale: 10,
+                ..ServerTuning::default()
+            }
+            .sweep_every(),
             Duration::from_secs(1)
         );
     }

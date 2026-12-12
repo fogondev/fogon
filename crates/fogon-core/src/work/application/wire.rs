@@ -8,11 +8,19 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Completion, EventsAck, HeartbeatReply, PromptPack, RunTask, TicketOutcome};
+use super::{
+    AuditEntry, AuditOutcome, Completion, EventsAck, HeartbeatReply, PromptPack, ProposalView,
+    RunTask, TicketOutcome, WorkspaceTicketView,
+};
 use crate::work::domain::{
-    AgentProfile, Author, ClaimRequest, DomainError, EventKind, Failure, KeyPrefix, Lease, Message,
-    MessageId, Origin, Outcome, Project, Repo, Requirements, Run, RunEvent, RunId, RunStatus,
-    RunUsage, Ticket, TicketId, TicketResult, TicketSession, TicketStatus,
+    Agent, AgentName, AgentProfile, Author, CanCreate, ClaimRequest, CommandPattern, CommandRules,
+    Conversation, ConversationId, ConversationMessage, ConversationStatus, Creation,
+    DEFAULT_TALK_BUDGET_TOKENS, DomainError, EventKind, Failure, GuardLimits, GuardScript,
+    Guardrails, HostPattern, KeyPrefix, Lease, McpServer, McpTransport, Message, MessageId,
+    NetworkRules, Origin, Outcome, PathPattern, PrRules, Project, ProposedTicket, Repo,
+    Requirements, Run, RunEvent, RunId, RunStatus, RunUsage, SecretName, TalkConfig, TalkSettings,
+    Ticket, TicketId, TicketResult, TicketSession, TicketStatus, Trigger, TriggerName,
+    TriggerSource, WorkspaceName, WorkspaceTicket, validate_mcp_servers,
 };
 
 fn unknown(kind: &'static str, name: &str) -> DomainError {
@@ -53,6 +61,477 @@ pub struct ProfileDto {
     pub system_prompt: Option<String>,
 }
 
+impl From<&AgentProfile> for ProfileDto {
+    fn from(p: &AgentProfile) -> Self {
+        Self {
+            provider: p.provider.clone(),
+            runtime: p.runtime.clone(),
+            label: p.label.clone(),
+            retry_lost: p.retry_lost,
+            limits_minutes: p.limits_minutes,
+            limits_tokens: p.limits_tokens,
+            model: p.model.clone(),
+            effort: p.effort.clone(),
+            system_prompt: p.system_prompt.clone(),
+        }
+    }
+}
+
+impl From<ProfileDto> for AgentProfile {
+    fn from(dto: ProfileDto) -> Self {
+        let mut profile = AgentProfile::new(&dto.provider);
+        profile.runtime = dto.runtime;
+        profile.label = dto.label;
+        profile.retry_lost = dto.retry_lost;
+        profile.limits_minutes = dto.limits_minutes;
+        profile.limits_tokens = dto.limits_tokens;
+        profile.model = dto.model;
+        profile.effort = dto.effort;
+        profile.system_prompt = dto.system_prompt;
+        profile
+    }
+}
+
+/// The command rules of the guardrails.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandRulesDto {
+    /// Patterns a command must match when the list is not empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+    /// Patterns of commands that never run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<String>,
+}
+
+/// The network rules of the guardrails.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRulesDto {
+    /// Host names or `*.domain` wildcards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+}
+
+/// The ceilings of the guardrails.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardLimitsDto {
+    /// Minutes of wall clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    /// Tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+}
+
+/// The pull request rules of the guardrails.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrRulesDto {
+    /// The most lines a pull request may change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lines: Option<u32>,
+    /// Paths a pull request may not touch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protected_paths: Vec<String>,
+}
+
+/// The guardrails of an agent or a project (S8); absent and empty mean the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardrailsDto {
+    /// Which commands run.
+    #[serde(default)]
+    pub commands: CommandRulesDto,
+    /// Which hosts are reachable.
+    #[serde(default)]
+    pub network: NetworkRulesDto,
+    /// The ceilings on a run.
+    #[serde(default)]
+    pub limits: GuardLimitsDto,
+    /// The pull request rules.
+    #[serde(default)]
+    pub pr: PrRulesDto,
+    /// Scripts that must pass before the run starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_start: Vec<String>,
+    /// Scripts that must pass before the run may finish.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_done: Vec<String>,
+}
+
+impl GuardrailsDto {
+    /// Whether nothing is set (and so nothing is sent).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl From<&Guardrails> for GuardrailsDto {
+    fn from(g: &Guardrails) -> Self {
+        let texts = |items: Vec<&str>| items.into_iter().map(str::to_owned).collect();
+        Self {
+            commands: CommandRulesDto {
+                allow: texts(
+                    g.commands
+                        .allow
+                        .iter()
+                        .map(CommandPattern::as_str)
+                        .collect(),
+                ),
+                deny: texts(g.commands.deny.iter().map(CommandPattern::as_str).collect()),
+            },
+            network: NetworkRulesDto {
+                allow: texts(g.network.allow.iter().map(HostPattern::as_str).collect()),
+            },
+            limits: GuardLimitsDto {
+                minutes: g.limits.minutes,
+                tokens: g.limits.tokens,
+            },
+            pr: PrRulesDto {
+                max_lines: g.pr.max_lines,
+                protected_paths: texts(
+                    g.pr.protected_paths
+                        .iter()
+                        .map(PathPattern::as_str)
+                        .collect(),
+                ),
+            },
+            before_start: texts(g.before_start.iter().map(GuardScript::as_str).collect()),
+            before_done: texts(g.before_done.iter().map(GuardScript::as_str).collect()),
+        }
+    }
+}
+
+/// Parses every entry of a list, naming the field and the index of a bad one.
+fn parse_list<T>(
+    field: &str,
+    items: &[String],
+    parse: impl Fn(&str) -> Result<T, DomainError>,
+) -> Result<Vec<T>, DomainError> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            parse(item).map_err(|error| DomainError::Invalid(format!("{field}[{index}]: {error}")))
+        })
+        .collect()
+}
+
+impl TryFrom<GuardrailsDto> for Guardrails {
+    type Error = DomainError;
+
+    /// The validated, normalized guardrails; the error names the field (and the index in a list)
+    /// and the bad value.
+    fn try_from(dto: GuardrailsDto) -> Result<Self, DomainError> {
+        let guardrails = Self {
+            commands: CommandRules {
+                allow: parse_list(
+                    "guardrails.commands.allow",
+                    &dto.commands.allow,
+                    CommandPattern::new,
+                )?,
+                deny: parse_list(
+                    "guardrails.commands.deny",
+                    &dto.commands.deny,
+                    CommandPattern::new,
+                )?,
+            },
+            network: NetworkRules {
+                allow: parse_list(
+                    "guardrails.network.allow",
+                    &dto.network.allow,
+                    HostPattern::new,
+                )?,
+            },
+            limits: GuardLimits {
+                minutes: dto.limits.minutes,
+                tokens: dto.limits.tokens,
+            },
+            pr: PrRules {
+                max_lines: dto.pr.max_lines,
+                protected_paths: parse_list(
+                    "guardrails.pr.protected_paths",
+                    &dto.pr.protected_paths,
+                    PathPattern::new,
+                )?,
+            },
+            before_start: parse_list(
+                "guardrails.before_start",
+                &dto.before_start,
+                GuardScript::new,
+            )?,
+            before_done: parse_list("guardrails.before_done", &dto.before_done, GuardScript::new)?,
+        };
+        guardrails.validate()?;
+        Ok(guardrails.normalized())
+    }
+}
+
+/// How an agent talks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TalkDto {
+    /// Whether the agent can be talked to.
+    #[serde(default)]
+    pub enabled: bool,
+    /// The model of its conversation turns; the agent's own when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The reasoning effort of its turns; the agent's own when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The tokens a conversation may spend; the default budget when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_tokens: Option<u64>,
+}
+
+impl TalkDto {
+    /// The dto of the talk config and settings of an agent.
+    #[must_use]
+    pub fn of(talk: &TalkConfig, settings: &TalkSettings) -> Self {
+        Self {
+            enabled: talk.enabled,
+            model: settings.model.clone(),
+            effort: settings.effort.clone(),
+            budget_tokens: settings.budget_tokens,
+        }
+    }
+
+    /// The talk config it carries.
+    #[must_use]
+    pub fn config(&self) -> TalkConfig {
+        TalkConfig {
+            enabled: self.enabled,
+        }
+    }
+
+    /// The talk settings it carries.
+    #[must_use]
+    pub fn settings(&self) -> TalkSettings {
+        TalkSettings {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            budget_tokens: self.budget_tokens,
+        }
+    }
+}
+
+/// The sandbox of an agent (T3.7, D153).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxDto {
+    /// The image its sandboxes start from; the machine's image when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+impl SandboxDto {
+    /// Whether it carries nothing: it is left out of the JSON then.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.image.is_none()
+    }
+}
+
+/// How an MCP server is reached on the wire (S7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "transport", rename_all = "lowercase")]
+pub enum McpTransportDto {
+    /// A command started inside the sandbox.
+    Stdio {
+        /// The program.
+        command: String,
+        /// Its arguments.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        /// The install command, run once when the pair's sandbox is created.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        install: Option<String>,
+    },
+    /// A URL.
+    Http {
+        /// The URL.
+        url: String,
+    },
+}
+
+/// An MCP server an agent declares besides `fogon` (S7, T3.5, D144).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerDto {
+    /// Its name.
+    pub name: String,
+    /// How it is reached.
+    #[serde(flatten)]
+    pub transport: McpTransportDto,
+    /// The secrets (names) it needs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
+    /// The tools the agent may call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+}
+
+impl From<&McpServer> for McpServerDto {
+    fn from(server: &McpServer) -> Self {
+        Self {
+            name: server.name.clone(),
+            transport: match &server.transport {
+                McpTransport::Stdio {
+                    command,
+                    args,
+                    install,
+                } => McpTransportDto::Stdio {
+                    command: command.clone(),
+                    args: args.clone(),
+                    install: install.clone(),
+                },
+                McpTransport::Http { url } => McpTransportDto::Http { url: url.clone() },
+            },
+            secrets: server.secrets.iter().map(ToString::to_string).collect(),
+            tools: server.tools.clone(),
+        }
+    }
+}
+
+impl TryFrom<McpServerDto> for McpServer {
+    type Error = DomainError;
+
+    fn try_from(dto: McpServerDto) -> Result<Self, DomainError> {
+        let server = Self {
+            name: dto.name,
+            transport: match dto.transport {
+                McpTransportDto::Stdio {
+                    command,
+                    args,
+                    install,
+                } => McpTransport::Stdio {
+                    command,
+                    args,
+                    install,
+                },
+                McpTransportDto::Http { url } => McpTransport::Http { url },
+            },
+            secrets: dto
+                .secrets
+                .iter()
+                .map(|name| SecretName::new(name))
+                .collect::<Result<_, _>>()?,
+            tools: dto.tools,
+        };
+        server.validate()?;
+        Ok(server)
+    }
+}
+
+/// The servers of a list, checked together (unique names, bounded).
+///
+/// # Errors
+/// [`DomainError::Invalid`] naming the server.
+pub fn mcp_servers_from(dtos: Vec<McpServerDto>) -> Result<Vec<McpServer>, DomainError> {
+    let servers = dtos
+        .into_iter()
+        .map(McpServer::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_mcp_servers(&servers)?;
+    Ok(servers)
+}
+
+/// An agent of a workspace (D138).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDto {
+    /// The workspace it belongs to.
+    pub workspace: String,
+    /// Its name, unique within the workspace.
+    pub name: String,
+    /// Its instructions.
+    #[serde(default)]
+    pub instructions: String,
+    /// Its profile.
+    pub profile: ProfileDto,
+    /// The skills it loads.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// The runs of it that may be active at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_runs: Option<u32>,
+    /// How it talks.
+    #[serde(default)]
+    pub talk: TalkDto,
+    /// What the platform enforces around its runs (S8).
+    #[serde(default, skip_serializing_if = "GuardrailsDto::is_empty")]
+    pub guardrails: GuardrailsDto,
+    /// Its sandbox: the image its sandboxes start from.
+    #[serde(default, skip_serializing_if = "SandboxDto::is_empty")]
+    pub sandbox: SandboxDto,
+    /// The MCP servers it declares besides `fogon` (S7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServerDto>,
+    /// How much structure its rendered base prompt carries: `lean` or `guided`; absent: the
+    /// legacy profile's, else `lean` (T2.4d).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// Where it may create tickets from a run: `none`, `projects` or `workspace`; absent: the
+    /// default of its level (T7.2, D160).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_create: Option<String>,
+    /// The template it was created from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// When it was created.
+    pub created_at: i64,
+    /// When it was last written.
+    pub updated_at: i64,
+}
+
+impl From<&Agent> for AgentDto {
+    fn from(a: &Agent) -> Self {
+        Self {
+            workspace: a.workspace.to_string(),
+            name: a.name.to_string(),
+            instructions: a.instructions.clone(),
+            profile: ProfileDto::from(&a.profile),
+            skills: a.skills.clone(),
+            max_parallel_runs: a.max_parallel_runs,
+            talk: TalkDto::of(&a.talk, &a.talk_settings),
+            guardrails: GuardrailsDto::from(&a.guardrails),
+            sandbox: SandboxDto {
+                image: a.sandbox_image.clone(),
+            },
+            mcp_servers: a.mcp_servers.iter().map(McpServerDto::from).collect(),
+            harness: a.harness.clone(),
+            can_create: a.can_create.map(|c| c.as_str().to_owned()),
+            template: a.template.clone(),
+            created_at: a.created_at,
+            updated_at: a.updated_at,
+        }
+    }
+}
+
+impl TryFrom<AgentDto> for Agent {
+    type Error = DomainError;
+
+    fn try_from(dto: AgentDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            workspace: WorkspaceName::new(&dto.workspace)?,
+            name: AgentName::new(&dto.name)?,
+            instructions: dto.instructions,
+            profile: dto.profile.into(),
+            skills: dto.skills,
+            max_parallel_runs: dto.max_parallel_runs,
+            talk: dto.talk.config(),
+            talk_settings: dto.talk.settings(),
+            guardrails: dto.guardrails.try_into()?,
+            sandbox_image: dto.sandbox.image,
+            mcp_servers: mcp_servers_from(dto.mcp_servers)?,
+            harness: dto.harness,
+            can_create: dto
+                .can_create
+                .as_deref()
+                .map(CanCreate::parse)
+                .transpose()?,
+            template: dto.template,
+            created_at: dto.created_at,
+            updated_at: dto.updated_at,
+        })
+    }
+}
+
 /// A repository of a project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoDto {
@@ -63,11 +542,18 @@ pub struct RepoDto {
     pub home: bool,
 }
 
+fn default_workspace() -> String {
+    crate::work::domain::DEFAULT_WORKSPACE.to_owned()
+}
+
 /// A project with its profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectDto {
     /// Its name.
     pub name: String,
+    /// The workspace it belongs to; `default` when an older peer sends none.
+    #[serde(default = "default_workspace")]
+    pub workspace: String,
     /// The prefix of its ticket keys.
     pub key_prefix: String,
     /// How many runs may be active at once.
@@ -77,12 +563,19 @@ pub struct ProjectDto {
     pub repos: Vec<RepoDto>,
     /// Its agent profile.
     pub profile: ProfileDto,
+    /// The agent that takes its tickets unless one names another; absent when it has none (D138).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_agent: Option<String>,
+    /// What the platform enforces around every run of the project (S8).
+    #[serde(default, skip_serializing_if = "GuardrailsDto::is_empty")]
+    pub guardrails: GuardrailsDto,
 }
 
 impl From<&Project> for ProjectDto {
     fn from(p: &Project) -> Self {
         Self {
             name: p.name.clone(),
+            workspace: p.workspace.to_string(),
             key_prefix: p.key_prefix.as_str().to_owned(),
             max_concurrent_runs: p.max_concurrent_runs,
             repos: p
@@ -93,17 +586,9 @@ impl From<&Project> for ProjectDto {
                     home: repo.home,
                 })
                 .collect(),
-            profile: ProfileDto {
-                provider: p.profile.provider.clone(),
-                runtime: p.profile.runtime.clone(),
-                label: p.profile.label.clone(),
-                retry_lost: p.profile.retry_lost,
-                limits_minutes: p.profile.limits_minutes,
-                limits_tokens: p.profile.limits_tokens,
-                model: p.profile.model.clone(),
-                effort: p.profile.effort.clone(),
-                system_prompt: p.profile.system_prompt.clone(),
-            },
+            profile: ProfileDto::from(&p.profile),
+            default_agent: p.default_agent.as_ref().map(ToString::to_string),
+            guardrails: GuardrailsDto::from(&p.guardrails),
         }
     }
 }
@@ -112,17 +597,16 @@ impl TryFrom<ProjectDto> for Project {
     type Error = DomainError;
 
     fn try_from(dto: ProjectDto) -> Result<Self, DomainError> {
-        let mut profile = AgentProfile::new(&dto.profile.provider);
-        profile.runtime = dto.profile.runtime;
-        profile.label = dto.profile.label;
-        profile.retry_lost = dto.profile.retry_lost;
-        profile.limits_minutes = dto.profile.limits_minutes;
-        profile.limits_tokens = dto.profile.limits_tokens;
-        profile.model = dto.profile.model;
-        profile.effort = dto.profile.effort;
-        profile.system_prompt = dto.profile.system_prompt;
-        let mut project = Project::new(&dto.name, KeyPrefix::new(&dto.key_prefix)?, profile);
+        let profile = AgentProfile::from(dto.profile);
+        let mut project = Project::new(&dto.name, KeyPrefix::new(&dto.key_prefix)?, profile)
+            .in_workspace(WorkspaceName::new(&dto.workspace)?);
+        project.guardrails = dto.guardrails.try_into()?;
         project.max_concurrent_runs = dto.max_concurrent_runs.max(1);
+        project.default_agent = dto
+            .default_agent
+            .as_deref()
+            .map(AgentName::new)
+            .transpose()?;
         project.repos = dto
             .repos
             .into_iter()
@@ -175,16 +659,61 @@ pub struct TicketDto {
     /// Its provider session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionDto>,
-    /// Where it came from (`chat`, `cli`, `api`).
+    /// The agent that works on it; absent from an older peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Where it came from (`chat`, `cli`, `api`, `conversation`).
     pub origin: String,
     /// How many thread messages the agent has seen.
     pub consumed_messages: u32,
+    /// The conversation whose confirmed proposal made it; absent for any other ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    /// The key of the workspace ticket it is a child of (S5); absent for a ticket with no parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// The agent and run that made it, when an agent did (origin `agent`, T7.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation: Option<CreationDto>,
     /// When it was created.
     pub created_at: i64,
     /// When it last changed.
     pub updated_at: i64,
     /// Its revision.
     pub rev: u64,
+}
+
+/// Who made a ticket when an agent did, on the wire (T7.2, D160).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreationDto {
+    /// The agent that made it.
+    pub agent: String,
+    /// The run it made it from.
+    pub run: String,
+    /// How deep in a chain of tickets made by agents it is.
+    pub depth: u32,
+}
+
+impl From<&Creation> for CreationDto {
+    fn from(creation: &Creation) -> Self {
+        Self {
+            agent: creation.agent.to_string(),
+            run: creation.run.to_string(),
+            depth: creation.depth,
+        }
+    }
+}
+
+impl TryFrom<CreationDto> for Creation {
+    type Error = DomainError;
+
+    fn try_from(dto: CreationDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            agent: AgentName::new(&dto.agent)?,
+            run: RunId::new(dto.run),
+            depth: dto.depth,
+        })
+    }
 }
 
 impl From<&Ticket> for TicketDto {
@@ -204,8 +733,12 @@ impl From<&Ticket> for TicketDto {
                 id: s.id.clone(),
                 runtime: s.runtime.clone(),
             }),
+            agent: t.agent.as_ref().map(ToString::to_string),
             origin: t.origin.as_str().to_owned(),
             consumed_messages: t.consumed_messages,
+            conversation: t.conversation.as_ref().map(ToString::to_string),
+            parent: t.parent.as_ref().map(ToString::to_string),
+            creation: t.creation.as_ref().map(CreationDto::from),
             created_at: t.created_at,
             updated_at: t.updated_at,
             rev: t.rev,
@@ -232,13 +765,124 @@ impl TryFrom<TicketDto> for Ticket {
                 id: s.id,
                 runtime: s.runtime,
             }),
+            agent: dto.agent.as_deref().map(AgentName::new).transpose()?,
             origin: Origin::parse(&dto.origin)?,
             consumed_messages: dto.consumed_messages,
+            conversation: dto.conversation.map(ConversationId::new),
+            parent: dto.parent.as_deref().map(str::parse).transpose()?,
+            creation: dto.creation.map(Creation::try_from).transpose()?,
             created_at: dto.created_at,
             updated_at: dto.updated_at,
             rev: dto.rev,
         })
     }
+}
+
+/// A workspace ticket (S5, D142) with its children, on the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceTicketDto {
+    /// Its id.
+    pub id: String,
+    /// Its workspace.
+    pub workspace: String,
+    /// Its key (`ACME-3`).
+    pub key: String,
+    /// Its title.
+    pub title: String,
+    /// Its description.
+    pub description: String,
+    /// Its state: derived from its children when it has any, else the stored one.
+    pub status: String,
+    /// Where it came from (`chat`, `cli`, `api`, `conversation`).
+    pub origin: String,
+    /// The conversation whose confirmed proposal made it; absent for any other ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    /// The agent and run that made it, when an agent did (origin `agent`, T7.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation: Option<CreationDto>,
+    /// Its children (project tickets), oldest first.
+    #[serde(default)]
+    pub children: Vec<TicketDto>,
+    /// When it was created.
+    pub created_at: i64,
+    /// When it last changed.
+    pub updated_at: i64,
+    /// Its revision.
+    pub rev: u64,
+}
+
+impl From<&WorkspaceTicketView> for WorkspaceTicketDto {
+    fn from(view: &WorkspaceTicketView) -> Self {
+        let t = &view.ticket;
+        Self {
+            id: t.id.to_string(),
+            workspace: t.workspace.to_string(),
+            key: t.key.to_string(),
+            title: t.title.clone(),
+            description: t.description.clone(),
+            status: view.status.as_str().to_owned(),
+            origin: t.origin.as_str().to_owned(),
+            conversation: t.conversation.as_ref().map(ToString::to_string),
+            creation: t.creation.as_ref().map(CreationDto::from),
+            children: view.children.iter().map(TicketDto::from).collect(),
+            created_at: t.created_at,
+            updated_at: t.updated_at,
+            rev: t.rev,
+        }
+    }
+}
+
+impl TryFrom<WorkspaceTicketDto> for WorkspaceTicketView {
+    type Error = DomainError;
+
+    fn try_from(dto: WorkspaceTicketDto) -> Result<Self, DomainError> {
+        let status = dto.status.parse::<TicketStatus>()?;
+        Ok(Self {
+            ticket: WorkspaceTicket {
+                id: TicketId::new(dto.id),
+                workspace: WorkspaceName::new(&dto.workspace)?,
+                key: dto.key.parse()?,
+                title: dto.title,
+                description: dto.description,
+                // The wire carries the derived state; the stored one is the server's business.
+                status,
+                origin: Origin::parse(&dto.origin)?,
+                conversation: dto.conversation.map(ConversationId::new),
+                creation: dto.creation.map(Creation::try_from).transpose()?,
+                created_at: dto.created_at,
+                updated_at: dto.updated_at,
+                rev: dto.rev,
+            },
+            status,
+            children: dto
+                .children
+                .into_iter()
+                .map(Ticket::try_from)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+/// The body of `POST /v1/workspaces/{ws}/workspace-tickets`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateWorkspaceTicketBody {
+    /// The title.
+    pub title: String,
+    /// The description.
+    #[serde(default)]
+    pub description: String,
+    /// Where it came from (`cli` when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+/// The body of `PATCH /v1/workspaces/{ws}`: the prefix of the workspace's own tickets (`null`
+/// clears it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetWorkspacePrefixBody {
+    /// The prefix, 2 to 6 characters of `A-Z0-9`, or none.
+    pub key_prefix: Option<String>,
 }
 
 /// A message of a thread.
@@ -433,6 +1077,14 @@ pub struct RunDto {
     pub finished_at: Option<i64>,
     /// Its revision.
     pub rev: u64,
+    /// The conversation it is a turn of (T5.2); absent for the run of a ticket and from an older
+    /// orchestrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    /// The agent the run was queued for (L51, D154); absent from an older orchestrator and for a
+    /// run that belongs to no agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 impl From<&Run> for RunDto {
@@ -465,6 +1117,8 @@ impl From<&Run> for RunDto {
             started_at: r.started_at,
             finished_at: r.finished_at,
             rev: r.rev,
+            conversation: r.conversation.as_ref().map(ToString::to_string),
+            agent: r.agent.as_ref().map(ToString::to_string),
         }
     }
 }
@@ -501,6 +1155,10 @@ impl TryFrom<RunDto> for Run {
             started_at: dto.started_at,
             finished_at: dto.finished_at,
             rev: dto.rev,
+            conversation: dto
+                .conversation
+                .map(crate::work::domain::ConversationId::new),
+            agent: dto.agent.as_deref().map(AgentName::new).transpose()?,
         })
     }
 }
@@ -605,6 +1263,9 @@ pub struct PromptDto {
     /// The profile's token limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
+    /// What is left of the conversation's token budget (turns only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_tokens: Option<u64>,
 }
 
 /// What a claim hands a runtime.
@@ -614,8 +1275,11 @@ pub struct TaskDto {
     pub run: RunDto,
     /// Its ticket.
     pub ticket: TicketDto,
-    /// Its project.
+    /// Its project, with the profile of the agent that runs the ticket.
     pub project: ProjectDto,
+    /// The agent that runs it; absent from an older orchestrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// The messages the agent has not seen.
     pub messages: Vec<MessageDto>,
     /// The session to resume.
@@ -625,6 +1289,16 @@ pub struct TaskDto {
     pub lease: LeaseDto,
     /// The prompt.
     pub prompt: PromptDto,
+    /// The effective guardrails of the run; absent from an older orchestrator.
+    #[serde(default, skip_serializing_if = "GuardrailsDto::is_empty")]
+    pub guardrails: GuardrailsDto,
+    /// The image the agent's sandbox starts from; absent: the machine's image (or an older
+    /// orchestrator).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_image: Option<String>,
+    /// The MCP servers of the run's agent besides `fogon`; absent from an older orchestrator.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServerDto>,
 }
 
 impl From<&RunTask> for TaskDto {
@@ -633,6 +1307,7 @@ impl From<&RunTask> for TaskDto {
             run: RunDto::from(&t.run),
             ticket: TicketDto::from(&t.ticket),
             project: ProjectDto::from(&t.project),
+            agent: t.agent.as_ref().map(ToString::to_string),
             messages: t.messages.iter().map(MessageDto::from).collect(),
             session: t.session.clone(),
             lease: LeaseDto::from(&t.lease),
@@ -640,7 +1315,11 @@ impl From<&RunTask> for TaskDto {
                 system: t.prompt.system.clone(),
                 memory: t.prompt.memory.clone(),
                 max_tokens: t.prompt.max_tokens,
+                budget_tokens: t.prompt.budget_tokens,
             },
+            guardrails: GuardrailsDto::from(&t.guardrails),
+            sandbox_image: t.sandbox_image.clone(),
+            mcp_servers: t.mcp_servers.iter().map(McpServerDto::from).collect(),
         }
     }
 }
@@ -649,10 +1328,15 @@ impl TryFrom<TaskDto> for RunTask {
     type Error = DomainError;
 
     fn try_from(dto: TaskDto) -> Result<Self, DomainError> {
+        // The image reaches `sbx create -t`: the runtime checks it too, whoever sent it.
+        if let Some(image) = &dto.sandbox_image {
+            crate::work::domain::validate_sandbox_image(image)?;
+        }
         Ok(Self {
             run: dto.run.try_into()?,
             ticket: dto.ticket.try_into()?,
             project: dto.project.try_into()?,
+            agent: dto.agent.as_deref().map(AgentName::new).transpose()?,
             messages: dto
                 .messages
                 .into_iter()
@@ -664,7 +1348,11 @@ impl TryFrom<TaskDto> for RunTask {
                 system: dto.prompt.system,
                 memory: dto.prompt.memory,
                 max_tokens: dto.prompt.max_tokens,
+                budget_tokens: dto.prompt.budget_tokens,
             },
+            guardrails: dto.guardrails.try_into()?,
+            sandbox_image: dto.sandbox_image,
+            mcp_servers: mcp_servers_from(dto.mcp_servers)?,
         })
     }
 }
@@ -674,6 +1362,9 @@ impl TryFrom<TaskDto> for RunTask {
 pub struct ClaimBody {
     /// How many more runs the runtime can take.
     pub free_slots: u32,
+    /// Whether the runtime runs conversation turns; an older runtime omits it (false).
+    #[serde(default)]
+    pub talk: bool,
 }
 
 /// The answer to a heartbeat.
@@ -832,6 +1523,10 @@ pub struct CreateTicketBody {
     /// Whether to send it to work now (`backlog` otherwise).
     #[serde(default)]
     pub send_to_work: bool,
+    /// The key of the workspace ticket it is a child of (S5); a workspace ticket of its own
+    /// workspace, never a project ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 /// The body of `POST /v1/tickets/{key}/messages` and of the first message of a ticket.
@@ -899,6 +1594,9 @@ pub struct RegisterBody {
     pub launchers: Vec<String>,
     /// How many runs at once.
     pub capacity: u32,
+    /// Its public `age` key, which clients encrypt its secrets to (S6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
 }
 
 /// The answer to a registration.
@@ -949,6 +1647,9 @@ pub struct RuntimeDto {
     pub last_seen_at: i64,
     /// Whether it was heard from lately.
     pub online: bool,
+    /// Its public `age` key; none until the runtime gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
 }
 
 impl From<&super::RuntimeView> for RuntimeDto {
@@ -963,8 +1664,137 @@ impl From<&super::RuntimeView> for RuntimeDto {
             registered_at: v.runtime.registered_at,
             last_seen_at: v.runtime.last_seen_at,
             online: v.online,
+            public_key: v.runtime.public_key.clone(),
         }
     }
+}
+
+/// The body of `PUT /v1/runtime/key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutKeyBody {
+    /// The runtime's public `age` key.
+    pub public_key: String,
+}
+
+/// The body of `PUT /v1/secrets/{scope}/{name}`: the secret encrypted to each runtime that may
+/// read it. There is no plaintext field: the orchestrator never takes one.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutSecretBody {
+    /// Runtime name to its armored `age` ciphertext.
+    pub ciphertexts: std::collections::BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for PutSecretBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PutSecretBody")
+            .field("runtimes", &self.ciphertexts.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+/// A secret as the lists show it: never a ciphertext.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretDto {
+    /// What it belongs to: `agent:<name>` or `project:<name>`.
+    pub scope: String,
+    /// Its name (the variable of the run).
+    pub name: String,
+    /// The runtimes that can decrypt it.
+    pub runtimes: Vec<String>,
+    /// When it was first stored, Unix milliseconds.
+    pub created_at: i64,
+    /// When it was last written.
+    pub updated_at: i64,
+}
+
+impl From<&crate::work::domain::SecretSummary> for SecretDto {
+    fn from(secret: &crate::work::domain::SecretSummary) -> Self {
+        Self {
+            scope: secret.scope.to_string(),
+            name: secret.name.to_string(),
+            runtimes: secret.runtimes.clone(),
+            created_at: secret.created_at,
+            updated_at: secret.updated_at,
+        }
+    }
+}
+
+/// A secret of a run as the asking runtime gets it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSecretDto {
+    /// What it belongs to: `agent:<name>` or `project:<name>`.
+    pub scope: String,
+    /// Its name.
+    pub name: String,
+    /// The runtime's own armored ciphertext; null when the secret was not encrypted to it.
+    pub ciphertext: Option<String>,
+}
+
+impl std::fmt::Debug for RunSecretDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunSecretDto")
+            .field("scope", &self.scope)
+            .field("name", &self.name)
+            .field("has_ciphertext", &self.ciphertext.is_some())
+            .finish()
+    }
+}
+
+impl From<&crate::work::domain::RunSecret> for RunSecretDto {
+    fn from(secret: &crate::work::domain::RunSecret) -> Self {
+        Self {
+            scope: secret.scope.to_string(),
+            name: secret.name.to_string(),
+            ciphertext: secret.ciphertext.clone(),
+        }
+    }
+}
+
+impl TryFrom<RunSecretDto> for crate::work::domain::RunSecret {
+    type Error = DomainError;
+
+    fn try_from(dto: RunSecretDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            scope: crate::work::domain::SecretScope::parse(&dto.scope)?,
+            name: crate::work::domain::SecretName::new(&dto.name)?,
+            ciphertext: dto.ciphertext,
+        })
+    }
+}
+
+/// A workspace on the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceDto {
+    /// Its name.
+    pub name: String,
+    /// When it was created, Unix milliseconds.
+    pub created_at: i64,
+    /// The prefix of its own tickets (S5); absent until one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_prefix: Option<String>,
+}
+
+impl From<&crate::work::domain::Workspace> for WorkspaceDto {
+    fn from(workspace: &crate::work::domain::Workspace) -> Self {
+        Self {
+            name: workspace.name.to_string(),
+            created_at: workspace.created_at,
+            key_prefix: workspace
+                .key_prefix
+                .as_ref()
+                .map(|prefix| prefix.as_str().to_owned()),
+        }
+    }
+}
+
+/// The body of `POST /v1/workspaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateWorkspaceBody {
+    /// The new workspace's name.
+    pub name: String,
+    /// The prefix of its own tickets (S5); none leaves the workspace without tickets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_prefix: Option<String>,
 }
 
 /// The body of `POST /v1/tokens`.
@@ -985,6 +1815,54 @@ pub struct CreateRegistrationBody {
     /// How long it stays usable, in seconds (an hour when absent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_seconds: Option<u32>,
+}
+
+/// An entry of the audit trail (S3): who did what, where and how it ended. It never carries a
+/// request body or a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntryDto {
+    /// Its position in the log: pass the last one of a page as `before` for the next.
+    pub id: u64,
+    /// When, Unix milliseconds.
+    pub at: i64,
+    /// The workspace; null for an operator-level action.
+    pub workspace: Option<String>,
+    /// `operator`, `admin`, `member`, `runtime` or `registration`.
+    pub actor_kind: String,
+    /// The actor's id (a token's).
+    pub actor_id: String,
+    /// The actor's label.
+    pub actor_label: String,
+    /// What was done (`agent.create`).
+    pub action: String,
+    /// On what (an agent's name, a ticket key).
+    pub subject: String,
+    /// `ok` or `refused`.
+    pub outcome: String,
+    /// The HTTP status of a refused request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+}
+
+impl From<&AuditEntry> for AuditEntryDto {
+    fn from(entry: &AuditEntry) -> Self {
+        let (outcome, status) = match entry.outcome {
+            AuditOutcome::Ok => ("ok", None),
+            AuditOutcome::Refused(status) => ("refused", Some(status)),
+        };
+        Self {
+            id: entry.id,
+            at: entry.at,
+            workspace: entry.workspace.as_ref().map(ToString::to_string),
+            actor_kind: entry.actor.kind.as_str().to_owned(),
+            actor_id: entry.actor.id.clone(),
+            actor_label: entry.actor.label.clone(),
+            action: entry.action.clone(),
+            subject: entry.subject.clone(),
+            outcome: outcome.to_owned(),
+            status,
+        }
+    }
 }
 
 /// A token just issued.
@@ -1032,6 +1910,579 @@ impl From<&ClaimRequest> for ClaimBody {
     fn from(r: &ClaimRequest) -> Self {
         Self {
             free_slots: r.free_slots,
+            talk: r.talk,
+        }
+    }
+}
+
+/// An agent template on the wire (S12): what a person picks from when creating an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTemplateDto {
+    /// Its name.
+    pub name: String,
+    /// What it is for.
+    pub description: String,
+}
+
+impl From<&crate::work::domain::AgentTemplate> for AgentTemplateDto {
+    fn from(template: &crate::work::domain::AgentTemplate) -> Self {
+        Self {
+            name: template.name.clone(),
+            description: template.description.clone(),
+        }
+    }
+}
+
+/// The body of `POST /agents`: a name, and what replaces what the template gives (S12).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateAgentBody {
+    /// The new agent's name, unique within the workspace.
+    pub name: String,
+    /// The template to start from; the generic one when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Instructions instead of the template's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// A profile instead of the template's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileDto>,
+    /// A provider instead of the profile's (the template's, or `profile`'s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// A model instead of the profile's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// A reasoning effort instead of the profile's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Skills instead of the template's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
+    /// The runs of it that may be active at once, instead of the template's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_runs: Option<u32>,
+    /// How it talks, instead of the template's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub talk: Option<TalkDto>,
+    /// Guardrails instead of the template's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardrails: Option<GuardrailsDto>,
+    /// The sandbox image of the agent (the template has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxDto>,
+    /// The MCP servers of the agent (the template has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<McpServerDto>>,
+    /// The harness of the agent: `lean` or `guided` (the template has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// Where the agent may create tickets from a run (the template has none: the default of its
+    /// level).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_create: Option<String>,
+}
+
+impl CreateAgentBody {
+    /// What the body replaces of its template.
+    ///
+    /// # Errors
+    /// [`DomainError`] naming the field and the value of a bad guardrail.
+    pub fn overrides(&self) -> Result<super::AgentOverrides, DomainError> {
+        Ok(super::AgentOverrides {
+            instructions: self.instructions.clone(),
+            skills: self.skills.clone(),
+            profile: self.profile.clone().map(AgentProfile::from),
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            max_parallel_runs: self.max_parallel_runs,
+            talk: self.talk.as_ref().map(TalkDto::config),
+            talk_settings: self.talk.as_ref().map(TalkDto::settings),
+            sandbox_image: self.sandbox.as_ref().and_then(|s| s.image.clone()),
+            mcp_servers: self.mcp_servers.clone().map(mcp_servers_from).transpose()?,
+            harness: self.harness.clone(),
+            can_create: self
+                .can_create
+                .as_deref()
+                .map(CanCreate::parse)
+                .transpose()?,
+            guardrails: self
+                .guardrails
+                .clone()
+                .map(Guardrails::try_from)
+                .transpose()?,
+        })
+    }
+}
+
+/// The body of `PUT /agents/{agent}`: the whole agent but for what the server owns. `template`,
+/// the times and the workspace are accepted and ignored (an edit never changes the template).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutAgentBody {
+    /// The agent's name; it must be the path's.
+    pub name: String,
+    /// Its instructions.
+    #[serde(default)]
+    pub instructions: String,
+    /// Its profile.
+    pub profile: ProfileDto,
+    /// The skills it loads.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// The runs of it that may be active at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_runs: Option<u32>,
+    /// How it talks.
+    #[serde(default)]
+    pub talk: TalkDto,
+    /// What the platform enforces around its runs (S8).
+    #[serde(default, skip_serializing_if = "GuardrailsDto::is_empty")]
+    pub guardrails: GuardrailsDto,
+    /// Its sandbox: the image its sandboxes start from.
+    #[serde(default, skip_serializing_if = "SandboxDto::is_empty")]
+    pub sandbox: SandboxDto,
+    /// The MCP servers it declares besides `fogon`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServerDto>,
+    /// How much structure its rendered base prompt carries: `lean` or `guided`; absent clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// Where it may create tickets from a run: `none`, `projects` or `workspace`; absent: the
+    /// default of its level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_create: Option<String>,
+    /// Ignored.
+    #[serde(default, skip_serializing)]
+    pub template: Option<String>,
+}
+
+impl PutAgentBody {
+    /// The agent of `workspace` the body describes. The template and the times are the stored
+    /// ones' to keep, so they are left empty here.
+    ///
+    /// # Errors
+    /// [`DomainError`] for an invalid name.
+    pub fn into_agent(self, workspace: WorkspaceName) -> Result<Agent, DomainError> {
+        let mut agent = Agent::new(
+            workspace,
+            AgentName::new(&self.name)?,
+            self.profile.into(),
+            0,
+        );
+        agent.instructions = self.instructions;
+        agent.skills = self.skills;
+        agent.max_parallel_runs = self.max_parallel_runs;
+        agent.talk = self.talk.config();
+        agent.talk_settings = self.talk.settings();
+        agent.guardrails = self.guardrails.try_into()?;
+        agent.sandbox_image = self.sandbox.image;
+        agent.mcp_servers = mcp_servers_from(self.mcp_servers)?;
+        agent.harness = self.harness;
+        agent.can_create = self
+            .can_create
+            .as_deref()
+            .map(CanCreate::parse)
+            .transpose()?;
+        Ok(agent)
+    }
+}
+
+/// The body that names an agent: `PUT /projects/{project}/default-agent` and
+/// `PUT /tickets/{key}/agent`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRefBody {
+    /// The agent's name.
+    pub agent: String,
+}
+
+// ---- triggers (S13, D159)
+
+/// A trigger as the API shows it: never its secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerDto {
+    /// Its name.
+    pub name: String,
+    /// Where its events come from (`github`).
+    pub source: String,
+    /// The agent it wakes.
+    pub agent: String,
+    /// The project its tickets belong to.
+    pub project: String,
+    /// The repositories it listens to; none means every one.
+    pub repos: Vec<String>,
+    /// The events it reacts to.
+    pub events: Vec<String>,
+    /// The ticket title template.
+    pub title: String,
+    /// The ticket description template.
+    pub body: String,
+    /// The path of its webhook on the orchestrator.
+    pub webhook_path: String,
+    /// When it was created, Unix milliseconds.
+    pub created_at: i64,
+}
+
+impl From<&Trigger> for TriggerDto {
+    fn from(trigger: &Trigger) -> Self {
+        Self {
+            name: trigger.name.to_string(),
+            source: trigger.source.as_str().to_owned(),
+            agent: trigger.agent.to_string(),
+            project: trigger.project.clone(),
+            repos: trigger.repos.clone(),
+            events: trigger.events.clone(),
+            title: trigger.title.clone(),
+            body: trigger.body.clone(),
+            webhook_path: format!(
+                "/v1/workspaces/{}/triggers/{}/{}",
+                trigger.workspace,
+                trigger.name,
+                trigger.source.as_str()
+            ),
+            created_at: trigger.created_at,
+        }
+    }
+}
+
+impl TriggerDto {
+    /// The trigger of `workspace` this shows.
+    ///
+    /// # Errors
+    /// [`DomainError`] for a trigger the domain would not accept.
+    pub fn into_trigger(self, workspace: WorkspaceName) -> Result<Trigger, DomainError> {
+        Trigger::new(
+            workspace,
+            TriggerName::new(&self.name)?,
+            TriggerSource::parse(&self.source)?,
+            AgentName::new(&self.agent)?,
+            &self.project,
+            &self.repos,
+            &self.events,
+            &self.title,
+            &self.body,
+            self.created_at,
+        )
+    }
+}
+
+impl From<&Trigger> for PutTriggerBody {
+    fn from(trigger: &Trigger) -> Self {
+        Self {
+            source: trigger.source.as_str().to_owned(),
+            agent: trigger.agent.to_string(),
+            project: trigger.project.clone(),
+            repos: trigger.repos.clone(),
+            events: trigger.events.clone(),
+            title: trigger.title.clone(),
+            body: trigger.body.clone(),
+        }
+    }
+}
+
+/// The body of `PUT /triggers/{name}`: the whole configuration of the trigger. Never a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutTriggerBody {
+    /// Where its events come from; only `github`.
+    pub source: String,
+    /// The agent it wakes.
+    pub agent: String,
+    /// The project its tickets belong to.
+    pub project: String,
+    /// The repositories, `owner/name`; none means every one.
+    #[serde(default)]
+    pub repos: Vec<String>,
+    /// The events, `kind` or `kind.action`.
+    #[serde(default)]
+    pub events: Vec<String>,
+    /// The ticket title template; empty takes the default.
+    #[serde(default)]
+    pub title: String,
+    /// The ticket description template; empty takes the default.
+    #[serde(default)]
+    pub body: String,
+}
+
+impl PutTriggerBody {
+    /// The trigger of `workspace` called `name` the body describes, created at `now`.
+    ///
+    /// # Errors
+    /// [`DomainError`] for an invalid name, source, event, repository or template.
+    pub fn into_trigger(
+        self,
+        workspace: WorkspaceName,
+        name: &str,
+        now: i64,
+    ) -> Result<Trigger, DomainError> {
+        Trigger::new(
+            workspace,
+            TriggerName::new(name)?,
+            TriggerSource::parse(&self.source)?,
+            AgentName::new(&self.agent)?,
+            &self.project,
+            &self.repos,
+            &self.events,
+            &self.title,
+            &self.body,
+            now,
+        )
+    }
+}
+
+/// The answer of `PUT /triggers/{name}`: the trigger, and its webhook secret only when this call
+/// created it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedTriggerDto {
+    /// The trigger.
+    pub trigger: TriggerDto,
+    /// The secret to give GitHub, shown once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+}
+
+// ---- conversations (S9, D145)
+
+/// A conversation with an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationDto {
+    /// Its id.
+    pub id: String,
+    /// Its workspace.
+    pub workspace: String,
+    /// The agent that answers.
+    pub agent: String,
+    /// The project it is about; absent for the whole workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Its title.
+    pub title: String,
+    /// The provider session its turns resume; absent until the first turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_session: Option<String>,
+    /// `open` or `closed`.
+    pub status: String,
+    /// Whether it closed because its agent was deleted (D152); absent (false) otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_deleted: bool,
+    /// When it was opened.
+    pub created_at: i64,
+    /// The last change.
+    pub updated_at: i64,
+    /// The tokens (input plus output) its turns have spent; zero from an older orchestrator.
+    #[serde(default)]
+    pub spent_tokens: u64,
+    /// The tokens it may spend; the default budget from an older orchestrator.
+    #[serde(default = "default_talk_budget")]
+    pub budget_tokens: u64,
+}
+
+fn default_talk_budget() -> u64 {
+    DEFAULT_TALK_BUDGET_TOKENS
+}
+
+impl From<&Conversation> for ConversationDto {
+    fn from(c: &Conversation) -> Self {
+        Self {
+            id: c.id.to_string(),
+            workspace: c.workspace.to_string(),
+            agent: c.agent.to_string(),
+            project: c.project.clone(),
+            title: c.title.clone(),
+            provider_session: c.provider_session.clone(),
+            status: c.status.as_str().to_owned(),
+            agent_deleted: c.agent_deleted,
+            created_at: c.created_at,
+            updated_at: c.updated_at,
+            spent_tokens: c.spent_tokens,
+            budget_tokens: c.budget_tokens,
+        }
+    }
+}
+
+impl TryFrom<ConversationDto> for Conversation {
+    type Error = DomainError;
+
+    fn try_from(dto: ConversationDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            id: ConversationId::new(dto.id),
+            workspace: WorkspaceName::new(&dto.workspace)?,
+            agent: AgentName::new(&dto.agent)?,
+            project: dto.project,
+            title: dto.title,
+            provider_session: dto.provider_session,
+            status: ConversationStatus::parse(&dto.status)?,
+            agent_deleted: dto.agent_deleted,
+            created_at: dto.created_at,
+            updated_at: dto.updated_at,
+            spent_tokens: dto.spent_tokens,
+            budget_tokens: dto.budget_tokens,
+        })
+    }
+}
+
+/// A message of a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationMessageDto {
+    /// Its conversation's id.
+    pub conversation: String,
+    /// Its place in the thread, from 1.
+    pub seq: u32,
+    /// `human` or `agent`.
+    pub author: String,
+    /// The text.
+    pub text: String,
+    /// When.
+    pub at: i64,
+}
+
+impl From<&ConversationMessage> for ConversationMessageDto {
+    fn from(m: &ConversationMessage) -> Self {
+        Self {
+            conversation: m.conversation.to_string(),
+            seq: m.seq,
+            author: m.author.as_str().to_owned(),
+            text: m.text.clone(),
+            at: m.at,
+        }
+    }
+}
+
+impl TryFrom<ConversationMessageDto> for ConversationMessage {
+    type Error = DomainError;
+
+    fn try_from(dto: ConversationMessageDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            conversation: ConversationId::new(dto.conversation),
+            seq: dto.seq,
+            author: Author::parse(&dto.author)?,
+            text: dto.text,
+            at: dto.at,
+        })
+    }
+}
+
+/// The body of `POST /v1/conversations`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenConversationBody {
+    /// The agent that answers.
+    pub agent: String,
+    /// The project it is about; absent for the whole workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The title; absent takes the default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// The body of `POST /v1/conversations/{conversation}/messages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostConversationMessageBody {
+    /// The text.
+    pub text: String,
+}
+
+// ---- ticket proposals (S9, T5.4)
+
+/// What a proposed ticket says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedTicketDto {
+    /// One line.
+    pub title: String,
+    /// What to do and why.
+    #[serde(default)]
+    pub description: String,
+    /// How a person will know it is done.
+    pub acceptance_criteria: Vec<String>,
+}
+
+impl From<&ProposedTicket> for ProposedTicketDto {
+    fn from(t: &ProposedTicket) -> Self {
+        Self {
+            title: t.title.clone(),
+            description: t.description.clone(),
+            acceptance_criteria: t.acceptance_criteria.clone(),
+        }
+    }
+}
+
+/// A child of a proposal: a ticket for one project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedChildDto {
+    /// The project.
+    pub project: String,
+    /// One line.
+    pub title: String,
+    /// What to do and why.
+    #[serde(default)]
+    pub description: String,
+    /// How a person will know it is done.
+    pub acceptance_criteria: Vec<String>,
+}
+
+/// The ticket a confirmed proposal made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalTicketDto {
+    /// Its project.
+    pub project: String,
+    /// Its key.
+    pub key: String,
+}
+
+/// A proposal of a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalDto {
+    /// Its id.
+    pub id: String,
+    /// Its conversation.
+    pub conversation: String,
+    /// `pending`, `confirmed` or `rejected`.
+    pub status: String,
+    /// The ticket (the parent, for a conversation of the whole workspace).
+    pub ticket: ProposedTicketDto,
+    /// The tickets for other projects.
+    pub children: Vec<ProposedChildDto>,
+    /// The tickets a confirmation made, in order; empty until then.
+    pub tickets: Vec<ProposalTicketDto>,
+    /// The key of the workspace ticket a confirmation of a whole-workspace proposal made as the
+    /// parent of `tickets` (S5); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// When it was proposed.
+    pub created_at: i64,
+    /// When a person decided it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<i64>,
+}
+
+impl From<&ProposalView> for ProposalDto {
+    fn from(view: &ProposalView) -> Self {
+        let p = &view.proposal;
+        Self {
+            id: p.id.to_string(),
+            conversation: p.conversation.to_string(),
+            status: p.status.as_str().to_owned(),
+            ticket: ProposedTicketDto::from(&p.ticket),
+            children: p
+                .children
+                .iter()
+                .map(|c| ProposedChildDto {
+                    project: c.project.clone(),
+                    title: c.ticket.title.clone(),
+                    description: c.ticket.description.clone(),
+                    acceptance_criteria: c.ticket.acceptance_criteria.clone(),
+                })
+                .collect(),
+            tickets: view
+                .tickets
+                .iter()
+                .map(|t| ProposalTicketDto {
+                    project: t.project.clone(),
+                    key: t.key.to_string(),
+                })
+                .collect(),
+            parent: view.parent.as_ref().map(ToString::to_string),
+            created_at: p.created_at,
+            decided_at: p.decided_at,
         }
     }
 }

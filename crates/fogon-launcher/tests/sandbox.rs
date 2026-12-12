@@ -78,3 +78,38 @@ fn the_example_file_parses_to_the_defaults() {
     let example = SandboxConfig::parse(text, &home()).unwrap();
     assert_eq!(example, SandboxConfig::defaults(&home()));
 }
+
+#[test]
+fn the_vm_limits_default_to_four_running_and_fifteen_idle_minutes() {
+    let config = SandboxConfig::parse("", &home()).unwrap();
+    assert_eq!(config.max_vms, 4);
+    assert_eq!(config.idle_stop_minutes, 15);
+}
+
+#[test]
+fn the_vm_limits_are_read_and_checked() {
+    let config = SandboxConfig::parse("max_vms: 2\nidle_stop_minutes: 0\n", &home()).unwrap();
+    assert_eq!(config.max_vms, 2);
+    assert_eq!(config.idle_stop_minutes, 0, "zero never stops a sandbox");
+    for text in [
+        "max_vms: 0\n",
+        "max_vms: 65\n",
+        "idle_stop_minutes: 10081\n",
+    ] {
+        let error = SandboxConfig::parse(text, &home()).unwrap_err().to_string();
+        assert!(
+            error.contains("max_vms") || error.contains("idle_stop_minutes"),
+            "{text}: {error}"
+        );
+    }
+}
+
+#[test]
+fn strict_egress_is_off_unless_the_file_turns_it_on() {
+    assert!(!SandboxConfig::parse("", &home()).unwrap().strict_egress);
+    assert!(
+        SandboxConfig::parse("strict_egress: true\n", &home())
+            .unwrap()
+            .strict_egress
+    );
+}

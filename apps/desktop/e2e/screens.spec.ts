@@ -1,6 +1,8 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureWidths } from "./captures.ts";
-import { Daemon, type GithubWorld, Kitchen, type World } from "./harness.ts";
+import { message, mockConversation, proposal } from "./conversations.ts";
+import { Daemon, type GithubWorld, Kitchen, LocalKitchen, type World } from "./harness.ts";
+import { mockSecrets } from "./secrets.ts";
 
 // The screens harness of the design loop (odd/tasks/desktop-design-system.md, T1): every route of the app with
 // realistic content from the real `fogond` and the orchestrator, captured in both themes at three window widths
@@ -255,31 +257,84 @@ test("captures the chat home with no projects", async ({ page }) => {
   }
 });
 
+test("captures the sidebar with two workspaces and switches to the empty one", async ({ page }) => {
+  test.setTimeout(180_000);
+  // The orchestrator has a second workspace, `acme`, with no project of this factory in it: the selector shows up.
+  const kitchen = new Kitchen([], async (world) => {
+    await world.api("POST", "/v1/workspaces", { name: "acme" });
+  });
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await page.goto("/chat/fogon");
+    const workspace = page.getByRole("combobox", { name: "Workspace" });
+    await expect(workspace).toBeVisible({ timeout: 30_000 });
+    await expect(workspace).toContainText("default");
+    const projects = page.getByRole("navigation", { name: "Projects" });
+    await expect(projects.getByRole("link", { name: /fogon/ })).toBeVisible();
+    await capture(page, "sidebar-workspaces", async () => {
+      // On the rail (below 1100 px) there is no room for the selector: it comes back with the expanded sidebar.
+      await expect(projects.getByRole("link", { name: /fogon/ })).toBeVisible();
+    });
+
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await workspace.click();
+    await page.getByRole("option", { name: "acme" }).click();
+    await expect(page.getByText("No projects yet")).toBeVisible();
+    await expect(projects.getByRole("link", { name: /fogon/ })).toHaveCount(0);
+  } finally {
+    kitchen.stop();
+  }
+});
+
 test("captures every screen of a kitchen in service", async ({ page }) => {
   test.setTimeout(300_000);
-  const replies = [
-    "Hola Andrew. FOGO-2 is on the agent's burner: the hero is done and the pricing section is next.",
-    "Done: FOGO-4 is at the pass with its pull request. The checks are green; it is yours to merge or send back.",
-  ];
-  const kitchen = new Kitchen(replies, serviceSeed);
+  const kitchen = new Kitchen([], serviceSeed);
   try {
     await kitchen.start();
     await kitchen.daemon.provideTo(page);
     await page.setViewportSize({ width: 1440, height: HEIGHT });
 
-    // Chat: two exchanges with the agent after its note with a card.
+    // Chat: a conversation with the agent that ends in a ticket proposal waiting for the person, then the same
+    // conversation once it spent its budget and the proposal was confirmed.
+    const minutes = (ago: number) => new Date(Date.now() - ago * 60_000);
+    const state = {
+      messages: [
+        message(1, "human", "How is the landing going?", minutes(30)),
+        message(
+          2,
+          "agent",
+          "FOGO-2 is on the burner: the hero is done and the pricing section is next.",
+          minutes(29),
+        ),
+        message(
+          3,
+          "human",
+          "The sync gives up on the first error. Can you do something?",
+          minutes(5),
+        ),
+        message(4, "agent", "Yes. I wrote it up as a ticket: confirm it and I start.", minutes(4)),
+      ],
+      proposals: [proposal()],
+      spent: 74_000,
+      budget: 200_000,
+    };
+    await mockConversation(page, state);
     await page.goto("/chat/fogon");
     const thread = page.getByRole("list", { name: "Conversation" });
-    await kitchen.waitForFirstPoll();
-    for (const [at, text] of ["How is the landing going?", "And the badge?"].entries()) {
-      await page.getByLabel("Message").fill(text);
-      await page.getByRole("button", { name: "Send" }).click();
-      await expect(thread.getByText(text)).toBeVisible();
-      await kitchen.finishTurn();
-      await expect(thread.getByText(replies[at] ?? "")).toBeVisible({ timeout: 30_000 });
-    }
     await capture(page, "chat", async () => {
-      await expect(thread.getByText(replies[1] ?? "")).toBeVisible();
+      await expect(thread.getByText("Yes. I wrote it up as a ticket")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Confirm" })).toBeVisible();
+    });
+    state.proposals = [
+      proposal({ status: "confirmed", tickets: [{ project: "fogon", key: "FOGO-9" }] }),
+    ];
+    state.spent = 200_000;
+    await page.goto("/chat/fogon");
+    await capture(page, "chat-budget", async () => {
+      await expect(page.getByRole("link", { name: "FOGO-9" })).toBeVisible();
+      await expect(page.getByLabel("Message")).toBeDisabled();
     });
 
     await queueTodos(kitchen.orchestratorWorld);
@@ -309,6 +364,211 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
     });
 
     await captureStates(page);
+  } finally {
+    kitchen.stop();
+  }
+});
+
+/**
+ * A workspace with three agents besides the one the project came with: a reviewer that talks and has limits, an
+ * architect, and a plain one from the generic template. The first two work on the project `fogon`.
+ */
+async function agentsSeed(world: World): Promise<void> {
+  await world.api("POST", "/v1/agents", {
+    name: "reviewer",
+    template: "generic",
+    instructions:
+      "You review pull requests. Read the diff and the ticket, say what to change and why, and approve only what meets the criteria.\n\nNever merge: merging is the human's decision.",
+    skills: ["qa", "security"],
+    profile: { provider: "claude-code", model: "opus", effort: "high" },
+    max_parallel_runs: 2,
+    talk: { enabled: true },
+    sandbox: { image: "fogon-sandbox:gpu" },
+    guardrails: { network: { allow: ["registry.example.com", "*.cdn.example.org"] } },
+    mcp_servers: [
+      {
+        name: "acme",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@acme/mcp"],
+        install: "npm i -g @acme/mcp",
+        secrets: ["ACME_TOKEN"],
+        tools: ["search", "read-page"],
+      },
+      {
+        name: "docs",
+        transport: "http",
+        url: "https://docs.example.com/mcp",
+        tools: ["read"],
+      },
+    ],
+  });
+  await world.api("POST", "/v1/agents", {
+    name: "architect",
+    template: "generic",
+    skills: ["architecture"],
+    profile: { provider: "claude-code", model: "sonnet" },
+  });
+  await world.api("POST", "/v1/agents", { name: "docs-writer", template: "generic" });
+  await world.api("PUT", "/v1/projects/fogon/agents/reviewer");
+  await world.api("PUT", "/v1/projects/fogon/agents/architect");
+}
+
+test("captures the agents screen, its create dialog and edit panel, and the project's agents", async ({
+  page,
+}) => {
+  test.setTimeout(300_000);
+  const kitchen = new Kitchen([], agentsSeed);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+
+    const table = page.getByRole("table", { name: "Agents" });
+    await page.goto("/agents");
+    await expect(table.getByText("docs-writer")).toBeVisible({ timeout: 30_000 });
+    await capture(page, "agents", async () => {
+      await expect(table.getByText("reviewer")).toBeVisible();
+      await expect(table.getByText("claude-code · opus")).toBeVisible();
+    });
+
+    // The edit panel: beside the list from 1100 px, over it below.
+    await page.goto("/agents/reviewer");
+    const panel = page.getByRole("region", { name: "reviewer" });
+    await capture(page, "agents-edit", async () => {
+      await expect(panel.getByLabel("Instructions")).toBeVisible({ timeout: 30_000 });
+      await expect(panel.getByLabel("Skills")).toHaveValue("qa, security");
+      await expect(panel.getByLabel("Sandbox image")).toHaveValue("fogon-sandbox:gpu");
+      await expect(panel.getByLabel("Allowed hosts")).toHaveValue(
+        "*.cdn.example.org, registry.example.com",
+      );
+      const servers = panel.getByRole("list", { name: "MCP servers" });
+      await expect(servers.getByText("Always on")).toBeVisible();
+      await expect(servers.getByText("stdio npx -y @acme/mcp")).toBeVisible();
+      await expect(servers.getByText("http https://docs.example.com/mcp")).toBeVisible();
+    });
+    // The same panel scrolled to its MCP servers, below the fold at every width.
+    await capture(page, "agents-mcp", async () => {
+      const servers = panel.getByRole("list", { name: "MCP servers" });
+      // A resize re-renders the panel: retry until the list stays put in view.
+      await expect(async () => {
+        await servers.evaluate((list) => list.scrollIntoView({ block: "center" }));
+        await expect(servers.getByText("stdio npx -y @acme/mcp")).toBeInViewport();
+      }).toPass({ timeout: 30_000 });
+    });
+
+    // The create dialog, open on the generic template.
+    await page.goto("/agents");
+    await expect(table.getByText("docs-writer")).toBeVisible({ timeout: 30_000 });
+    await capture(page, "agents-create", async () => {
+      const dialog = page.getByRole("dialog", { name: "New agent" });
+      if (!(await dialog.isVisible())) {
+        await page.getByRole("button", { name: "New agent" }).click();
+      }
+      await expect(dialog.getByRole("combobox", { name: "Template" })).toContainText("generic");
+      await dialog.getByLabel("Name").fill("release-notes");
+    });
+    await page.keyboard.press("Escape");
+
+    // The project's settings: which agents work on it, and its default.
+    await page.goto("/projects/fogon");
+    const rows = page.getByRole("list", { name: "Agents of the project" });
+    await capture(page, "project-agents", async () => {
+      await expect(rows.getByText("reviewer")).toBeVisible({ timeout: 30_000 });
+      await expect(rows.getByText("docs-writer")).toBeVisible();
+    });
+  } finally {
+    kitchen.stop();
+  }
+});
+
+test("captures the secrets screen with a pending secret and its set form (S6)", async ({
+  page,
+}) => {
+  test.setTimeout(300_000);
+  const kitchen = new Kitchen([], agentsSeed);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    const hours = (ago: number) => new Date(Date.now() - ago * 3_600_000).toISOString();
+    await mockSecrets(page, {
+      runtimes: [
+        { name: "mac-mini", online: true, has_key: true },
+        { name: "vps-eu", online: true, has_key: true },
+        { name: "laptop", online: false, has_key: false },
+      ],
+      secrets: [
+        {
+          scope: "project:fogon",
+          name: "DEPLOY_TOKEN",
+          runtimes: ["mac-mini"],
+          updated_at: hours(30),
+        },
+        {
+          scope: "project:fogon",
+          name: "SENTRY_DSN",
+          runtimes: ["mac-mini", "vps-eu"],
+          updated_at: hours(70),
+        },
+        {
+          scope: "agent:reviewer",
+          name: "GH_TOKEN",
+          runtimes: ["mac-mini", "vps-eu"],
+          updated_at: hours(5),
+        },
+      ],
+    });
+    const table = page.getByRole("table", { name: "Secrets" });
+    await page.goto("/secrets");
+    await capture(page, "secrets", async () => {
+      await expect(table.getByText("DEPLOY_TOKEN")).toBeVisible({ timeout: 30_000 });
+      await expect(table.getByText("Pending for vps-eu")).toBeVisible();
+    });
+
+    // The form: a masked value and the runtimes that can open it.
+    await capture(page, "secrets-new", async () => {
+      const dialog = page.getByRole("dialog", { name: "New secret" });
+      if (!(await dialog.isVisible())) {
+        await page.getByRole("button", { name: "New secret" }).click();
+      }
+      await dialog.getByLabel("Name").fill("STRIPE_KEY");
+      await dialog.getByLabel("Value").fill("not-a-real-secret");
+      await expect(dialog.getByRole("checkbox", { name: /mac-mini/ })).toBeChecked();
+    });
+  } finally {
+    kitchen.stop();
+  }
+});
+
+test("captures the agent's memory proposals waiting for a person (D146)", async ({ page }) => {
+  test.setTimeout(300_000);
+  const now = Math.floor(Date.now() / 1000);
+  const kitchen = new LocalKitchen([
+    {
+      text: "Check the migration plan before reviewing anything else in a schema change.",
+      ticket: "FOGO-12",
+      at: now - 3_600,
+    },
+    {
+      text: "Ask for the rollback plan on every migration, and say so in the first comment.",
+      ticket: "FOGO-15",
+      at: now - 900,
+    },
+    { text: "Prefer short commit messages.", ticket: "FOGO-15", at: now - 600 },
+  ]);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await page.goto("/agents/reviewer");
+    const panel = page.getByRole("region", { name: "reviewer" });
+    await capture(page, "agents-memory", async () => {
+      const proposals = panel.getByRole("list", { name: "Memory proposals" });
+      await expect(proposals.getByText("Prefer short commit messages.")).toBeVisible({
+        timeout: 30_000,
+      });
+    });
   } finally {
     kitchen.stop();
   }

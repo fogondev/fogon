@@ -14,6 +14,6 @@ pub use in_memory::InMemoryStore;
 pub use portable::{Exported, Imported};
 pub use requests::{
     BrasaError, CloseReport, CloseTask, Consolidate, Consolidated, Lesson, LessonFate, LessonLink,
-    Note, Recall, SweepReport,
+    Note, Propose, Recall, SweepReport,
 };
 pub use service::Brasa;

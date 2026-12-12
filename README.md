@@ -22,8 +22,9 @@ Fogón is an open source software kitchen: a desktop app and CLI where a develop
   say what failed.
 - **Lean or guided.** The harness profile (`lean` for frontier models, `guided` for small ones) is chosen per agent
   profile.
-- **Multi-provider.** Claude Code, Codex and Gemini sit behind ports, as do the orchestrator, the
-  runtime and the memory.
+- **Ports and adapters.** The provider, the orchestrator, the runtime and the memory sit behind ports.
+  Claude Code is the only provider that runs today; another one joins only when it passes the
+  driver's conformance suite (D147), so `fogon init` does not offer Codex.
 
 The design, and why it changed from a brigade of roles, is in [`docs/DESIGN.md`](docs/DESIGN.md) (in Spanish).
 
@@ -110,6 +111,18 @@ make check
 `make check` runs formatting, clippy (warnings are errors), tests (nextest and doctests), coverage (at least 80%
 of lines), cargo-deny (advisories, licenses, sources), unused dependencies, spelling, the architecture rules and
 the docs.
+
+### Versions
+
+Fogón has one version, CalVer `YYYY.M.N`: the year, the month without a leading zero, and the release of that month
+counted from 0 (`2026.12.0`, then `2026.12.1`, then `2027.1.0`). The crates take it from `[workspace.package]` in
+`Cargo.toml`; the desktop app's `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` repeat it,
+and `apps/desktop/src/version.test.ts` fails when they differ. To release, change all four, run `cargo check` in
+both workspaces to refresh the lockfiles, and tag the merge commit `v<version>`.
+
+It shows with the commit it was built from: `fogon --version` (`fogon 2026.12.0 (7a53b88)`), `version` in fogond's
+`/v1/health`, and the last line of the desktop app's sidebar. Each contract under `.fogon/contracts/` keeps its own
+SemVer `info.version`.
 
 ## License
 

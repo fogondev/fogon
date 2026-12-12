@@ -125,6 +125,17 @@ export function SyncFlow({ onClose, done }: { onClose: () => void; done?: ReactN
           </ul>
         </Notice>
       ) : null}
+      {(current.notes ?? []).length > 0 ? (
+        <Notice tone="warning" title="Before you sync">
+          <ul className="list-disc pl-4">
+            {(current.notes ?? []).map((note) => (
+              <li key={note}>
+                <SafeText text={note} />
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      ) : null}
       {current.empty ? (
         <p className="text-ink-muted">The orchestrator is up to date: there is nothing to sync.</p>
       ) : (

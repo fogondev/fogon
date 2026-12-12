@@ -1,17 +1,18 @@
 //! `fogon sync` as "apply the configuration": the plan, its fingerprint and the apply, against a
 //! fake orchestrator that keeps projects in memory.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
-
-use std::sync::Mutex;
-
-use async_trait::async_trait;
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::assert_is_empty,
+    clippy::await_holding_lock
+)] // test code may panic
 
 use super::*;
 use crate::factory::domain::{
     AgentProfileDraft, Factory, FactoryDraft, LimitsDraft, ProjectDraft, RepoDraft,
 };
-use crate::work::application::WorkError;
+use crate::work::domain::AgentName;
 use crate::work::domain::Project as WorkProject;
 
 struct NoVars;
@@ -38,40 +39,13 @@ impl SkillPack for NoSkills {
     }
 }
 
-/// The projects of an orchestrator, in memory; `fail_on` makes the write of that project fail.
-#[derive(Default)]
-struct Fake {
-    projects: Mutex<Vec<WorkProject>>,
-    fail_on: Mutex<Option<String>>,
-    writes: Mutex<Vec<String>>,
-    /// Projects that already have tickets.
-    with_tickets: Mutex<Vec<String>>,
-}
+/// The orchestrator, in memory: the fake of the apply tests, which behaves like the control plane
+/// where it matters (a project apply copies its profile onto its default agent).
+type Fake = super::apply_tests::Fake;
 
-#[async_trait]
-impl ConfigTarget for Fake {
-    async fn projects(&self) -> Result<Vec<WorkProject>, WorkError> {
-        Ok(self.projects.lock().unwrap().clone())
-    }
-
-    async fn apply_project(&self, project: WorkProject) -> Result<(), WorkError> {
-        if self.fail_on.lock().unwrap().as_deref() == Some(project.name.as_str()) {
-            return Err(WorkError::Unavailable("down".to_owned()));
-        }
-        self.writes.lock().unwrap().push(project.name.clone());
-        let mut projects = self.projects.lock().unwrap();
-        projects.retain(|existing| existing.name != project.name);
-        projects.push(project);
-        Ok(())
-    }
-
-    async fn has_tickets(&self, project: &str) -> Result<bool, WorkError> {
-        Ok(self
-            .with_tickets
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|p| p == project))
+impl Fake {
+    fn projects(&self) -> std::sync::MutexGuard<'_, super::apply_tests::State> {
+        self.0.lock().unwrap()
     }
 }
 
@@ -138,7 +112,7 @@ async fn an_empty_orchestrator_plans_every_project_as_a_create() {
         [(PlanAction::Create, "fogon"), (PlanAction::Create, "web")]
     );
     // Nothing is written by planning.
-    assert!(fake.writes.lock().unwrap().is_empty());
+    assert!(fake.projects().writes.is_empty());
 }
 
 #[tokio::test]
@@ -236,10 +210,10 @@ async fn what_the_file_does_not_set_is_kept_from_the_orchestrator() {
         .await
         .unwrap();
     {
-        let mut projects = fake.projects.lock().unwrap();
-        projects[0].max_concurrent_runs = 3;
-        projects[0].profile.label = Some("mac".to_owned());
-        projects[0].profile.retry_lost = true;
+        let mut state = fake.projects();
+        state.projects[0].max_concurrent_runs = 3;
+        state.projects[0].profile.label = Some("mac".to_owned());
+        state.projects[0].profile.retry_lost = true;
     }
     let plan = plan_sync(&ctx(&factory, &fake)).await.unwrap();
     assert!(plan.changes.is_empty(), "{plan:?}");
@@ -248,7 +222,7 @@ async fn what_the_file_does_not_set_is_kept_from_the_orchestrator() {
 #[tokio::test]
 async fn a_project_only_the_orchestrator_has_is_a_warning_and_is_left_alone() {
     let (factory, fake) = (factory(draft()), Fake::default());
-    fake.projects.lock().unwrap().push(WorkProject::new(
+    fake.projects().projects.push(WorkProject::new(
         "old",
         crate::work::domain::KeyPrefix::new("OLD").unwrap(),
         crate::work::domain::AgentProfile::new("claude-code"),
@@ -262,7 +236,7 @@ async fn a_project_only_the_orchestrator_has_is_a_warning_and_is_left_alone() {
 #[tokio::test]
 async fn a_prefix_another_project_has_in_the_orchestrator_blocks_the_plan() {
     let (factory, fake) = (factory(draft()), Fake::default());
-    fake.projects.lock().unwrap().push(WorkProject::new(
+    fake.projects().projects.push(WorkProject::new(
         "other",
         crate::work::domain::KeyPrefix::new("FOGO").unwrap(),
         crate::work::domain::AgentProfile::new("claude-code"),
@@ -272,7 +246,7 @@ async fn a_prefix_another_project_has_in_the_orchestrator_blocks_the_plan() {
     assert!(plan.blockers[0].contains("FOGO"), "{:?}", plan.blockers);
     let refused = apply_sync(&ctx(&factory, &fake), &plan.fingerprint).await;
     assert!(matches!(refused, Err(SyncError::Blocked(_))));
-    assert!(fake.writes.lock().unwrap().is_empty());
+    assert!(fake.projects().writes.is_empty());
 }
 
 #[tokio::test]
@@ -283,7 +257,7 @@ async fn a_stale_fingerprint_writes_nothing() {
         refused,
         Err(SyncError::FingerprintMismatch { .. })
     ));
-    assert!(fake.writes.lock().unwrap().is_empty());
+    assert!(fake.projects().writes.is_empty());
 }
 
 #[tokio::test]
@@ -311,7 +285,7 @@ fn factory_of(draft: FactoryDraft) -> &'static Factory {
 #[tokio::test]
 async fn the_first_failure_stops_the_apply_and_the_report_says_what_was_done() {
     let (factory, fake) = (factory(draft()), Fake::default());
-    *fake.fail_on.lock().unwrap() = Some("web".to_owned());
+    fake.projects().fail_on = Some("web".to_owned());
     let plan = plan_sync(&ctx(&factory, &fake)).await.unwrap();
     let report = apply_sync(&ctx(&factory, &fake), &plan.fingerprint)
         .await
@@ -341,7 +315,7 @@ async fn a_key_prefix_change_on_a_project_with_tickets_is_a_blocker_of_the_plan(
     apply_sync(&ctx(&first, &fake), &plan.fingerprint)
         .await
         .unwrap();
-    fake.with_tickets.lock().unwrap().push("web".to_owned());
+    fake.projects().with_tickets.push("web".to_owned());
 
     let mut changed = draft();
     changed.projects[1].key_prefix = Some("SITE".into());
@@ -362,8 +336,330 @@ async fn a_key_prefix_change_on_a_project_with_tickets_is_a_blocker_of_the_plan(
         plan.changes
     );
     // Without tickets the same change is an ordinary update.
-    fake.with_tickets.lock().unwrap().clear();
+    fake.projects().with_tickets.clear();
     let plan = plan_sync(&ctx(&second, &fake)).await.unwrap();
     assert!(plan.blockers.is_empty(), "{plan:?}");
     assert!(plan.changes.iter().any(|change| change.subject == "web"));
+}
+
+// ---- T2.4c: the legacy definitions become agents and assignments (D139)
+
+async fn applied(factory: &Factory, fake: &Fake) -> ApplyReport {
+    let plan = plan_sync(&ctx(factory, fake)).await.unwrap();
+    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+    let report = apply_sync(&ctx(factory, fake), &plan.fingerprint)
+        .await
+        .unwrap();
+    assert_eq!(report.failure, None);
+    report
+}
+
+#[tokio::test]
+async fn a_legacy_profile_in_use_becomes_one_agent_the_default_of_its_projects() {
+    let (factory, fake) = (factory(draft()), Fake::default());
+    let plan = plan_sync(&ctx(&factory, &fake)).await.unwrap();
+    // The agent first, then the projects.
+    assert_eq!(
+        plan.agent_changes
+            .iter()
+            .map(|c| (c.kind, c.verb(), c.subject.as_str()))
+            .collect::<Vec<_>>(),
+        [("agent", "create", "default")]
+    );
+    let report = applied(&factory, &fake).await;
+    assert_eq!(
+        report.lines,
+        [
+            "create agent default",
+            "create project fogon",
+            "create project web"
+        ]
+    );
+    let state = fake.projects();
+    let names: Vec<_> = state.agents.iter().map(|a| a.name.to_string()).collect();
+    assert_eq!(names, ["default"]);
+    let agent = &state.agents[0];
+    assert_eq!(agent.profile.model.as_deref(), Some("opus"));
+    assert_eq!(agent.profile.limits_minutes, Some(60));
+    for project in &state.projects {
+        assert_eq!(project.default_agent.as_ref(), Some(&agent.name));
+        assert!(state.assigned[&project.name].contains(&agent.name));
+        // The rendered prompt is the project's own, byte for byte what the plan carried.
+        assert!(
+            project
+                .profile
+                .system_prompt
+                .as_deref()
+                .unwrap()
+                .contains(&format!("project \"{}\"", project.name))
+        );
+    }
+    drop(state);
+    let again = plan_sync(&ctx(&factory, &fake)).await.unwrap();
+    assert!(again.is_empty(), "{again:?}");
+}
+
+#[tokio::test]
+async fn an_agent_edited_in_the_app_keeps_what_sync_does_not_own() {
+    let (factory, fake) = (factory(draft()), Fake::default());
+    applied(&factory, &fake).await;
+    {
+        let mut state = fake.projects();
+        let agent = &mut state.agents[0];
+        agent.instructions = "Edited in the app.".to_owned();
+        agent.skills = vec!["security".to_owned()];
+        agent.max_parallel_runs = Some(5);
+        agent.talk.enabled = !agent.talk.enabled;
+    }
+    let plan = plan_sync(&ctx(&factory, &fake)).await.unwrap();
+    assert!(plan.is_empty(), "{plan:?}");
+    // A change of the legacy profile still reaches it, and only those fields change.
+    let mut changed = draft();
+    changed.agent_profiles[0].model = Some("sonnet".into());
+    let second = self::factory(changed);
+    applied(&second, &fake).await;
+    let state = fake.projects();
+    let agent = &state.agents[0];
+    assert_eq!(agent.profile.model.as_deref(), Some("sonnet"));
+    assert_eq!(agent.instructions, "Edited in the app.");
+    assert_eq!(agent.skills, ["security"]);
+    assert_eq!(agent.max_parallel_runs, Some(5));
+}
+
+#[tokio::test]
+async fn the_note_lists_the_agents_sync_overwrites_and_a_model_change_is_in_the_plan() {
+    let (first, fake) = (factory(draft()), Fake::default());
+    let plan = plan_sync(&ctx(&first, &fake)).await.unwrap();
+    assert_eq!(plan.notes.len(), 1);
+    let note = &plan.notes[0];
+    assert!(
+        note.starts_with(
+            "agent_profiles in factory.yaml are deprecated (D139): run `fogon export` and remove them; until then sync overwrites these fields of: default"
+        ),
+        "{note}"
+    );
+    applied(&first, &fake).await;
+    let mut changed = draft();
+    changed.agent_profiles[0].model = Some("sonnet".into());
+    let second = factory(changed);
+    let plan = plan_sync(&ctx(&second, &fake)).await.unwrap();
+    assert_eq!(
+        plan.agent_changes
+            .iter()
+            .map(|c| (c.verb(), c.subject.as_str(), c.fields[0].name.as_str()))
+            .collect::<Vec<_>>(),
+        [("update", "default", "model")]
+    );
+    assert!(plan.render().contains("model: opus → sonnet"));
+    assert!(plan.render().contains("deprecated (D139)"));
+}
+
+#[tokio::test]
+async fn a_project_keeps_the_default_agent_it_has_and_that_agent_gets_the_legacy_fields() {
+    let (first, fake) = (factory(draft()), Fake::default());
+    applied(&first, &fake).await;
+    // The app made another agent the default of `web` and edited it.
+    {
+        let mut state = fake.projects();
+        let mut other = state.agents[0].clone();
+        other.name = AgentName::new("reviewer").unwrap();
+        other.instructions = "Review.".to_owned();
+        state.agents.push(other);
+        let reviewer = AgentName::new("reviewer").unwrap();
+        state
+            .assigned
+            .get_mut("web")
+            .unwrap()
+            .insert(reviewer.clone());
+        state
+            .projects
+            .iter_mut()
+            .find(|p| p.name == "web")
+            .unwrap()
+            .default_agent = Some(reviewer);
+    }
+    let mut changed = draft();
+    changed.agent_profiles[0].model = Some("sonnet".into());
+    let second = factory(changed);
+    let plan = plan_sync(&ctx(&second, &fake)).await.unwrap();
+    // No agent is created or renamed: both default agents get the legacy model.
+    assert_eq!(
+        plan.agent_changes
+            .iter()
+            .map(|c| (c.verb(), c.subject.as_str()))
+            .collect::<Vec<_>>(),
+        [("update", "default"), ("update", "reviewer")]
+    );
+    applied(&second, &fake).await;
+    let state = fake.projects();
+    let reviewer = state.agents.iter().find(|a| a.name.as_str() == "reviewer");
+    assert_eq!(reviewer.unwrap().profile.model.as_deref(), Some("sonnet"));
+    assert_eq!(reviewer.unwrap().instructions, "Review.");
+    assert_eq!(state.agents.len(), 2);
+}
+
+#[tokio::test]
+async fn two_projects_that_share_an_agent_with_different_profiles_block_the_plan() {
+    let mut two = draft();
+    two.agent_profiles.push(AgentProfileDraft {
+        name: "careful".into(),
+        provider: "claude-code".into(),
+        model: Some("haiku".into()),
+        ..AgentProfileDraft::default()
+    });
+    two.projects[1].agent_profile = Some("careful".into());
+    let (factory, fake) = (factory(two), Fake::default());
+    // Each profile is its own agent: nothing shared, nothing blocked.
+    let plan = plan_sync(&ctx(&factory, &fake)).await.unwrap();
+    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+    let created: Vec<_> = plan
+        .agent_changes
+        .iter()
+        .map(|c| c.subject.as_str())
+        .collect();
+    assert_eq!(created, ["careful", "default"]);
+    applied(&factory, &fake).await;
+    // Now `web` (careful) is told to use the agent of `fogon` (default) by the orchestrator.
+    {
+        let mut state = fake.projects();
+        let default = AgentName::new("default").unwrap();
+        state
+            .assigned
+            .get_mut("web")
+            .unwrap()
+            .insert(default.clone());
+        state
+            .projects
+            .iter_mut()
+            .find(|p| p.name == "web")
+            .unwrap()
+            .default_agent = Some(default);
+    }
+    let plan = plan_sync(&ctx(&factory, &fake)).await.unwrap();
+    assert_eq!(plan.blockers.len(), 1, "{:?}", plan.blockers);
+    assert!(
+        plan.blockers[0].contains("agent default")
+            && plan.blockers[0].contains("different agent profiles"),
+        "{}",
+        plan.blockers[0]
+    );
+}
+
+#[tokio::test]
+async fn the_prompt_is_rendered_with_the_harness_of_the_default_agent_else_the_profiles() {
+    let (factory, fake) = (factory(draft()), Fake::default());
+    applied(&factory, &fake).await;
+    let prompt_of = |fake: &Fake, name: &str| {
+        let state = fake.projects();
+        let project = state.projects.iter().find(|p| p.name == name).unwrap();
+        project.profile.system_prompt.clone().unwrap()
+    };
+    // The profile says nothing: lean, no working loop.
+    assert!(!prompt_of(&fake, "fogon").contains("## How to work"));
+
+    // The app sets the agent's harness: the next sync renders the prompt with it.
+    fake.projects().agents[0].harness = Some("guided".to_owned());
+    let plan = plan_sync(&ctx(&factory, &fake)).await.unwrap();
+    assert_eq!(plan.changes.len(), 2, "{}", plan.render());
+    applied(&factory, &fake).await;
+    assert!(prompt_of(&fake, "fogon").contains("## How to work"));
+    assert!(prompt_of(&fake, "web").contains("## How to work"));
+    assert!(plan_sync(&ctx(&factory, &fake)).await.unwrap().is_empty());
+
+    // A lean agent beats a profile that says guided.
+    let mut guided = draft();
+    guided.agent_profiles[0].harness = Some("guided".into());
+    let guided = self::factory(guided);
+    fake.projects().agents[0].harness = Some("lean".to_owned());
+    applied(&guided, &fake).await;
+    assert!(!prompt_of(&fake, "fogon").contains("## How to work"));
+
+    // Without an agent harness, the profile's applies again.
+    fake.projects().agents[0].harness = None;
+    applied(&guided, &fake).await;
+    assert!(prompt_of(&fake, "fogon").contains("## How to work"));
+}
+
+fn repos_of(fake: &Fake, name: &str) -> Vec<String> {
+    let state = fake.projects();
+    let project = state.projects.iter().find(|p| p.name == name).unwrap();
+    project.repos.iter().map(|r| r.url.clone()).collect()
+}
+
+#[tokio::test]
+async fn a_folder_project_keeps_the_repos_of_the_orchestrator_and_sync_warns_about_the_drift() {
+    let seeded = factory(draft()).with_folder_projects(&["web"]);
+    let fake = Fake::default();
+    applied(&seeded, &fake).await;
+    // The file is edited later: a new repository for `web` and another one for `fogon`.
+    let mut edited = draft();
+    edited.projects[0].repos[0].url = "https://github.com/fogondev/moved".into();
+    edited.projects[1].repos[0].url = "https://github.com/acme/web-moved".into();
+    let drifted = factory(edited).with_folder_projects(&["web"]);
+    let plan = plan_sync(&ctx(&drifted, &fake)).await.unwrap();
+    // `web` came from a folder: the orchestrator wins and the plan only warns.
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("project web lists other repositories")),
+        "{:?}",
+        plan.warnings
+    );
+    assert!(
+        !plan
+            .warnings
+            .iter()
+            .any(|w| w.contains("project fogon lists"))
+    );
+    // `fogon` is listed in factory.yaml (legacy): the file still owns its repositories.
+    assert_eq!(
+        plan.changes
+            .iter()
+            .map(|c| c.subject.as_str())
+            .collect::<Vec<_>>(),
+        ["fogon"]
+    );
+    applied(&drifted, &fake).await;
+    assert_eq!(repos_of(&fake, "web"), ["https://github.com/acme/web"]);
+    assert_eq!(
+        repos_of(&fake, "fogon"),
+        ["https://github.com/fogondev/moved"]
+    );
+}
+
+#[tokio::test]
+async fn a_folder_project_that_is_not_in_the_orchestrator_yet_is_seeded_from_its_file() {
+    let factory = factory(draft()).with_folder_projects(&["web"]);
+    let fake = Fake::default();
+    let plan = plan_sync(&ctx(&factory, &fake)).await.unwrap();
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    applied(&factory, &fake).await;
+    assert_eq!(repos_of(&fake, "web"), ["https://github.com/acme/web"]);
+}
+
+#[tokio::test]
+async fn done_criteria_and_base_branch_come_from_the_repo_file_at_every_sync() {
+    let fake = Fake::default();
+    let first = factory(draft()).with_folder_projects(&["web"]);
+    applied(&first, &fake).await;
+    let prompt_of = |fake: &Fake| {
+        let state = fake.projects();
+        let project = state.projects.iter().find(|p| p.name == "web").unwrap();
+        project.profile.system_prompt.clone().unwrap()
+    };
+    assert!(prompt_of(&fake).contains("CI is green"));
+    // The repo's file changed its criteria and branch: the next sync renders them, and it also
+    // drifted the repositories, which stay.
+    let mut edited = draft();
+    edited.projects[1].done_criteria = vec!["Docs are updated".into()];
+    edited.projects[1].base_branch = Some("main".into());
+    edited.projects[1].repos[0].url = "https://github.com/acme/elsewhere".into();
+    let second = factory(edited).with_folder_projects(&["web"]);
+    applied(&second, &fake).await;
+    let prompt = prompt_of(&fake);
+    assert!(prompt.contains("Docs are updated"), "{prompt}");
+    assert!(!prompt.contains("CI is green"), "{prompt}");
+    assert!(prompt.contains("Pull requests target `main`"), "{prompt}");
+    assert!(prompt.contains("https://github.com/acme/web"), "{prompt}");
+    assert!(!prompt.contains("elsewhere"), "{prompt}");
 }

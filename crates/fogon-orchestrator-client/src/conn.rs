@@ -58,6 +58,7 @@ pub(crate) enum Wait {
     Open,
 }
 
+#[derive(Clone)]
 pub(crate) struct Connection {
     client: Client,
     base_url: String,
@@ -226,6 +227,14 @@ fn failure(status: StatusCode, body: &[u8], subject: Subject<'_>) -> WorkError {
             Some(expected_seq) => DomainError::SeqGap { expected_seq }.into(),
             None => WorkError::Unavailable("the orchestrator sent an unreadable answer".to_owned()),
         },
+        (409, "budget_exhausted") => match (
+            error["spent_tokens"].as_u64(),
+            error["budget_tokens"].as_u64(),
+        ) {
+            (Some(spent), Some(budget)) => DomainError::BudgetExhausted { spent, budget }.into(),
+            _ => WorkError::Conflict(format!("{code}: {message}")),
+        },
+        (409, "agent_deleted") => DomainError::AgentDeleted.into(),
         (404, _) => WorkError::NotFound {
             kind: not_found_kind(error["message"].as_str().unwrap_or("")),
             id: String::new(),
@@ -236,9 +245,8 @@ fn failure(status: StatusCode, body: &[u8], subject: Subject<'_>) -> WorkError {
         (413, "batch_too_large") => DomainError::BatchTooLarge.into(),
         (413, "event_too_large") => DomainError::EventTooLarge.into(),
         (409 | 400 | 413, _) => WorkError::Conflict(format!("{code}: {message}")),
-        (401 | 403, _) => {
-            WorkError::Unavailable(format!("the orchestrator refused the token ({code})"))
-        }
+        (403, _) => WorkError::Forbidden(format!("the orchestrator refused the action ({code})")),
+        (401, _) => WorkError::Unavailable(format!("the orchestrator refused the token ({code})")),
         (426, _) => {
             WorkError::Unavailable("the orchestrator does not speak this protocol".to_owned())
         }
@@ -247,7 +255,7 @@ fn failure(status: StatusCode, body: &[u8], subject: Subject<'_>) -> WorkError {
 }
 
 fn not_found_kind(message: &str) -> &'static str {
-    ["ticket", "run", "project", "token"]
+    ["ticket", "run", "project", "token", "agent", "template"]
         .into_iter()
         .find(|kind| message.starts_with(kind))
         .unwrap_or("resource")

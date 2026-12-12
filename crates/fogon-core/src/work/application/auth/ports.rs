@@ -2,6 +2,7 @@ use async_trait::async_trait;
 
 use super::model::{RuntimeRecord, TokenKind, TokenRecord};
 use crate::work::application::WorkError;
+use crate::work::domain::WorkspaceName;
 
 /// Makes and hashes secrets. The adapter owns the randomness and the hash function (the core has
 /// no crypto): a secret is 256 random bits, so a fast hash is enough.
@@ -16,6 +17,13 @@ pub trait TokenCrypto: Send + Sync {
 /// Where tokens and the registry of runtimes live.
 #[async_trait]
 pub trait AuthStore: Send + Sync {
+    /// Whether a workspace exists: [`AuthService`](super::AuthService) checks it before it issues
+    /// a token in one, so a token never names a workspace that is not there.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn workspace_exists(&self, name: &WorkspaceName) -> Result<bool, WorkError>;
+
     /// Stores a token.
     ///
     /// # Errors
@@ -82,6 +90,12 @@ pub trait AuthStore: Send + Sync {
     /// # Errors
     /// [`WorkError::Unavailable`] and the like.
     async fn runtimes(&self) -> Result<Vec<RuntimeRecord>, WorkError>;
+
+    /// Sets the public key of a registered runtime; `false` when it is not registered.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    async fn set_runtime_key(&self, id: &str, public_key: &str) -> Result<bool, WorkError>;
 
     /// Records that the runtime was heard from.
     ///

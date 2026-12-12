@@ -21,7 +21,9 @@
 mod config;
 mod conn;
 mod control;
+mod declarative;
 mod runtime;
+mod secrets;
 mod stream;
 mod user;
 
@@ -29,5 +31,6 @@ pub use config::{ConfigError, UrlProblem};
 pub use conn::{Timeouts, normalize_base_url};
 pub use control::RemoteControl;
 pub use runtime::{RegisterError, Registration, RuntimeClient, RuntimeSpec, Secret};
+pub use secrets::{MAX_SECRET_VALUE_BYTES, RuntimeIdentity, check_value, encrypt};
 pub use stream::{EventStream, StreamEvent};
 pub use user::{UserClient, server_version};

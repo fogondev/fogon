@@ -29,8 +29,11 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::agent_memory;
+use crate::agents;
 use crate::approvals::{Approvals, Failure as ApprovalFailure};
 use crate::chat::{Chat, ChatFailure, SendInvalid, SendRequest, idempotency_key};
+use crate::conversations;
 use crate::engine::FireFailure;
 use crate::engine::{Engine, ServiceError};
 use crate::events::EventLog;
@@ -38,13 +41,14 @@ use crate::pass::{ActionFailure, MergeRequest, PassFailure};
 use crate::problems::Failure as ProblemFailure;
 use crate::projects::{self, Loaded};
 use crate::query::{self, Pairs};
+use crate::secrets;
 use crate::setup;
 use crate::sse::{Stream, pump};
 use crate::swap::Swap;
 use crate::sync;
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "2.1.0";
+pub(crate) const CONTRACT_VERSION: &str = "2.16.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [
@@ -55,6 +59,9 @@ const APP_ORIGINS: [&str; 3] = [
 
 /// The largest body of a `POST`.
 const MAX_BODY: usize = 16 * 1024;
+/// The body of `POST /v1/secrets`: a value of 16 KiB whose every character JSON escapes with two
+/// bytes, and the rest of the object. A larger value is a `400` of its own, not a `413`.
+const MAX_SECRET_BODY: usize = 40 * 1024;
 
 /// What the handlers and the checks need.
 pub(crate) struct App {
@@ -117,8 +124,41 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/setup/projects/inspect", post(setup::inspect))
         .route("/v1/setup/projects", post(projects::bring))
         .route("/v1/projects", get(projects::list))
+        .route("/v1/workspaces", get(workspaces))
         .route("/v1/projects/{project}", delete(projects::remove))
         .route("/v1/projects/{project}/tickets", post(fire_ticket))
+        .route("/v1/agents", get(agents::list).post(agents::create))
+        .route(
+            "/v1/agents/{agent}",
+            get(agents::get_one)
+                .post(agents::update)
+                .delete(agents::delete),
+        )
+        .route(
+            "/v1/agents/{agent}/memory/proposals",
+            get(agent_memory::list),
+        )
+        .route(
+            "/v1/agents/{agent}/memory/proposals/{id}/approve",
+            post(agent_memory::approve),
+        )
+        .route(
+            "/v1/agents/{agent}/memory/proposals/{id}/reject",
+            post(agent_memory::reject),
+        )
+        .route("/v1/agent-templates", get(agents::templates))
+        .route("/v1/projects/{project}/agents", post(agents::assign))
+        .route(
+            "/v1/projects/{project}/agents/{agent}",
+            delete(agents::unassign),
+        )
+        .route(
+            "/v1/projects/{project}/default-agent",
+            post(agents::set_default),
+        )
+        .merge(conversations::routes())
+        .merge(crate::workspace_tickets::routes())
+        .merge(secrets::routes())
         .route("/v1/sync/plan", get(sync::plan))
         .route("/v1/sync", post(sync::apply))
         .route("/v1/activity", get(activity))
@@ -203,7 +243,21 @@ async fn kitchen_state(State(app): State<Arc<App>>) -> Response {
 
 /// The query string as decoded pairs. A string the extractor cannot read is as invalid as any
 /// other bad value, and answers in the contract's error shape, not the extractor's plain text.
-type Params = Result<Query<Pairs>, QueryRejection>;
+pub(crate) type Params = Result<Query<Pairs>, QueryRejection>;
+
+/// `GET /v1/workspaces`: the workspaces of the orchestrator, `default` first (D140).
+async fn workspaces(State(app): State<Arc<App>>) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    match engine.workspaces().await {
+        Ok(names) => {
+            let workspaces: Vec<Value> = names.iter().map(|name| json!({"name": name})).collect();
+            Json(json!({"workspaces": workspaces})).into_response()
+        }
+        Err(_) => unreadable(),
+    }
+}
 
 /// `GET /v1/issues/{key}/pass`: the pull requests of one issue and what each station checked.
 async fn pass(State(app): State<Arc<App>>, Path(key): Path<String>) -> Response {
@@ -417,9 +471,12 @@ async fn events(
 }
 
 async fn kitchen(State(app): State<Arc<App>>) -> Response {
-    match app.factory() {
-        Some(factory) => Json(projects::kitchen(&factory)).into_response(),
-        None => failure(
+    match (app.factory(), &app.engine) {
+        (Some(factory), Some(engine)) => {
+            let view = engine.recent_projects().await;
+            Json(projects::kitchen(&factory, &view)).into_response()
+        }
+        _ => failure(
             StatusCode::CONFLICT,
             "setup_required",
             "there is no factory.yaml yet: finish the setup first",
@@ -529,8 +586,13 @@ async fn check(app: &App, request: Request, origin: Option<&str>, next: Next) ->
             "the body must be application/json",
         );
     }
+    let limit = if request.uri().path() == "/v1/secrets" {
+        MAX_SECRET_BODY
+    } else {
+        MAX_BODY
+    };
     let (parts, body) = request.into_parts();
-    match to_bytes(body, MAX_BODY).await {
+    match to_bytes(body, limit).await {
         Ok(bytes) => {
             next.run(Request::from_parts(parts, Body::from(bytes)))
                 .await
@@ -538,7 +600,7 @@ async fn check(app: &App, request: Request, origin: Option<&str>, next: Next) ->
         Err(_) => failure(
             StatusCode::PAYLOAD_TOO_LARGE,
             "payload_too_large",
-            "the body is larger than 16 KiB",
+            &format!("the body is larger than {} KiB", limit / 1024),
         ),
     }
 }
@@ -568,17 +630,17 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// The chat engine, or the `setup_required` answer in setup mode.
-fn chat_of(app: &App) -> Result<&Arc<Chat>, Response> {
-    app.engine
-        .as_ref()
-        .map(|engine| engine.chat())
-        .ok_or_else(|| {
-            failure(
-                StatusCode::CONFLICT,
-                "setup_required",
-                "there is no factory.yaml yet: finish the setup first",
-            )
-        })
+async fn chat_of(app: &App) -> Result<&Arc<Chat>, Response> {
+    let Some(engine) = &app.engine else {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "setup_required",
+            "there is no factory.yaml yet: finish the setup first",
+        ));
+    };
+    // The roster is what the orchestrator holds now, not what it held at the last event.
+    engine.recent_projects().await;
+    Ok(engine.chat())
 }
 
 fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
@@ -605,7 +667,7 @@ fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
 
 /// `GET /v1/chat/{project}`: the project's agent and its chats.
 async fn chat_get(State(app): State<Arc<App>>, Path(project): Path<String>) -> Response {
-    match chat_of(&app) {
+    match chat_of(&app).await {
         Ok(chat) => chat_answer(chat.get(&project).await),
         Err(response) => response,
     }
@@ -616,7 +678,7 @@ async fn chat_one(
     State(app): State<Arc<App>>,
     Path((project, chat)): Path<(String, String)>,
 ) -> Response {
-    match chat_of(&app) {
+    match chat_of(&app).await {
         Ok(engine) => chat_answer(engine.chat(&project, &chat).await),
         Err(response) => response,
     }
@@ -628,7 +690,7 @@ async fn chat_create(
     Path(project): Path<String>,
     body: Bytes,
 ) -> Response {
-    let chat = match chat_of(&app) {
+    let chat = match chat_of(&app).await {
         Ok(chat) => chat,
         Err(response) => return response,
     };
@@ -655,7 +717,7 @@ async fn chat_messages(
     Path((project, chat_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let chat = match chat_of(&app) {
+    let chat = match chat_of(&app).await {
         Ok(chat) => chat,
         Err(response) => return response,
     };
@@ -687,7 +749,7 @@ async fn chat_send(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let chat = match chat_of(&app) {
+    let chat = match chat_of(&app).await {
         Ok(chat) => chat,
         Err(response) => return response,
     };
@@ -803,7 +865,10 @@ async fn fire_ticket(
 }
 
 /// The approval cards, or the `setup_required` answer in setup mode.
-fn approvals_of(app: &App) -> Result<&Approvals, Response> {
+async fn approvals_of(app: &App) -> Result<&Approvals, Response> {
+    if let Some(engine) = &app.engine {
+        engine.recent_projects().await;
+    }
     app.engine
         .as_ref()
         .and_then(|engine| engine.approvals())
@@ -953,7 +1018,7 @@ async fn approvals_list(
     State(app): State<Arc<App>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let approvals = match approvals_of(&app) {
+    let approvals = match approvals_of(&app).await {
         Ok(approvals) => approvals,
         Err(response) => return response,
     };
@@ -978,7 +1043,7 @@ async fn approvals_allow(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let approvals = match approvals_of(&app) {
+    let approvals = match approvals_of(&app).await {
         Ok(approvals) => approvals,
         Err(response) => return response,
     };
@@ -1016,7 +1081,7 @@ async fn approvals_dismiss(
     Path(card): Path<String>,
     body: Bytes,
 ) -> Response {
-    let approvals = match approvals_of(&app) {
+    let approvals = match approvals_of(&app).await {
         Ok(approvals) => approvals,
         Err(response) => return response,
     };
@@ -1040,7 +1105,7 @@ async fn approvals_installed(
     Path(card): Path<String>,
     body: Bytes,
 ) -> Response {
-    let approvals = match approvals_of(&app) {
+    let approvals = match approvals_of(&app).await {
         Ok(approvals) => approvals,
         Err(response) => return response,
     };

@@ -35,4 +35,9 @@ declare module "node:child_process" {
     options: { env: Record<string, string>; encoding: "utf8" },
   ): string;
   export function execFileSync(command: string, args: string[], options: { stdio: "ignore" }): void;
+  export function execFileSync(
+    command: string,
+    args: string[],
+    options: { encoding: "utf8"; stdio: Array<"ignore" | "pipe"> },
+  ): string;
 }

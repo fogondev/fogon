@@ -12,11 +12,12 @@ use fogon_claude_code::{ClaudeCodeConfig, ClaudeCodeDriver, PROVIDER};
 use fogon_core::work::application::{Clock, HeartbeatReply};
 use fogon_core::work::domain::{ClaimRequest, HEARTBEAT_MS, RunId};
 use fogon_core::work::runtime::{
-    ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, Launcher, ProviderDriver, RunExecutor,
-    RuntimeLink, Signal, ToolGateway, Workspace,
+    ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, InFlightSecrets, Launcher,
+    ProviderDriver, RedactingLink, RunExecutor, RuntimeLink, SecretOpener, Signal, StartGuard,
+    StartInterrupt, ToolGateway, Workspace,
 };
 use fogon_launcher::{
-    DockerLauncher, Gateway, GitWorkspace, HostLauncher, ProjectSbxLauncher, SbxLauncher,
+    DockerLauncher, Gateway, GitWorkspace, HostLauncher, PairSbxLauncher, SbxLauncher,
 };
 use fogon_orchestrator_client::{
     ConfigError, RegisterError, Registration, RuntimeClient, RuntimeSpec, Timeouts,
@@ -51,6 +52,9 @@ pub struct RuntimeSettings {
     pub executor: ExecutorConfig,
     /// Where it reports what it could not do (the loop never fails on it).
     pub report: Arc<dyn Fn(&str) + Send + Sync>,
+    /// What decrypts the secrets of its runs, with the key only this runtime holds (S6, D143);
+    /// none until it has one, and a run that has secrets then fails naming them.
+    pub secrets: Option<Arc<dyn SecretOpener>>,
 }
 
 impl RuntimeSettings {
@@ -65,6 +69,7 @@ impl RuntimeSettings {
             heartbeat_every: Duration::from_millis(HEARTBEAT_MS.unsigned_abs()),
             executor: ExecutorConfig::default(),
             report: Arc::new(|_| {}),
+            secrets: None,
         }
     }
 }
@@ -147,8 +152,9 @@ pub enum LauncherKind {
     Host(HostLauncher),
     /// The project's Docker Sandboxes microVM.
     Sbx(SbxLauncher),
-    /// One microVM per project (D82): the run goes to the sandbox of its project.
-    SbxPerProject(ProjectSbxLauncher),
+    /// One microVM per (workspace, agent, project) pair (D141): the run goes to the sandbox of its
+    /// owner.
+    SbxPerPair(PairSbxLauncher),
     /// One hardened container per run (servers without KVM).
     Docker(DockerLauncher),
 }
@@ -174,7 +180,7 @@ pub fn claude_code_parts(setup: ClaudeCodeSetup) -> RuntimeParts {
     let launcher: Arc<dyn Launcher> = match setup.launcher {
         LauncherKind::Host(host) => Arc::new(host),
         LauncherKind::Sbx(sbx) => Arc::new(sbx),
-        LauncherKind::SbxPerProject(sbx) => Arc::new(sbx),
+        LauncherKind::SbxPerPair(sbx) => Arc::new(sbx),
         LauncherKind::Docker(docker) => Arc::new(docker),
     };
     let workspace = GitWorkspace::new(setup.root, setup.repos).with_git_env(setup.git_env);
@@ -216,6 +222,10 @@ impl ProfileDriver {
 impl ProviderDriver for ProfileDriver {
     fn provider(&self) -> &str {
         PROVIDER
+    }
+
+    fn capabilities(&self) -> fogon_core::work::runtime::Capabilities {
+        ClaudeCodeDriver::new(self.base.clone()).capabilities()
     }
 
     fn invocation(
@@ -371,7 +381,8 @@ impl RuntimeHandle {
     }
 }
 
-/// Starts a runtime: the claim loop and the heartbeat.
+/// Starts a runtime: the claim loop and the heartbeat. A provider Fogón does not admit (D147) is
+/// reported and the runtime claims nothing.
 #[must_use]
 pub fn start_runtime(
     link: Arc<dyn RuntimeLink>,
@@ -380,6 +391,15 @@ pub fn start_runtime(
     settings: RuntimeSettings,
 ) -> RuntimeHandle {
     let (stop, stopping) = watch::channel(false);
+    // A provider without every capability the guardrails stand on never runs (D147).
+    if let Err(refused) = fogon_core::work::runtime::admit(parts.driver.as_ref()) {
+        (settings.report)(&refused.0);
+        return RuntimeHandle {
+            stop,
+            tasks: Vec::new(),
+            gateway: None,
+        };
+    }
     let channels: Channels = Arc::default();
     let link: Arc<dyn RuntimeLink> = match parts.repos.clone() {
         Some(workspace) => Arc::new(RepoRecordingLink {
@@ -388,10 +408,14 @@ pub fn start_runtime(
         }),
         None => link,
     };
-    // The gateway is the runtime's: it listens on the loopback only and goes down with it.
+    // The gateway is the runtime's: it listens on the loopback only and goes down with it. Its
+    // calls go through a link that redacts the secrets of the run they come from (S6).
+    let in_flight = InFlightSecrets::default();
+    let tools_link: Arc<dyn RuntimeLink> =
+        Arc::new(RedactingLink::new(link.clone(), in_flight.clone()));
     let gateway = parts.gateway.and_then(|plan| {
         let bind = std::net::SocketAddr::new(plan.bind, plan.port);
-        match Gateway::start_now(link.clone(), bind, plan.advertise()) {
+        match Gateway::start_now(tools_link, bind, plan.advertise()) {
             Ok(gateway) => Some(Arc::new(gateway)),
             Err(error) => {
                 (settings.report)(&format!("the tool gateway did not start: {error}"));
@@ -411,7 +435,9 @@ pub fn start_runtime(
                 .map(|gateway| gateway as Arc<dyn ToolGateway>),
         },
         settings.executor.clone(),
-    );
+    )
+    .with_secrets(settings.secrets.clone())
+    .with_in_flight(in_flight);
     let heartbeat = tokio::spawn(heartbeat_loop(
         link.clone(),
         channels.clone(),
@@ -475,6 +501,7 @@ async fn claim_loop(
             free_slots: 1,
             providers: settings.providers.clone(),
             labels: settings.labels.clone(),
+            talk: true,
         };
         let began = tokio::time::Instant::now();
         let claimed = tokio::select! {
@@ -492,7 +519,16 @@ async fn claim_loop(
                 let stopping = stopping.clone();
                 runs.push(tokio::spawn(async move {
                     let run = task.run.id.clone();
-                    match executor.begin(task).await {
+                    let mut rx = rx;
+                    let started = {
+                        let mut watch = StartWatch {
+                            run: run.clone(),
+                            heartbeats: &mut rx,
+                            shutdown: stopping.clone(),
+                        };
+                        executor.begin_watched(task, &mut watch).await
+                    };
+                    match started {
                         Ok(Begun::Running(active)) => drive(*active, rx, stopping, &report).await,
                         Ok(Begun::Ended(_)) => {}
                         Err(error) => report(&format!("run {run} did not start: {error}")),
@@ -526,6 +562,45 @@ async fn claim_loop(
     }
     for run in runs {
         let _ = run.await;
+    }
+}
+
+/// Watches the `before_start` scripts of a run (they run before its [`ActiveRun`] and its loop
+/// exist): the budget they are given, the cancel and lost-lease news of the heartbeat, and the
+/// runtime's shutdown. The lease is renewed meanwhile by the heartbeat loop, which covers every
+/// run the runtime holds.
+struct StartWatch<'a> {
+    run: fogon_core::work::domain::RunId,
+    heartbeats: &'a mut mpsc::UnboundedReceiver<HeartbeatReply>,
+    shutdown: watch::Receiver<bool>,
+}
+
+#[async_trait::async_trait]
+impl StartGuard for StartWatch<'_> {
+    async fn interrupted(&mut self, within: Duration) -> StartInterrupt {
+        let deadline = sleep(within);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                () = &mut deadline => return StartInterrupt::TimedOut,
+                _ = self.shutdown.changed() => return StartInterrupt::LeaseLost,
+                reply = self.heartbeats.recv() => match reply {
+                    Some(reply) if reply.lost.contains(&self.run) => {
+                        return StartInterrupt::LeaseLost;
+                    }
+                    Some(reply) if reply.cancel.contains(&self.run) => {
+                        return StartInterrupt::Cancelled;
+                    }
+                    // Not renewed: the run left this runtime's leases (a person cancelled it
+                    // while it was only claimed, or it ended elsewhere). Nothing to report.
+                    Some(reply) if !reply.renewed.contains(&self.run) => {
+                        return StartInterrupt::LeaseLost;
+                    }
+                    Some(_) => {}
+                    None => std::future::pending::<()>().await,
+                },
+            }
+        }
     }
 }
 
@@ -622,7 +697,7 @@ mod tests {
 
     use fogon_core::work::application::{PostMessage, RunTask, WorkStore};
     use fogon_core::work::domain::Origin;
-    use fogon_core::work::runtime::{LocalLink, Turn};
+    use fogon_core::work::runtime::{LocalLink, Turn, TurnSecrets};
     use fogon_core::work::testing::Harness;
 
     use super::*;
@@ -634,6 +709,7 @@ mod tests {
             free_slots: 1,
             providers: vec!["claude-code".to_owned()],
             labels: Vec::new(),
+            talk: false,
         }
     }
 
@@ -664,6 +740,7 @@ mod tests {
             resume: None,
             session_lost: false,
             access: None,
+            secrets: TurnSecrets::default(),
         }
     }
 
@@ -675,6 +752,185 @@ mod tests {
         args.iter()
             .position(|arg| arg == flag)
             .and_then(|at| args.get(at + 1).cloned())
+    }
+
+    /// The stub driver of a provider that lacks an end hook.
+    struct WithoutEndHook;
+
+    #[allow(clippy::unnecessary_literal_bound)] // the trait's signature
+    impl ProviderDriver for WithoutEndHook {
+        fn provider(&self) -> &str {
+            "claude-code"
+        }
+        fn capabilities(&self) -> fogon_core::work::runtime::Capabilities {
+            fogon_core::work::runtime::Capabilities {
+                end_hook: false,
+                ..fogon_core::work::runtime::Capabilities::ALL
+            }
+        }
+        fn invocation(
+            &self,
+            turn: &Turn<'_>,
+        ) -> Result<fogon_core::work::runtime::Invocation, fogon_core::work::runtime::DriverError>
+        {
+            fogon_core::work::runtime::testing::StubDriver.invocation(turn)
+        }
+        fn decoder(&self) -> Box<dyn fogon_core::work::runtime::StreamDecoder> {
+            fogon_core::work::runtime::testing::StubDriver.decoder()
+        }
+    }
+
+    fn watch_over<'a>(
+        rx: &'a mut mpsc::UnboundedReceiver<HeartbeatReply>,
+        run: &RunTask,
+    ) -> (StartWatch<'a>, watch::Sender<bool>) {
+        let (tx, shutdown) = watch::channel(false);
+        (
+            StartWatch {
+                run: run.run.id.clone(),
+                heartbeats: rx,
+                shutdown,
+            },
+            tx,
+        )
+    }
+
+    async fn within_a_second(
+        guard: &mut StartWatch<'_>,
+        budget: Duration,
+    ) -> Option<StartInterrupt> {
+        tokio::time::timeout(Duration::from_secs(1), guard.interrupted(budget))
+            .await
+            .ok()
+    }
+
+    #[tokio::test]
+    async fn the_watch_over_before_start_times_out_obeys_cancel_and_lost_and_shutdown() {
+        let harness = Harness::new();
+        let task = claimed(&harness).await;
+        let (send, mut rx) = mpsc::unbounded_channel();
+        let (mut guard, shutdown) = watch_over(&mut rx, &task);
+        // The budget ends it.
+        assert_eq!(
+            within_a_second(&mut guard, Duration::from_millis(30)).await,
+            Some(StartInterrupt::TimedOut)
+        );
+        // News of other runs changes nothing; a cancel of this one stops it.
+        let other = HeartbeatReply {
+            renewed: vec![task.run.id.clone()],
+            cancel: vec![fogon_core::work::domain::RunId::new("other".to_owned())],
+            ..HeartbeatReply::default()
+        };
+        send.send(other).unwrap();
+        send.send(HeartbeatReply {
+            cancel: vec![task.run.id.clone()],
+            ..HeartbeatReply::default()
+        })
+        .unwrap();
+        assert_eq!(
+            within_a_second(&mut guard, Duration::from_secs(60)).await,
+            Some(StartInterrupt::Cancelled)
+        );
+        send.send(HeartbeatReply {
+            lost: vec![task.run.id.clone()],
+            ..HeartbeatReply::default()
+        })
+        .unwrap();
+        assert_eq!(
+            within_a_second(&mut guard, Duration::from_secs(60)).await,
+            Some(StartInterrupt::LeaseLost)
+        );
+        // The runtime going down is a lost lease: the script dies and the run is requeued.
+        shutdown.send(true).unwrap();
+        assert_eq!(
+            within_a_second(&mut guard, Duration::from_secs(60)).await,
+            Some(StartInterrupt::LeaseLost)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_person_cancelling_a_run_still_in_before_start_stops_its_script() {
+        // A claimed run that is cancelled leaves the runtime's leases at once: the next heartbeat
+        // does not renew it, and that is what the watch must hear.
+        let harness = Harness::new();
+        let task = claimed(&harness).await;
+        let (send, mut rx) = mpsc::unbounded_channel();
+        let (mut guard, _shutdown) = watch_over(&mut rx, &task);
+        let renewed = harness
+            .plane
+            .heartbeat(&claim_request().runtime)
+            .await
+            .unwrap();
+        assert_eq!(renewed.renewed, vec![task.run.id.clone()]);
+        send.send(renewed).unwrap();
+        harness.plane.cancel_ticket(&task.ticket.key).await.unwrap();
+        send.send(
+            harness
+                .plane
+                .heartbeat(&claim_request().runtime)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            within_a_second(&mut guard, Duration::from_secs(60)).await,
+            Some(StartInterrupt::LeaseLost)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_runtime_never_claims_for_a_provider_fogon_does_not_admit() {
+        use fogon_core::work::runtime::testing::{ScriptedLauncher, StubWorkspace};
+        let harness = Harness::new();
+        let reported: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let mut settings = RuntimeSettings::new("local");
+        settings.heartbeat_every = Duration::from_millis(20);
+        let sink = reported.clone();
+        settings.report = Arc::new(move |text: &str| sink.lock().unwrap().push(text.to_owned()));
+        let parts = RuntimeParts {
+            launcher: Arc::new(ScriptedLauncher::new(Vec::new())),
+            driver: Arc::new(WithoutEndHook),
+            workspace: Arc::new(StubWorkspace {
+                dir: std::env::temp_dir(),
+                refuse: None,
+            }),
+            gateway: None,
+            repos: None,
+        };
+        let link = Arc::new(LocalLink::new(
+            harness.plane.clone(),
+            "local",
+            Arc::new(NotifyWaker::default()),
+        ));
+        let handle = start_runtime(link, parts, harness.clock.clone(), settings);
+        harness
+            .plane
+            .post_message(PostMessage {
+                project: "fogon".to_owned(),
+                ticket: None,
+                text: "Fix it".to_owned(),
+                submission_id: None,
+                origin: Origin::Chat,
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        handle.stop().await;
+        assert!(
+            harness
+                .plane
+                .claim_once(&claim_request())
+                .await
+                .unwrap()
+                .is_some(),
+            "the run is still waiting"
+        );
+        assert_eq!(
+            *reported.lock().unwrap(),
+            [
+                "the provider claude-code cannot run in Fogón: it lacks an end hook that can reject done"
+            ]
+        );
     }
 
     #[tokio::test]
@@ -693,6 +949,65 @@ mod tests {
         let args = args(&ProfileDriver::new(base), &task);
         assert_eq!(pair(&args, "--model").as_deref(), Some("opus"));
         assert_eq!(pair(&args, "--effort").as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_turn_runs_with_the_talk_model_and_effort_and_falls_back_to_the_agents() {
+        use fogon_core::work::application::OpenConversation;
+        use fogon_core::work::domain::{AgentName, WorkspaceName};
+
+        let harness = Harness::with_profile(|profile| {
+            profile.model = Some("opus".to_owned());
+            profile.effort = Some("high".to_owned());
+        });
+        let workspace = WorkspaceName::default();
+        let name = AgentName::new("fogon-agent").unwrap();
+        let mut agent = harness
+            .plane
+            .agent(&workspace, &name)
+            .await
+            .unwrap()
+            .unwrap();
+        agent.talk_settings.model = Some("sonnet".to_owned());
+        harness.plane.put_agent(agent).await.unwrap();
+        let conversation = harness
+            .plane
+            .open_conversation(
+                &workspace,
+                OpenConversation {
+                    agent: name,
+                    project: Some("fogon".to_owned()),
+                    title: None,
+                },
+            )
+            .await
+            .unwrap();
+        harness
+            .plane
+            .post_conversation_message(&workspace, &conversation.id, "hello")
+            .await
+            .unwrap();
+        let mut request = claim_request();
+        request.talk = true;
+        let task = harness.plane.claim_once(&request).await.unwrap().unwrap();
+        assert!(task.run.is_turn());
+        let base = ClaudeCodeConfig {
+            mcp_config: Some(r#"{"mcpServers":{}}"#.to_owned()),
+            sandbox_files_dir: Some(PathBuf::from("/run/fogon-run-files")),
+            guard: Some(fogon_claude_code::GuardConfig {
+                program: "/opt/fogon/bin/fogon".to_owned(),
+                open_commands: true,
+                stack: Vec::new(),
+            }),
+            ..ClaudeCodeConfig::default()
+        };
+        let args = args(&ProfileDriver::new(base), &task);
+        assert_eq!(pair(&args, "--model").as_deref(), Some("sonnet"));
+        assert_eq!(
+            pair(&args, "--effort").as_deref(),
+            Some("high"),
+            "no talk effort: the agent's own"
+        );
     }
 
     #[tokio::test]

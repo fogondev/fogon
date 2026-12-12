@@ -1,15 +1,16 @@
-//! `fogon sandbox`: the project agents' Docker Sandboxes (D82), one microVM per project.
+//! `fogon sandbox`: the agents' Docker Sandboxes (D82).
 //!
-//! `build` makes the template, `up` creates one sandbox per project and opens the runtime's tool
-//! gateway to it (D132), `status` and `down` look at them and stop them. The agents themselves are
-//! started by the runtime of `fogond` (launcher `sbx`), not from here.
+//! Since D149 the runtime of `fogond` (launcher `sbx`) makes one microVM per (workspace, agent,
+//! project) on the first run of that pair, with its network rules, mounts and token. `build`
+//! makes the template; `up` only says so; `status` and `down` look at the sandboxes and stop or
+//! remove them.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use fogon_launcher::config::{DEFAULT_GATEWAY_PORT, SandboxConfig};
-use fogon_launcher::gateway_rules;
+use fogon_launcher::config::SandboxConfig;
+use fogon_launcher::sandbox_facts::{is_pair_name, parse_listing, sbx_listing, template_present};
 
 use crate::say;
 
@@ -34,25 +35,31 @@ enum SandboxCommand {
         #[arg(long, default_value = ".")]
         context: PathBuf,
     },
-    /// Create (or update) one sandbox per project: `<prefix><project>`, with `~/.local/share/fogon/work`
-    /// mounted, the network rule that lets its agent reach the runtime's gateway (`localhost` and
-    /// `host.docker.internal` on port 47830, for that sandbox only) and the GitHub token.
+    /// Kept so scripts do not break: it creates nothing.
     ///
-    /// Without names, every project of `factory.yaml`. Safe to run again: it only creates what
-    /// is missing and puts the rules back.
+    /// Since D149 the runtime makes the sandbox of each (workspace, agent, project) pair on its
+    /// first run, so there is nothing to set up ahead of time.
     Up {
-        /// Only these projects.
+        /// Ignored.
         projects: Vec<String>,
     },
-    /// Show the template, the token file and the sandboxes.
+    /// Show the template, the token file and the sandboxes (`<prefix>*`; the old per-project ones
+    /// are marked as unused).
     Status,
     /// Stop the sandboxes (they keep their disks); `--remove` deletes them.
+    ///
+    /// Without names, every sandbox with the prefix. A name is a full sandbox name, or a project
+    /// name for its old per-project sandbox; `--project` picks every sandbox that mounts that
+    /// project's folder.
     Down {
         /// Delete the sandboxes and everything installed in them.
         #[arg(long)]
         remove: bool,
-        /// Only these projects.
-        projects: Vec<String>,
+        /// Every sandbox that mounts the folder of this project (repeatable).
+        #[arg(long = "project", value_name = "PROJECT")]
+        project: Vec<String>,
+        /// Sandbox names (see `fogon sandbox status`).
+        names: Vec<String>,
     },
 }
 
@@ -61,15 +68,8 @@ fn state_dir(home: &Path) -> PathBuf {
     home.join(".fogon").join("sandbox")
 }
 
-fn program(var: &str, default: &str) -> String {
-    std::env::var(var)
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| default.to_owned())
-}
-
 fn sbx() -> Command {
-    Command::new(program("FOGON_SBX", "sbx"))
+    Command::new(fogon_launcher::sbx_program())
 }
 
 /// Runs one `fogon sandbox` command.
@@ -77,7 +77,7 @@ pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
     args: SandboxArgs,
-    factory_file: &Path,
+    _factory_file: &Path,
     home: Option<&Path>,
 ) -> ExitCode {
     let Some(home) = home else {
@@ -97,11 +97,16 @@ pub(crate) fn run(
     };
     let result = match args.command {
         SandboxCommand::Build { context } => build(out, &config, &context, home),
-        SandboxCommand::Up { projects } => up(out, &config, factory_file, projects),
-        SandboxCommand::Status => status(out, &config, &file, home),
-        SandboxCommand::Down { remove, projects } => {
-            down(out, &config, factory_file, projects, remove)
+        SandboxCommand::Up { .. } => {
+            up(out);
+            Ok(())
         }
+        SandboxCommand::Status => status(out, &config, &file, home),
+        SandboxCommand::Down {
+            remove,
+            project,
+            names,
+        } => down(out, &config, &names, &project, remove),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -128,7 +133,7 @@ fn build(
             dockerfile.display()
         ));
     }
-    let docker = program("FOGON_DOCKER", "docker");
+    let docker = fogon_launcher::docker_program();
     say(
         out,
         &format!(
@@ -177,7 +182,7 @@ fn build(
     );
     say(
         out,
-        "existing sandboxes keep their old template: `fogon sandbox down --remove` and `fogon sandbox up` to recreate them",
+        "existing sandboxes keep their old template: `fogon sandbox down --remove` them, the runtime makes them again on the next run",
     );
     Ok(())
 }
@@ -185,205 +190,15 @@ fn build(
 // ---------------------------------------------------------------------------------------------
 // up
 
-/// The names of the projects of `factory.yaml` that have an agent profile.
-fn factory_projects(factory_file: &Path) -> Result<Vec<String>, String> {
-    let env = crate::ProcessEnvironment;
-    let factory = crate::config::try_load(factory_file, &env).map_err(|failure| match failure {
-        crate::config::Failure::Source(text) => text,
-        crate::config::Failure::Issues(lines) => lines.join("; "),
-    })?;
-    let mut names: Vec<String> = factory
-        .projects()
-        .iter()
-        .filter(|project| factory.profile_of(project).is_some())
-        .map(|project| project.name.as_str().to_owned())
-        .collect();
-    names.sort();
-    names.dedup();
-    Ok(names)
-}
-
-fn chosen_projects(factory_file: &Path, projects: Vec<String>) -> Result<Vec<String>, String> {
-    if projects.is_empty() {
-        return factory_projects(factory_file);
-    }
-    for project in &projects {
-        if !fogon_launcher::config::is_station_name(project) {
-            return Err(format!("{project:?} is not a project name"));
-        }
-    }
-    Ok(projects)
-}
-
-fn up(
-    out: &mut dyn Write,
-    config: &SandboxConfig,
-    factory_file: &Path,
-    projects: Vec<String>,
-) -> Result<(), String> {
-    let projects = chosen_projects(factory_file, projects)?;
-    if !config.workspaces.is_dir() {
-        std::fs::create_dir_all(&config.workspaces)
-            .map_err(|e| format!("{}: {e}", config.workspaces.display()))?;
-    }
-    if !config.env_file.is_file() {
-        say(
-            out,
-            &format!(
-                "warning: {} is missing: the sandboxes have no Claude session. Create it with CLAUDE_CODE_OAUTH_TOKEN=<token from `claude setup-token`> (mode 0600)",
-                config.env_file.display()
-            ),
-        );
-    }
-    for project in &projects {
-        let name = config.sandbox_name(project);
-        say(out, &format!("== {name}"));
-        ensure_sandbox(out, config, project, &name)?;
-    }
+fn up(out: &mut dyn Write) {
     say(
         out,
-        "next: `fogon doctor` to check, `fogon sync` to apply the projects",
+        "nothing to do: the runtime makes the sandbox of each workspace, agent and project on demand, on its first run (D149)",
     );
-    Ok(())
-}
-
-fn ensure_sandbox(
-    out: &mut dyn Write,
-    config: &SandboxConfig,
-    project: &str,
-    name: &str,
-) -> Result<(), String> {
-    let settings = config.station(project);
-    let exists = sbx()
-        .args(["inspect", name])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if exists {
-        // A sandbox made before the per-project mounts still holds the whole root: refuse to use it.
-        let listing = output_of(sbx().args(["ls", "--json"]), "sbx ls --json").unwrap_or_default();
-        if let Some(found) = fogon_launcher::sandbox_facts::workspace_mismatch(
-            &listing,
-            name,
-            &config.workspaces.join(project),
-        ) {
-            return Err(fogon_launcher::sandbox_facts::MountMismatch {
-                project: project.to_owned(),
-                sandbox: name.to_owned(),
-                found,
-                expected: config.workspaces.join(project).display().to_string(),
-            }
-            .message());
-        }
-        say(out, "exists");
-    } else {
-        let mut create = sbx();
-        create.args([
-            "create",
-            "--name",
-            name,
-            "--pull",
-            "never",
-            "-t",
-            &config.template,
-            "--no-progress",
-        ]);
-        if let Some(memory) = &settings.memory {
-            create.args(["-m", memory]);
-        }
-        if let Some(cpus) = settings.cpus {
-            create.args(["--cpus", &cpus.to_string()]);
-        }
-        // Only this project's workspaces folder (`<root>/<project>`): the agent of one project
-        // cannot reach another's checkouts. The run directories under it keep their host paths.
-        let own = config.workspaces.join(project);
-        std::fs::create_dir_all(&own).map_err(|e| format!("{}: {e}", own.display()))?;
-        create.arg("claude").arg(&own).args(&settings.mounts);
-        status_of(&mut create, "sbx create")?;
-    }
-    // The gateway of the runtime (D132), for this sandbox only, then the configured extras.
-    let mut rules = gateway_rules(DEFAULT_GATEWAY_PORT);
-    rules.extend(settings.network.iter().cloned());
-    for rule in rules {
-        // An allow rule that is already there is refused: that is fine.
-        let _ = sbx()
-            .args(["policy", "allow", "network", "--sandbox", name, &rule])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    github_secret(out, config, name)?;
-    for port in &settings.ports {
-        let _ = sbx()
-            .args(["port", "publish", name, port])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    for (key, value) in [
-        ("user.name", &config.git_name),
-        ("user.email", &config.git_email),
-    ] {
-        if let Some(value) = value {
-            status_of(
-                sbx().args(["exec", name, "git", "config", "--global", key, value]),
-                "git config",
-            )?;
-        }
-    }
-    Ok(())
-}
-
-/// Hands the agents' GitHub token to the sandbox's credential proxy, through stdin.
-fn github_secret(out: &mut dyn Write, config: &SandboxConfig, name: &str) -> Result<(), String> {
-    let Ok(token) = std::fs::read(&config.github_token_file) else {
-        say(
-            out,
-            &format!(
-                "warning: {} is missing: this sandbox cannot push or use gh",
-                config.github_token_file.display()
-            ),
-        );
-        return Ok(());
-    };
-    // `--force` replaces the token `up` set before; the prompt and its echo stay out of the output.
-    let mut child = sbx()
-        .args([
-            "--no-input",
-            "secret",
-            "set",
-            "github",
-            "--force",
-            "--sandbox",
-            name,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("sbx: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(String::from_utf8_lossy(&token).trim().as_bytes())
-            .map_err(|e| format!("sbx secret set: {e}"))?;
-    }
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    if output.status.success() {
-        say(out, "github token handed to the credential proxy");
-        Ok(())
-    } else {
-        // sbx masks the secret in its messages; the first line says why.
-        let why = String::from_utf8_lossy(&output.stderr);
-        let why = why
-            .lines()
-            .find(|line| line.contains("error"))
-            .unwrap_or("")
-            .trim();
-        Err(format!(
-            "sbx secret set github --sandbox {name} failed: {why}"
-        ))
-    }
+    say(
+        out,
+        "`fogon sandbox build` loads the template; `fogon doctor` checks the sandboxes",
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -406,16 +221,13 @@ fn status(
     );
     let templates =
         output_of(sbx().args(["template", "ls"]), "sbx template ls").unwrap_or_default();
-    let (repo, tag) = config
-        .template
-        .split_once(':')
-        .unwrap_or((&config.template, "latest"));
-    let has_template = templates
-        .lines()
-        .any(|line| line.contains(repo) && line.split_whitespace().nth(1) == Some(tag));
     say(
         out,
-        &format!("{} template {}", mark(has_template), config.template),
+        &format!(
+            "{} template {}",
+            mark(template_present(&templates, &config.template)),
+            config.template
+        ),
     );
     say(
         out,
@@ -437,31 +249,78 @@ fn status(
     );
     let list = output_of(sbx().arg("ls"), "sbx ls")?;
     for (index, line) in list.lines().enumerate() {
-        if index == 0 || line.trim_start().starts_with(&config.prefix) {
+        let name = line.split_whitespace().next().unwrap_or("");
+        if index == 0 {
             say(out, line);
+        } else if name.starts_with(&config.prefix) {
+            if is_pair_name(&config.prefix, name) {
+                say(out, line);
+            } else {
+                let project = name.strip_prefix(&config.prefix).unwrap_or(name);
+                say(
+                    out,
+                    &format!(
+                        "{line}  (unused since D149: remove it with `fogon sandbox down --remove {project}`)"
+                    ),
+                );
+            }
         }
     }
     Ok(())
 }
 
+/// The sandboxes `down` acts on, in the order `sbx` lists them: all of them without a selection;
+/// otherwise the named ones and those that mount a `--project` folder.
+fn chosen_sandboxes(
+    config: &SandboxConfig,
+    names: &[String],
+    projects: &[String],
+) -> Result<Vec<String>, String> {
+    let listing = sbx_listing()?;
+    let all: Vec<_> = parse_listing(&listing)
+        .ok_or("sbx ls --json did not answer with a list of sandboxes")?
+        .into_iter()
+        .filter(|sandbox| sandbox.name.starts_with(&config.prefix))
+        .collect();
+    if names.is_empty() && projects.is_empty() {
+        return Ok(all.into_iter().map(|s| s.name).collect());
+    }
+    let mut chosen: Vec<String> = Vec::new();
+    for name in names {
+        let old = format!("{}{name}", config.prefix);
+        let found = [name, &old]
+            .into_iter()
+            .find(|candidate| all.iter().any(|s| &s.name == *candidate))
+            .ok_or_else(|| format!("{name:?} is not a sandbox: see `fogon sandbox status`"))?;
+        chosen.push(found.clone());
+    }
+    for project in projects {
+        if !fogon_launcher::config::is_station_name(project) {
+            return Err(format!("{project:?} is not a project name"));
+        }
+        let folder = config.workspaces.join(project);
+        let old = config.sandbox_name(project);
+        chosen.extend(
+            all.iter()
+                .filter(|s| s.name == old || s.mounts.contains(&folder))
+                .map(|s| s.name.clone()),
+        );
+    }
+    Ok(all
+        .into_iter()
+        .map(|s| s.name)
+        .filter(|name| chosen.contains(name))
+        .collect())
+}
+
 fn down(
     out: &mut dyn Write,
     config: &SandboxConfig,
-    factory_file: &Path,
-    projects: Vec<String>,
+    names: &[String],
+    projects: &[String],
     remove: bool,
 ) -> Result<(), String> {
-    let projects = if projects.is_empty() {
-        let names = output_of(sbx().args(["ls", "-q"]), "sbx ls")?;
-        names
-            .lines()
-            .filter_map(|name| name.trim().strip_prefix(&config.prefix).map(str::to_owned))
-            .collect()
-    } else {
-        chosen_projects(factory_file, projects)?
-    };
-    for station in projects {
-        let name = config.sandbox_name(&station);
+    for name in chosen_sandboxes(config, names, projects)? {
         let verb = if remove {
             ["rm", "-f"].as_slice()
         } else {

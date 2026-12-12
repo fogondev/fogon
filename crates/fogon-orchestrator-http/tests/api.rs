@@ -14,6 +14,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, StatusCode};
 use common::{build, event, within, world, world_with};
+use fogon_core::work::domain::WorkspaceName;
 use serde_json::json;
 
 // ---- tokens and scopes
@@ -399,6 +400,82 @@ async fn bodies_are_capped_typed_and_parsed() {
 }
 
 // ---- the claim
+
+#[tokio::test]
+async fn a_runtime_of_another_workspace_cannot_claim_a_run_of_default() {
+    let w = world().await;
+    let other = w.workspace("other").await;
+    let (outsider, _) = w.register_with(&other, "outsider").await;
+    w.post_first_message("hello").await;
+    assert_eq!(
+        w.claim(&outsider).await.status,
+        StatusCode::NO_CONTENT,
+        "the run of a project of default is not for a runtime of other"
+    );
+    let (insider, _) = w.register("insider").await;
+    let got = w.claim(&insider).await;
+    assert_eq!(got.status, StatusCode::OK, "{:?}", got.body);
+    assert_eq!(got.body["run"]["status"], "claimed");
+}
+
+#[tokio::test]
+async fn tokens_are_created_in_the_workspace_of_the_caller() {
+    let w = world().await;
+    let other = w.workspace("other").await;
+    let created = w
+        .call(
+            Method::POST,
+            "/v1/tokens",
+            &other,
+            Some(json!({"label": "app"})),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let principal = w
+        .auth
+        .authenticate(created.body["token"].as_str().expect("token"))
+        .await
+        .expect("auth");
+    assert_eq!(
+        principal.workspace().map(WorkspaceName::as_str),
+        Some("other")
+    );
+    // The default admin keeps creating tokens in default, as before.
+    let plain = w
+        .call(
+            Method::POST,
+            "/v1/tokens",
+            &w.admin,
+            Some(json!({"label": "app"})),
+        )
+        .await;
+    let principal = w
+        .auth
+        .authenticate(plain.body["token"].as_str().expect("token"))
+        .await
+        .expect("auth");
+    assert_eq!(
+        principal.workspace().map(WorkspaceName::as_str),
+        Some("default")
+    );
+    // An administrator of another workspace cannot revoke a token of default.
+    let all = w.auth_store.tokens();
+    let default_user = all
+        .iter()
+        .find(|t| {
+            t.label == "app" && t.workspace.as_ref().map(WorkspaceName::as_str) == Some("default")
+        })
+        .expect("a token of default");
+    let refused = w
+        .call(
+            Method::DELETE,
+            &format!("/v1/tokens/{}", default_user.id),
+            &other,
+            None,
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND, "{:?}", refused.body);
+}
 
 #[tokio::test]
 async fn a_claim_with_no_work_is_204_and_with_work_is_200() {

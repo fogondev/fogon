@@ -46,6 +46,12 @@ pub trait Host: Send + Sync {
     /// Whether the run has read untrusted text so far. Asked on every write, because taint
     /// only grows during a run.
     async fn tainted(&self) -> Result<bool, HostError>;
+
+    /// The space of the run's own agent, where `scope: agent` writes go (as proposals a person
+    /// approves). The agent never names it. A host without agent memory refuses.
+    async fn agent_space(&self) -> Result<SpaceId, HostError> {
+        Err(HostError("this run has no agent memory".to_owned()))
+    }
 }
 
 /// A host with a fixed answer: it accepts any well-formed task and reports the taint it was
@@ -54,13 +60,25 @@ pub trait Host: Send + Sync {
 pub struct StaticHost {
     identity: Identity,
     tainted: bool,
+    agent_space: Option<SpaceId>,
 }
 
 impl StaticHost {
     /// A host for `identity` whose runs are `tainted` or not.
     #[must_use]
     pub fn new(identity: Identity, tainted: bool) -> Self {
-        Self { identity, tainted }
+        Self {
+            identity,
+            tainted,
+            agent_space: None,
+        }
+    }
+
+    /// The same host, whose agent has the memory space `space`.
+    #[must_use]
+    pub fn with_agent_space(mut self, space: SpaceId) -> Self {
+        self.agent_space = Some(space);
+        self
     }
 }
 
@@ -76,5 +94,11 @@ impl Host for StaticHost {
 
     async fn tainted(&self) -> Result<bool, HostError> {
         Ok(self.tainted)
+    }
+
+    async fn agent_space(&self) -> Result<SpaceId, HostError> {
+        self.agent_space
+            .clone()
+            .ok_or_else(|| HostError("this run has no agent memory".to_owned()))
     }
 }

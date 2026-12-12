@@ -3,25 +3,31 @@
 //! Nothing here is tied to SQLite: a migration is a list of schema statements that render for any
 //! dialect, so a future Postgres adapter reuses the same list. No `.sql` files, no SQL strings.
 
+use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fogon_core::factory::application::StateError;
 use fogon_core::shared::domain::quote;
+use fogon_core::work::domain::AgentName;
 use sea_query::{
-    ColumnDef, ForeignKey, ForeignKeyAction, Index, IndexCreateStatement, InsertStatement, Order,
-    Query, QueryBuilder, SchemaBuilder, SelectStatement, SqliteQueryBuilder, Table,
-    TableAlterStatement, TableCreateStatement, TableDropStatement,
+    ColumnDef, Expr, ExprTrait, ForeignKey, ForeignKeyAction, Index, IndexCreateStatement,
+    InsertStatement, Order, Query, QueryBuilder, SchemaBuilder, SelectStatement,
+    SqliteQueryBuilder, Table, TableAlterStatement, TableCreateStatement, TableDropStatement,
 };
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
-use crate::db::{driver_error, exec, fetch, int, text};
+use crate::db::{driver_error, exec, fetch, int, opt_int, opt_text, text};
 use crate::schema::{
-    Agents, ApprovalCards, AuthTokens, ChatSessions, ChatTasks, Chats, MetricComments,
+    Agents, ApprovalCards, AuditLog, AuthTokens, ChatSessions, ChatTasks, Chats, MetricComments,
     MetricGuardRefusals, MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges,
-    MetricUsage, OrchRuntimes, Problems, ProjectMembers, Projects, RegistryRepos, Routing,
-    RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations,
-    SkillLoads, SyncChanges, SyncRuns, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns,
-    WorkTickets, Workflows,
+    MetricUsage, OrchRuntimes, OrchSecrets, Problems, ProjectMembers, Projects, RegistryRepos,
+    Routing, RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes,
+    SchemaMigrations, SkillLoads, SyncChanges, SyncRuns, WorkAgentProjects, WorkAgents,
+    WorkConversationMessages, WorkConversationTurns, WorkConversations, WorkMessages, WorkProjects,
+    WorkRunEvents, WorkRuns, WorkTicketProposals, WorkTickets, WorkTriggerDeliveries,
+    WorkTriggerSecrets, WorkTriggers, WorkWorkspaceTickets, Workflows, Workspaces,
 };
 
 /// One schema statement of a migration.
@@ -36,7 +42,16 @@ pub(crate) enum SchemaStatement {
     DropTable(Box<TableDropStatement>),
     /// `INSERT … SELECT`: rows a migration carries from one table to another.
     Copy(Box<InsertStatement>),
+    /// A step in code, for a change of rows that no single statement can express (it reads rows
+    /// and decides what to write). It renders as a comment: a Postgres adapter carries its own.
+    Code(&'static str, CodeStep),
 }
+
+/// The code of a [`SchemaStatement::Code`] step: it runs inside the migration's transaction.
+pub(crate) type CodeStep =
+    for<'c> fn(
+        &'c mut SqliteConnection,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StateError>> + Send + 'c>>;
 
 /// Wraps a `CREATE INDEX` (boxed, like tables, to keep the enum small).
 pub(crate) fn create_index(statement: IndexCreateStatement) -> SchemaStatement {
@@ -57,6 +72,7 @@ impl SchemaStatement {
             Self::Alter(statement) => statement.to_string(builder),
             Self::DropTable(statement) => statement.to_string(builder),
             Self::Copy(statement) => statement.to_string(builder),
+            Self::Code(name, _) => format!("-- code step: {name}"),
         }
     }
 }
@@ -72,7 +88,7 @@ impl SchemaStatement {
                 .get_index_spec()
                 .get_name()
                 .map(ToString::to_string),
-            Self::Alter(_) | Self::DropTable(_) | Self::Copy(_) => None,
+            Self::Alter(_) | Self::DropTable(_) | Self::Copy(_) | Self::Code(..) => None,
         }
     }
 }
@@ -181,7 +197,70 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_auth_tables(),
         add_work_project_config(),
         drop_collected_work(),
+        add_workspaces(),
+        add_workspace_to_auth(),
+        add_agents(),
+        add_ticket_agents(),
+        add_audit_log(),
+        add_guardrails(),
+        add_conversations(),
+        add_conversation_turns(),
+        add_talk_settings(),
+        add_secrets(),
+        add_ticket_proposals(),
+        add_run_agents(),
+        add_agent_sandbox_image(),
+        add_agent_mcp_servers(),
+        add_agent_harness(),
+        add_workspace_tickets(),
+        add_agent_ticket_creation(),
+        add_triggers(),
     ]
+}
+
+/// Migration 40: tickets made by agents (S13, T7.2, D160). An agent gets a nullable `can_create`
+/// (null: the default of its level), and a project or workspace ticket gets the agent and the run
+/// that made it and its depth in the chain of tickets made by agents (all null for a ticket a
+/// person made). An index on the run lets the store count what a run made. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`).
+fn add_agent_ticket_creation() -> Migration {
+    Migration {
+        version: 40,
+        name: "add_agent_ticket_creation",
+        statements: vec![
+            add_to(WorkAgents::Table, null_text_col(WorkAgents::CanCreate)),
+            add_to(WorkTickets::Table, null_text_col(WorkTickets::CreatedBy)),
+            add_to(WorkTickets::Table, null_text_col(WorkTickets::CreatedByRun)),
+            add_to(WorkTickets::Table, null_big_col(WorkTickets::ChainDepth)),
+            create_index(
+                Index::create()
+                    .name("idx_work_tickets_created_by_run")
+                    .table(WorkTickets::Table)
+                    .col(WorkTickets::CreatedByRun)
+                    .take(),
+            ),
+            add_to(
+                WorkWorkspaceTickets::Table,
+                null_text_col(WorkWorkspaceTickets::CreatedBy),
+            ),
+            add_to(
+                WorkWorkspaceTickets::Table,
+                null_text_col(WorkWorkspaceTickets::CreatedByRun),
+            ),
+            add_to(
+                WorkWorkspaceTickets::Table,
+                null_big_col(WorkWorkspaceTickets::ChainDepth),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_workspace_tickets_created_by_run")
+                    .table(WorkWorkspaceTickets::Table)
+                    .col(WorkWorkspaceTickets::CreatedByRun)
+                    .take(),
+            ),
+        ],
+    }
 }
 
 /// Migration 20: the orchestrator's own work (D116 to D131): projects with their key prefix and
@@ -204,6 +283,842 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 35: the agent a run was queued for (S13, L51, D154). `work_runs.agent` and
+/// `work_conversation_turns.agent` are nullable. Runs that exist take the agent their ticket names
+/// now, else the default agent of their project; a turn takes its conversation's agent. A run
+/// whose ticket named none and whose project has no default keeps none, which the claim counts for
+/// no agent. Additive: no pre-migration backup, but a build that does not know this migration
+/// refuses the file (`NewerSchema`).
+fn add_run_agents() -> Migration {
+    Migration {
+        version: 35,
+        name: "add_run_agents",
+        statements: vec![
+            add_to(WorkRuns::Table, null_text_col(WorkRuns::Agent)),
+            add_to(
+                sea_query::Alias::new("work_conversation_turns"),
+                null_text_col(WorkRuns::Agent),
+            ),
+            SchemaStatement::Code("run_agents_from_tickets_and_conversations", |conn| {
+                Box::pin(run_agents_from_tickets_and_conversations(conn))
+            }),
+        ],
+    }
+}
+
+/// The code of migration 35: the agent of each existing run, from its ticket (or its project's
+/// default) and of each turn, from its conversation.
+async fn run_agents_from_tickets_and_conversations(
+    conn: &mut SqliteConnection,
+) -> Result<(), StateError> {
+    let of_ticket = Query::select()
+        .column(WorkTickets::Agent)
+        .from(WorkTickets::Table)
+        .and_where(
+            Expr::col((WorkTickets::Table, WorkTickets::Id))
+                .equals((WorkRuns::Table, WorkRuns::Ticket)),
+        )
+        .take();
+    let of_project = Query::select()
+        .column(WorkProjects::DefaultAgent)
+        .from(WorkProjects::Table)
+        .and_where(
+            Expr::col((WorkProjects::Table, WorkProjects::Name))
+                .equals((WorkRuns::Table, WorkRuns::Project)),
+        )
+        .take();
+    let mut runs = Query::update();
+    runs.table(WorkRuns::Table).value(
+        WorkRuns::Agent,
+        sea_query::Func::coalesce([
+            Expr::expr(sea_query::SimpleExpr::SubQuery(
+                None,
+                Box::new(sea_query::SubQueryStatement::SelectStatement(of_ticket)),
+            )),
+            Expr::expr(sea_query::SimpleExpr::SubQuery(
+                None,
+                Box::new(sea_query::SubQueryStatement::SelectStatement(of_project)),
+            )),
+        ]),
+    );
+    exec(conn, &runs).await?;
+    let of_conversation = Query::select()
+        .column(WorkConversations::Agent)
+        .from(WorkConversations::Table)
+        .and_where(
+            Expr::col((WorkConversations::Table, WorkConversations::Id)).equals((
+                WorkConversationTurns::Table,
+                WorkConversationTurns::Conversation,
+            )),
+        )
+        .take();
+    let mut turns = Query::update();
+    turns.table(WorkConversationTurns::Table).value(
+        WorkRuns::Agent,
+        Expr::expr(sea_query::SimpleExpr::SubQuery(
+            None,
+            Box::new(sea_query::SubQueryStatement::SelectStatement(
+                of_conversation,
+            )),
+        )),
+    );
+    exec(conn, &turns).await?;
+    Ok(())
+}
+
+/// Migration 36: the sandbox image of agents (S4, T3.7, D153): one nullable text column on
+/// `work_agents` (null: the machine's image). Additive: no pre-migration backup, but a build that
+/// does not know this migration refuses the file (`NewerSchema`).
+fn add_agent_sandbox_image() -> Migration {
+    Migration {
+        version: 36,
+        name: "add_agent_sandbox_image",
+        statements: vec![add_to(
+            WorkAgents::Table,
+            null_text_col(WorkAgents::SandboxImage),
+        )],
+    }
+}
+
+/// Migration 37: the MCP servers of agents (S7, T3.5, D144): one nullable JSON text column on
+/// `work_agents` (null: none declared; `fogon` is never stored, it is always injected). Version 36
+/// is the sandbox image. Additive: no pre-migration backup, but a build that does not know this
+/// migration refuses the file (`NewerSchema`).
+fn add_agent_mcp_servers() -> Migration {
+    Migration {
+        version: 37,
+        name: "add_agent_mcp_servers",
+        statements: vec![add_to(
+            WorkAgents::Table,
+            null_text_col(WorkAgents::McpServers),
+        )],
+    }
+}
+
+/// Migration 38: the harness of agents (S2, T2.4d, D151): one nullable text column on
+/// `work_agents` (`lean` or `guided`; null: the legacy profile's, else `lean`). Version 37 is the
+/// MCP servers. Additive: no pre-migration backup, but a build that does not know this migration
+/// refuses the file (`NewerSchema`).
+fn add_agent_harness() -> Migration {
+    Migration {
+        version: 38,
+        name: "add_agent_harness",
+        statements: vec![add_to(
+            WorkAgents::Table,
+            null_text_col(WorkAgents::Harness),
+        )],
+    }
+}
+
+/// Migration 39: workspace tickets (S5, T7.1, D142). `workspaces` gets a nullable `key_prefix` (the
+/// `ACME` of `ACME-3`; null: the workspace takes no tickets yet) and its own `next_number`
+/// counter. `work_workspace_tickets` holds the tickets of a workspace itself, in a table of their
+/// own so that nothing that queues, claims or threads a ticket of a project can reach one: a
+/// workspace ticket has no project, no run and no thread. `work_tickets.parent` (nullable) is the
+/// key of the workspace ticket a project ticket is a child of. No foreign keys, as in migration
+/// 30: the store checks the workspace, the parent and the prefix when it writes. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`).
+fn add_workspace_tickets() -> Migration {
+    let mut next_number = big_col(Workspaces::NextNumber);
+    next_number.default(0);
+    Migration {
+        version: 39,
+        name: "add_workspace_tickets",
+        statements: vec![
+            add_to(Workspaces::Table, null_text_col(Workspaces::KeyPrefix)),
+            add_to(Workspaces::Table, next_number),
+            create_index(
+                Index::create()
+                    .name("idx_workspaces_key_prefix")
+                    .table(Workspaces::Table)
+                    .col(Workspaces::KeyPrefix)
+                    .unique()
+                    .take(),
+            ),
+            add_to(WorkTickets::Table, null_text_col(WorkTickets::Parent)),
+            create_index(
+                Index::create()
+                    .name("idx_work_tickets_parent")
+                    .table(WorkTickets::Table)
+                    .col(WorkTickets::Parent)
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(WorkWorkspaceTickets::Table)
+                    .col(text_col(WorkWorkspaceTickets::Id).primary_key())
+                    .col(text_col(WorkWorkspaceTickets::Workspace))
+                    .col(big_col(WorkWorkspaceTickets::Number))
+                    .col(text_col(WorkWorkspaceTickets::Key))
+                    .col(text_col(WorkWorkspaceTickets::Title))
+                    .col(text_col(WorkWorkspaceTickets::Description))
+                    .col(text_col(WorkWorkspaceTickets::Status))
+                    .col(text_col(WorkWorkspaceTickets::Origin))
+                    .col(null_text_col(WorkWorkspaceTickets::Conversation))
+                    .col(big_col(WorkWorkspaceTickets::CreatedAt))
+                    .col(big_col(WorkWorkspaceTickets::UpdatedAt))
+                    .col(big_col(WorkWorkspaceTickets::Rev))
+                    .take(),
+            ),
+            unique_name_index(
+                "idx_work_workspace_tickets_number",
+                WorkWorkspaceTickets::Table,
+                WorkWorkspaceTickets::Workspace,
+                WorkWorkspaceTickets::Number,
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_workspace_tickets_key")
+                    .table(WorkWorkspaceTickets::Table)
+                    .col(WorkWorkspaceTickets::Key)
+                    .unique()
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// Migration 41: triggers (S13, T8.1, D159). `work_triggers` holds which source and events wake
+/// which agent; `work_trigger_secrets` the secret that signs a trigger's webhook, apart from the
+/// configuration so nothing that lists a trigger reads it; `work_trigger_deliveries` one row per
+/// delivery id a trigger answered, so a redelivery finds its ticket. No foreign keys, as in
+/// migration 30: the store deletes a trigger's rows together. Additive: no pre-migration backup,
+/// but a build that does not know this migration refuses the file (`NewerSchema`).
+fn add_triggers() -> Migration {
+    Migration {
+        version: 41,
+        name: "add_triggers",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(WorkTriggers::Table)
+                    .col(text_col(WorkTriggers::Workspace))
+                    .col(text_col(WorkTriggers::Name))
+                    .col(text_col(WorkTriggers::Source))
+                    .col(text_col(WorkTriggers::Agent))
+                    .col(text_col(WorkTriggers::Project))
+                    .col(text_col(WorkTriggers::Repos))
+                    .col(text_col(WorkTriggers::Events))
+                    .col(text_col(WorkTriggers::Title))
+                    .col(text_col(WorkTriggers::Body))
+                    .col(big_col(WorkTriggers::CreatedAt))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkTriggers::Workspace)
+                            .col(WorkTriggers::Name),
+                    )
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(WorkTriggerSecrets::Table)
+                    .col(text_col(WorkTriggerSecrets::Workspace))
+                    .col(text_col(WorkTriggerSecrets::Name))
+                    .col(text_col(WorkTriggerSecrets::Secret))
+                    .col(big_col(WorkTriggerSecrets::UpdatedAt))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkTriggerSecrets::Workspace)
+                            .col(WorkTriggerSecrets::Name),
+                    )
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(WorkTriggerDeliveries::Table)
+                    .col(text_col(WorkTriggerDeliveries::Workspace))
+                    .col(text_col(WorkTriggerDeliveries::Trigger))
+                    .col(text_col(WorkTriggerDeliveries::Delivery))
+                    .col(text_col(WorkTriggerDeliveries::Ticket))
+                    .col(big_col(WorkTriggerDeliveries::At))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkTriggerDeliveries::Workspace)
+                            .col(WorkTriggerDeliveries::Trigger)
+                            .col(WorkTriggerDeliveries::Delivery),
+                    )
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_triggers_agent")
+                    .table(WorkTriggers::Table)
+                    .col(WorkTriggers::Workspace)
+                    .col(WorkTriggers::Agent)
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// Migration 34: ticket proposals (S9, T5.4, D145, D152). `work_ticket_proposals` holds what an
+/// agent proposed in a conversation until a person confirms or rejects it (the criteria, the
+/// children and the tickets a confirmation made are JSON text). A ticket may name the
+/// `conversation` whose proposal made it (nullable), and a conversation may be marked
+/// `agent_deleted` when its agent was deleted (nullable: null reads as false). No foreign keys, as
+/// in migration 30. Additive: no pre-migration backup, but a build that does not know this
+/// migration refuses the file (`NewerSchema`).
+fn add_ticket_proposals() -> Migration {
+    Migration {
+        version: 34,
+        name: "add_ticket_proposals",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(WorkTicketProposals::Table)
+                    .col(text_col(WorkTicketProposals::Id))
+                    .col(text_col(WorkTicketProposals::Conversation))
+                    .col(text_col(WorkTicketProposals::Status))
+                    .col(text_col(WorkTicketProposals::Title))
+                    .col(text_col(WorkTicketProposals::Description))
+                    .col(text_col(WorkTicketProposals::Criteria))
+                    .col(text_col(WorkTicketProposals::Children))
+                    .col(null_text_col(WorkTicketProposals::Tickets))
+                    .col(big_col(WorkTicketProposals::CreatedAt))
+                    .col(null_big_col(WorkTicketProposals::DecidedAt))
+                    .primary_key(Index::create().col(WorkTicketProposals::Id))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_ticket_proposals_conversation")
+                    .table(WorkTicketProposals::Table)
+                    .col(WorkTicketProposals::Conversation)
+                    .col(WorkTicketProposals::CreatedAt)
+                    .take(),
+            ),
+            add_to(WorkTickets::Table, null_text_col(WorkTickets::Conversation)),
+            add_to(
+                WorkConversations::Table,
+                null_big_col(WorkConversations::AgentDeleted),
+            ),
+        ],
+    }
+}
+
+/// Migration 33: end-to-end encrypted secrets (S6, D143). A runtime may have a public `age` key
+/// (`orch_runtimes.public_key`, nullable: a runtime registered before this has none until it
+/// gives one), and `orch_secrets` holds one armored ciphertext per (workspace, scope, name,
+/// runtime), the scope being `agent:<name>` or `project:<name>`. No plaintext column exists.
+/// Additive: no pre-migration backup, but a build that does not know this migration refuses the
+/// file (`NewerSchema`).
+fn add_secrets() -> Migration {
+    Migration {
+        version: 33,
+        name: "add_secrets",
+        statements: vec![
+            add_to(OrchRuntimes::Table, null_text_col(OrchRuntimes::PublicKey)),
+            create_table(
+                Table::create()
+                    .table(OrchSecrets::Table)
+                    .col(text_col(OrchSecrets::Workspace))
+                    .col(text_col(OrchSecrets::Scope))
+                    .col(text_col(OrchSecrets::Name))
+                    .col(text_col(OrchSecrets::Runtime))
+                    .col(text_col(OrchSecrets::Ciphertext))
+                    .col(big_col(OrchSecrets::CreatedAt))
+                    .col(big_col(OrchSecrets::UpdatedAt))
+                    .primary_key(
+                        Index::create()
+                            .col(OrchSecrets::Workspace)
+                            .col(OrchSecrets::Scope)
+                            .col(OrchSecrets::Name)
+                            .col(OrchSecrets::Runtime),
+                    )
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// Migration 32: the talk settings of agents (S9, T5.3): the model and effort of the conversation
+/// turns and the token budget of a conversation, three nullable columns on `work_agents` (null:
+/// the agent's own model and effort, and the default budget). Additive: no pre-migration backup,
+/// but a build that does not know this migration refuses the file (`NewerSchema`).
+fn add_talk_settings() -> Migration {
+    Migration {
+        version: 32,
+        name: "add_talk_settings",
+        statements: vec![
+            add_to(WorkAgents::Table, null_text_col(WorkAgents::TalkModel)),
+            add_to(WorkAgents::Table, null_text_col(WorkAgents::TalkEffort)),
+            add_to(
+                WorkAgents::Table,
+                null_big_col(WorkAgents::TalkBudgetTokens),
+            ),
+        ],
+    }
+}
+
+/// Migration 31: the turns of conversations (S9, T5.2). `work_conversation_turns` has the columns of
+/// `work_runs` except `ticket`, plus the `conversation` each turn answers: a turn is a run of a
+/// conversation, kept apart from the runs of tickets so their counts and queue are untouched. No
+/// foreign keys, as in migrations 27 and 30: the store checks the conversation when it queues a
+/// turn. The queue index serves the claim; the conversation index serves "is a turn active".
+/// Additive: no pre-migration backup, but a build that does not know this migration refuses the
+/// file (`NewerSchema`).
+fn add_conversation_turns() -> Migration {
+    let table = || sea_query::Alias::new("work_conversation_turns");
+    let alias = sea_query::Alias::new;
+    let mut create = Table::create();
+    create.table(table());
+    // `t` text, `b` big integer; an `n` after it is nullable.
+    for (name, kind) in [
+        ("id", "t"),
+        ("conversation", "t"),
+        ("project", "t"),
+        ("attempt", "b"),
+        ("status", "t"),
+        ("required_provider", "t"),
+        ("required_runtime", "tn"),
+        ("required_label", "tn"),
+        ("retry_lost", "b"),
+        ("max_minutes", "b"),
+        ("runtime", "tn"),
+        ("lease_runtime", "tn"),
+        ("lease_expires_at", "bn"),
+        ("lease_heartbeat_at", "bn"),
+        ("cancel_requested", "b"),
+        ("session_in", "tn"),
+        ("session_out", "tn"),
+        ("messages_to", "b"),
+        ("input_tokens", "b"),
+        ("output_tokens", "b"),
+        ("cache_read_tokens", "b"),
+        ("cache_creation_tokens", "b"),
+        ("failure_code", "tn"),
+        ("failure_text", "tn"),
+        ("queued_at", "b"),
+        ("started_at", "bn"),
+        ("finished_at", "bn"),
+        ("rev", "b"),
+    ] {
+        create.col(match kind {
+            "t" => text_col(alias(name)),
+            "tn" => null_text_col(alias(name)),
+            "b" => big_col(alias(name)),
+            _ => null_big_col(alias(name)),
+        });
+    }
+    create.primary_key(Index::create().col(alias("id")));
+    Migration {
+        version: 31,
+        name: "add_conversation_turns",
+        statements: vec![
+            create_table(create.take()),
+            create_index(
+                Index::create()
+                    .name("idx_work_conversation_turns_queue")
+                    .table(table())
+                    .col(alias("status"))
+                    .col(alias("queued_at"))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_conversation_turns_conversation")
+                    .table(WorkConversationTurns::Table)
+                    .col(WorkConversationTurns::Conversation)
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// Migration 30: conversations (S9, D145), their own entity and not a ticket. `work_conversations`
+/// holds one row per conversation: its workspace, its agent, its project (null for a conversation
+/// of the whole workspace), its title, the provider session its turns resume (null until the
+/// first turn), whether it is `open` or `closed`, and when it was created and last touched.
+/// `work_conversation_messages` is its thread, keyed by `(conversation, seq)`. No foreign keys, as
+/// in migration 27: the store checks that the agent and the project are in the workspace when it
+/// opens the conversation. The index serves the newest-first listing of a workspace. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`).
+fn add_conversations() -> Migration {
+    Migration {
+        version: 30,
+        name: "add_conversations",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(WorkConversations::Table)
+                    .col(text_col(WorkConversations::Id))
+                    .col(text_col(WorkConversations::Workspace))
+                    .col(text_col(WorkConversations::Agent))
+                    .col(null_text_col(WorkConversations::Project))
+                    .col(text_col(WorkConversations::Title))
+                    .col(null_text_col(WorkConversations::ProviderSession))
+                    .col(text_col(WorkConversations::Status))
+                    .col(big_col(WorkConversations::CreatedAt))
+                    .col(big_col(WorkConversations::UpdatedAt))
+                    .primary_key(Index::create().col(WorkConversations::Id))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_work_conversations_workspace")
+                    .table(WorkConversations::Table)
+                    .col(WorkConversations::Workspace)
+                    .col(WorkConversations::UpdatedAt)
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(WorkConversationMessages::Table)
+                    .col(text_col(WorkConversationMessages::Conversation))
+                    .col(big_col(WorkConversationMessages::Seq))
+                    .col(text_col(WorkConversationMessages::Author))
+                    .col(text_col(WorkConversationMessages::Text))
+                    .col(big_col(WorkConversationMessages::At))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkConversationMessages::Conversation)
+                            .col(WorkConversationMessages::Seq),
+                    )
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// Migration 29: the guardrails of agents and projects (S8, T4.1). One nullable JSON text column on
+/// each of `work_agents` and `work_projects` (null: no guardrails), written and read through the
+/// wire shape of `fogon-core` so the stored text is validated like any request. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`).
+fn add_guardrails() -> Migration {
+    Migration {
+        version: 29,
+        name: "add_guardrails",
+        statements: vec![
+            add_to(WorkAgents::Table, null_text_col(WorkAgents::Guardrails)),
+            add_to(WorkProjects::Table, null_text_col(WorkProjects::Guardrails)),
+        ],
+    }
+}
+
+/// Migration 28: the audit trail (S3, D140). One row per state-changing request: when, the
+/// workspace (null for an operator-level action), who (kind, id and label of the actor), what
+/// (`action`), on what (`subject`), and how it ended (`outcome` is `ok` or `refused`, with the HTTP
+/// status beside it). It holds no request body and no secret. The id is the cursor of a page (the store takes the next one inside
+/// its write transaction: no `AUTOINCREMENT`; the key is `(id, at)` because no table
+/// uses the rowid as its key); the
+/// index serves the newest-first listing of a workspace. Additive: no pre-migration backup, but a
+/// build that does not know this migration refuses the file (`NewerSchema`).
+fn add_audit_log() -> Migration {
+    Migration {
+        version: 28,
+        name: "add_audit_log",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(AuditLog::Table)
+                    .col(big_col(AuditLog::Id))
+                    .col(big_col(AuditLog::At))
+                    .col(null_text_col(AuditLog::Workspace))
+                    .col(text_col(AuditLog::ActorKind))
+                    .col(text_col(AuditLog::ActorId))
+                    .col(text_col(AuditLog::ActorLabel))
+                    .col(text_col(AuditLog::Action))
+                    .col(text_col(AuditLog::Subject))
+                    .col(text_col(AuditLog::Outcome))
+                    .col(null_big_col(AuditLog::Status))
+                    .primary_key(Index::create().col(AuditLog::Id).col(AuditLog::At))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_audit_log_workspace")
+                    .table(AuditLog::Table)
+                    .col(AuditLog::Workspace)
+                    .col(AuditLog::Id)
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// Migration 27: agents work tickets and are assigned to projects (D138). `work_tickets.agent` is
+/// nullable (`ADD COLUMN` cannot reference another table, as in migrations 24 and 26), and
+/// `work_agent_projects` holds the `(project, agent)` pairs with the project's workspace beside
+/// them, with no foreign key: the store checks that the agent exists in the project's workspace
+/// when it assigns it, and removes the pairs when it deletes the agent.
+///
+/// Every project that has a default agent assigns it, and every ticket takes the default agent of
+/// its project; a ticket of a project with none keeps no agent, which the claim reads as the
+/// project's own profile. Runs are untouched: they keep the requirements they were queued with.
+/// Additive: no pre-migration backup, but a build that does not know this migration refuses the
+/// file (`NewerSchema`).
+fn add_ticket_agents() -> Migration {
+    Migration {
+        version: 27,
+        name: "add_ticket_agents",
+        statements: vec![
+            add_to(WorkTickets::Table, null_text_col(WorkTickets::Agent)),
+            create_table(
+                Table::create()
+                    .table(WorkAgentProjects::Table)
+                    .col(text_col(WorkAgentProjects::Project))
+                    .col(text_col(WorkAgentProjects::Workspace))
+                    .col(text_col(WorkAgentProjects::Agent))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkAgentProjects::Project)
+                            .col(WorkAgentProjects::Agent),
+                    )
+                    .take(),
+            ),
+            SchemaStatement::Code("default_agents_into_assignments_and_tickets", |conn| {
+                Box::pin(default_agents_into_assignments_and_tickets(conn))
+            }),
+        ],
+    }
+}
+
+/// The code of migration 27: the default agent of each project is assigned to it and takes its
+/// tickets.
+async fn default_agents_into_assignments_and_tickets(
+    conn: &mut SqliteConnection,
+) -> Result<(), StateError> {
+    let projects = Query::select()
+        .columns([
+            WorkProjects::Name,
+            WorkProjects::Workspace,
+            WorkProjects::DefaultAgent,
+        ])
+        .from(WorkProjects::Table)
+        .order_by(WorkProjects::Name, Order::Asc)
+        .take();
+    for row in fetch(conn, &projects).await? {
+        let Some(agent) = opt_text(&row, "default_agent")? else {
+            continue;
+        };
+        let project = text(&row, "name")?;
+        let mut assign = Query::insert();
+        assign
+            .into_table(WorkAgentProjects::Table)
+            .columns([
+                WorkAgentProjects::Project,
+                WorkAgentProjects::Workspace,
+                WorkAgentProjects::Agent,
+            ])
+            .values_panic([
+                project.as_str().into(),
+                text(&row, "workspace")?.into(),
+                agent.as_str().into(),
+            ]);
+        exec(conn, &assign).await?;
+        let mut tickets = Query::update();
+        tickets
+            .table(WorkTickets::Table)
+            .value(WorkTickets::Agent, agent.as_str())
+            .and_where(Expr::col(WorkTickets::Project).eq(project.as_str()));
+        exec(conn, &tickets).await?;
+    }
+    Ok(())
+}
+
+/// Migration 26: agents (D138). `work_agents` holds the agents of a workspace, keyed by
+/// `(workspace, name)`; the skills are one per line, like a project's repositories, and `talk` is
+/// one flag for now. `work_projects.default_agent` is nullable (`ADD COLUMN` cannot reference
+/// another table, as in migration 24), and the store checks that the agent exists in the project's
+/// workspace when it writes the project, and that no project names an agent when it deletes it.
+///
+/// Every project that exists gets an agent made from its profile columns (provider, runtime,
+/// label, retry, limits, model, effort, system prompt), with empty instructions, no template and
+/// the time of the migration, and points to it as its default: runs keep reading the project's
+/// columns, so nothing changes for them. The agent is named by [`AgentName::derived_from`]:
+/// `<project>-agent` with the project name lowercased, every character outside `a-z0-9` turned
+/// into `-`, a `p-` in front when it does not start with a letter, and cut to fit 32 characters;
+/// when the workspace already has that name, `-2`, `-3`... follow, in the order of the project
+/// names, so the result is deterministic. Additive: no pre-migration backup, but a build that does
+/// not know this migration refuses the file (`NewerSchema`).
+fn add_agents() -> Migration {
+    Migration {
+        version: 26,
+        name: "add_agents",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(WorkAgents::Table)
+                    .col(text_col(WorkAgents::Workspace))
+                    .col(text_col(WorkAgents::Name))
+                    .col(text_col(WorkAgents::Instructions))
+                    .col(text_col(WorkAgents::Provider))
+                    .col(null_text_col(WorkAgents::Runtime))
+                    .col(null_text_col(WorkAgents::Label))
+                    .col(big_col(WorkAgents::RetryLost))
+                    .col(null_big_col(WorkAgents::LimitsMinutes))
+                    .col(null_big_col(WorkAgents::LimitsTokens))
+                    .col(null_text_col(WorkAgents::Model))
+                    .col(null_text_col(WorkAgents::Effort))
+                    .col(null_text_col(WorkAgents::SystemPrompt))
+                    .col(text_col(WorkAgents::Skills))
+                    .col(null_big_col(WorkAgents::MaxParallelRuns))
+                    .col(big_col(WorkAgents::TalkEnabled))
+                    .col(null_text_col(WorkAgents::Template))
+                    .col(big_col(WorkAgents::CreatedAt))
+                    .col(big_col(WorkAgents::UpdatedAt))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkAgents::Workspace)
+                            .col(WorkAgents::Name),
+                    )
+                    .take(),
+            ),
+            add_to(
+                WorkProjects::Table,
+                null_text_col(WorkProjects::DefaultAgent),
+            ),
+            SchemaStatement::Code("project_profiles_into_agents", |conn| {
+                Box::pin(project_profiles_into_agents(conn))
+            }),
+        ],
+    }
+}
+
+/// The code of migration 26: one agent per project, copied from its profile columns.
+async fn project_profiles_into_agents(conn: &mut SqliteConnection) -> Result<(), StateError> {
+    let projects = Query::select()
+        .columns([
+            WorkProjects::Name,
+            WorkProjects::Workspace,
+            WorkProjects::Provider,
+            WorkProjects::Runtime,
+            WorkProjects::Label,
+            WorkProjects::RetryLost,
+            WorkProjects::LimitsMinutes,
+            WorkProjects::LimitsTokens,
+            WorkProjects::Model,
+            WorkProjects::Effort,
+            WorkProjects::SystemPrompt,
+        ])
+        .from(WorkProjects::Table)
+        .order_by(WorkProjects::Name, Order::Asc)
+        .take();
+    let now = now_millis();
+    let mut taken: HashSet<(String, String)> = HashSet::new();
+    for row in fetch(conn, &projects).await? {
+        let project = text(&row, "name")?;
+        let workspace = text(&row, "workspace")?;
+        let agent = AgentName::derived_from(&project, |candidate| {
+            taken.contains(&(workspace.clone(), candidate.to_owned()))
+        });
+        taken.insert((workspace.clone(), agent.to_string()));
+        let mut insert = Query::insert();
+        insert
+            .into_table(WorkAgents::Table)
+            .columns([
+                WorkAgents::Workspace,
+                WorkAgents::Name,
+                WorkAgents::Instructions,
+                WorkAgents::Provider,
+                WorkAgents::Runtime,
+                WorkAgents::Label,
+                WorkAgents::RetryLost,
+                WorkAgents::LimitsMinutes,
+                WorkAgents::LimitsTokens,
+                WorkAgents::Model,
+                WorkAgents::Effort,
+                WorkAgents::SystemPrompt,
+                WorkAgents::Skills,
+                WorkAgents::MaxParallelRuns,
+                WorkAgents::TalkEnabled,
+                WorkAgents::Template,
+                WorkAgents::CreatedAt,
+                WorkAgents::UpdatedAt,
+            ])
+            .values_panic([
+                workspace.clone().into(),
+                agent.as_str().into(),
+                "".into(),
+                text(&row, "provider")?.into(),
+                opt_text(&row, "runtime")?.into(),
+                opt_text(&row, "label")?.into(),
+                int(&row, "retry_lost")?.into(),
+                opt_int(&row, "limits_minutes")?.into(),
+                opt_int(&row, "limits_tokens")?.into(),
+                opt_text(&row, "model")?.into(),
+                opt_text(&row, "effort")?.into(),
+                opt_text(&row, "system_prompt")?.into(),
+                "".into(),
+                Option::<i64>::None.into(),
+                0_i64.into(),
+                Option::<String>::None.into(),
+                now.into(),
+                now.into(),
+            ]);
+        exec(conn, &insert).await?;
+        let mut point = Query::update();
+        point
+            .table(WorkProjects::Table)
+            .value(WorkProjects::DefaultAgent, agent.as_str())
+            .and_where(Expr::col(WorkProjects::Name).eq(project.as_str()));
+        exec(conn, &point).await?;
+    }
+    Ok(())
+}
+
+/// Migration 25: tokens and runtimes belong to a workspace (D140). `orch_runtimes.workspace` is
+/// `NOT NULL DEFAULT 'default'`, so every runtime that exists lands in `default`. So does every
+/// token: `auth_tokens.workspace` defaults to `'default'` too, and an existing admin token stays an
+/// admin of `default` (it does not become an operator). The column is nullable only for the
+/// operator, whose token belongs to no workspace: an operator token is stored with a NULL
+/// workspace and every other kind with a name (the store refuses a row that breaks that). As in
+/// migration 24, `ALTER TABLE ... ADD COLUMN` cannot add a column that references another table,
+/// so the service checks that the workspace exists before it issues a token in it. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`).
+fn add_workspace_to_auth() -> Migration {
+    let mut token_workspace = null_text_col(AuthTokens::Workspace);
+    token_workspace.default("default");
+    let mut runtime_workspace = text_col(OrchRuntimes::Workspace);
+    runtime_workspace.default("default");
+    Migration {
+        version: 25,
+        name: "add_workspace_to_auth",
+        statements: vec![
+            add_to(AuthTokens::Table, token_workspace),
+            add_to(OrchRuntimes::Table, runtime_workspace),
+        ],
+    }
+}
+
+/// Migration 24: workspaces (D148). One orchestrator hosts several; every project belongs to one,
+/// and everything that existed lives in `default`. The table starts with that row, and
+/// `work_projects.workspace` is `NOT NULL DEFAULT 'default'`, so each existing project lands in it
+/// and the previous build's inserts still work. `ALTER TABLE ... ADD COLUMN` cannot add a column
+/// that references another table while foreign keys are enforced, so the store checks that the
+/// workspace exists when it writes a project. Project names and key prefixes stay unique across
+/// the whole orchestrator: the primary key and `idx_work_projects_prefix` do not change. Additive:
+/// no pre-migration backup.
+fn add_workspaces() -> Migration {
+    let mut workspace = text_col(WorkProjects::Workspace);
+    workspace.default("default");
+    Migration {
+        version: 24,
+        name: "add_workspaces",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(Workspaces::Table)
+                    .col(text_col(Workspaces::Name).primary_key())
+                    .col(big_col(Workspaces::CreatedAt))
+                    .take(),
+            ),
+            SchemaStatement::Copy(Box::new(
+                Query::insert()
+                    .into_table(Workspaces::Table)
+                    .columns([Workspaces::Name, Workspaces::CreatedAt])
+                    .values_panic(["default".into(), now_millis().into()])
+                    .take(),
+            )),
+            add_to(WorkProjects::Table, workspace),
+        ],
     }
 }
 
@@ -1613,6 +2528,10 @@ async fn apply(conn: &mut SqliteConnection, migration: &Migration) -> Result<(),
     };
     let mut tx = conn.begin().await.map_err(|e| failed(&e))?;
     for statement in &migration.statements {
+        if let SchemaStatement::Code(_, step) = statement {
+            step(&mut tx).await?;
+            continue;
+        }
         let sql = statement.render(SqliteQueryBuilder);
         sqlx::query(AssertSqlSafe(sql))
             .execute(&mut *tx)

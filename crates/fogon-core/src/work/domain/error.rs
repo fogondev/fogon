@@ -49,6 +49,19 @@ pub enum DomainError {
     /// A tool argument the control plane refuses.
     #[error("{0}")]
     Invalid(String),
+    /// A message to a conversation whose turns have spent its token budget (S9, T5.3): nothing is
+    /// stored and no turn is queued.
+    #[error("this conversation spent its token budget ({spent} of {budget} tokens)")]
+    BudgetExhausted {
+        /// What its turns spent.
+        spent: u64,
+        /// What it could spend.
+        budget: u64,
+    },
+    /// A message to, or a decision in, a conversation whose agent was deleted (D152): it is
+    /// read-only history for good.
+    #[error("this conversation's agent was deleted")]
+    AgentDeleted,
     /// An event over 16 KiB that the runtime did not cut.
     #[error("an event is at most 16 KiB")]
     EventTooLarge,

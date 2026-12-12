@@ -1,10 +1,10 @@
 import { FogonMark, Wordmark } from "@fogon/brand";
-import { buildPath, keys } from "@fogon/fogond-client";
 import { IconButton, Tooltip } from "@fogon/ui";
-import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
+  Bot,
   FolderPlus,
+  KeyRound,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -23,7 +23,9 @@ import {
   useState,
 } from "react";
 import { NavLink, useLocation, useMatch } from "react-router";
-import { useConnectionState, useFogond, useKitchenClosed } from "./connection.tsx";
+import { useConversations } from "../screens/chat/conversations.ts";
+import { pendingCount, useSecrets } from "../screens/secrets/data.ts";
+import { useKitchenClosed } from "./connection.tsx";
 import { KitchenEmber, useKitchenState } from "./KitchenEmber.tsx";
 import { OpenFolderButton } from "./OpenFolder.tsx";
 import { useOpenProblems } from "./problems.tsx";
@@ -36,6 +38,8 @@ import {
   type SidebarLayout,
   sidebarShortcutLabel,
 } from "./sidebar-layout.ts";
+import { useWorkspaceScope } from "./workspace-scope.ts";
+import { WorkspaceSelect } from "./workspaces.tsx";
 import { ZoomMenu } from "./ZoomMenu.tsx";
 
 const ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
@@ -43,6 +47,8 @@ const ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 const SECTIONS: { to: string; label: string; icon: ReactNode }[] = [
   { to: "/service", label: "Service", icon: <Soup {...ICON} /> },
   { to: "/activity", label: "Activity", icon: <Activity {...ICON} /> },
+  { to: "/agents", label: "Agents", icon: <Bot {...ICON} /> },
+  { to: "/secrets", label: "Secrets", icon: <KeyRound {...ICON} /> },
 ];
 
 // The icons sit 28 px from the window's edge in every mode (10 px of panel, 8 px of row, half of the 20 px box), the
@@ -140,29 +146,26 @@ function Monogram({ name, active, flag }: { name: string; active: boolean; flag:
 
 const NOT_SYNCED = "Not synced yet: it has no chat";
 
-/** The open project's chats under its row, newest last; the open chat is the current page. */
+/** The open project's conversations under its row, newest first; the open one is the current page. */
 function ChatLinks({ project }: { project: string }) {
-  const client = useFogond();
-  const connection = useConnectionState();
-  const ready = connection.kind === "connected" && !connection.setupMode;
-  const list = useQuery({
-    queryKey: keys.chat(project),
-    queryFn: () => client.get<{ chats: { id: string }[] }>(buildPath(["chat", project])),
-    enabled: ready,
-  });
-  const chats = list.data?.chats ?? [];
+  const scope = useWorkspaceScope();
+  const list = useConversations(scope.current, project, true);
+  const chats = list.data ?? [];
   if (chats.length < 2) {
     return null;
   }
   return (
-    <ul aria-label={`Chats of ${project}`} className="mt-0.5 mb-1 flex flex-col gap-0.5 pl-9">
-      {chats.map((chat, index) => (
+    <ul
+      aria-label={`Conversations of ${project}`}
+      className="mt-0.5 mb-1 flex flex-col gap-0.5 pl-9"
+    >
+      {chats.map((chat) => (
         <li key={chat.id}>
           <NavLink
             to={`/chat/${project}/${chat.id}`}
             className="block truncate rounded-control px-2 py-1 text-body-sm text-ink-muted aria-[current=page]:text-ink"
           >
-            {`Chat ${index + 1}`}
+            {chat.title}
           </NavLink>
         </li>
       ))}
@@ -235,6 +238,20 @@ function ToggleTip({ children }: { children: string }) {
       {children}
       <kbd className="font-sans text-ink-faint">{sidebarShortcutLabel()}</kbd>
     </span>
+  );
+}
+
+/**
+ * Fogón's version and the commit it was built from, as `fogon --version` prints them ("2026.12.0 (7a53b88)", D137):
+ * the last line of the footer, under the zoom. Not on the rail.
+ */
+function AppVersion() {
+  const shown = `${__FOGON_VERSION__} (${__FOGON_COMMIT__})`;
+  return (
+    <p className="truncate px-2 font-mono text-label text-ink-faint tabular-nums">
+      <span className="sr-only">Fogón version </span>
+      <span>{shown}</span>
+    </p>
   );
 }
 
@@ -411,12 +428,36 @@ function ProblemsSignal({ rail, count }: { rail: boolean; count: number }) {
   );
 }
 
-/** The kitchen's four destinations; while the kitchen is closed they are off, with the reason in a tooltip. */
+/**
+ * Secrets waiting for a runtime, on Secrets' row: a count in the warning color at the row's end, a dot on the icon's
+ * corner on the rail.
+ */
+function PendingSecretsSignal({ rail, count }: { rail: boolean; count: number }) {
+  return (
+    <>
+      <span
+        aria-hidden
+        className={
+          rail
+            ? "absolute bottom-2 right-2 size-2 rounded-full bg-status-warning ring-2 ring-surface-sidebar"
+            : "ml-auto shrink-0 font-semibold text-status-warning tabular-nums"
+        }
+      >
+        {rail ? null : count}
+      </span>
+      <span className="sr-only">{`, ${count} ${count === 1 ? "secret" : "secrets"} pending for a runtime`}</span>
+    </>
+  );
+}
+
+/** The kitchen's destinations; while the kitchen is closed they are off, with the reason in a tooltip. */
 function KitchenNav({ rail, closed }: { rail: boolean; closed: string | null }) {
   const kitchen = useKitchenState();
   const orderUp = closed === null && kitchen.data?.waiting_at_pass === true;
   const problems = useOpenProblems();
   const open = closed === null ? (problems.data?.open ?? 0) : 0;
+  const secrets = useSecrets().query.data?.secrets;
+  const pendingSecrets = closed === null && secrets !== undefined ? pendingCount(secrets) : 0;
   return (
     <nav aria-label="Kitchen" className="flex shrink-0 flex-col px-2.5 pt-2">
       <ul className="flex flex-col gap-0.5">
@@ -427,6 +468,9 @@ function KitchenNav({ rail, closed }: { rail: boolean; closed: string | null }) 
               <span className={rail ? "sr-only" : "min-w-0 truncate"}>{section.label}</span>
               {open > 0 && section.to === "/service" ? (
                 <ProblemsSignal rail={rail} count={open} />
+              ) : null}
+              {pendingSecrets > 0 && section.to === "/secrets" ? (
+                <PendingSecretsSignal rail={rail} count={pendingSecrets} />
               ) : null}
               {orderUp && section.to === "/service" ? <PassSignal rail={rail} /> : null}
             </>
@@ -552,6 +596,8 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
         }`}
       >
         <SidebarHeader layout={layout} panelId={panelId} />
+        {/* Only with more than one workspace; on the rail there is no room for its name. */}
+        {rail ? null : <WorkspaceSelect />}
         {/* The kitchen first and fixed: primary navigation never depends on how many projects there are. */}
         <KitchenNav rail={rail} closed={closed} />
         <nav
@@ -617,6 +663,7 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
         >
           <KitchenEmber compact={rail} />
           <ZoomMenu rail={rail} />
+          {rail ? null : <AppVersion />}
         </div>
       </div>
       {mode === "expanded" ? (

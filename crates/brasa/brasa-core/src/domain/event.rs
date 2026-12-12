@@ -40,10 +40,16 @@ pub enum EventKind {
     Served,
     /// An agent closed its part of a task.
     Closed,
+    /// An agent proposed an entry for a person to approve.
+    Proposed,
+    /// A person approved a proposal: it became an entry.
+    Approved,
+    /// A person rejected a proposal: it was discarded.
+    Declined,
 }
 
 impl EventKind {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 19] = [
         Self::Written,
         Self::Rejected,
         Self::Confirmed,
@@ -60,6 +66,9 @@ impl EventKind {
         Self::Unpinned,
         Self::Served,
         Self::Closed,
+        Self::Proposed,
+        Self::Approved,
+        Self::Declined,
     ];
 
     /// The kind's name.
@@ -82,6 +91,9 @@ impl EventKind {
             Self::Unpinned => "unpinned",
             Self::Served => "served",
             Self::Closed => "closed",
+            Self::Proposed => "proposed",
+            Self::Approved => "approved",
+            Self::Declined => "declined",
         }
     }
 

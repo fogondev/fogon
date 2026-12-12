@@ -81,6 +81,22 @@ export class Daemon {
     rmSync(this.home, { recursive: true, force: true });
   }
 
+  /** An authenticated call to this daemon, for what a spec seeds through its own API. */
+  async request(method: string, path: string, body?: unknown): Promise<void> {
+    const file = JSON.parse(readFileSync(this.connectionFile(), "utf8")) as {
+      url: string;
+      token: string;
+    };
+    const reply = await fetch(`${file.url}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${file.token}`, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!reply.ok) {
+      throw new Error(`${method} ${path}: ${reply.status} ${await reply.text()}`);
+    }
+  }
+
   /** The token of this daemon, for the "nothing stored" checks. */
   token(): string {
     return (JSON.parse(readFileSync(this.connectionFile(), "utf8")) as { token: string }).token;
@@ -575,6 +591,82 @@ function factory(url: string): string {
 providers: [claude-code]
 memory:
   repo: https://github.com/fogondev/project-memory
+agent_profiles:
+  - name: frontier
+    provider: claude-code
+    model: opus
+projects:
+  - name: fogon
+    agent_profile: frontier
+    repos:
+      - url: https://github.com/fogondev/fogon
+        home: true
+`;
+}
+
+/** What an agent proposed for its memory and nobody has decided. */
+export interface SeededProposal {
+  text: string;
+  ticket: string;
+  /** Unix seconds. */
+  at: number;
+}
+
+/**
+ * A `fogond` with its orchestrator inside (local mode), the agent `reviewer` and proposals for its memory: the
+ * proposals are on this machine, which is where the app reviews them (D146). The kitchen above is remote mode.
+ */
+export class LocalKitchen {
+  readonly daemon: Daemon;
+  private readonly home = mkdtempSync(join(tmpdir(), "fogon-e2e-local-"));
+
+  constructor(private readonly proposals: SeededProposal[]) {
+    mkdirSync(join(this.home, ".fogon"), { recursive: true });
+    writeFileSync(join(this.home, ".fogon", "factory.yaml"), localFactory());
+    this.daemon = new Daemon(this.home, { TZ: "UTC" }, ["--launcher", "none"]);
+  }
+
+  /** Starts the daemon, creates the agent and writes the proposals into the memory it opened. */
+  async start(): Promise<void> {
+    await this.daemon.start();
+    let created = false;
+    for (let waited = 0; waited < 30_000 && !created; waited += 200) {
+      try {
+        await this.daemon.request("POST", "/v1/agents", { name: "reviewer", template: "generic" });
+        created = true;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
+    if (!created) {
+      throw new Error("the local fogond never served its agents");
+    }
+    const db = join(this.home, ".fogon", "brasa", "memory.db");
+    const quote = (text: string) => `'${text.replaceAll("'", "''")}'`;
+    for (const proposal of this.proposals) {
+      execFileSync(
+        "sqlite3",
+        [
+          db,
+          `INSERT INTO proposals (space, profile, agent, task, text, at) VALUES ('default/agents/reviewer', 'team', 'fogon', ${quote(proposal.ticket)}, ${quote(proposal.text)}, ${proposal.at})`,
+        ],
+        { stdio: "ignore" },
+      );
+    }
+  }
+
+  stop(): void {
+    this.daemon.stop();
+  }
+}
+
+function localFactory(): string {
+  return `orchestrator:
+  mode: local
+  runtime:
+    launcher: host
+    max_concurrent: 1
+providers: [claude-code]
 agent_profiles:
   - name: frontier
     provider: claude-code

@@ -8,7 +8,9 @@ use std::path::Path;
 use fogon_claude_code::{ClaudeCodeConfig, ClaudeCodeDriver};
 use fogon_core::work::application::{PostMessage, RunTask};
 use fogon_core::work::domain::{ClaimRequest, EventKind, Origin, RunUsage};
-use fogon_core::work::runtime::{Decoded, Invocation, ProviderDriver, ToolAccess, Turn};
+use fogon_core::work::runtime::{
+    Decoded, Invocation, ProviderDriver, ToolAccess, Turn, TurnSecrets,
+};
 use fogon_core::work::testing::{Harness, block_on};
 
 /// The emulator's setup: no guard hook, which only a development driver may run without.
@@ -225,6 +227,7 @@ fn task(harness: &Harness, text: &str, session: Option<&str>) -> RunTask {
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
         labels: vec![],
+        talk: false,
     }))
     .unwrap()
     .unwrap();
@@ -239,6 +242,7 @@ fn turn<'a>(task: &'a RunTask, resume: Option<&'a str>, lost: bool) -> Turn<'a> 
         resume,
         session_lost: lost,
         access: None,
+        secrets: TurnSecrets::default(),
     }
 }
 
@@ -480,6 +484,37 @@ fn a_blocked_call_becomes_a_refusal_event_with_the_guards_line() {
     );
     // The tool result is still reported, as before.
     assert!(events.iter().any(|e| e.kind == EventKind::ToolResult));
+}
+
+/// S7: a call to an MCP tool outside the agent's list is blocked by the guard and the run's log
+/// shows it: the tool result as an error and a refusal event naming the tool and the guard's line.
+#[test]
+fn a_blocked_mcp_tool_is_logged_as_a_refusal_naming_the_tool() {
+    let call = mcp_tool_use("toolu_m", "mcp__acme__delete_everything", "{}");
+    let blocked = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_m","content":"PreToolUse hook error: [fogon guard]: fogon policy (fogon): mcp__acme__delete_everything is not in the allowed tools of the MCP server acme","is_error":true}]},"parent_tool_use_id":null,"session_id":"5e55a1d0"}"#;
+    let (events, _) = decode(&[&call, blocked]);
+    let refusal: Vec<serde_json::Value> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Refusal)
+        .map(|e| serde_json::from_str(&e.payload).unwrap())
+        .collect();
+    assert_eq!(refusal.len(), 1, "{events:?}");
+    assert_eq!(refusal[0]["command"], "mcp__acme__delete_everything");
+    assert!(
+        refusal[0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("not in the allowed tools of the MCP server acme")
+    );
+    let result: serde_json::Value = serde_json::from_str(
+        &events
+            .iter()
+            .find(|e| e.kind == EventKind::ToolResult)
+            .unwrap()
+            .payload,
+    )
+    .unwrap();
+    assert_eq!(result["is_error"], true);
 }
 
 #[test]
@@ -865,4 +900,170 @@ fn the_guard_hook_of_a_run_fails_closed_and_survives_a_path_with_a_space() {
     let out = run(&hook);
     assert_eq!(out.status.code(), Some(2));
     driver.release(&task.run.id);
+}
+
+// ---- before_done: the Stop hook of the run (S8, T4.2)
+
+use fogon_core::work::domain::GuardScript;
+
+fn with_before_done(task: &mut RunTask, scripts: &[&str]) {
+    task.guardrails.before_done = scripts
+        .iter()
+        .map(|s| GuardScript::new(s).unwrap())
+        .collect();
+}
+
+fn gateway_access() -> ToolAccess {
+    ToolAccess {
+        url: "http://host.docker.internal:47830".to_owned(),
+        secret: "s3cret".to_owned(),
+    }
+}
+
+#[test]
+fn without_before_done_no_stop_hook_and_no_extra_files_are_rendered() {
+    let harness = Harness::new();
+    let task = task(&harness, "Fix the login", None);
+    let access = gateway_access();
+    let mut turn = turn(&task, None, false);
+    turn.access = Some(&access);
+    let driver = ClaudeCodeDriver::new(guarded(None, Some(Path::new("/tmp/fogon-run-files"))));
+    let invocation = driver.invocation(&turn).unwrap();
+    assert!(settings_of(&invocation)["hooks"].get("Stop").is_none());
+    assert_eq!(
+        invocation.files.len(),
+        2,
+        "the MCP configuration and the policy only"
+    );
+}
+
+#[test]
+fn a_sandbox_turn_with_before_done_renders_the_stop_hook_and_hands_over_its_files() {
+    let harness = Harness::new();
+    let mut task = task(&harness, "Fix the login", None);
+    with_before_done(&mut task, &["make check", "cargo test"]);
+    let access = gateway_access();
+    let mut turn = turn(&task, None, false);
+    turn.access = Some(&access);
+    let driver = ClaudeCodeDriver::new(guarded(None, Some(Path::new("/tmp/fogon-run-files"))));
+    let invocation = driver.invocation(&turn).unwrap();
+    let stop = &settings_of(&invocation)["hooks"]["Stop"][0]["hooks"][0];
+    assert_eq!(stop["type"], "command");
+    let command = stop["command"].as_str().unwrap();
+    let config_path = command
+        .split("--config '")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches('\'');
+    assert_eq!(
+        command,
+        format!("exec '/opt/fogon/bin/fogon' hook stop --config '{config_path}'")
+    );
+    // Both files carry the token the guard refuses to read or write.
+    assert!(config_path.starts_with("/tmp/fogon-run-files/fogon-run-policy-"));
+    let config_file = invocation
+        .files
+        .iter()
+        .find(|f| f.path.to_str() == Some(config_path))
+        .expect("the hook configuration is a run file");
+    let config: serde_json::Value = serde_json::from_str(&config_file.content).unwrap();
+    assert_eq!(
+        config["scripts"],
+        serde_json::json!(["make check", "cargo test"])
+    );
+    assert_eq!(config["gateway_url"], "http://host.docker.internal:47830");
+    assert_eq!(config["secret"], "s3cret");
+    assert_eq!(config["run"], task.run.id.to_string());
+    assert_eq!(
+        config["max_blocks"],
+        fogon_claude_code::BEFORE_DONE_MAX_BLOCKS
+    );
+    let state_path = config["state_path"].as_str().unwrap();
+    assert!(state_path.contains("fogon-run-policy-"), "{state_path}");
+    assert!(
+        invocation
+            .files
+            .iter()
+            .any(|f| f.path.to_str() == Some(state_path))
+    );
+    assert_eq!(invocation.files.len(), 4);
+    // The scripts and the secret never travel on the command line.
+    let argv = invocation.args.join(" ");
+    assert!(
+        !argv.contains("make check") && !argv.contains("s3cret"),
+        "{argv}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_host_turn_with_before_done_writes_private_files_and_releases_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    let harness = Harness::new();
+    let mut task = task(&harness, "Fix the login", None);
+    with_before_done(&mut task, &["make check"]);
+    let access = gateway_access();
+    let mut turn = turn(&task, None, false);
+    turn.access = Some(&access);
+    let driver = ClaudeCodeDriver::new(guarded(Some(&private), None));
+    let invocation = driver.invocation(&turn).unwrap();
+    let command = settings_of(&invocation)["hooks"]["Stop"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let config_path = command
+        .split("--config '")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches('\'');
+    assert!(config_path.starts_with(private.to_str().unwrap()));
+    assert_eq!(
+        std::fs::metadata(config_path).unwrap().permissions().mode() & 0o777,
+        0o400
+    );
+    let config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(config_path).unwrap()).unwrap();
+    let state_path = config["state_path"].as_str().unwrap().to_owned();
+    assert!(std::path::Path::new(&state_path).exists());
+    driver.release(&task.run.id);
+    assert!(!std::path::Path::new(config_path).exists());
+    assert!(!std::path::Path::new(&state_path).exists());
+}
+
+#[test]
+fn before_done_without_a_gateway_or_a_guard_refuses_the_turn() {
+    let harness = Harness::new();
+    let mut task = task(&harness, "Fix the login", None);
+    with_before_done(&mut task, &["make check"]);
+    let driver = ClaudeCodeDriver::new(guarded(None, Some(Path::new("/tmp/fogon-run-files"))));
+    let error = driver.invocation(&turn(&task, None, false)).unwrap_err();
+    assert!(error.0.contains("before_done"), "{error}");
+    let access = gateway_access();
+    let mut turn = turn(&task, None, false);
+    turn.access = Some(&access);
+    // A development driver with no guard has nowhere to keep the hook's files.
+    let error = dev_driver().invocation(&turn).unwrap_err();
+    assert!(error.0.contains("before_done"), "{error}");
+}
+
+#[test]
+fn the_run_settings_switch_hooks_on_so_a_repository_file_cannot_turn_the_guard_or_stop_off() {
+    let harness = Harness::new();
+    let mut with_scripts = task(&harness, "Fix the login", None);
+    with_before_done(&mut with_scripts, &["make check"]);
+    let access = gateway_access();
+    let driver = ClaudeCodeDriver::new(guarded(None, Some(Path::new("/tmp/fogon-run-files"))));
+    let mut turn = turn(&with_scripts, None, false);
+    turn.access = Some(&access);
+    let settings = settings_of(&driver.invocation(&turn).unwrap());
+    assert_eq!(settings["disableAllHooks"], serde_json::json!(false));
+    // Without scripts too: the guard hook is the one that matters.
+    let plain = task(&Harness::new(), "Fix", None);
+    let invocation = driver.invocation(&self::turn(&plain, None, false)).unwrap();
+    assert_eq!(
+        settings_of(&invocation)["disableAllHooks"],
+        serde_json::json!(false)
+    );
 }

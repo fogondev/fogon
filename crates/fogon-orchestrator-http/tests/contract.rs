@@ -29,6 +29,10 @@ fn operations(contract: &Value) -> Vec<(Method, String, Value)> {
     let mut found = Vec::new();
     for (path, item) in contract["paths"].as_object().expect("paths") {
         for (method, operation) in item.as_object().expect("path item") {
+            // `parameters` of a path item are shared by its operations, not an operation.
+            if !["get", "put", "post", "delete", "patch"].contains(&method.as_str()) {
+                continue;
+            }
             let method =
                 Method::from_bytes(method.to_ascii_uppercase().as_bytes()).expect("method");
             found.push((method, path.clone(), operation.clone()));
@@ -53,7 +57,18 @@ fn every_operation_names_who_may_call_it_and_has_an_id() {
         let who = operation["x-fogon-who"]
             .as_str()
             .unwrap_or_else(|| panic!("{method} {path}"));
-        assert!(["none", "registration", "runtime", "user", "admin"].contains(&who));
+        assert!(
+            [
+                "none",
+                "registration",
+                "signature",
+                "runtime",
+                "user",
+                "admin",
+                "operator"
+            ]
+            .contains(&who)
+        );
         assert!(
             ids.insert(
                 operation["operationId"]
@@ -69,17 +84,32 @@ fn every_operation_names_who_may_call_it_and_has_an_id() {
 
 /// A concrete URI for a templated path (ids that exist or not do not matter here).
 fn concrete(path: &str) -> String {
-    path.replace("{run}", "id-9")
+    path.replace("{ws}", "default")
+        .replace("{run}", "id-9")
         .replace("{tool}", "get_ticket")
         .replace("{project}", "fogon")
+        .replace("{agent}", "fogon-agent")
+        .replace("{scope}", "project:fogon")
+        .replace("{name}", "API_KEY")
         .replace("{key}", "FOGO-1")
         .replace("{id}", "id-9")
         .replace("{runtime}", "id-9")
+        .replace("{conversation}", "id-9")
+        .replace("{proposal}", "id-8")
 }
+
+/// A well-formed `age` recipient (the server only checks the shape of a public key).
+const TEST_KEY: &str = "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
 
 /// A body that parses for the route (it may still be refused by a rule).
 fn body_for(path: &str) -> Option<Value> {
+    // A namespaced route takes what its alias takes.
+    let alias = path
+        .strip_prefix("/v1/workspaces/{ws}/")
+        .map(|rest| format!("/v1/{rest}"));
+    let path = alias.as_deref().unwrap_or(path);
     Some(match path {
+        "/v1/workspaces" => json!({"name": "globex"}),
         "/v1/runtimes/register" => {
             json!({"name": "x", "providers": ["claude-code"], "capacity": 1})
         }
@@ -91,16 +121,34 @@ fn body_for(path: &str) -> Option<Value> {
             json!({"name": "fogon", "key_prefix": "FOGO", "max_concurrent_runs": 1, "profile": {"provider": "claude-code"}})
         }
         "/v1/projects/{project}/tickets" => json!({"title": "t"}),
-        "/v1/projects/{project}/messages" | "/v1/tickets/{key}/messages" => json!({"text": "hi"}),
+        "/v1/projects/{project}/messages"
+        | "/v1/tickets/{key}/messages"
+        | "/v1/conversations/{conversation}/messages" => json!({"text": "hi"}),
         "/v1/tickets/{key}" => json!({"status": "blocked"}),
+        "/v1/agents" => json!({"name": "helper"}),
+        "/v1/conversations" => json!({"agent": "fogon-agent"}),
+        "/v1/agents/{agent}" => {
+            json!({"name": "fogon-agent", "profile": {"provider": "claude-code"}})
+        }
+        "/v1/projects/{project}/default-agent" | "/v1/tickets/{key}/agent" => {
+            json!({"agent": "fogon-agent"})
+        }
         "/v1/tokens" | "/v1/runtimes/tokens" => json!({"label": "x"}),
+        "/v1/runtime/key" => json!({"public_key": TEST_KEY}),
+        "/v1/secrets/{scope}/{name}" => json!({"ciphertexts": {}}),
         _ => return None,
     })
+}
+
+/// Whether the path is the event stream, which never ends in a one-shot call.
+fn is_stream(path: &str) -> bool {
+    path == "/v1/events" || path == "/v1/workspaces/{ws}/events"
 }
 
 struct Tokens {
     admin: String,
     user: String,
+    operator: String,
     runtime: String,
     registration: String,
 }
@@ -109,6 +157,7 @@ async fn tokens(w: &World) -> Tokens {
     Tokens {
         admin: w.admin.clone(),
         user: w.user.clone(),
+        operator: w.operator.clone(),
         runtime: w.register("mac").await.0,
         registration: w.registration_token().await,
     }
@@ -120,14 +169,25 @@ async fn every_operation_is_served_for_the_kinds_of_token_the_contract_allows_an
     let contract = contract();
     for (method, path, operation) in operations(&contract) {
         let who = operation["x-fogon-who"].as_str().unwrap();
+        if who == "signature" {
+            continue; // proved by the HMAC of its body: covered by the trigger tests
+        }
         let allowed: &[&str] = match who {
             "none" => &["none"],
             "registration" => &["registration"],
             "runtime" => &["runtime"],
-            "user" => &["user", "admin"],
-            _ => &["admin"],
+            "user" => &["user", "admin", "operator"],
+            "operator" => &["operator"],
+            _ => &["admin", "operator"],
         };
-        for kind in ["none", "registration", "runtime", "user", "admin"] {
+        for kind in [
+            "none",
+            "registration",
+            "runtime",
+            "user",
+            "admin",
+            "operator",
+        ] {
             // A fresh world per call: a registration token is spent and a runtime is deregistered by
             // some of these calls.
             let w = world().await;
@@ -137,9 +197,10 @@ async fn every_operation_is_served_for_the_kinds_of_token_the_contract_allows_an
                 "registration" => Some(t.registration.as_str()),
                 "runtime" => Some(t.runtime.as_str()),
                 "user" => Some(t.user.as_str()),
+                "operator" => Some(t.operator.as_str()),
                 _ => Some(t.admin.as_str()),
             };
-            if path == "/v1/events" && token.is_some() {
+            if is_stream(&path) && token.is_some() {
                 continue; // a stream is covered by the events tests
             }
             let body = body_for(&path);
@@ -255,7 +316,14 @@ async fn the_router_serves_no_route_or_status_the_contract_lacks() {
             Method::DELETE,
         ] {
             let operation = contract["paths"][path][method.as_str().to_ascii_lowercase()].clone();
-            for kind in ["none", "registration", "runtime", "user", "admin"] {
+            for kind in [
+                "none",
+                "registration",
+                "runtime",
+                "user",
+                "admin",
+                "operator",
+            ] {
                 // A fresh world per probe: some calls spend a token or remove a runtime.
                 let w = world().await;
                 let t = tokens(&w).await;
@@ -264,9 +332,10 @@ async fn the_router_serves_no_route_or_status_the_contract_lacks() {
                     "registration" => Some(t.registration.as_str()),
                     "runtime" => Some(t.runtime.as_str()),
                     "user" => Some(t.user.as_str()),
+                    "operator" => Some(t.operator.as_str()),
                     _ => Some(t.admin.as_str()),
                 };
-                if path == "/v1/events" && token.is_some() && method == Method::GET {
+                if is_stream(path) && token.is_some() && method == Method::GET {
                     continue; // a stream never ends here
                 }
                 let body = body_for(path);
@@ -409,6 +478,54 @@ async fn real_responses_are_valid_against_the_contract() {
         &w.call(Method::GET, "/v1/runtimes", &w.user, None).await,
         "/v1/runtimes",
         "get",
+        "200",
+    );
+    let made = w
+        .call(
+            Method::POST,
+            "/v1/agents",
+            &w.admin,
+            Some(json!({"name": "helper", "talk": {"enabled": true}, "max_parallel_runs": 2})),
+        )
+        .await;
+    check(&made, "/v1/agents", "post", "201");
+    check(
+        &w.call(Method::GET, "/v1/agents", &w.user, None).await,
+        "/v1/agents",
+        "get",
+        "200",
+    );
+    check(
+        &w.call(Method::GET, "/v1/agents/helper", &w.user, None)
+            .await,
+        "/v1/agents/{agent}",
+        "get",
+        "200",
+    );
+    check(
+        &w.call(Method::GET, "/v1/agent-templates", &w.user, None)
+            .await,
+        "/v1/agent-templates",
+        "get",
+        "200",
+    );
+    check(
+        &w.call(Method::GET, "/v1/projects/fogon/agents", &w.user, None)
+            .await,
+        "/v1/projects/{project}/agents",
+        "get",
+        "200",
+    );
+    check(
+        &w.call(
+            Method::PUT,
+            "/v1/projects/fogon/default-agent",
+            &w.admin,
+            Some(json!({"agent": "helper"})),
+        )
+        .await,
+        "/v1/projects/{project}/default-agent",
+        "put",
         "200",
     );
     check(
@@ -628,6 +745,13 @@ async fn a_fully_set_project_answers_only_fields_the_contract_declares() {
             "provider": "claude-code", "runtime": "mac", "label": "fast", "retry_lost": true,
             "limits_minutes": 30, "limits_tokens": 200_000, "model": "opus",
             "effort": "high", "system_prompt": "You are the agent of shop."
+        },
+        "guardrails": {
+            "commands": {"allow": ["git"], "deny": ["rm -rf"]},
+            "network": {"allow": ["github.com"]},
+            "limits": {"minutes": 30, "tokens": 100_000},
+            "pr": {"max_lines": 300, "protected_paths": [".github/**"]},
+            "before_start": ["make deps"], "before_done": ["make check"]
         }
     });
     let put = w
@@ -655,6 +779,7 @@ async fn a_fully_set_project_answers_only_fields_the_contract_declares() {
         ("project", &put.body, "Project"),
         ("profile", &put.body["profile"], "Profile"),
         ("repo", &put.body["repos"][0], "Repo"),
+        ("guardrails", &put.body["guardrails"], "Guardrails"),
     ] {
         let missing: Vec<_> = keys(answered)
             .difference(&declared(schema))
