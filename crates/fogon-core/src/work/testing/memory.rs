@@ -8,9 +8,10 @@ use crate::work::application::{
 };
 use crate::work::domain::{
     Agent, AgentName, ClaimContext, ClaimGrant, ClaimRequest, ClaimStamp, Conversation,
-    ConversationId, ConversationMessage, ConversationStatus, Message, NewConversationMessage,
-    Project, Run, RunEvent, RunId, RunStatus, Ticket, TicketId, TicketKey, Workspace,
-    WorkspaceName, agent_of, apply_claim, plan,
+    ConversationId, ConversationMessage, ConversationStatus, MAX_PENDING_PROPOSALS, Message,
+    NewConversationMessage, Project, ProposalId, ProposalStatus, Run, RunEvent, RunId, RunStatus,
+    Ticket, TicketId, TicketKey, TicketProposal, Workspace, WorkspaceName, agent_of, apply_claim,
+    plan,
 };
 
 #[derive(Debug, Clone)]
@@ -27,6 +28,7 @@ struct State {
     events: BTreeMap<(RunId, u64), RunEvent>,
     conversations: BTreeMap<ConversationId, Conversation>,
     conversation_messages: Vec<ConversationMessage>,
+    proposals: BTreeMap<ProposalId, TicketProposal>,
     turns: BTreeMap<RunId, Run>,
 }
 
@@ -46,6 +48,7 @@ impl Default for State {
             events: BTreeMap::new(),
             conversations: BTreeMap::new(),
             conversation_messages: Vec::new(),
+            proposals: BTreeMap::new(),
             turns: BTreeMap::new(),
         }
     }
@@ -135,6 +138,18 @@ impl State {
             }
             self.events.insert(key, event);
         }
+        for decision in changes.proposal_decisions {
+            let proposal = self
+                .proposals
+                .get_mut(&decision.id)
+                .ok_or_else(|| not_found("proposal", decision.id.as_str()))?;
+            if proposal.status != ProposalStatus::Pending {
+                return conflict("the proposal was already decided");
+            }
+            proposal.status = decision.status;
+            proposal.tickets = decision.tickets;
+            proposal.decided_at = Some(decision.at);
+        }
         Ok(committed)
     }
 
@@ -148,6 +163,7 @@ impl State {
         let key = TicketKey::new(project.key_prefix.clone(), *counter)?;
         let mut ticket = Ticket::open(new.id, new.project, key, new.draft, new.created_at);
         ticket.agent = new.agent;
+        ticket.conversation = new.conversation;
         self.tickets.insert(ticket.id.clone(), ticket.clone());
         Ok(ticket)
     }
@@ -704,6 +720,75 @@ impl WorkStore for InMemoryWorkStore {
 
     async fn turn(&self, id: &RunId) -> Result<Option<Run>, WorkError> {
         Ok(self.lock()?.turns.get(id).cloned())
+    }
+
+    async fn close_conversations_of_agent(
+        &self,
+        workspace: &WorkspaceName,
+        agent: &AgentName,
+        now: i64,
+    ) -> Result<Vec<ConversationId>, WorkError> {
+        let mut state = self.lock()?;
+        let mut closed = Vec::new();
+        for conversation in state
+            .conversations
+            .values_mut()
+            .filter(|c| c.workspace == *workspace && c.agent == *agent && !c.agent_deleted)
+        {
+            if conversation.status == ConversationStatus::Open {
+                conversation.status = ConversationStatus::Closed;
+                conversation.updated_at = conversation.updated_at.max(now);
+                closed.push(conversation.id.clone());
+            }
+            conversation.agent_deleted = true;
+        }
+        Ok(closed)
+    }
+
+    async fn add_proposal(&self, proposal: &TicketProposal) -> Result<(), WorkError> {
+        let mut state = self.lock()?;
+        let conversation = state
+            .conversations
+            .get(&proposal.conversation)
+            .ok_or_else(|| not_found("conversation", proposal.conversation.as_str()))?;
+        if conversation.status == ConversationStatus::Closed {
+            return conflict("the conversation is closed");
+        }
+        if state.proposals.contains_key(&proposal.id) {
+            return conflict("the proposal already exists");
+        }
+        let pending = state
+            .proposals
+            .values()
+            .filter(|p| p.conversation == proposal.conversation)
+            .filter(|p| p.status == ProposalStatus::Pending)
+            .count();
+        if pending >= MAX_PENDING_PROPOSALS {
+            return conflict("the conversation has too many proposals waiting for a person");
+        }
+        state
+            .proposals
+            .insert(proposal.id.clone(), proposal.clone());
+        Ok(())
+    }
+
+    async fn proposals_of(
+        &self,
+        conversation: &ConversationId,
+    ) -> Result<Vec<TicketProposal>, WorkError> {
+        let state = self.lock()?;
+        let mut found: Vec<TicketProposal> = state
+            .proposals
+            .values()
+            .filter(|p| p.conversation == *conversation)
+            .cloned()
+            .collect();
+        found.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        Ok(found)
+    }
+
+    async fn proposal(&self, id: &ProposalId) -> Result<Option<TicketProposal>, WorkError> {
+        Ok(self.lock()?.proposals.get(id).cloned())
     }
 
     async fn turns_of(&self, conversation: &ConversationId) -> Result<Vec<Run>, WorkError> {

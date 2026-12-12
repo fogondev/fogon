@@ -64,7 +64,7 @@ export function appRoutes({ gallery }: { gallery: boolean }): RouteObject[] {
           ),
         },
         {
-          path: "chat/:project/:chat",
+          path: "chat/:project/:conversation",
           element: (
             <Guard param="project" kind="name">
               <Chat />

@@ -99,10 +99,59 @@ fn link_pr() -> Tool {
     )
 }
 
+fn criteria_schema() -> serde_json::Value {
+    json!({
+        "type": "array", "minItems": 1, "maxItems": 20,
+        "items": {"type": "string", "minLength": 1, "maxLength": 500},
+        "description": "How a person will know it is done: one checkable line each."
+    })
+}
+
+/// `propose_ticket` (S9, T5.4): the only way a conversation turns into work. It stores a proposal;
+/// nothing is created until a person confirms it in the app.
+fn propose_ticket() -> Tool {
+    Tool::new(
+        "propose_ticket",
+        "Propose a ticket for the work the person and you agreed on. It does NOT create anything: the person sees the proposal in the app and confirms or rejects it, and only a confirmation makes the ticket and starts the work, from the ticket alone (not from this conversation), so put everything the work needs in the description. Propose when the person wants the change made; do not propose while the conversation is still open-ended. The agent of a whole workspace may add `children`: one ticket per project.",
+        object(json!({
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "minLength": 1, "maxLength": 120, "description": "One line."},
+                "description": {"type": "string", "maxLength": 8000, "description": "What to do and why, with what the work needs to know. Plain text."},
+                "acceptance_criteria": criteria_schema(),
+                "children": {
+                    "type": "array", "maxItems": 10,
+                    "description": "Only for the agent of a whole workspace: a ticket for each project involved.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "project": {"type": "string", "minLength": 1, "maxLength": 100},
+                            "title": {"type": "string", "minLength": 1, "maxLength": 120},
+                            "description": {"type": "string", "maxLength": 8000},
+                            "acceptance_criteria": criteria_schema()
+                        },
+                        "required": ["project", "title", "acceptance_criteria"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["title", "acceptance_criteria"],
+            "additionalProperties": false
+        })),
+    )
+}
+
 /// Every tool the agent has: the work tools and Brasa's memory tools.
 pub(crate) fn all() -> Vec<Tool> {
     let mut tools = vec![get_ticket(), deliver_result(), link_pr(), problem_tool()];
     tools.extend(BrasaServer::tool_definitions());
+    tools
+}
+
+/// Everything a conversation turn may list, before the filter: [`all`] and `propose_ticket`.
+fn with_talk_tools() -> Vec<Tool> {
+    let mut tools = all();
+    tools.push(propose_ticket());
     tools
 }
 
@@ -111,13 +160,14 @@ pub(crate) fn instructions() -> String {
     format!("{INSTRUCTIONS}\n\n{PROBLEM_INSTRUCTIONS}")
 }
 
-/// The tools of a conversation turn (S9, T5.2): the memory reads and nothing that writes or
-/// delivers. The host that answers the calls refuses the rest too (`WorkTools`).
-pub(crate) const TALK_TOOLS: [&str; 2] = ["recall", "context_pack"];
+/// The tools of a conversation turn (S9, T5.2, T5.4): the memory reads, and `propose_ticket`,
+/// which creates nothing until a person confirms it. Nothing else writes or delivers. The host that answers the calls refuses the rest too (`WorkTools`).
+pub(crate) const TALK_TOOLS: [&str; 3] = ["recall", "context_pack", "propose_ticket"];
 
-/// The tools of a conversation: [`all`] without the ones that write, deliver or need a ticket.
+/// The tools of a conversation: the memory reads and `propose_ticket`, which only stores a
+/// proposal for a person to confirm. `propose_ticket` is not a tool of a work run.
 pub(crate) fn talk() -> Vec<Tool> {
-    all()
+    with_talk_tools()
         .into_iter()
         .filter(|tool| TALK_TOOLS.contains(&tool.name.as_ref()))
         .collect()
@@ -125,6 +175,6 @@ pub(crate) fn talk() -> Vec<Tool> {
 
 /// What a conversation adds to what Brasa's server says at start.
 pub(crate) fn talk_instructions() -> String {
-    "You are in a conversation: there is no ticket, and nothing here changes anything. `recall` and `context_pack` read the project's memory; use them when earlier work could answer the question."
+    "You are in a conversation: there is no ticket, and nothing here changes anything. `recall` and `context_pack` read the project's memory; use them when earlier work could answer the question. When the person wants a change made, call `propose_ticket` once the request is clear: it only offers the ticket, and a person confirms it in the app before any work starts."
         .to_owned()
 }

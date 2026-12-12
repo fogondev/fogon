@@ -15,11 +15,12 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post as post_route};
+use fogon_core::work::application::wire::ProposalDto;
 use fogon_core::work::application::{
     ControlPlane, ConversationFilter, OpenConversation, WorkError,
 };
 use fogon_core::work::domain::{
-    AgentName, Conversation, ConversationId, ConversationMessage, WorkspaceName,
+    AgentName, Conversation, ConversationId, ConversationMessage, ProposalId, WorkspaceName,
 };
 use fogon_orchestrator_client::UserClient;
 use serde::Deserialize;
@@ -58,6 +59,17 @@ pub(crate) trait ConversationDesk: Send + Sync {
     -> Result<ConversationMessage, WorkError>;
 
     async fn close(&self, id: &ConversationId) -> Result<Conversation, WorkError>;
+
+    /// The ticket proposals of a conversation, oldest first (T5.4).
+    async fn proposals(&self, id: &ConversationId) -> Result<Vec<ProposalDto>, WorkError>;
+
+    /// A person confirms (`true`) or rejects (`false`) a proposal.
+    async fn decide(
+        &self,
+        id: &ConversationId,
+        proposal: &str,
+        confirm: bool,
+    ) -> Result<ProposalDto, WorkError>;
 
     /// Whether the orchestrator is another machine: its failures are `502`, not `500`.
     fn remote(&self) -> bool;
@@ -120,6 +132,35 @@ impl ConversationDesk for LocalConversations {
         self.plane.close_conversation(&self.workspace, id).await
     }
 
+    async fn proposals(&self, id: &ConversationId) -> Result<Vec<ProposalDto>, WorkError> {
+        Ok(self
+            .plane
+            .proposals_in(&self.workspace, id)
+            .await?
+            .iter()
+            .map(ProposalDto::from)
+            .collect())
+    }
+
+    async fn decide(
+        &self,
+        id: &ConversationId,
+        proposal: &str,
+        confirm: bool,
+    ) -> Result<ProposalDto, WorkError> {
+        let proposal = ProposalId::new(proposal);
+        let view = if confirm {
+            self.plane
+                .confirm_proposal(&self.workspace, id, &proposal)
+                .await?
+        } else {
+            self.plane
+                .reject_proposal(&self.workspace, id, &proposal)
+                .await?
+        };
+        Ok(ProposalDto::from(&view))
+    }
+
     fn remote(&self) -> bool {
         false
     }
@@ -167,6 +208,23 @@ impl ConversationDesk for RemoteConversations {
         self.0.close_conversation(id).await
     }
 
+    async fn proposals(&self, id: &ConversationId) -> Result<Vec<ProposalDto>, WorkError> {
+        self.0.conversation_proposals(id).await
+    }
+
+    async fn decide(
+        &self,
+        id: &ConversationId,
+        proposal: &str,
+        confirm: bool,
+    ) -> Result<ProposalDto, WorkError> {
+        if confirm {
+            self.0.confirm_proposal(id, proposal).await
+        } else {
+            self.0.reject_proposal(id, proposal).await
+        }
+    }
+
     fn remote(&self) -> bool {
         true
     }
@@ -182,6 +240,15 @@ pub(crate) fn routes() -> Router<Arc<App>> {
             get(messages).post(post),
         )
         .route("/v1/conversations/{conversation}/close", post_route(close))
+        .route("/v1/conversations/{conversation}/proposals", get(proposals))
+        .route(
+            "/v1/conversations/{conversation}/proposals/{proposal}/confirm",
+            post_route(confirm),
+        )
+        .route(
+            "/v1/conversations/{conversation}/proposals/{proposal}/reject",
+            post_route(reject),
+        )
 }
 
 /// The contract's `Conversation`: the provider session stays inside the orchestrator.
@@ -193,6 +260,7 @@ fn conversation_json(conversation: &Conversation) -> Value {
         "project": conversation.project,
         "title": conversation.title,
         "status": conversation.status.as_str(),
+        "agent_deleted": conversation.agent_deleted,
         "spent_tokens": conversation.spent_tokens,
         "budget_tokens": conversation.budget_tokens,
         "created_at": rfc3339(conversation.created_at),
@@ -402,4 +470,78 @@ pub(crate) async fn close(
         Ok(found) => Json(conversation_json(&found)).into_response(),
         Err(error) => refusal(&error, desk.remote()),
     }
+}
+
+/// The contract's `Proposal`: the orchestrator's, with RFC 3339 times.
+fn proposal_json(proposal: &ProposalDto) -> Value {
+    let mut value = json!({
+        "id": proposal.id,
+        "conversation": proposal.conversation,
+        "status": proposal.status,
+        "ticket": proposal.ticket,
+        "children": proposal.children,
+        "tickets": proposal.tickets,
+        "created_at": rfc3339(proposal.created_at),
+    });
+    if let Some(at) = proposal.decided_at {
+        value["decided_at"] = json!(rfc3339(at));
+    }
+    value
+}
+
+/// `GET /v1/conversations/{conversation}/proposals`: oldest first.
+pub(crate) async fn proposals(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    params: Params,
+) -> Response {
+    let (desk, _) = match desk_of(&app, params) {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    match desk.proposals(&ConversationId::new(id)).await {
+        Ok(found) => {
+            let all: Vec<Value> = found.iter().map(proposal_json).collect();
+            Json(json!({"proposals": all})).into_response()
+        }
+        Err(error) => refusal(&error, desk.remote()),
+    }
+}
+
+async fn decide(
+    app: Arc<App>,
+    id: String,
+    proposal: String,
+    params: Params,
+    confirm: bool,
+) -> Response {
+    let (desk, _) = match desk_of(&app, params) {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    match desk
+        .decide(&ConversationId::new(id), &proposal, confirm)
+        .await
+    {
+        Ok(found) => Json(proposal_json(&found)).into_response(),
+        Err(error) => refusal(&error, desk.remote()),
+    }
+}
+
+/// `POST /v1/conversations/{conversation}/proposals/{proposal}/confirm`.
+pub(crate) async fn confirm(
+    State(app): State<Arc<App>>,
+    Path((id, proposal)): Path<(String, String)>,
+    params: Params,
+) -> Response {
+    decide(app, id, proposal, params, true).await
+}
+
+/// `POST /v1/conversations/{conversation}/proposals/{proposal}/reject`.
+pub(crate) async fn reject(
+    State(app): State<Arc<App>>,
+    Path((id, proposal)): Path<(String, String)>,
+    params: Params,
+) -> Response {
+    decide(app, id, proposal, params, false).await
 }

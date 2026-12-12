@@ -1,7 +1,5 @@
 import { FogonMark, Wordmark } from "@fogon/brand";
-import { buildPath, keys } from "@fogon/fogond-client";
 import { IconButton, Tooltip } from "@fogon/ui";
-import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   Bot,
@@ -24,7 +22,8 @@ import {
   useState,
 } from "react";
 import { NavLink, useLocation, useMatch } from "react-router";
-import { useConnectionState, useFogond, useKitchenClosed } from "./connection.tsx";
+import { useConversations } from "../screens/chat/conversations.ts";
+import { useKitchenClosed } from "./connection.tsx";
 import { KitchenEmber, useKitchenState } from "./KitchenEmber.tsx";
 import { OpenFolderButton } from "./OpenFolder.tsx";
 import { useOpenProblems } from "./problems.tsx";
@@ -37,6 +36,7 @@ import {
   type SidebarLayout,
   sidebarShortcutLabel,
 } from "./sidebar-layout.ts";
+import { useWorkspaceScope } from "./workspace-scope.ts";
 import { WorkspaceSelect } from "./workspaces.tsx";
 import { ZoomMenu } from "./ZoomMenu.tsx";
 
@@ -143,29 +143,26 @@ function Monogram({ name, active, flag }: { name: string; active: boolean; flag:
 
 const NOT_SYNCED = "Not synced yet: it has no chat";
 
-/** The open project's chats under its row, newest last; the open chat is the current page. */
+/** The open project's conversations under its row, newest first; the open one is the current page. */
 function ChatLinks({ project }: { project: string }) {
-  const client = useFogond();
-  const connection = useConnectionState();
-  const ready = connection.kind === "connected" && !connection.setupMode;
-  const list = useQuery({
-    queryKey: keys.chat(project),
-    queryFn: () => client.get<{ chats: { id: string }[] }>(buildPath(["chat", project])),
-    enabled: ready,
-  });
-  const chats = list.data?.chats ?? [];
+  const scope = useWorkspaceScope();
+  const list = useConversations(scope.current, project, true);
+  const chats = list.data ?? [];
   if (chats.length < 2) {
     return null;
   }
   return (
-    <ul aria-label={`Chats of ${project}`} className="mt-0.5 mb-1 flex flex-col gap-0.5 pl-9">
-      {chats.map((chat, index) => (
+    <ul
+      aria-label={`Conversations of ${project}`}
+      className="mt-0.5 mb-1 flex flex-col gap-0.5 pl-9"
+    >
+      {chats.map((chat) => (
         <li key={chat.id}>
           <NavLink
             to={`/chat/${project}/${chat.id}`}
             className="block truncate rounded-control px-2 py-1 text-body-sm text-ink-muted aria-[current=page]:text-ink"
           >
-            {`Chat ${index + 1}`}
+            {chat.title}
           </NavLink>
         </li>
       ))}

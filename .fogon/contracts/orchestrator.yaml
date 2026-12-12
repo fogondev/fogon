@@ -63,10 +63,22 @@
 # one), and a runtime reads only its own (`GET /v1/runs/{run}/secrets`, for a run it holds). `{scope}` is
 # `agent:<name>` or `project:<name>`. Audit records `secret.put`, `secret.delete` and `runtime.key`, never a value.
 # 1.9.0 added them: new routes and schemas, so a 1.8 client keeps working.
+#
+# Ticket proposals (S9, T5.4, D145): the agent of a conversation proposes work with the `propose_ticket` tool (title,
+# description, acceptance criteria; for the agent of a whole workspace also `children`, one ticket per project); that
+# stores a `Proposal` of the conversation and creates no ticket. A member lists them, confirms or rejects them (`user`).
+# Confirming creates the ticket in the conversation's project, assigned to the conversation's agent, with origin
+# `conversation` and the `conversation` link, and queues a normal work run in the same atomic step; the run's prompt
+# comes from the ticket alone (no transcript, no session of the conversation). A proposal that is not pending answers
+# `409 conflict` (a second confirmation never makes a second ticket). Until workspace tickets exist (T7.1) confirming a
+# proposal of a whole workspace creates the tickets of its children only. Deleting an agent closes its open
+# conversations (D152): they stay readable, `Conversation.agent_deleted` is true, a message or a decision answers
+# `409 agent_deleted`, a running turn is cancelled and a new agent with the same name does not take them. 1.10.0 added
+# them: new routes, schemas and fields, so a 1.9 client keeps working.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.9.0
+  version: 1.10.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -1304,7 +1316,8 @@ paths:
       x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
       summary: "Deletes an agent."
       description: >-
-        `409 conflict` while a project has it as its default agent.
+        `409 conflict` while a project has it as its default agent. Its open conversations close as read-only
+        history (D152): see `Conversation.agent_deleted`.
       parameters: [{ $ref: "#/components/parameters/Agent" }]
       responses:
         "204": { description: Deleted. }
@@ -1540,7 +1553,8 @@ paths:
       x-fogon-who: admin
       summary: "Deletes an agent."
       description: >-
-        `409 conflict` while a project has it as its default agent.
+        `409 conflict` while a project has it as its default agent. Its open conversations close as read-only
+        history (D152): see `Conversation.agent_deleted`.
       parameters: [{ $ref: "#/components/parameters/Agent" }]
       responses:
         "204": { description: Deleted. }
@@ -1771,6 +1785,67 @@ paths:
               schema: { $ref: "#/components/schemas/Conversation" }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/conversations/{conversation}/proposals:
+    get:
+      tags: [conversations]
+      operationId: listConversationProposals
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "The proposals of a conversation, oldest first."
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProposalList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/conversations/{conversation}/proposals/{proposal}/confirm:
+    post:
+      tags: [conversations]
+      operationId: confirmProposal
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Confirms a proposal: creates its ticket(s) and queues their work runs."
+      description: >-
+        The ticket is created in the conversation's project for the conversation's agent, with origin `conversation`
+        and the `conversation` link, and a normal work run is queued, all in one step. The run reads the ticket only.
+        `409 conflict` when the proposal was already decided (no second ticket is made) or the agent is not assigned
+        to a child's project; `409 agent_deleted` when the conversation's agent was deleted. Audited as
+        `conversation.proposal_confirm`.
+      parameters:
+        - { $ref: "#/components/parameters/Conversation" }
+        - { $ref: "#/components/parameters/Proposal" }
+      responses:
+        "200":
+          description: Confirmed; `tickets` names what it made.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Proposal" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/conversations/{conversation}/proposals/{proposal}/reject:
+    post:
+      tags: [conversations]
+      operationId: rejectProposal
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Rejects a proposal: nothing is created and it cannot be confirmed later."
+      description: >-
+        `409 conflict` when the proposal was already decided; `409 agent_deleted` when the conversation's agent was
+        deleted. Audited as `conversation.proposal_reject`.
+      parameters:
+        - { $ref: "#/components/parameters/Conversation" }
+        - { $ref: "#/components/parameters/Proposal" }
+      responses:
+        "200":
+          description: Rejected.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Proposal" }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/workspaces/{ws}/conversations:
     parameters: [{ $ref: "#/components/parameters/Workspace" }]
     get:
@@ -1892,6 +1967,67 @@ paths:
               schema: { $ref: "#/components/schemas/Conversation" }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/workspaces/{ws}/conversations/{conversation}/proposals:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    get:
+      tags: [conversations]
+      operationId: listConversationProposalsInWorkspace
+      x-fogon-who: user
+      summary: "The proposals of a conversation, oldest first."
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProposalList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/conversations/{conversation}/proposals/{proposal}/confirm:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    post:
+      tags: [conversations]
+      operationId: confirmProposalInWorkspace
+      x-fogon-who: user
+      summary: "Confirms a proposal: creates its ticket(s) and queues their work runs."
+      description: >-
+        The ticket is created in the conversation's project for the conversation's agent, with origin `conversation`
+        and the `conversation` link, and a normal work run is queued, all in one step. The run reads the ticket only.
+        `409 conflict` when the proposal was already decided (no second ticket is made) or the agent is not assigned
+        to a child's project; `409 agent_deleted` when the conversation's agent was deleted. Audited as
+        `conversation.proposal_confirm`.
+      parameters:
+        - { $ref: "#/components/parameters/Conversation" }
+        - { $ref: "#/components/parameters/Proposal" }
+      responses:
+        "200":
+          description: Confirmed; `tickets` names what it made.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Proposal" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/conversations/{conversation}/proposals/{proposal}/reject:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    post:
+      tags: [conversations]
+      operationId: rejectProposalInWorkspace
+      x-fogon-who: user
+      summary: "Rejects a proposal: nothing is created and it cannot be confirmed later."
+      description: >-
+        `409 conflict` when the proposal was already decided; `409 agent_deleted` when the conversation's agent was
+        deleted. Audited as `conversation.proposal_reject`.
+      parameters:
+        - { $ref: "#/components/parameters/Conversation" }
+        - { $ref: "#/components/parameters/Proposal" }
+      responses:
+        "200":
+          description: Rejected.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Proposal" }
+        default: { $ref: "#/components/responses/Error" }
+
 components:
   securitySchemes:
     bearer:
@@ -1948,6 +2084,12 @@ components:
       required: true
       description: A conversation's id.
       schema: { type: string, minLength: 1, maxLength: 64 }
+    Proposal:
+      name: proposal
+      in: path
+      required: true
+      description: A ticket proposal's id.
+      schema: { type: string, minLength: 1, maxLength: 64 }
     Key:
       name: key
       in: path
@@ -1978,7 +2120,7 @@ components:
         Any error: `{ "error": { "code", "message" } }`. Status and `code`: 400 `invalid_request`, `invalid_key`,
         `empty_message`, `message_too_long`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `forbidden`;
         404 `not_found`; 409 `conflict`, `invalid_transition`, `lease_lost`, `seq_gap` (with `expected_seq`),
-        `budget_exhausted` (with `spent_tokens` and `budget_tokens`);
+        `budget_exhausted` (with `spent_tokens` and `budget_tokens`), `agent_deleted`;
         413 `payload_too_large`, `batch_too_large`, `event_too_large`; 415 `unsupported_media_type`;
         426 `protocol_unsupported` (with `supported`); 500 `internal`; 501 `secrets_unavailable`; 503 `unavailable`, `too_many_streams`.
       content:
@@ -2218,7 +2360,8 @@ components:
         result: { $ref: "#/components/schemas/TicketResult" }
         session: { $ref: "#/components/schemas/Session" }
         agent: { type: string, description: "The agent that works on the ticket; a new ticket gets its project's default agent. Absent from an older orchestrator." }
-        origin: { type: string, enum: [chat, cli, api] }
+        origin: { type: string, enum: [chat, cli, api, conversation] }
+        conversation: { type: string, description: "The conversation whose confirmed proposal made the ticket; absent for any other ticket." }
         consumed_messages: { type: integer, minimum: 0 }
         created_at: { type: integer }
         updated_at: { type: integer }
@@ -2253,6 +2396,7 @@ components:
         title: { type: string, minLength: 1, maxLength: 120, x-fogon-untrusted: true }
         provider_session: { type: string, description: "The provider session its turns resume; absent until the first turn." }
         status: { type: string, enum: [open, closed] }
+        agent_deleted: { type: boolean, description: "True when it closed because its agent was deleted (D152); absent otherwise." }
         spent_tokens: { type: integer, minimum: 0, description: "The input plus output tokens its turns have spent. Absent from a 1.7 orchestrator." }
         budget_tokens: { type: integer, minimum: 1, description: "What it may spend: the agent's `talk.budget_tokens`, or 200000. Absent from a 1.7 orchestrator." }
         created_at: { type: integer }
@@ -2273,6 +2417,49 @@ components:
         author: { type: string, enum: [human, agent] }
         text: { type: string, maxLength: 16384, x-fogon-untrusted: true }
         at: { type: integer }
+
+    ProposedTicket:
+      type: object
+      required: [title, acceptance_criteria]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 120, x-fogon-untrusted: true }
+        description: { type: string, maxLength: 8000, x-fogon-untrusted: true }
+        acceptance_criteria: { type: array, minItems: 1, maxItems: 20, items: { type: string, minLength: 1, maxLength: 500, x-fogon-untrusted: true } }
+
+    ProposedChild:
+      type: object
+      required: [project, title, acceptance_criteria]
+      properties:
+        project: { type: string, minLength: 1, maxLength: 100 }
+        title: { type: string, minLength: 1, maxLength: 120, x-fogon-untrusted: true }
+        description: { type: string, maxLength: 8000, x-fogon-untrusted: true }
+        acceptance_criteria: { type: array, minItems: 1, maxItems: 20, items: { type: string, minLength: 1, maxLength: 500, x-fogon-untrusted: true } }
+
+    ProposalTicket:
+      type: object
+      required: [project, key]
+      properties:
+        project: { type: string }
+        key: { type: string, pattern: "^[A-Z0-9]{2,6}-[0-9]+$" }
+
+    Proposal:
+      type: object
+      required: [id, conversation, status, ticket, children, tickets, created_at]
+      properties:
+        id: { type: string }
+        conversation: { type: string }
+        status: { type: string, enum: [pending, confirmed, rejected] }
+        ticket: { $ref: "#/components/schemas/ProposedTicket" }
+        children: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/ProposedChild" } }
+        tickets: { type: array, items: { $ref: "#/components/schemas/ProposalTicket" }, description: "What a confirmation made, in order; empty until then." }
+        created_at: { type: integer }
+        decided_at: { type: integer, description: "When a person confirmed or rejected it." }
+
+    ProposalList:
+      type: object
+      required: [proposals]
+      properties:
+        proposals: { type: array, items: { $ref: "#/components/schemas/Proposal" } }
 
     ConversationMessageList:
       type: object

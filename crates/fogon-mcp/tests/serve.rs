@@ -208,7 +208,7 @@ fn a_conversation_turn_lists_only_the_read_tools_and_relays_nothing_else() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     names.sort_unstable();
-    assert_eq!(names, ["context_pack", "recall"]);
+    assert_eq!(names, ["context_pack", "propose_ticket", "recall"]);
     for write in [
         "remember",
         "reflect",

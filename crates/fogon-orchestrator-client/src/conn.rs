@@ -234,6 +234,7 @@ fn failure(status: StatusCode, body: &[u8], subject: Subject<'_>) -> WorkError {
             (Some(spent), Some(budget)) => DomainError::BudgetExhausted { spent, budget }.into(),
             _ => WorkError::Conflict(format!("{code}: {message}")),
         },
+        (409, "agent_deleted") => DomainError::AgentDeleted.into(),
         (404, _) => WorkError::NotFound {
             kind: not_found_kind(error["message"].as_str().unwrap_or("")),
             id: String::new(),

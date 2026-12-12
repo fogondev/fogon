@@ -12,9 +12,14 @@ fn closed(what: impl std::fmt::Display) -> Check {
 /// The tools that write a file.
 const WRITING_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
-/// The MCP tools a conversation may call: the read tools of the `fogon` server (the gateway's host
-/// refuses the rest too). Any other server, or any other tool, is closed.
-const MCP_READS: [&str; 2] = ["mcp__fogon__recall", "mcp__fogon__context_pack"];
+/// The MCP tools a conversation may call: the read tools of the `fogon` server and
+/// `propose_ticket`, which only stores a proposal a person must confirm (the gateway's host refuses
+/// the rest too). Any other server, or any other tool, is closed.
+const MCP_READS: [&str; 3] = [
+    "mcp__fogon__recall",
+    "mcp__fogon__context_pack",
+    "mcp__fogon__propose_ticket",
+];
 
 /// The commands a conversation may run: readers only. `uniq` (`uniq IN OUT` writes `OUT`) and
 /// `file` (`-C` writes a `.mgc`) are out. A command that writes (`touch`, `mkdir`,

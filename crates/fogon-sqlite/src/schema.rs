@@ -415,6 +415,7 @@ pub(crate) enum WorkTickets {
     UpdatedAt,
     Rev,
     Agent,
+    Conversation,
 }
 
 /// The agents assigned to each project (migration 27); the key is `(project, agent)`, and the
@@ -558,6 +559,25 @@ pub(crate) enum WorkConversations {
     Status,
     CreatedAt,
     UpdatedAt,
+    AgentDeleted,
+}
+
+/// The ticket proposals of conversations (migration 34, S9, T5.4): what the agent proposed, kept
+/// until a person confirms or rejects it. The criteria, the children and the tickets a
+/// confirmation made are JSON text.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkTicketProposals {
+    Table,
+    Id,
+    Conversation,
+    Status,
+    Title,
+    Description,
+    Criteria,
+    Children,
+    Tickets,
+    CreatedAt,
+    DecidedAt,
 }
 
 /// The thread of each conversation (migration 30); the key is `(conversation, seq)`.

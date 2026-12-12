@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 mod conversations;
+mod proposals;
 mod turns;
 pub use conversations::OpenConversation;
+pub use proposals::{ProposalView, ProposeChild, ProposeTicket};
 
 use super::error::WorkError;
 use super::ports::{
@@ -555,7 +557,17 @@ impl ControlPlane {
         workspace: &WorkspaceName,
         name: &AgentName,
     ) -> Result<(), WorkError> {
-        self.store.delete_agent(workspace, name).await
+        self.store.delete_agent(workspace, name).await?;
+        // D152: its open conversations close as read-only history and a running turn stops.
+        let now = self.clock.now_ms();
+        for id in self
+            .store
+            .close_conversations_of_agent(workspace, name, now)
+            .await?
+        {
+            self.cancel_turns_of(&id).await?;
+        }
+        Ok(())
     }
 
     /// Assigns an agent to a project of the same workspace; assigning twice changes nothing.
@@ -858,6 +870,7 @@ impl ControlPlane {
                 project: project.name.clone(),
                 draft,
                 agent: project.default_agent.clone(),
+                conversation: None,
                 created_at: now,
             });
         }
@@ -1029,6 +1042,7 @@ impl ControlPlane {
                 status,
             },
             agent: project.default_agent.clone(),
+            conversation: None,
             created_at: now,
         });
         let profile = self.profile_of(&project, None).await?;

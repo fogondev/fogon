@@ -16,7 +16,7 @@ use crate::schema::{
 };
 use crate::work::{corrupt, exec, fetch, int, not_found, opt_int, opt_text, small, text};
 
-const COLUMNS: [WorkConversations; 9] = [
+const COLUMNS: [WorkConversations; 10] = [
     WorkConversations::Id,
     WorkConversations::Workspace,
     WorkConversations::Agent,
@@ -26,6 +26,7 @@ const COLUMNS: [WorkConversations; 9] = [
     WorkConversations::Status,
     WorkConversations::CreatedAt,
     WorkConversations::UpdatedAt,
+    WorkConversations::AgentDeleted,
 ];
 
 const MESSAGE_COLUMNS: [WorkConversationMessages; 5] = [
@@ -45,6 +46,7 @@ fn conversation_from(row: &SqliteRow) -> Result<Conversation, WorkError> {
         title: text(row, "title")?,
         provider_session: opt_text(row, "provider_session")?,
         status: ConversationStatus::parse(&text(row, "status")?).map_err(|e| corrupt(&e))?,
+        agent_deleted: opt_int(row, "agent_deleted")?.unwrap_or(0) != 0,
         created_at: int(row, "created_at")?,
         updated_at: int(row, "updated_at")?,
         spent_tokens: 0,
@@ -126,6 +128,7 @@ pub(crate) async fn open_in(
             conversation.status.as_str().into(),
             conversation.created_at.into(),
             conversation.updated_at.into(),
+            i64::from(conversation.agent_deleted).into(),
         ]);
     exec(conn, &insert).await?;
     Ok(())
@@ -310,4 +313,47 @@ pub(crate) async fn close_in(
     get_in(conn, id)
         .await?
         .ok_or_else(|| not_found("conversation", id.as_str()))
+}
+
+/// Closes the open conversations of an agent that was deleted and marks every conversation of it
+/// that is not marked yet (D152). Returns the ids of the ones that were open.
+pub(crate) async fn close_of_agent_in(
+    conn: &mut SqliteConnection,
+    workspace: &WorkspaceName,
+    agent: &AgentName,
+    now: i64,
+) -> Result<Vec<ConversationId>, WorkError> {
+    let mut select = Query::select();
+    select
+        .columns(COLUMNS)
+        .from(WorkConversations::Table)
+        .and_where(Expr::col(WorkConversations::Workspace).eq(workspace.as_str()))
+        .and_where(Expr::col(WorkConversations::Agent).eq(agent.as_str()))
+        .order_by(WorkConversations::Id, Order::Asc);
+    let rows = fetch(conn, &select).await?;
+    let mut closed = Vec::new();
+    for conversation in rows.iter().map(conversation_from) {
+        let conversation = conversation?;
+        if conversation.agent_deleted {
+            continue;
+        }
+        let was_open = conversation.status == ConversationStatus::Open;
+        let mut update = Query::update();
+        update
+            .table(WorkConversations::Table)
+            .value(WorkConversations::AgentDeleted, 1_i64)
+            .and_where(Expr::col(WorkConversations::Id).eq(conversation.id.as_str()));
+        if was_open {
+            update.value(
+                WorkConversations::Status,
+                ConversationStatus::Closed.as_str(),
+            );
+        }
+        exec(conn, &update).await?;
+        if was_open {
+            touch(conn, &conversation.id, now).await?;
+            closed.push(conversation.id);
+        }
+    }
+    Ok(closed)
 }

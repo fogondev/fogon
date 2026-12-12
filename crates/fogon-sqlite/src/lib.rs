@@ -10,6 +10,7 @@ mod inspect;
 mod location;
 mod migrations;
 mod problems;
+mod proposals;
 mod schema;
 mod secrets;
 mod store;

@@ -17,9 +17,10 @@ use fogon_core::work::application::{
 use fogon_core::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Conversation,
     ConversationId, ConversationMessage, Failure, Guardrails, KeyPrefix, Lease, Message, MessageId,
-    NewConversationMessage, NewMessage, Origin, Project, Repo, Requirements, Run, RunEvent, RunId,
-    RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketId, TicketKey, TicketResult,
-    TicketSession, Workspace, WorkspaceName, agent_of, apply_claim, plan,
+    NewConversationMessage, NewMessage, Origin, Project, ProposalId, Repo, Requirements, Run,
+    RunEvent, RunId, RunStatus, RunUsage, TalkConfig, TalkSettings, Ticket, TicketId, TicketKey,
+    TicketProposal, TicketResult, TicketSession, Workspace, WorkspaceName, agent_of, apply_claim,
+    plan,
 };
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
@@ -27,6 +28,7 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Column, Row, SqliteConnection};
 
 use crate::conversations;
+use crate::proposals;
 use crate::schema::{
     WorkAgentProjects, WorkAgents, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns,
     WorkTickets, Workspaces,
@@ -330,6 +332,7 @@ fn ticket_from(row: &SqliteRow) -> Result<Ticket, WorkError> {
             .map_err(|e| corrupt(&e))?,
         origin: Origin::parse(&text(row, "origin")?).map_err(|e| corrupt(&e))?,
         consumed_messages: small(row, "consumed_messages")?,
+        conversation: opt_text(row, "conversation")?.map(ConversationId::new),
         created_at: int(row, "created_at")?,
         updated_at: int(row, "updated_at")?,
         rev: big(row, "rev")?,
@@ -420,7 +423,7 @@ fn event_from(row: &SqliteRow) -> Result<RunEvent, WorkError> {
 
 // ---- statements
 
-const TICKET_COLUMNS: [WorkTickets; 17] = [
+const TICKET_COLUMNS: [WorkTickets; 18] = [
     WorkTickets::Id,
     WorkTickets::Project,
     WorkTickets::Number,
@@ -438,6 +441,7 @@ const TICKET_COLUMNS: [WorkTickets; 17] = [
     WorkTickets::UpdatedAt,
     WorkTickets::Rev,
     WorkTickets::Agent,
+    WorkTickets::Conversation,
 ];
 
 pub(crate) const RUN_COLUMNS: [WorkRuns; 28] = [
@@ -722,6 +726,7 @@ async fn open_ticket(conn: &mut SqliteConnection, new: NewTicket) -> Result<Tick
     let key = TicketKey::new(prefix, small(row, "next_number")?).map_err(|e| corrupt(&e))?;
     let mut ticket = Ticket::open(new.id, new.project, key, new.draft, new.created_at);
     ticket.agent = new.agent;
+    ticket.conversation = new.conversation;
     let mut columns = vec![
         WorkTickets::Id,
         WorkTickets::Project,
@@ -730,6 +735,7 @@ async fn open_ticket(conn: &mut SqliteConnection, new: NewTicket) -> Result<Tick
         WorkTickets::Origin,
         WorkTickets::CreatedAt,
         WorkTickets::Rev,
+        WorkTickets::Conversation,
     ];
     let mut values: Vec<Expr> = vec![
         ticket.id.as_str().into(),
@@ -739,6 +745,11 @@ async fn open_ticket(conn: &mut SqliteConnection, new: NewTicket) -> Result<Tick
         ticket.origin.as_str().into(),
         ticket.created_at.into(),
         0_i64.into(),
+        ticket
+            .conversation
+            .as_ref()
+            .map(ConversationId::to_string)
+            .into(),
     ];
     for (column, value) in ticket_values(&ticket) {
         columns.push(column);
@@ -823,6 +834,9 @@ async fn apply(conn: &mut SqliteConnection, changes: Changes) -> Result<Committe
     }
     for event in &changes.events {
         add_event(conn, event).await?;
+    }
+    for decision in &changes.proposal_decisions {
+        proposals::decide_in(conn, decision).await?;
     }
     Ok(committed)
 }
@@ -1633,6 +1647,37 @@ impl WorkStore for SqliteWorkStore {
         let closed = conversations::close_in(&mut tx, id, now).await?;
         tx.commit().await.map_err(|e| driver(&e))?;
         Ok(closed)
+    }
+
+    async fn close_conversations_of_agent(
+        &self,
+        workspace: &WorkspaceName,
+        agent: &AgentName,
+        now: i64,
+    ) -> Result<Vec<ConversationId>, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let closed = conversations::close_of_agent_in(&mut tx, workspace, agent, now).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(closed)
+    }
+
+    async fn add_proposal(&self, proposal: &TicketProposal) -> Result<(), WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        proposals::add_in(&mut tx, proposal).await?;
+        tx.commit().await.map_err(|e| driver(&e))
+    }
+
+    async fn proposals_of(
+        &self,
+        conversation: &ConversationId,
+    ) -> Result<Vec<TicketProposal>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        proposals::of_in(&mut conn, conversation).await
+    }
+
+    async fn proposal(&self, id: &ProposalId) -> Result<Option<TicketProposal>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        proposals::get_in(&mut conn, id).await
     }
 
     async fn run(&self, id: &RunId) -> Result<Option<Run>, WorkError> {

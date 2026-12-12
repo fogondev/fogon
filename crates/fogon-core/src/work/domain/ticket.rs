@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use super::agent::AgentName;
 use super::error::DomainError;
-use super::ids::TicketId;
+use super::ids::{ConversationId, TicketId};
 use super::key::TicketKey;
 
 /// The longest title, in characters.
@@ -92,6 +92,8 @@ pub enum Origin {
     Cli,
     /// The HTTP API.
     Api,
+    /// A proposal a person confirmed in a conversation (S9, T5.4).
+    Conversation,
 }
 
 impl Origin {
@@ -102,6 +104,7 @@ impl Origin {
             Self::Chat => "chat",
             Self::Cli => "cli",
             Self::Api => "api",
+            Self::Conversation => "conversation",
         }
     }
 
@@ -114,6 +117,7 @@ impl Origin {
             "chat" => Ok(Self::Chat),
             "cli" => Ok(Self::Cli),
             "api" => Ok(Self::Api),
+            "conversation" => Ok(Self::Conversation),
             other => Err(DomainError::Unknown {
                 kind: "origin",
                 name: crate::shared::domain::quote(other),
@@ -179,6 +183,9 @@ pub struct Ticket {
     pub origin: Origin,
     /// The last message the agent has seen (the thread's `seq`).
     pub consumed_messages: u32,
+    /// The conversation whose proposal a person confirmed to make it (S9, T5.4); none for any
+    /// other ticket. A link only: the run reads nothing of that conversation.
+    pub conversation: Option<ConversationId>,
     /// When it was created, Unix milliseconds.
     pub created_at: i64,
     /// The last change, Unix milliseconds.
@@ -209,6 +216,7 @@ impl Ticket {
             agent: None,
             origin: draft.origin,
             consumed_messages: 0,
+            conversation: None,
             created_at: now,
             updated_at: now,
             rev: 0,

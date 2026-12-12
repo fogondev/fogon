@@ -58,6 +58,10 @@ pub enum DomainError {
         /// What it could spend.
         budget: u64,
     },
+    /// A message to, or a decision in, a conversation whose agent was deleted (D152): it is
+    /// read-only history for good.
+    #[error("this conversation's agent was deleted")]
+    AgentDeleted,
     /// An event over 16 KiB that the runtime did not cut.
     #[error("an event is at most 16 KiB")]
     EventTooLarge,

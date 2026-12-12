@@ -10,19 +10,22 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use fogon_core::problem::domain::{ACK, NewProblem};
-use fogon_core::work::application::{ControlPlane, TicketOutcome, ToolHost};
+use fogon_core::work::application::{
+    ControlPlane, ProposeChild, ProposeTicket, TicketOutcome, ToolHost,
+};
 use fogon_core::work::domain::{Run, Ticket};
 use fogon_core::work::runtime::{ToolCall, ToolReply};
 
 /// The most messages of the thread `get_ticket` returns.
 const THREAD_MESSAGES: u32 = 20;
 
-/// The only tools a conversation turn may call (S9, T5.2): the memory reads. Everything else
-/// either writes (`remember`, `reflect`, `consolidate`), delivers (`deliver_result`, `link_pr`),
-/// reports (`report_problem`) or needs a ticket (`get_ticket`), and a conversation has none of
-/// those. `fogon-mcp` lists these two for a turn; this is the wall that holds if a server lists
-/// more.
-pub const TALK_TOOLS: [&str; 2] = ["recall", "context_pack"];
+/// The only tools a conversation turn may call (S9, T5.2, T5.4): the memory reads and
+/// `propose_ticket`, which stores a proposal and creates no ticket (a person confirms it in the
+/// app). Everything else either writes (`remember`, `reflect`, `consolidate`), delivers
+/// (`deliver_result`, `link_pr`), reports (`report_problem`) or needs a ticket (`get_ticket`), and
+/// a conversation has none of those. `fogon-mcp` lists these for a turn; this is the wall that
+/// holds if a server lists more.
+pub const TALK_TOOLS: [&str; 3] = ["recall", "context_pack", "propose_ticket"];
 
 /// The memory tools (Brasa, on the orchestrator's side). The space is the run's project, fixed by
 /// the host: a call never chooses it (D107).
@@ -73,6 +76,27 @@ struct Deliver {
 #[serde(deny_unknown_fields)]
 struct Link {
     url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proposed {
+    title: String,
+    #[serde(default)]
+    description: String,
+    acceptance_criteria: Vec<String>,
+    #[serde(default)]
+    children: Vec<ProposedChildArgs>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposedChildArgs {
+    project: String,
+    title: String,
+    #[serde(default)]
+    description: String,
+    acceptance_criteria: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -211,6 +235,37 @@ impl WorkTools {
 }
 
 impl WorkTools {
+    /// `propose_ticket`: stores a proposal for the person to confirm; it creates no ticket.
+    async fn propose(&self, run: &Run, arguments: &str) -> ToolReply {
+        let input: Proposed = match serde_json::from_str(arguments) {
+            Ok(input) => input,
+            Err(e) => return error(&format!("propose_ticket: {e}")),
+        };
+        let proposal = ProposeTicket {
+            title: input.title,
+            description: input.description,
+            acceptance_criteria: input.acceptance_criteria,
+            children: input
+                .children
+                .into_iter()
+                .map(|c| ProposeChild {
+                    project: c.project,
+                    title: c.title,
+                    description: c.description,
+                    acceptance_criteria: c.acceptance_criteria,
+                })
+                .collect(),
+        };
+        match self.plane.propose_ticket_of_turn(run, proposal).await {
+            Ok(stored) => ok(&json!({
+                "proposal": stored.id.to_string(),
+                "status": "pending",
+                "note": "Nothing was created: the person confirms or rejects this proposal in the app, and the work starts only after a confirmation.",
+            })),
+            Err(e) => error(&format!("propose_ticket: {e}")),
+        }
+    }
+
     /// A call of a conversation turn: the memory reads, through the ticket-shaped view of the
     /// conversation; anything else is refused whatever the agent's server lists.
     async fn talk(&self, run: &Run, call: &ToolCall) -> ToolReply {
@@ -219,6 +274,9 @@ impl WorkTools {
                 "{} is not available in a conversation: it is read-only",
                 call.tool.escape_default()
             ));
+        }
+        if call.tool == "propose_ticket" {
+            return self.propose(run, &call.arguments).await;
         }
         let Some(memory) = &self.memory else {
             return error("the memory is not available");

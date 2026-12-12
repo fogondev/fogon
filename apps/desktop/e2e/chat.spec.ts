@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { captureWidths } from "./captures.ts";
+import { message, mockConversation, proposal } from "./conversations.ts";
 import { Daemon, Kitchen } from "./harness.ts";
 
 test("in setup mode the chat route sends the human to setup and asks for no chat data (AC28)", async ({
@@ -11,7 +12,7 @@ test("in setup mode the chat route sends the human to setup and asks for no chat
     await daemon.provideTo(page);
     const chatRequests: string[] = [];
     page.on("request", (request) => {
-      if (new URL(request.url()).pathname.startsWith("/v1/chat")) {
+      if (new URL(request.url()).pathname.startsWith("/v1/conversations")) {
         chatRequests.push(request.url());
       }
     });
@@ -24,135 +25,24 @@ test("in setup mode the chat route sends the human to setup and asks for no chat
   }
 });
 
-test("a message sent in the chat gets the scripted agent reply without a reload (AC35)", async ({
-  page,
-}) => {
-  const reply = "Hola, soy el agente. Ya estoy en eso.";
-  const kitchen = new Kitchen([reply]);
-  try {
-    await kitchen.start();
-    await kitchen.daemon.provideTo(page);
-    await page.goto("/chat/fogon");
-    const thread = page.getByRole("list", { name: "Conversation" });
-    await expect(page.getByText("Say hello to your agent")).toBeVisible();
-    // The daemon's poller takes its baseline of the new session before the human writes (as in a real session).
-    await kitchen.waitForFirstPoll();
-
-    await page.getByLabel("Message").fill("hola agente");
-    await page.getByRole("button", { name: "Send" }).click();
-    await expect(thread.getByText("hola agente")).toBeVisible();
-    await expect(page.getByRole("status").getByText("The agent is thinking…")).toBeVisible();
-
-    await kitchen.finishTurn();
-    // No `page.reload()` or `page.goto()` after the send: the reply arrives over the stream.
-    await expect(thread.getByText(reply)).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText("The agent is thinking…")).toBeHidden();
-  } finally {
-    kitchen.stop();
-  }
-});
-
-test("a project has several chats: New chat opens another one, listed in the sidebar and above the thread (S1)", async ({
-  page,
-}) => {
-  const kitchen = new Kitchen([]);
-  try {
-    await kitchen.start();
-    await kitchen.daemon.provideTo(page);
-    await page.goto("/chat/fogon");
-    await expect(page.getByLabel("Message")).toBeVisible();
-    await expect(page).toHaveURL(/\/chat\/fogon\/[^/]+$/);
-    const first = new URL(page.url()).pathname;
-    // One chat: no list of chats yet, and every perspective is dim.
-    await expect(page.getByRole("navigation", { name: "Chats" })).toBeHidden();
-    const row = page.getByRole("list", { name: "Perspectives" });
-    await expect(row.locator('[data-lit="true"]')).toHaveCount(0);
-
-    await page.getByRole("button", { name: "New chat" }).click();
-    await expect(page).not.toHaveURL(first);
-    await expect(page.getByLabel("Message")).toBeVisible();
-    const chats = page.getByRole("navigation", { name: "Chats" });
-    await expect(chats.getByRole("link")).toHaveText(["Chat 1", "Chat 2"]);
-    // The open chat is the one marked, whatever its place in the list.
-    const here = new URL(page.url()).pathname;
-    await expect(chats.locator('[aria-current="page"]')).toHaveAttribute("href", here);
-    await expect(page.getByRole("list", { name: "Chats of fogon" })).toBeVisible();
-    await page.screenshot({ path: "e2e/screenshots/chat-two-chats.png" });
-  } finally {
-    kitchen.stop();
-  }
-});
-
-/** A message of the thread, as the daemon serves it. */
-function message(id: string, at: string, over: Record<string, unknown>): Record<string, unknown> {
-  return {
-    id,
-    at,
-    source: "chat",
-    author: "agent",
-    quick_actions: [],
-    failure: null,
-    text: "",
-    card: null,
-    card_error: null,
-    in_reply_to: null,
-    answer: null,
-    ...over,
-  };
-}
-
-/** A long thread over two days: notes with cards, a long address and path, code, a failed turn and quick replies. */
+/** A long thread over two days: a long address and path, code, a failed turn and a proposal waiting for the person. */
 function longThread(): Record<string, unknown>[] {
   const now = Date.now();
-  const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+  const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000);
   const yesterday = (minutes: number) => at(24 * 60 + minutes);
   return [
-    message("chat:1", yesterday(40), {
-      author: "human",
-      text: "Plan the waitlist for the landing page.",
-    }),
-    message("chat:2", yesterday(38), {
-      text: "Here is the plan. The API comes first, then the deploy.",
-      card: {
-        type: "plan",
-        id: "p1",
-        title: "Ship the waitlist",
-        steps: [
-          "Write the waitlist API with double opt-in",
-          "Add the form to the landing page hero",
-          "Deploy behind the feature flag and watch the error rate",
-        ],
-        issues: ["FOGO-1", "FOGO-2"],
-      },
-    }),
-    message("fogond:1", at(50), {
-      source: "fogond",
-      author: "fogond",
-      card: {
-        type: "approval",
-        id: "11111111-1111-1111-1111-111111111111",
-        station: "developer",
-        role: "developer",
-        issue: "FOGO-1",
-        run: "r1",
-        kind: "command",
-        subject: "cargo-nextest",
-        reason: "command_not_allowed",
-        allowable: true,
-        runs_code: true,
-        runs_code_reason: "project_runner",
-        count: 2,
-        refused_at: at(50),
-        status: "open",
-        install: null,
-      },
-    }),
-    message("chat:3", at(20), {
-      author: "human",
-      text: "Why did the deploy of the devlog fail last night? I see a red run in https://github.com/fogondev/fogon/actions/runs/123456789012/job/987654321098?pr=42&check_suite_focus=true",
-    }),
-    message("chat:4", at(19), {
-      text: [
+    message(1, "human", "Plan the waitlist for the landing page.", yesterday(40)),
+    message(2, "agent", "Here is the plan. The API comes first, then the deploy.", yesterday(38)),
+    message(
+      3,
+      "human",
+      "Why did the deploy of the devlog fail last night? I see a red run in https://github.com/fogondev/fogon/actions/runs/123456789012/job/987654321098?pr=42&check_suite_focus=true",
+      at(20),
+    ),
+    message(
+      4,
+      "agent",
+      [
         "The deploy failed in the migration step. The log says:",
         "",
         "```",
@@ -160,17 +50,19 @@ function longThread(): Record<string, unknown>[] {
         "  --> crates/fogon-waitlist/src/infrastructure/postgres/waitlist_store_repository.rs:118:14",
         "```",
         "",
-        "The file is crates/fogon-waitlist/src/infrastructure/postgres/waitlist_store_repository.rs. The agent is retrying it now.",
+        "The file is crates/fogon-waitlist/src/infrastructure/postgres/waitlist_store_repository.rs.",
       ].join("\n"),
-    }),
-    message("chat:5", at(18), {
-      text: "",
-      failure: "the runner timed out after 600 s waiting for the database container",
-    }),
-    message("chat:6", at(2), {
-      text: "Ready when you are.",
-      quick_actions: [{ label: "Retry now" }, { label: "Show me the log" }],
-    }),
+      at(19),
+    ),
+    message(5, "human", "Fix it.", at(18)),
+    message(
+      6,
+      "agent",
+      "This turn did not finish (failed): the runner timed out after 600 s waiting for the database container. Write again to retry.",
+      at(17),
+    ),
+    message(7, "human", "Try again, and propose it as a ticket.", at(3)),
+    message(8, "agent", "I wrote it up as a ticket. Confirm it and I will start.", at(2)),
   ];
 }
 
@@ -182,29 +74,16 @@ test("a long thread stays in its reading column and the composer stays pinned an
   try {
     await kitchen.start();
     await kitchen.daemon.provideTo(page);
-    // The thread and the agent's state come from fixtures: what is drawn, not how it is fetched.
-    await page.route("**/v1/chat/fogon", (route) =>
-      route.fulfill({
-        json: {
-          project: "fogon",
-          agent: "fogon",
-          chats: [
-            {
-              id: "s1",
-              created_at: new Date().toISOString(),
-              agent_state: "thinking",
-              perspectives: [],
-            },
-          ],
-        },
-      }),
-    );
-    await page.route("**/v1/chat/fogon/chats/s1/messages?*", (route) =>
-      route.fulfill({ json: { messages: longThread(), next_cursor: null } }),
-    );
+    // The thread comes from a fixture: what is drawn, not how it is fetched.
+    await mockConversation(page, {
+      messages: longThread(),
+      proposals: [proposal()],
+      spent: 96_000,
+      budget: 200_000,
+    });
     await page.goto("/chat/fogon");
     const thread = page.getByRole("list", { name: "Conversation" });
-    await expect(thread.getByText("Ready when you are.")).toBeVisible();
+    await expect(thread.getByText("I wrote it up as a ticket.")).toBeVisible();
     const composer = page.locator("form").filter({ has: page.getByLabel("Message") });
     const body = page.locator("[data-page-body]");
 

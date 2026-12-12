@@ -6,8 +6,8 @@ use fogon_core::work::application::wire::{
     ConversationMessageDto, CreateAgentBody, CreateRegistrationBody, CreateTicketBody,
     CreateTokenBody, CreateWorkspaceBody, GuardrailsDto, MessageDto, MoveTicketBody,
     OpenConversationBody, PostConversationMessageBody, PostMessageBody, PostedDto, ProfileDto,
-    ProjectDto, ProjectStatsDto, PutAgentBody, PutSecretBody, RunDto, RuntimeDto, SecretDto,
-    TalkDto, TicketDto, TokenDto, WorkspaceDto,
+    ProjectDto, ProjectStatsDto, ProposalDto, PutAgentBody, PutSecretBody, RunDto, RuntimeDto,
+    SecretDto, TalkDto, TicketDto, TokenDto, WorkspaceDto,
 };
 use fogon_core::work::application::{
     AgentOverrides, ConversationFilter, CreateTicket, OpenConversation, PostMessage, Posted,
@@ -85,6 +85,11 @@ struct Messages {
 #[derive(Deserialize)]
 struct Conversations {
     conversations: Vec<ConversationDto>,
+}
+
+#[derive(Deserialize)]
+struct Proposals {
+    proposals: Vec<ProposalDto>,
 }
 
 #[derive(Deserialize)]
@@ -514,6 +519,64 @@ impl UserClient {
             )
             .await?;
         Ok(Conversation::try_from(dto)?)
+    }
+
+    /// The ticket proposals of a conversation, oldest first.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn conversation_proposals(
+        &self,
+        id: &ConversationId,
+    ) -> Result<Vec<ProposalDto>, WorkError> {
+        let found: Proposals = self
+            .get(&self.scoped(&format!("/conversations/{id}/proposals")))
+            .await?;
+        Ok(found.proposals)
+    }
+
+    /// Confirms a proposal: its ticket(s) are created and their work runs queued (T5.4).
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`]; [`WorkError::Conflict`] when it was already decided;
+    /// [`WorkError::Domain`] (`AgentDeleted`) when the conversation's agent was deleted.
+    pub async fn confirm_proposal(
+        &self,
+        id: &ConversationId,
+        proposal: &str,
+    ) -> Result<ProposalDto, WorkError> {
+        self.decide_proposal(id, proposal, "confirm").await
+    }
+
+    /// Rejects a proposal: nothing is created.
+    ///
+    /// # Errors
+    /// As [`UserClient::confirm_proposal`].
+    pub async fn reject_proposal(
+        &self,
+        id: &ConversationId,
+        proposal: &str,
+    ) -> Result<ProposalDto, WorkError> {
+        self.decide_proposal(id, proposal, "reject").await
+    }
+
+    async fn decide_proposal(
+        &self,
+        id: &ConversationId,
+        proposal: &str,
+        decision: &str,
+    ) -> Result<ProposalDto, WorkError> {
+        self.conn
+            .json(
+                Method::POST,
+                &self.scoped(&format!(
+                    "/conversations/{id}/proposals/{proposal}/{decision}"
+                )),
+                None::<&()>,
+                Wait::Request,
+                Subject::default(),
+            )
+            .await
     }
 
     /// The runs of a ticket, oldest first.

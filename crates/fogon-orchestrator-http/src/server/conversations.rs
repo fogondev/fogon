@@ -11,9 +11,10 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use fogon_core::work::application::wire::{
     ConversationDto, ConversationMessageDto, OpenConversationBody, PostConversationMessageBody,
+    ProposalDto,
 };
 use fogon_core::work::application::{ConversationFilter, OpenConversation};
-use fogon_core::work::domain::ConversationId;
+use fogon_core::work::domain::{ConversationId, ProposalId};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -44,6 +45,30 @@ pub(super) fn routes() -> Router<Arc<Shared>> {
         .route(
             "/v1/workspaces/{ws}/conversations/{conversation}/messages",
             post(post_conversation_message).get(list_conversation_messages),
+        )
+        .route(
+            "/v1/conversations/{conversation}/proposals",
+            get(list_proposals),
+        )
+        .route(
+            "/v1/workspaces/{ws}/conversations/{conversation}/proposals",
+            get(list_proposals),
+        )
+        .route(
+            "/v1/conversations/{conversation}/proposals/{proposal}/confirm",
+            post(confirm_proposal),
+        )
+        .route(
+            "/v1/workspaces/{ws}/conversations/{conversation}/proposals/{proposal}/confirm",
+            post(confirm_proposal),
+        )
+        .route(
+            "/v1/conversations/{conversation}/proposals/{proposal}/reject",
+            post(reject_proposal),
+        )
+        .route(
+            "/v1/workspaces/{ws}/conversations/{conversation}/proposals/{proposal}/reject",
+            post(reject_proposal),
         )
         .route(
             "/v1/conversations/{conversation}/close",
@@ -155,4 +180,50 @@ async fn close_conversation(
         .close_conversation(&caller.workspace, &ConversationId::new(id))
         .await?;
     ok(&ConversationDto::from(&closed))
+}
+
+async fn list_proposals(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsUser>,
+    P(id): P<String>,
+) -> Reply {
+    let views = shared
+        .plane
+        .proposals_in(&caller.workspace, &ConversationId::new(id))
+        .await?;
+    ok(&json!({"proposals": views.iter().map(ProposalDto::from).collect::<Vec<_>>()}))
+}
+
+async fn confirm_proposal(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsUser>,
+    P((id, proposal)): P<(String, String)>,
+) -> Reply {
+    caller.audit_subject(&proposal);
+    let view = shared
+        .plane
+        .confirm_proposal(
+            &caller.workspace,
+            &ConversationId::new(id),
+            &ProposalId::new(proposal),
+        )
+        .await?;
+    ok(&ProposalDto::from(&view))
+}
+
+async fn reject_proposal(
+    State(shared): State<Arc<Shared>>,
+    caller: Caller<AsUser>,
+    P((id, proposal)): P<(String, String)>,
+) -> Reply {
+    caller.audit_subject(&proposal);
+    let view = shared
+        .plane
+        .reject_proposal(
+            &caller.workspace,
+            &ConversationId::new(id),
+            &ProposalId::new(proposal),
+        )
+        .await?;
+    ok(&ProposalDto::from(&view))
 }

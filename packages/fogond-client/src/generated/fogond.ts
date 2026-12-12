@@ -1019,6 +1019,85 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/conversations/{conversation}/proposals": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+            };
+            cookie?: never;
+        };
+        /** The ticket proposals of a conversation, oldest first. */
+        get: operations["listConversationProposals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/conversations/{conversation}/proposals/{proposal}/confirm": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+                /** @description The id of a ticket proposal, as `listConversationProposals` returns it. */
+                proposal: components["parameters"]["ConversationProposal"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A person confirms a proposal; its ticket is created and its work run queued.
+         * @description The ticket is created in the conversation's project for the conversation's agent, linked to the conversation, and a normal work run is queued; the run reads the ticket only. `409 conflict` when the proposal was already confirmed or rejected (no second ticket is made), `409 agent_deleted` when the conversation's agent was deleted.
+         */
+        post: operations["confirmConversationProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/conversations/{conversation}/proposals/{proposal}/reject": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+                /** @description The id of a ticket proposal, as `listConversationProposals` returns it. */
+                proposal: components["parameters"]["ConversationProposal"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A person turns a proposal down; nothing is created and it cannot be confirmed later.
+         * @description `409 conflict` when the proposal was already decided, `409 agent_deleted` when the conversation's agent was deleted.
+         */
+        post: operations["rejectConversationProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1222,6 +1301,8 @@ export interface components {
             title: string;
             /** @enum {string} */
             status: "open" | "closed";
+            /** @description True when it closed because its agent was deleted (D152): read-only history. */
+            agent_deleted: boolean;
             /** @description The input plus output tokens its turns have spent. */
             spent_tokens: number;
             /** @description What it may spend: its agent's talk budget, or 200000. */
@@ -1238,6 +1319,32 @@ export interface components {
             author: "human" | "agent";
             text: string;
             created_at: components["schemas"]["Timestamp"];
+        };
+        ConversationProposalTicket: {
+            title: string;
+            description?: string;
+            acceptance_criteria: string[];
+        };
+        ConversationProposal: {
+            id: string;
+            conversation: string;
+            /** @enum {string} */
+            status: "pending" | "confirmed" | "rejected";
+            ticket: components["schemas"]["ConversationProposalTicket"];
+            /** @description Tickets for other projects; only the agent of a whole workspace proposes any. */
+            children: (components["schemas"]["ConversationProposalTicket"] & {
+                project: string;
+            })[];
+            /** @description What a confirmation made, in order; empty until then. */
+            tickets: {
+                project: string;
+                key: string;
+            }[];
+            created_at: components["schemas"]["Timestamp"];
+            decided_at?: components["schemas"]["Timestamp"];
+        };
+        ConversationProposalList: {
+            proposals: components["schemas"]["ConversationProposal"][];
         };
         ConversationMessageList: {
             messages: components["schemas"]["ConversationMessage"][];
@@ -1671,7 +1778,7 @@ export interface components {
          * @description Any error. Status and `code`: 400 `invalid_query`, `invalid_period`, `invalid_role`, `invalid_reason`,
          *     `invalid_comment`, `invalid_title`, `invalid_path`, `invalid_name`, `invalid_token`, `invalid_body`,
          *     `invalid_choice`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`,
-         *     `origin_not_allowed`, `forbidden` (the orchestrator refused the action for this token's role); 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`, `budget_exhausted`;
+         *     `origin_not_allowed`, `forbidden` (the orchestrator refused the action for this token's role); 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`, `budget_exhausted`, `agent_deleted`;
          *     413 `payload_too_large`;
          *     415 `unsupported_media_type`; 501 `not_supported`; 502 `orchestrator_unavailable`, `github_unavailable`; 503 `too_many_streams`;
          *     500 `internal`.
@@ -1698,6 +1805,8 @@ export interface components {
         Agent: string;
         /** @description The id of a conversation, as `listConversations` returns it. */
         Conversation: string;
+        /** @description The id of a ticket proposal, as `listConversationProposals` returns it. */
+        ConversationProposal: string;
         /** @description The id of a proposal, as `listAgentMemoryProposals` returns it. */
         ProposalId: number;
         /** @description An issue key, such as `FOGO-85`. */
@@ -3221,6 +3330,91 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Conversation"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listConversationProposals: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationProposalList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    confirmConversationProposal: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+                /** @description The id of a ticket proposal, as `listConversationProposals` returns it. */
+                proposal: components["parameters"]["ConversationProposal"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Confirmed; `tickets` names what it made. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationProposal"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    rejectConversationProposal: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of a conversation, as `listConversations` returns it. */
+                conversation: components["parameters"]["Conversation"];
+                /** @description The id of a ticket proposal, as `listConversationProposals` returns it. */
+                proposal: components["parameters"]["ConversationProposal"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rejected. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationProposal"];
                 };
             };
             default: components["responses"]["Error"];

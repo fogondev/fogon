@@ -456,6 +456,289 @@ async fn every_write_is_audited_with_a_stable_action() {
     assert!(!format!("{log:?}").contains("\"hi\""));
 }
 
+fn proposal() -> fogon_core::work::application::ProposeTicket {
+    fogon_core::work::application::ProposeTicket {
+        title: "Add a retry".to_owned(),
+        description: "Why.".to_owned(),
+        acceptance_criteria: vec!["it retries".to_owned()],
+        children: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_member_lists_confirms_and_rejects_proposals_and_every_decision_is_audited() {
+    use fogon_core::work::domain::ConversationId;
+    let w = world().await;
+    let token = member(&w).await;
+    let id = open(
+        &w,
+        &token,
+        json!({"agent": "fogon-agent", "project": "fogon"}),
+    )
+    .await["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let default = WorkspaceName::default();
+    let first = w
+        .plane
+        .propose_ticket(&default, &ConversationId::new(&id), proposal())
+        .await
+        .expect("propose");
+    let second = w
+        .plane
+        .propose_ticket(&default, &ConversationId::new(&id), proposal())
+        .await
+        .expect("propose");
+
+    let listed = w
+        .call(
+            Method::GET,
+            &format!("/v1/conversations/{id}/proposals"),
+            &token,
+            None,
+        )
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
+    let proposals = listed.body["proposals"].as_array().expect("array");
+    assert_eq!(proposals.len(), 2);
+    assert_eq!(proposals[0]["status"], "pending");
+    assert_eq!(proposals[0]["ticket"]["title"], "Add a retry");
+    assert_eq!(
+        proposals[0]["ticket"]["acceptance_criteria"][0],
+        "it retries"
+    );
+    assert!(proposals[0]["tickets"].as_array().unwrap().is_empty());
+
+    // Confirming through the workspace-scoped route creates the ticket, linked to the conversation.
+    let confirmed = w
+        .call(
+            Method::POST,
+            &format!(
+                "/v1/workspaces/default/conversations/{id}/proposals/{}/confirm",
+                first.id
+            ),
+            &token,
+            None,
+        )
+        .await;
+    assert_eq!(confirmed.status, StatusCode::OK, "{:?}", confirmed.body);
+    assert_eq!(confirmed.body["status"], "confirmed");
+    assert_eq!(confirmed.body["tickets"][0]["project"], "fogon");
+    let key = confirmed.body["tickets"][0]["key"]
+        .as_str()
+        .expect("key")
+        .to_owned();
+    let ticket = w
+        .call(Method::GET, &format!("/v1/tickets/{key}"), &token, None)
+        .await;
+    assert_eq!(ticket.body["origin"], "conversation");
+    assert_eq!(ticket.body["conversation"], id.as_str());
+
+    // A second confirmation is a conflict, and no second ticket appears.
+    let again = w
+        .call(
+            Method::POST,
+            &format!("/v1/conversations/{id}/proposals/{}/confirm", first.id),
+            &token,
+            None,
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{:?}", again.body);
+    assert_eq!(again.code(), "conflict");
+
+    let rejected = w
+        .call(
+            Method::POST,
+            &format!("/v1/conversations/{id}/proposals/{}/reject", second.id),
+            &token,
+            None,
+        )
+        .await;
+    assert_eq!(rejected.status, StatusCode::OK, "{:?}", rejected.body);
+    assert_eq!(rejected.body["status"], "rejected");
+    assert!(rejected.body["tickets"].as_array().unwrap().is_empty());
+    let tickets = w
+        .call(Method::GET, "/v1/projects/fogon/tickets", &token, None)
+        .await;
+    let confirmed_from_here = tickets.body["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["origin"] == "conversation")
+        .count();
+    assert_eq!(confirmed_from_here, 1);
+
+    let unknown = w
+        .call(
+            Method::POST,
+            &format!("/v1/conversations/{id}/proposals/nope/confirm"),
+            &token,
+            None,
+        )
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+
+    let log = w.audit_log.entries();
+    let seen: Vec<(String, String, AuditOutcome)> = log
+        .iter()
+        .filter(|e| e.action.starts_with("conversation.proposal"))
+        .map(|e| (e.action.clone(), e.subject.clone(), e.outcome))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (
+                "conversation.proposal_confirm".to_owned(),
+                first.id.to_string(),
+                AuditOutcome::Ok
+            ),
+            (
+                "conversation.proposal_confirm".to_owned(),
+                first.id.to_string(),
+                AuditOutcome::Refused(409)
+            ),
+            (
+                "conversation.proposal_reject".to_owned(),
+                second.id.to_string(),
+                AuditOutcome::Ok
+            ),
+            (
+                "conversation.proposal_confirm".to_owned(),
+                "nope".to_owned(),
+                AuditOutcome::Refused(404)
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn another_workspace_cannot_see_or_decide_the_proposals() {
+    use fogon_core::work::domain::ConversationId;
+    let w = world().await;
+    let mine = member(&w).await;
+    let id = open(
+        &w,
+        &mine,
+        json!({"agent": "fogon-agent", "project": "fogon"}),
+    )
+    .await["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let made = w
+        .plane
+        .propose_ticket(
+            &WorkspaceName::default(),
+            &ConversationId::new(&id),
+            proposal(),
+        )
+        .await
+        .expect("propose");
+    w.workspace("acme").await;
+    let acme = WorkspaceName::new("acme").expect("name");
+    let acme_member = w
+        .auth
+        .issue_in(TokenKind::User, Some(&acme), "acme member", None)
+        .await
+        .expect("member")
+        .secret;
+    for (method, uri) in [
+        (Method::GET, format!("/v1/conversations/{id}/proposals")),
+        (
+            Method::POST,
+            format!("/v1/conversations/{id}/proposals/{}/confirm", made.id),
+        ),
+        (
+            Method::POST,
+            format!("/v1/conversations/{id}/proposals/{}/reject", made.id),
+        ),
+    ] {
+        let reply = w.call(method.clone(), &uri, &acme_member, None).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn deleting_an_agent_closes_its_conversations_and_posting_answers_409_agent_deleted() {
+    let w = world().await;
+    let token = member(&w).await;
+    let made = w
+        .call(
+            Method::POST,
+            "/v1/agents",
+            &w.admin,
+            Some(json!({"name": "helper"})),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED);
+    let assigned = w
+        .call(
+            Method::PUT,
+            "/v1/projects/fogon/agents/helper",
+            &w.admin,
+            None,
+        )
+        .await;
+    assert!(assigned.status.is_success(), "{:?}", assigned.body);
+    let id = open(&w, &token, json!({"agent": "helper", "project": "fogon"})).await["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let uri = format!("/v1/conversations/{id}/messages");
+    let hi = w
+        .call(Method::POST, &uri, &token, Some(json!({"text": "hi"})))
+        .await;
+    assert_eq!(hi.status, StatusCode::CREATED);
+
+    let gone = w
+        .call(Method::DELETE, "/v1/agents/helper", &w.admin, None)
+        .await;
+    assert!(gone.status.is_success(), "{:?}", gone.body);
+
+    let got = w
+        .call(
+            Method::GET,
+            &format!("/v1/conversations/{id}"),
+            &token,
+            None,
+        )
+        .await;
+    assert_eq!(got.body["status"], "closed");
+    assert_eq!(got.body["agent_deleted"], true);
+    let refused = w
+        .call(Method::POST, &uri, &token, Some(json!({"text": "again"})))
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
+    assert_eq!(refused.code(), "agent_deleted");
+    assert_eq!(
+        refused.body["error"]["message"],
+        "this conversation's agent was deleted"
+    );
+    // The history stays readable.
+    let thread = w.call(Method::GET, &uri, &token, None).await;
+    assert_eq!(thread.body["messages"].as_array().unwrap().len(), 1);
+    // A new agent with the same name does not revive it.
+    w.call(
+        Method::POST,
+        "/v1/agents",
+        &w.admin,
+        Some(json!({"name": "helper"})),
+    )
+    .await;
+    w.call(
+        Method::PUT,
+        "/v1/projects/fogon/agents/helper",
+        &w.admin,
+        None,
+    )
+    .await;
+    let still = w
+        .call(Method::POST, &uri, &token, Some(json!({"text": "hello?"})))
+        .await;
+    assert_eq!(still.code(), "agent_deleted");
+}
+
 #[tokio::test]
 async fn the_ticket_chat_still_works_beside_conversations() {
     let w = world().await;
