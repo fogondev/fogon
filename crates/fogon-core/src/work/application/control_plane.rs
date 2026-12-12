@@ -698,14 +698,32 @@ impl ControlPlane {
 
     // ---- the runtime's side
 
-    /// One claim: the oldest eligible run for the runtime, or none. The caller loops (the
-    /// long-poll waits on [`QueueWaker::wait`] between tries).
+    /// One claim in the `default` workspace (what local mode and every runtime from before
+    /// workspaces use): [`claim_in`](Self::claim_in).
     ///
     /// # Errors
     /// [`WorkError::Unavailable`] and the like.
     pub async fn claim_once(&self, request: &ClaimRequest) -> Result<Option<RunTask>, WorkError> {
+        self.claim_in(&WorkspaceName::default(), request).await
+    }
+
+    /// One claim: the oldest eligible run for the runtime among the projects of `workspace`, or
+    /// none. The workspace is the runtime's, from its authenticated registration, never from the
+    /// request. The caller loops (the long-poll waits on [`QueueWaker::wait`] between tries).
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn claim_in(
+        &self,
+        workspace: &WorkspaceName,
+        request: &ClaimRequest,
+    ) -> Result<Option<RunTask>, WorkError> {
         let now = self.clock.now_ms();
-        let Some(claimed) = self.store.claim_next(request, now, LEASE_TTL_MS).await? else {
+        let Some(claimed) = self
+            .store
+            .claim_next(workspace, request, now, LEASE_TTL_MS)
+            .await?
+        else {
             return Ok(None);
         };
         let project = self.project(&claimed.ticket.project).await?;

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -8,6 +8,7 @@ use super::doubles::{FixedClock, Harness, SequentialIds};
 use crate::work::application::{
     AuthService, AuthStore, RuntimeRecord, TokenCrypto, TokenKind, TokenRecord, WorkError,
 };
+use crate::work::domain::WorkspaceName;
 
 /// A [`TokenCrypto`] for tests: counting secrets, and a hash that is the secret reversed so a test
 /// can tell a stored hash from a secret.
@@ -30,6 +31,8 @@ impl TokenCrypto for PlainCrypto {
 
 #[derive(Debug, Default)]
 struct State {
+    /// The workspaces besides `default`, which always exists.
+    workspaces: BTreeSet<WorkspaceName>,
     tokens: BTreeMap<String, TokenRecord>,
     runtimes: BTreeMap<String, RuntimeRecord>,
 }
@@ -43,6 +46,11 @@ impl InMemoryAuthStore {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Makes a workspace exist for [`AuthStore::workspace_exists`] (the `default` one always does).
+    pub fn add_workspace(&self, name: &WorkspaceName) {
+        self.lock().workspaces.insert(name.clone());
+    }
+
     /// Every token as stored (tests look at what is kept).
     #[must_use]
     pub fn tokens(&self) -> Vec<TokenRecord> {
@@ -52,6 +60,10 @@ impl InMemoryAuthStore {
 
 #[async_trait]
 impl AuthStore for InMemoryAuthStore {
+    async fn workspace_exists(&self, name: &WorkspaceName) -> Result<bool, WorkError> {
+        Ok(*name == WorkspaceName::default() || self.lock().workspaces.contains(name))
+    }
+
     async fn insert_token(&self, token: &TokenRecord) -> Result<(), WorkError> {
         let mut state = self.lock();
         let clash = state

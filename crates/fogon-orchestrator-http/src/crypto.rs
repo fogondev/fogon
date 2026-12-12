@@ -18,6 +18,7 @@ impl TokenCrypto for Sha256Tokens {
         #[allow(clippy::expect_used)]
         getrandom::fill(&mut bytes).expect("the operating system has randomness");
         let letter = match kind {
+            TokenKind::Operator => 'o',
             TokenKind::Admin => 'a',
             TokenKind::User => 'u',
             TokenKind::Runtime => 'r',
@@ -54,6 +55,7 @@ mod tests {
         assert!(crypto.generate(TokenKind::Runtime).starts_with("fgr_"));
         assert!(crypto.generate(TokenKind::Registration).starts_with("fgt_"));
         assert!(crypto.generate(TokenKind::User).starts_with("fgu_"));
+        assert!(crypto.generate(TokenKind::Operator).starts_with("fgo_"));
     }
 
     #[test]

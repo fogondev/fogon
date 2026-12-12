@@ -1,14 +1,19 @@
 use super::error::AuthError;
+use crate::work::domain::WorkspaceName;
 
 /// Runtimes seen within this long are online (three heartbeats).
 pub const ONLINE_WINDOW_MS: i64 = 45_000;
 
-/// The four kinds of token (D129).
+/// The five kinds of token (D129, D140).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TokenKind {
-    /// A person's or `fogond`'s token that also manages tokens.
+    /// The orchestrator's own: belongs to no workspace, creates workspaces and acts as the
+    /// administrator of every one.
+    Operator,
+    /// A person's or `fogond`'s token that also manages tokens, within its workspace.
     Admin,
-    /// A person's or `fogond`'s token for the user routes.
+    /// A workspace's member (`member` in D140; the stored and wire name stays `user`): a person's
+    /// or `fogond`'s token for the user routes of its workspace.
     User,
     /// A runtime's token: the runtime routes and the runs it holds.
     Runtime,
@@ -21,6 +26,7 @@ impl TokenKind {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Operator => "operator",
             Self::Admin => "admin",
             Self::User => "user",
             Self::Runtime => "runtime",
@@ -31,9 +37,15 @@ impl TokenKind {
     /// Reads a stored name.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
-        [Self::Admin, Self::User, Self::Runtime, Self::Registration]
-            .into_iter()
-            .find(|kind| kind.as_str() == name)
+        [
+            Self::Operator,
+            Self::Admin,
+            Self::User,
+            Self::Runtime,
+            Self::Registration,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == name)
     }
 }
 
@@ -50,6 +62,8 @@ pub struct TokenRecord {
     pub hash: String,
     /// The runtime it belongs to (a runtime token).
     pub runtime: Option<String>,
+    /// The workspace it belongs to: every kind has one but the operator's (`None`).
+    pub workspace: Option<WorkspaceName>,
     /// When it was issued, Unix milliseconds.
     pub created_at: i64,
     /// When it stops working.
@@ -96,6 +110,8 @@ pub struct RuntimeRecord {
     pub launchers: Vec<String>,
     /// How many runs it runs at once.
     pub capacity: u32,
+    /// The workspace it belongs to: the one of the registration token it registered with.
+    pub workspace: WorkspaceName,
     /// When it registered.
     pub registered_at: i64,
     /// The last time it claimed or sent a heartbeat.
@@ -163,15 +179,24 @@ impl RegisterRuntime {
 /// Who a valid token says is calling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
-    /// An administrator.
-    Admin {
+    /// The operator: no workspace, and an administrator in every one.
+    Operator {
         /// The token's id.
         token: String,
     },
-    /// A user.
+    /// An administrator of a workspace.
+    Admin {
+        /// The token's id.
+        token: String,
+        /// Its workspace.
+        workspace: WorkspaceName,
+    },
+    /// A member of a workspace.
     User {
         /// The token's id.
         token: String,
+        /// Its workspace.
+        workspace: WorkspaceName,
     },
     /// A registered runtime.
     Runtime {
@@ -181,12 +206,36 @@ pub enum Principal {
         runtime_id: String,
         /// Its name: the owner of the leases.
         name: String,
+        /// The workspace it belongs to.
+        workspace: WorkspaceName,
     },
     /// Someone with a registration token, who may only register.
     Registration {
         /// The token's id.
         token: String,
+        /// The workspace the runtime will belong to.
+        workspace: WorkspaceName,
     },
+}
+
+impl Principal {
+    /// Its workspace; none for the operator.
+    #[must_use]
+    pub fn workspace(&self) -> Option<&WorkspaceName> {
+        match self {
+            Self::Operator { .. } => None,
+            Self::Admin { workspace, .. }
+            | Self::User { workspace, .. }
+            | Self::Runtime { workspace, .. }
+            | Self::Registration { workspace, .. } => Some(workspace),
+        }
+    }
+
+    /// The workspace a route that names none works in: its own, or `default` for the operator.
+    #[must_use]
+    pub fn workspace_or_default(&self) -> WorkspaceName {
+        self.workspace().cloned().unwrap_or_default()
+    }
 }
 
 /// What a route asks of the caller.
@@ -202,16 +251,19 @@ pub enum Access {
     Admin,
 }
 
-/// Whether `principal` may reach a route that needs `access`: an administrator may do what a user
-/// does; a runtime or a registration token reaches only its own kind of route.
+/// Whether `principal` may reach a route that needs `access`, whatever its workspace: an
+/// administrator (and the operator) may do what a user does; a runtime or a registration token
+/// reaches only its own kind of route. [`authorize_in`] adds the workspace.
 ///
 /// # Errors
 /// [`AuthError::Forbidden`] when it may not.
 pub fn authorize(principal: &Principal, access: Access) -> Result<(), AuthError> {
     let allowed = matches!(
         (principal, access),
-        (Principal::Admin { .. }, Access::Admin | Access::User)
-            | (Principal::User { .. }, Access::User)
+        (
+            Principal::Operator { .. } | Principal::Admin { .. },
+            Access::Admin | Access::User
+        ) | (Principal::User { .. }, Access::User)
             | (Principal::Runtime { .. }, Access::Runtime)
             | (Principal::Registration { .. }, Access::Registration)
     );
@@ -219,5 +271,24 @@ pub fn authorize(principal: &Principal, access: Access) -> Result<(), AuthError>
         Ok(())
     } else {
         Err(AuthError::Forbidden)
+    }
+}
+
+/// Whether `principal` may reach a route of `workspace` that needs `access` (D140): the access
+/// level as in [`authorize`], and the principal belongs to that workspace. The operator belongs
+/// to none and passes in every one.
+///
+/// # Errors
+/// [`AuthError::Forbidden`] when it may not.
+pub fn authorize_in(
+    principal: &Principal,
+    access: Access,
+    workspace: &WorkspaceName,
+) -> Result<(), AuthError> {
+    authorize(principal, access)?;
+    match principal.workspace() {
+        None => Ok(()),
+        Some(own) if own == workspace => Ok(()),
+        Some(_) => Err(AuthError::Forbidden),
     }
 }

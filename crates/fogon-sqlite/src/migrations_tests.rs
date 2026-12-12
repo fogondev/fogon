@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 24);
+    assert_eq!(applied.len(), 25);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -168,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (25, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (26, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -185,8 +185,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 25,
-            supported: 24,
+            found: 26,
+            supported: 25,
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -528,7 +528,7 @@ async fn migration_20_adds_the_work_tables_and_keeps_every_existing_row() {
     let mut conn = raw(&path).await;
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(24, "add_workspaces".into()))
+        Some(&(25, "add_workspace_to_auth".into()))
     );
     for table in [
         "work_projects",
@@ -685,7 +685,9 @@ async fn migration_24_puts_every_existing_project_in_the_default_workspace() {
                 .expect(sql);
         }
     }
-    SqliteStateStore::open(&path).await.expect("migrate to v24");
+    SqliteStateStore::open_with(&path, &migrations()[..24])
+        .await
+        .expect("migrate to v24");
     assert_eq!(
         versions(&path).await.last(),
         Some(&(24, "add_workspaces".into()))
@@ -731,4 +733,86 @@ async fn migration_24_puts_every_existing_project_in_the_default_workspace() {
         .expect("fresh")
         .get(0);
     assert_eq!(fresh, "default");
+}
+
+/// Migration 25 on a database written by the previous build (v24): every token and runtime lands
+/// in `default`, an admin stays an admin (it is not made an operator), and the operator's token,
+/// which has no workspace, is a NULL one (D140).
+#[tokio::test]
+async fn migration_25_puts_every_token_and_runtime_in_the_default_workspace() {
+    use fogon_core::work::application::{AuthStore, TokenKind};
+    use fogon_core::work::domain::WorkspaceName;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    {
+        let v24 = SqliteStateStore::open_with(&path, &migrations()[..24])
+            .await
+            .expect("open v24");
+        drop(v24);
+        let mut conn = raw(&path).await;
+        for sql in [
+            "INSERT INTO auth_tokens (id, kind, label, hash, runtime, created_at) VALUES ('t-admin', 'admin', 'root', 'h1', NULL, 1)",
+            "INSERT INTO auth_tokens (id, kind, label, hash, runtime, created_at) VALUES ('t-user', 'user', 'app', 'h2', NULL, 1)",
+            "INSERT INTO auth_tokens (id, kind, label, hash, runtime, created_at, expires_at) VALUES ('t-reg', 'registration', 'boot', 'h3', NULL, 1, 99)",
+            "INSERT INTO auth_tokens (id, kind, label, hash, runtime, created_at) VALUES ('t-rt', 'runtime', 'mac', 'h4', 'rt-1', 1)",
+            "INSERT INTO orch_runtimes (id, name, labels, providers, launchers, capacity, registered_at, last_seen_at) VALUES ('rt-1', 'mac', '', 'claude-code', 'host', 2, 1, 1)",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+                .execute(&mut conn)
+                .await
+                .expect(sql);
+        }
+    }
+    let store = crate::SqliteWorkStore::open(&path)
+        .await
+        .expect("migrate to v25");
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(25, "add_workspace_to_auth".into()))
+    );
+    let default = Some(WorkspaceName::default());
+    for (id, kind) in [
+        ("t-admin", TokenKind::Admin),
+        ("t-user", TokenKind::User),
+        ("t-reg", TokenKind::Registration),
+        ("t-rt", TokenKind::Runtime),
+    ] {
+        let token = store.token(id).await.expect("read").expect("kept");
+        assert_eq!(
+            (token.kind, token.workspace),
+            (kind, default.clone()),
+            "{id}"
+        );
+    }
+    let runtime = store.runtime("rt-1").await.expect("read").expect("kept");
+    assert_eq!(runtime.workspace, WorkspaceName::default());
+    // Nothing became an operator, and the operator's own token is stored without a workspace.
+    let mut conn = raw(&path).await;
+    let operators: i64 = sqlx::query("SELECT COUNT(*) FROM auth_tokens WHERE kind = 'operator'")
+        .fetch_one(&mut conn)
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(operators, 0);
+    sqlx::query(
+        "INSERT INTO auth_tokens (id, kind, label, hash, workspace, created_at) VALUES ('t-op', 'operator', 'init', 'h5', NULL, 2)",
+    )
+    .execute(&mut conn)
+    .await
+    .expect("an operator token has a NULL workspace");
+    let operator = store.token("t-op").await.expect("read").expect("op");
+    assert_eq!(
+        (operator.kind, operator.workspace),
+        (TokenKind::Operator, None)
+    );
+    // The previous build's statement, with no workspace, still lands in `default`.
+    sqlx::query(
+        "INSERT INTO auth_tokens (id, kind, label, hash, created_at) VALUES ('t-old', 'user', 'old', 'h6', 2)",
+    )
+    .execute(&mut conn)
+    .await
+    .expect("insert");
+    let old = store.token("t-old").await.expect("read").expect("old");
+    assert_eq!(old.workspace, default);
 }

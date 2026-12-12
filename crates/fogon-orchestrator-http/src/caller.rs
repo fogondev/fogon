@@ -7,7 +7,8 @@ use axum::extract::{FromRequestParts, Request};
 use axum::http::HeaderMap;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::request::Parts;
-use fogon_core::work::application::{Access, Principal, authorize};
+use fogon_core::work::application::{Access, Principal, authorize_in};
+use fogon_core::work::domain::WorkspaceName;
 use serde::de::DeserializeOwned;
 
 use crate::error::ApiError;
@@ -41,6 +42,9 @@ role!(AsAdmin, Access::Admin, false);
 /// A caller that passed the protocol, the token and the scope of its route.
 pub(crate) struct Caller<R: Role> {
     pub(crate) principal: Principal,
+    /// The workspace the route works in: the principal's own (`default` for the operator, who
+    /// has none) until routes name one.
+    pub(crate) workspace: WorkspaceName,
     role: PhantomData<R>,
 }
 
@@ -77,9 +81,11 @@ impl<R: Role> FromRequestParts<Arc<Shared>> for Caller<R> {
         check_protocol(&parts.headers, R::NEEDS_PROTOCOL)?;
         let secret = bearer(&parts.headers).ok_or_else(ApiError::unauthorized)?;
         let principal = state.auth.authenticate(secret).await?;
-        authorize(&principal, R::ACCESS)?;
+        let workspace = principal.workspace_or_default();
+        authorize_in(&principal, R::ACCESS, &workspace)?;
         Ok(Self {
             principal,
+            workspace,
             role: PhantomData,
         })
     }

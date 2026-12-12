@@ -182,6 +182,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_work_project_config(),
         drop_collected_work(),
         add_workspaces(),
+        add_workspace_to_auth(),
     ]
 }
 
@@ -205,6 +206,31 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 25: tokens and runtimes belong to a workspace (D140). `orch_runtimes.workspace` is
+/// `NOT NULL DEFAULT 'default'`, so every runtime that exists lands in `default`. So does every
+/// token: `auth_tokens.workspace` defaults to `'default'` too, and an existing admin token stays an
+/// admin of `default` (it does not become an operator). The column is nullable only for the
+/// operator, whose token belongs to no workspace: an operator token is stored with a NULL
+/// workspace and every other kind with a name (the store refuses a row that breaks that). As in
+/// migration 24, `ALTER TABLE ... ADD COLUMN` cannot add a column that references another table,
+/// so the service checks that the workspace exists before it issues a token in it. Additive: no
+/// pre-migration backup, but a build that does not know this migration refuses the file
+/// (`NewerSchema`).
+fn add_workspace_to_auth() -> Migration {
+    let mut token_workspace = null_text_col(AuthTokens::Workspace);
+    token_workspace.default("default");
+    let mut runtime_workspace = text_col(OrchRuntimes::Workspace);
+    runtime_workspace.default("default");
+    Migration {
+        version: 25,
+        name: "add_workspace_to_auth",
+        statements: vec![
+            add_to(AuthTokens::Table, token_workspace),
+            add_to(OrchRuntimes::Table, runtime_workspace),
+        ],
     }
 }
 

@@ -41,6 +41,7 @@ where
     a_project_keeps_its_workspace(&make().await).await;
     a_project_in_an_unknown_workspace_is_refused(&make().await).await;
     names_and_prefixes_stay_unique_across_workspaces(&make().await).await;
+    a_claim_stays_inside_the_runtimes_workspace(&make().await).await;
 }
 
 fn workspace_named(name: &str) -> WorkspaceName {
@@ -733,6 +734,7 @@ async fn claims_follow_the_policy(store: &impl WorkStore) {
     assert!(
         store
             .claim_next(
+                &WorkspaceName::default(),
                 &ClaimRequest {
                     free_slots: 0,
                     ..request("rt")
@@ -747,6 +749,7 @@ async fn claims_follow_the_policy(store: &impl WorkStore) {
     assert!(
         store
             .claim_next(
+                &WorkspaceName::default(),
                 &ClaimRequest {
                     providers: vec!["codex".to_owned()],
                     ..request("rt")
@@ -760,7 +763,7 @@ async fn claims_follow_the_policy(store: &impl WorkStore) {
     );
 
     let first = store
-        .claim_next(&request("rt"), NOW + 9, TTL)
+        .claim_next(&WorkspaceName::default(), &request("rt"), NOW + 9, TTL)
         .await
         .expect("claim")
         .expect("a run");
@@ -782,7 +785,7 @@ async fn claims_follow_the_policy(store: &impl WorkStore) {
     assert_eq!(store.runs_leased_by("rt").await.expect("leased").len(), 1);
 
     let second = store
-        .claim_next(&request("rt"), NOW + 9, TTL)
+        .claim_next(&WorkspaceName::default(), &request("rt"), NOW + 9, TTL)
         .await
         .expect("claim")
         .expect("a run");
@@ -793,7 +796,7 @@ async fn claims_follow_the_policy(store: &impl WorkStore) {
     );
     assert!(
         store
-            .claim_next(&request("rt"), NOW + 9, TTL)
+            .claim_next(&WorkspaceName::default(), &request("rt"), NOW + 9, TTL)
             .await
             .expect("limit")
             .is_none(),
@@ -801,7 +804,7 @@ async fn claims_follow_the_policy(store: &impl WorkStore) {
     );
 
     let pinned = store
-        .claim_next(&request("mac"), NOW + 9, TTL)
+        .claim_next(&WorkspaceName::default(), &request("mac"), NOW + 9, TTL)
         .await
         .expect("claim")
         .expect("a run");
@@ -817,8 +820,8 @@ async fn a_claim_is_atomic(store: &impl WorkStore) {
     let ticket = open_ticket(store, "a1", "alpha", NOW).await;
     put_run(store, queued("r1", &ticket, NOW)).await;
     let (one, two) = join2(
-        store.claim_next(&request("rt-1"), NOW, TTL),
-        store.claim_next(&request("rt-2"), NOW, TTL),
+        store.claim_next(&WorkspaceName::default(), &request("rt-1"), NOW, TTL),
+        store.claim_next(&WorkspaceName::default(), &request("rt-2"), NOW, TTL),
     )
     .await;
     let winners = [one.expect("claim"), two.expect("claim")];
@@ -851,7 +854,7 @@ async fn a_claim_skips_a_run_whose_ticket_cannot_take_it(store: &impl WorkStore)
         .await
         .expect("poison");
     let claimed = store
-        .claim_next(&request("rt-1"), NOW + 2, TTL)
+        .claim_next(&WorkspaceName::default(), &request("rt-1"), NOW + 2, TTL)
         .await
         .expect("one bad run never fails the claim")
         .expect("the next run");
@@ -882,4 +885,57 @@ async fn join2<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
     })
     .await;
     (out_a.expect("a is ready"), out_b.expect("b is ready"))
+}
+
+/// A runtime of one workspace never gets a run of a project of another (D140); the workspace is
+/// the claimer's, not the run's.
+async fn a_claim_stays_inside_the_runtimes_workspace(store: &impl WorkStore) {
+    let team = workspace_named("team");
+    store
+        .put_workspace(&Workspace::new(team.clone(), 1))
+        .await
+        .expect("workspace");
+    store
+        .put_project(&project("home", "HOME"))
+        .await
+        .expect("home");
+    store
+        .put_project(&project("away", "AWAY").in_workspace(team.clone()))
+        .await
+        .expect("away");
+    let away = open_ticket(store, "t-away", "away", NOW).await;
+    put_run(store, queued("r-away", &away, NOW + 1)).await;
+
+    let default = WorkspaceName::default();
+    assert!(
+        store
+            .claim_next(&default, &request("rt-a"), NOW + 9, TTL)
+            .await
+            .expect("claim")
+            .is_none(),
+        "a runtime of default gets nothing of team"
+    );
+    let got = store
+        .claim_next(&team, &request("rt-b"), NOW + 9, TTL)
+        .await
+        .expect("claim")
+        .expect("a runtime of team gets it");
+    assert_eq!(got.run.id.as_str(), "r-away");
+
+    // The same holds the other way round: a queued run of `default` is not for team.
+    let home = open_ticket(store, "t-home", "home", NOW).await;
+    put_run(store, queued("r-home", &home, NOW + 2)).await;
+    assert!(
+        store
+            .claim_next(&team, &request("rt-b"), NOW + 10, TTL)
+            .await
+            .expect("claim")
+            .is_none()
+    );
+    let got = store
+        .claim_next(&default, &request("rt-a"), NOW + 10, TTL)
+        .await
+        .expect("claim")
+        .expect("default's run");
+    assert_eq!(got.run.id.as_str(), "r-home");
 }

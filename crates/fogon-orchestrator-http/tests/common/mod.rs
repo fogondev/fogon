@@ -17,7 +17,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use fogon_core::work::application::{
     AuthService, ControlPlane, EmptyPromptSource, Ports, TokenKind,
 };
-use fogon_core::work::domain::{AgentProfile, KeyPrefix, Project};
+use fogon_core::work::domain::{AgentProfile, KeyPrefix, Project, WorkspaceName};
 use fogon_core::work::testing::{FixedClock, InMemoryAuthStore, InMemoryWorkStore, SequentialIds};
 use fogon_orchestrator_http::{EventHub, OrchestratorApi, Sha256Tokens, TokioWaker};
 use http_body_util::BodyExt;
@@ -165,6 +165,66 @@ impl World {
             .as_str()
             .expect("token")
             .to_owned()
+    }
+
+    /// Makes a workspace exist for the work and the auth side, and returns an administrator
+    /// token and a project of it named `{name}-project` (prefix `name` upper-cased).
+    pub async fn workspace(&self, name: &str) -> String {
+        let workspace = WorkspaceName::new(name).expect("workspace name");
+        self.plane
+            .create_workspace(workspace.clone())
+            .await
+            .expect("workspace");
+        self.auth_store.add_workspace(&workspace);
+        self.plane
+            .apply_project(
+                Project::new(
+                    &format!("{name}-project"),
+                    KeyPrefix::new(&name.to_uppercase()).expect("prefix"),
+                    AgentProfile::new("claude-code"),
+                )
+                .in_workspace(workspace.clone()),
+            )
+            .await
+            .expect("project");
+        self.auth
+            .issue_in(TokenKind::Admin, Some(&workspace), "ws admin", None)
+            .await
+            .expect("admin")
+            .secret
+    }
+
+    /// Registers a runtime with a registration token the administrator `admin` issued and returns
+    /// its token and id.
+    pub async fn register_with(&self, admin: &str, name: &str) -> (String, String) {
+        let registration = self
+            .call(
+                Method::POST,
+                "/v1/runtimes/tokens",
+                admin,
+                Some(json!({"label": "boot"})),
+            )
+            .await
+            .body["token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+        let reply = self
+            .call(
+                Method::POST,
+                "/v1/runtimes/register",
+                &registration,
+                Some(json!({
+                    "name": name, "labels": ["mac"], "providers": ["claude-code"],
+                    "launchers": ["host"], "capacity": 2
+                })),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+        (
+            reply.body["token"].as_str().expect("token").to_owned(),
+            reply.body["runtime_id"].as_str().expect("id").to_owned(),
+        )
     }
 
     /// Registers a runtime and returns its token and id.

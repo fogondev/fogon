@@ -2,7 +2,7 @@
 # Proof of the server topology on one machine (R7, S5b and S5c), with no remote machine involved:
 #
 #   1. builds the orchestrator image and starts it with compose (loopback port, a volume);
-#   2. creates the admin token and a registration token;
+#   2. creates the operator token and a registration token;
 #   3. runs `fogon runtime serve` as a HOST PROCESS that registers over the network
 #      (http://127.0.0.1:<port>), the way a runtime on another machine would;
 #   4. runs a ticket end to end with the `docker` launcher and the provider emulator agent image
@@ -77,7 +77,7 @@ EMULATOR="$ROOT/target/debug/fogon-provider-emulator"
 [ -x "$FOGON" ] && [ -x "$EMULATOR" ] || fail "target/debug/fogon and fogon-provider-emulator are not built"
 docker image inspect "fogon-orchestrator:$FOGON_VERSION" "$AGENT_IMAGE" --format '{{index .RepoTags 0}} {{.Size}} bytes' 
 
-say "orchestrator: the one-shot bootstrap prints the admin token, then compose up on $URL"
+say "orchestrator: the one-shot bootstrap prints the operator token, then compose up on $URL"
 ADMIN=$(FOGON_PORT=$PORT "${COMPOSE[@]}" --profile bootstrap run --rm -T bootstrap 2>/dev/null | grep -E '^[A-Za-z0-9_-]{32,}$' | head -n 1)
 [ -n "$ADMIN" ] || fail "the admin token was not printed"
 echo "admin token received (${#ADMIN} chars, not shown)"
