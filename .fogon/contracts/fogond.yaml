@@ -1,3 +1,5 @@
+# T1.4 (workspaces in the desktop, D140; still 2.1.0, additive): `GET /v1/workspaces` (`listWorkspaces`) is new, `listProjects`
+# takes an optional `workspace` filter and `ProjectEntry` gains `workspace`.
 # R8 (the orchestrator exit, removal; still 2.1.0, changed in place like R5 and R6): the previous orchestrator's
 # command words are gone from the approval cards: `ApprovalCard.kind` is `command|structural`, `reason` is
 # `command_not_allowed|structural`, `affects_workflow` is removed, an "Always allow" rule is `{command}` and a
@@ -532,7 +534,15 @@ paths:
       summary: The projects of this machine, by name (D94).
       description: >-
         The projects of `factory.yaml` plus one per opened folder (`.fogon/project.yaml`). Answers in setup mode too
-        (folder projects only). A folder that is gone is left out and named in `warnings`.
+        (folder projects only). A folder that is gone is left out and named in `warnings`. Each project says the
+        `workspace` the orchestrator holds it in (`default` until it is synced); `workspace` keeps only the projects of
+        that workspace, and a name that is not a workspace name is `400 invalid_query`.
+      parameters:
+        - name: workspace
+          in: query
+          required: false
+          description: Only the projects of this workspace.
+          schema: { type: string, minLength: 1, maxLength: 32, pattern: "^[a-z][a-z0-9-]*$" }
       responses:
         "200":
           description: OK.
@@ -549,6 +559,29 @@ paths:
                     type: array
                     items: { type: string }
                     x-fogon-untrusted: true
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces:
+    get:
+      tags: [projects]
+      operationId: listWorkspaces
+      x-fogon-part: PJ1
+      summary: The workspaces of the orchestrator (D140).
+      description: >-
+        `default` first, then the others by name. A local orchestrator lists the ones it holds; a remote one lists the
+        ones the user's token can see. `default` is always there. In setup mode this is `409 setup_required`.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workspaces]
+                properties:
+                  workspaces:
+                    type: array
+                    items: { $ref: "#/components/schemas/Workspace" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/projects/{project}:
@@ -1332,11 +1365,18 @@ components:
             The first factory project, in file order, whose home repo is the same repository as `home_repo` (https,
             `.git` and SSH forms compare equal). Null in setup mode.
 
-    ProjectEntry:
+    Workspace:
       type: object
-      required: [name, path, source, repos, base_branch, synced, chat]
+      required: [name]
       properties:
         name: { type: string }
+
+    ProjectEntry:
+      type: object
+      required: [name, workspace, path, source, repos, base_branch, synced, chat]
+      properties:
+        name: { type: string }
+        workspace: { type: string, description: The workspace the orchestrator holds the project in; `default` until it is synced. }
         path:
           type: [string, "null"]
           description: The opened folder; null for a project that only `factory.yaml` lists.

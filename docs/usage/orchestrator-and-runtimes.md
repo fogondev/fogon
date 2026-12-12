@@ -25,6 +25,21 @@ fogon orchestrator serve --bind 127.0.0.1:7410 --state /var/lib/fogon/state.db
 cleanly on SIGTERM or SIGINT. `--init-token` creates the operator token (it creates workspaces and acts as admin in every one, D140) and prints it, alone, on stdout: only its hash is
 kept, so save it (every run with the flag adds one). Binding beyond loopback prints a warning.
 
+## 1b. Create a workspace and its first admin (operator)
+
+With the operator token, create a workspace and mint its first admin (D140):
+
+```sh
+printf '%s\n' "$OPERATOR_TOKEN" | fogon workspace create acme \
+  --orchestrator https://fogon.example.com --token-stdin
+printf '%s\n' "$OPERATOR_TOKEN" | fogon orchestrator token create \
+  --orchestrator https://fogon.example.com --kind user --admin --workspace acme --token-stdin
+```
+
+`fogon workspace ls --orchestrator <url>` lists the workspaces the token can see (all for the operator, only its own
+for any other token). Only the operator creates workspaces; an admin gets a clear refusal. Hand the admin token to the
+workspace's owner: from there, step 2 below works inside `acme`.
+
 ## 2. Create a registration token (admin)
 
 ```sh
@@ -36,6 +51,10 @@ The admin token comes from one line of stdin (`--token-stdin`) or from the syste
 token is printed alone on stdout and its id on stderr. `--kind user` makes a token for the app and the CLI (`--admin`
 for an admin one); `fogon orchestrator token revoke <id> --orchestrator <url>` revokes any token. `--expires` takes
 `90s`, `30m`, `2h` or `7d` and only applies to registration tokens.
+
+`--workspace <name>` on `token create` and `token revoke` works under `/v1/workspaces/<name>/`: the operator names any
+workspace, an admin only its own. Without it the command acts on the workspace of the token that asks, as before.
+There is no environment variable for it.
 
 ## Workspaces and the API paths
 

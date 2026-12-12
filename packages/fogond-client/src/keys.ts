@@ -29,6 +29,12 @@ export const keys = {
   problems: (project?: string) => ["fogond", "problems", project] as const,
   setup: (...parts: string[]) => ["fogond", "setup", ...parts] as const,
   doctor: () => ["fogond", "doctor"] as const,
-  projects: () => ["fogond", "projects"] as const,
+  /** The projects, of one workspace when it is named; `projects()` alone is the prefix of every workspace's list. */
+  projects: (workspace?: string) =>
+    workspace === undefined
+      ? (["fogond", "projects"] as const)
+      : (["fogond", "projects", workspace] as const),
+  /** The workspaces of the orchestrator (`listWorkspaces`). */
+  workspaces: () => ["fogond", "workspaces"] as const,
   syncPlan: () => ["fogond", "sync-plan"] as const,
 };

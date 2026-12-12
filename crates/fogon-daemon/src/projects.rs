@@ -6,13 +6,13 @@
 //! is created, which names are free) belong to `fogon-core`; this module only runs them against the
 //! disk, one write at a time, and reloads.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use fogon_core::factory::application::{
@@ -22,11 +22,13 @@ use fogon_core::factory::application::{
 };
 use fogon_core::factory::domain::Factory;
 use fogon_core::pass::domain::github_repo;
+use fogon_core::work::domain::DEFAULT_WORKSPACE;
 use serde_json::{Value, json};
 
-use crate::app::{App, failure, now_millis, setup_required};
+use crate::app::{App, Params, failure, now_millis, setup_required};
 use crate::engine::Engine;
 use crate::pass::{Judged, PassSetup};
+use crate::query;
 use crate::swap::Swap;
 use fogon_yaml::{DiskFiles, DiskFolders, DiskProbe, PROJECT_TEMPLATES, YamlFactoryFile};
 
@@ -341,7 +343,7 @@ async fn sync_needed(engine: &Engine, name: &str) -> bool {
     engine
         .synced()
         .await
-        .map_or(true, |synced| !synced.contains(name))
+        .map_or(true, |synced| !synced.contains_key(name))
 }
 
 /// `POST /v1/setup/projects`.
@@ -394,9 +396,10 @@ struct Entry {
 }
 
 impl Entry {
-    fn json(&self, synced: bool, chat: bool) -> Value {
+    fn json(&self, workspace: &str, synced: bool, chat: bool) -> Value {
         json!({
             "name": self.name,
+            "workspace": workspace,
             "path": self.path.as_ref().map(|path| path.display().to_string()),
             "source": if self.path.is_some() { "folder" } else { "factory" },
             "repos": self.repos.iter()
@@ -463,7 +466,7 @@ fn entries_of_folders(folders: &DiskFolders) -> Result<(Vec<Entry>, Vec<String>)
 }
 
 /// The entries, the warnings and the names of the projects the orchestrator has.
-type Listing = (Vec<Entry>, Vec<String>, HashSet<String>);
+type Listing = (Vec<Entry>, Vec<String>, HashMap<String, String>);
 
 async fn listing(app: &Arc<App>, loaded: &Loaded) -> Result<Listing, Response> {
     let internal = |why| failure(StatusCode::INTERNAL_SERVER_ERROR, "internal", why);
@@ -480,11 +483,25 @@ async fn listing(app: &Arc<App>, loaded: &Loaded) -> Result<Listing, Response> {
         .await
         .map_err(|_| internal("the list of opened folders could not be read"))?
         .map_err(IntoResponse::into_response)?;
-    Ok((read.0, read.1, HashSet::new()))
+    Ok((read.0, read.1, HashMap::new()))
 }
 
-/// `GET /v1/projects`.
-pub(crate) async fn list(State(app): State<Arc<App>>) -> Response {
+/// The workspace of a project: the one the orchestrator holds it in, `default` when it has not
+/// been synced yet (D140).
+fn workspace_of<'a>(synced: &'a HashMap<String, String>, name: &str) -> &'a str {
+    synced.get(name).map_or(DEFAULT_WORKSPACE, String::as_str)
+}
+
+/// `GET /v1/projects`, of one workspace when `workspace` is given.
+pub(crate) async fn list(State(app): State<Arc<App>>, params: Params) -> Response {
+    let filter = match params {
+        Ok(Query(pairs)) => query::workspace(&pairs),
+        Err(_) => Err("the query is not valid"),
+    };
+    let filter = match filter {
+        Ok(filter) => filter,
+        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid_query", message),
+    };
     let loaded = app.loaded.get();
     let (entries, warnings, synced) = match listing(&app, &loaded).await {
         Ok(listing) => listing,
@@ -492,12 +509,16 @@ pub(crate) async fn list(State(app): State<Arc<App>>) -> Response {
     };
     let mut projects = Vec::new();
     for entry in &entries {
-        let is_synced = synced.contains(&entry.name);
+        let workspace = workspace_of(&synced, &entry.name);
+        if filter.as_deref().is_some_and(|wanted| wanted != workspace) {
+            continue;
+        }
+        let is_synced = synced.contains_key(&entry.name);
         let chat = match &app.engine {
             Some(engine) if is_synced => engine.chat().can_open(&entry.name).await.unwrap_or(false),
             _ => false,
         };
-        projects.push(entry.json(is_synced, chat));
+        projects.push(entry.json(workspace, is_synced, chat));
     }
     Json(json!({"projects": projects, "warnings": warnings})).into_response()
 }

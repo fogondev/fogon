@@ -60,7 +60,9 @@ use tokio::sync::{Mutex, Notify, watch};
 use crate::app::{App, CONTRACT_VERSION, router};
 use crate::approvals::AgentsSetup;
 use crate::connection::{Connection, remove};
-use crate::engine::{DoctorSource, Engine, FactorySource, Reach, RemoteProbe};
+use crate::engine::{
+    DoctorSource, Engine, FactorySource, LocalWorkspaces, Reach, RemoteProbe, RemoteWorkspaces,
+};
 use crate::events::EventLog;
 use crate::projects::{Loaded, pass_setup, roster};
 use crate::swap::Swap;
@@ -302,6 +304,8 @@ async fn orchestration(
         let token = remote_token(&base)?;
         let client = UserClient::new(&base, token.expose())
             .map_err(|error| format!("the orchestrator settings are invalid: {error}"))?;
+        let workspaces = UserClient::new(&base, token.expose())
+            .map_err(|error| format!("the orchestrator settings are invalid: {error}"))?;
         let probe = Arc::new(RemoteProbe {
             base: base.clone(),
             client: UserClient::new(&base, token.expose())
@@ -313,6 +317,7 @@ async fn orchestration(
             reach: Reach {
                 destination: base,
                 doctor: DoctorSource::Remote(probe),
+                workspaces: Arc::new(RemoteWorkspaces(workspaces)),
             },
         });
     }
@@ -329,12 +334,14 @@ async fn orchestration(
     let node = build_local_wired(state_path, parts, settings, &wiring)
         .await
         .map_err(|error| error.to_string())?;
+    let workspaces = Arc::new(LocalWorkspaces(node.control_plane.clone()));
     Ok(Orchestration {
         control: Arc::new(node.control.clone()),
         node: Some(node),
         reach: Reach {
             destination: "this machine".to_owned(),
             doctor: DoctorSource::Local,
+            workspaces,
         },
     })
 }

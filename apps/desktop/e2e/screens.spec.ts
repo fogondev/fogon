@@ -255,6 +255,37 @@ test("captures the chat home with no projects", async ({ page }) => {
   }
 });
 
+test("captures the sidebar with two workspaces and switches to the empty one", async ({ page }) => {
+  test.setTimeout(180_000);
+  // The orchestrator has a second workspace, `acme`, with no project of this factory in it: the selector shows up.
+  const kitchen = new Kitchen([], async (world) => {
+    await world.api("POST", "/v1/workspaces", { name: "acme" });
+  });
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await page.goto("/chat/fogon");
+    const workspace = page.getByRole("combobox", { name: "Workspace" });
+    await expect(workspace).toBeVisible({ timeout: 30_000 });
+    await expect(workspace).toContainText("default");
+    const projects = page.getByRole("navigation", { name: "Projects" });
+    await expect(projects.getByRole("link", { name: /fogon/ })).toBeVisible();
+    await capture(page, "sidebar-workspaces", async () => {
+      // On the rail (below 1100 px) there is no room for the selector: it comes back with the expanded sidebar.
+      await expect(projects.getByRole("link", { name: /fogon/ })).toBeVisible();
+    });
+
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await workspace.click();
+    await page.getByRole("option", { name: "acme" }).click();
+    await expect(page.getByText("No projects yet")).toBeVisible();
+    await expect(projects.getByRole("link", { name: /fogon/ })).toHaveCount(0);
+  } finally {
+    kitchen.stop();
+  }
+});
+
 test("captures every screen of a kitchen in service", async ({ page }) => {
   test.setTimeout(300_000);
   const replies = [

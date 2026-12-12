@@ -57,6 +57,7 @@ describe("the event → cache rules (AC23)", () => {
     expect(cacheEffects(ev("kitchen.changed", data))).toEqual([
       { kind: "set", key: ["fogond", "kitchen-state"], data },
       { kind: "invalidate", key: ["fogond", "projects"] },
+      { kind: "invalidate", key: ["fogond", "workspaces"] },
       { kind: "invalidate", key: ["fogond", "sync-plan"] },
       { kind: "invalidate", key: ["fogond", "chat"] },
     ]);
