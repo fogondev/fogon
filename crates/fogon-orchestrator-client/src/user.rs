@@ -4,14 +4,15 @@
 use fogon_core::work::application::wire::{
     AgentDto, AgentRefBody, AgentTemplateDto, AuditEntryDto, ConversationDto,
     ConversationMessageDto, CreateAgentBody, CreateRegistrationBody, CreateTicketBody,
-    CreateTokenBody, CreateWorkspaceBody, GuardrailsDto, McpServerDto, MessageDto, MoveTicketBody,
-    OpenConversationBody, PostConversationMessageBody, PostMessageBody, PostedDto, ProfileDto,
-    ProjectDto, ProjectStatsDto, ProposalDto, PutAgentBody, PutSecretBody, RunDto, RuntimeDto,
-    SandboxDto, SecretDto, TalkDto, TicketDto, TokenDto, WorkspaceDto,
+    CreateTokenBody, CreateWorkspaceBody, CreateWorkspaceTicketBody, GuardrailsDto, McpServerDto,
+    MessageDto, MoveTicketBody, OpenConversationBody, PostConversationMessageBody, PostMessageBody,
+    PostedDto, ProfileDto, ProjectDto, ProjectStatsDto, ProposalDto, PutAgentBody, PutSecretBody,
+    RunDto, RuntimeDto, SandboxDto, SecretDto, SetWorkspacePrefixBody, TalkDto, TicketDto,
+    TokenDto, WorkspaceDto, WorkspaceTicketDto,
 };
 use fogon_core::work::application::{
-    AgentOverrides, ConversationFilter, CreateTicket, OpenConversation, PostMessage, Posted,
-    WorkError,
+    AgentOverrides, ConversationFilter, CreateTicket, CreateWorkspaceTicket, OpenConversation,
+    PostMessage, Posted, WorkError, WorkspaceTicketView,
 };
 use fogon_core::work::domain::{
     Agent, AgentName, Conversation, ConversationId, ConversationMessage, DomainError, Message,
@@ -191,14 +192,132 @@ impl UserClient {
     /// [`WorkError::Domain`] for an invalid name; [`WorkError::Unavailable`] when the token is
     /// refused (only the operator creates workspaces).
     pub async fn create_workspace(&self, name: &str) -> Result<WorkspaceDto, WorkError> {
+        self.create_workspace_with_prefix(name, None).await
+    }
+
+    /// Creates a workspace with the prefix of its own tickets (S5); `None` leaves it without.
+    ///
+    /// # Errors
+    /// As [`create_workspace`](Self::create_workspace); [`WorkError::Domain`] for a bad prefix and
+    /// [`WorkError::Conflict`] when it is taken.
+    pub async fn create_workspace_with_prefix(
+        &self,
+        name: &str,
+        key_prefix: Option<&str>,
+    ) -> Result<WorkspaceDto, WorkError> {
         self.send(
             Method::POST,
             "/v1/workspaces",
             &CreateWorkspaceBody {
                 name: name.to_owned(),
+                key_prefix: key_prefix.map(str::to_owned),
             },
         )
         .await
+    }
+
+    /// Sets or clears (`None`) the prefix of the workspace's own tickets; needs an admin's token.
+    ///
+    /// # Errors
+    /// [`WorkError::Domain`] for a bad prefix; [`WorkError::Conflict`] when it is taken or the
+    /// workspace has tickets.
+    pub async fn set_workspace_key_prefix(
+        &self,
+        workspace: &WorkspaceName,
+        key_prefix: Option<&str>,
+    ) -> Result<WorkspaceDto, WorkError> {
+        self.send(
+            Method::PATCH,
+            &format!("/v1/workspaces/{workspace}"),
+            &SetWorkspacePrefixBody {
+                key_prefix: key_prefix.map(str::to_owned),
+            },
+        )
+        .await
+    }
+
+    /// Creates a workspace ticket (S5, D142) in the backlog.
+    ///
+    /// # Errors
+    /// [`WorkError::Conflict`] when the workspace has no ticket key prefix.
+    pub async fn create_workspace_ticket(
+        &self,
+        create: &CreateWorkspaceTicket,
+    ) -> Result<WorkspaceTicketView, WorkError> {
+        let dto: WorkspaceTicketDto = self
+            .send(
+                Method::POST,
+                &self.scoped("/workspace-tickets"),
+                &CreateWorkspaceTicketBody {
+                    title: create.title.clone(),
+                    description: create.description.clone(),
+                    origin: Some(create.origin.as_str().to_owned()),
+                },
+            )
+            .await?;
+        Ok(WorkspaceTicketView::try_from(dto)?)
+    }
+
+    /// The workspace's own tickets (the inbox), newest first, with their children.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn workspace_tickets(
+        &self,
+        status: Option<TicketStatus>,
+        limit: u32,
+    ) -> Result<Vec<WorkspaceTicketView>, WorkError> {
+        #[derive(Deserialize)]
+        struct Found {
+            tickets: Vec<WorkspaceTicketDto>,
+        }
+        let mut path = self.scoped(&format!("/workspace-tickets?limit={limit}"));
+        if let Some(status) = status {
+            path.push_str("&status=");
+            path.push_str(status.as_str());
+        }
+        let found: Found = self.get(&path).await?;
+        Ok(found
+            .tickets
+            .into_iter()
+            .map(WorkspaceTicketView::try_from)
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// A workspace ticket by key, with its children.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn workspace_ticket(
+        &self,
+        key: &TicketKey,
+    ) -> Result<WorkspaceTicketView, WorkError> {
+        let dto: WorkspaceTicketDto = self
+            .get(&self.scoped(&format!("/workspace-tickets/{key}")))
+            .await?;
+        Ok(WorkspaceTicketView::try_from(dto)?)
+    }
+
+    /// Moves a workspace ticket that has no children.
+    ///
+    /// # Errors
+    /// [`WorkError::Conflict`] for a parent with children or `todo`; [`WorkError::Domain`] for a
+    /// move the table does not declare.
+    pub async fn move_workspace_ticket(
+        &self,
+        key: &TicketKey,
+        to: TicketStatus,
+    ) -> Result<WorkspaceTicketView, WorkError> {
+        let dto: WorkspaceTicketDto = self
+            .send(
+                Method::PATCH,
+                &self.scoped(&format!("/workspace-tickets/{key}")),
+                &MoveTicketBody {
+                    status: to.as_str().to_owned(),
+                },
+            )
+            .await?;
+        Ok(WorkspaceTicketView::try_from(dto)?)
     }
 
     async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, WorkError> {
@@ -274,11 +393,25 @@ impl UserClient {
     /// # Errors
     /// [`WorkError::NotFound`] for an unknown project.
     pub async fn create_ticket(&self, create: &CreateTicket) -> Result<Posted, WorkError> {
+        self.create_ticket_under(create, None).await
+    }
+
+    /// Creates a ticket that is a child of a workspace ticket (S5, D142).
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown project or parent; [`WorkError::Domain`] when the
+    /// parent is a project ticket (two levels only).
+    pub async fn create_ticket_under(
+        &self,
+        create: &CreateTicket,
+        parent: Option<&TicketKey>,
+    ) -> Result<Posted, WorkError> {
         let body = CreateTicketBody {
             title: create.title.clone(),
             description: create.description.clone(),
             origin: Some(create.origin.as_str().to_owned()),
             send_to_work: create.send_to_work,
+            parent: parent.map(ToString::to_string),
         };
         let dto: PostedDto = self
             .send(

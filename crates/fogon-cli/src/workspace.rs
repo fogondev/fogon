@@ -18,6 +18,12 @@ pub(crate) enum WorkspaceCommand {
     /// from the keychain entry of `--orchestrator` (`fogon login`), or from one line of stdin with
     /// `--token-stdin`.
     Create(CreateArgs),
+    /// Set or clear the prefix of the workspace's own tickets (needs an admin token of it, or the
+    /// operator's).
+    ///
+    /// 2 to 6 characters of `A-Z0-9`, unique across the workspaces and the projects; it is fixed
+    /// once the workspace has tickets. `fogon ticket create --workspace` needs one.
+    KeyPrefix(KeyPrefixArgs),
     /// List the workspaces the token can see, one per line: all of them for the operator, its own
     /// for any other token.
     Ls(LsArgs),
@@ -30,7 +36,28 @@ pub(crate) struct CreateArgs {
     /// The orchestrator (`https`, or `http` on loopback).
     #[arg(long, value_name = "URL")]
     orchestrator: String,
+    /// The prefix of the workspace's own tickets (`ACME` in `ACME-3`).
+    #[arg(long, value_name = "PREFIX")]
+    key_prefix: Option<String>,
     /// Read the operator token from one line of standard input.
+    #[arg(long)]
+    token_stdin: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct KeyPrefixArgs {
+    /// The workspace's name.
+    name: String,
+    /// The prefix, such as `ACME`; with `--clear` there is none.
+    #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+    prefix: Option<String>,
+    /// Remove the prefix (refused once the workspace has tickets).
+    #[arg(long)]
+    clear: bool,
+    /// The orchestrator (`https`, or `http` on loopback).
+    #[arg(long, value_name = "URL")]
+    orchestrator: String,
+    /// Read the token from one line of standard input.
     #[arg(long)]
     token_stdin: bool,
 }
@@ -53,6 +80,7 @@ pub(crate) fn run(
 ) -> ExitCode {
     let (url, token_stdin) = match &command {
         WorkspaceCommand::Create(args) => (&args.orchestrator, args.token_stdin),
+        WorkspaceCommand::KeyPrefix(args) => (&args.orchestrator, args.token_stdin),
         WorkspaceCommand::Ls(args) => (&args.orchestrator, args.token_stdin),
     };
     let client = match client(err, store, url, token_stdin, None) {
@@ -64,7 +92,9 @@ pub(crate) fn run(
     };
     match command {
         WorkspaceCommand::Create(args) => {
-            match runtime.block_on(client.create_workspace(&args.name)) {
+            match runtime.block_on(
+                client.create_workspace_with_prefix(&args.name, args.key_prefix.as_deref()),
+            ) {
                 Ok(workspace) => {
                     say(err, &format!("created workspace {}", workspace.name));
                     ExitCode::SUCCESS
@@ -75,6 +105,26 @@ pub(crate) fn run(
                         "the orchestrator refused: {error} (creating a workspace needs the operator token)"
                     ),
                 ),
+            }
+        }
+        WorkspaceCommand::KeyPrefix(args) => {
+            let name = match fogon_core::work::domain::WorkspaceName::new(&args.name) {
+                Ok(name) => name,
+                Err(error) => return crate::orchestrator::usage(err, &error.to_string()),
+            };
+            match runtime.block_on(client.set_workspace_key_prefix(&name, args.prefix.as_deref())) {
+                Ok(workspace) => {
+                    say(
+                        err,
+                        &format!(
+                            "workspace {}: ticket prefix {}",
+                            workspace.name,
+                            workspace.key_prefix.as_deref().unwrap_or("none")
+                        ),
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => failed(err, &format!("the orchestrator refused: {error}")),
             }
         }
         WorkspaceCommand::Ls(_) => match runtime.block_on(client.workspaces()) {

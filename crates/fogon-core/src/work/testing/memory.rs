@@ -4,13 +4,15 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 
 use crate::work::application::{
-    Changes, Claimed, Committed, ConversationFilter, NewTicket, TicketFilter, WorkError, WorkStore,
+    Changes, Claimed, Committed, ConversationFilter, NewTicket, NewWorkspaceTicket, TicketFilter,
+    WorkError, WorkStore,
 };
 use crate::work::domain::{
     Agent, AgentName, ClaimContext, ClaimGrant, ClaimRequest, ClaimStamp, Conversation,
-    ConversationId, ConversationMessage, ConversationStatus, MAX_PENDING_PROPOSALS, Message,
-    NewConversationMessage, Project, ProposalId, ProposalStatus, Run, RunEvent, RunId, RunStatus,
-    Ticket, TicketId, TicketKey, TicketProposal, Workspace, WorkspaceName, apply_claim, plan,
+    ConversationId, ConversationMessage, ConversationStatus, KeyPrefix, MAX_PENDING_PROPOSALS,
+    Message, NewConversationMessage, Project, ProposalId, ProposalStatus, Run, RunEvent, RunId,
+    RunStatus, Ticket, TicketId, TicketKey, TicketProposal, Workspace, WorkspaceName,
+    WorkspaceTicket, apply_claim, plan,
 };
 
 #[derive(Debug, Clone)]
@@ -22,6 +24,8 @@ struct State {
     assignments: BTreeSet<(String, AgentName)>,
     tickets: BTreeMap<TicketId, Ticket>,
     next_number: HashMap<String, u32>,
+    workspace_tickets: BTreeMap<TicketId, WorkspaceTicket>,
+    workspace_next: HashMap<WorkspaceName, u32>,
     messages: Vec<Message>,
     runs: BTreeMap<RunId, Run>,
     events: BTreeMap<(RunId, u64), RunEvent>,
@@ -42,6 +46,8 @@ impl Default for State {
             assignments: BTreeSet::new(),
             tickets: BTreeMap::new(),
             next_number: HashMap::new(),
+            workspace_tickets: BTreeMap::new(),
+            workspace_next: HashMap::new(),
             messages: Vec::new(),
             runs: BTreeMap::new(),
             events: BTreeMap::new(),
@@ -73,10 +79,27 @@ fn conflict<T>(what: &str) -> Result<T, WorkError> {
 }
 
 impl State {
+    #[allow(clippy::too_many_lines)] // one step per kind of change, in order
     fn apply(&mut self, changes: Changes) -> Result<Committed, WorkError> {
         let mut committed = Committed::default();
+        for new in changes.new_workspace_tickets {
+            committed
+                .workspace_tickets
+                .push(self.open_workspace_ticket(new)?);
+        }
         for new in changes.new_tickets {
             committed.tickets.push(self.open_ticket(new)?);
+        }
+        for mut ticket in changes.workspace_tickets {
+            let stored = self
+                .workspace_tickets
+                .get(&ticket.id)
+                .ok_or_else(|| not_found("ticket", ticket.id.as_str()))?;
+            if stored.rev != ticket.rev {
+                return conflict("the ticket changed since it was read");
+            }
+            ticket.rev += 1;
+            self.workspace_tickets.insert(ticket.id.clone(), ticket);
         }
         for new in changes.new_messages {
             if let Some(submission) = &new.submission_id {
@@ -149,7 +172,72 @@ impl State {
             proposal.tickets = decision.tickets;
             proposal.decided_at = Some(decision.at);
         }
+        for link in changes.parents {
+            self.link_parent(&link.child, &link.parent)?;
+        }
+        for ticket in &mut committed.tickets {
+            if let Some(linked) = self.tickets.get(&ticket.id) {
+                ticket.parent.clone_from(&linked.parent);
+            }
+        }
         Ok(committed)
+    }
+
+    fn open_workspace_ticket(
+        &mut self,
+        new: NewWorkspaceTicket,
+    ) -> Result<WorkspaceTicket, WorkError> {
+        let prefix = self
+            .workspaces
+            .get(&new.workspace)
+            .ok_or_else(|| not_found("workspace", new.workspace.as_str()))?
+            .key_prefix
+            .clone()
+            .ok_or_else(|| {
+                WorkError::Conflict(format!(
+                    "the workspace {} has no ticket key prefix: set one first",
+                    new.workspace
+                ))
+            })?;
+        let counter = self
+            .workspace_next
+            .entry(new.workspace.clone())
+            .or_insert(0);
+        *counter += 1;
+        let key = TicketKey::new(prefix, *counter)?;
+        let mut ticket =
+            WorkspaceTicket::open(new.id, new.workspace, key, &new.draft, new.created_at);
+        ticket.conversation = new.conversation;
+        self.workspace_tickets
+            .insert(ticket.id.clone(), ticket.clone());
+        Ok(ticket)
+    }
+
+    fn link_parent(&mut self, child: &TicketId, parent: &TicketId) -> Result<(), WorkError> {
+        let parent = self
+            .workspace_tickets
+            .get(parent)
+            .ok_or_else(|| not_found("ticket", parent.as_str()))?
+            .clone();
+        let child = self
+            .tickets
+            .get(child)
+            .ok_or_else(|| not_found("ticket", child.as_str()))?;
+        let in_workspace = self
+            .projects
+            .get(&child.project)
+            .is_some_and(|p| p.workspace == parent.workspace);
+        if !in_workspace {
+            return Err(not_found("ticket", parent.key.to_string().as_str()));
+        }
+        if child.parent.is_some() {
+            return conflict("the ticket already has a parent");
+        }
+        let id = child.id.clone();
+        if let Some(stored) = self.tickets.get_mut(&id) {
+            stored.parent = Some(parent.key);
+        }
+        Ok(())
     }
 
     fn open_ticket(&mut self, new: NewTicket) -> Result<Ticket, WorkError> {
@@ -186,8 +274,87 @@ impl WorkStore for InMemoryWorkStore {
         self.lock()?
             .workspaces
             .entry(workspace.name.clone())
-            .or_insert_with(|| workspace.clone());
+            .or_insert_with(|| workspace.clone().with_key_prefix(None));
         Ok(())
+    }
+
+    async fn set_workspace_key_prefix(
+        &self,
+        name: &WorkspaceName,
+        prefix: Option<&KeyPrefix>,
+    ) -> Result<(), WorkError> {
+        let mut state = self.lock()?;
+        let Some(current) = state.workspaces.get(name) else {
+            return Err(not_found("workspace", name.as_str()));
+        };
+        if current.key_prefix.as_ref() == prefix {
+            return Ok(());
+        }
+        if let Some(prefix) = prefix
+            && (state.projects.values().any(|p| p.key_prefix == *prefix)
+                || state
+                    .workspaces
+                    .values()
+                    .any(|w| w.name != *name && w.key_prefix.as_ref() == Some(prefix)))
+        {
+            return conflict("another workspace or a project has this key prefix");
+        }
+        if state
+            .workspace_tickets
+            .values()
+            .any(|t| t.workspace == *name)
+        {
+            return conflict("the key prefix of a workspace with tickets cannot change");
+        }
+        if let Some(workspace) = state.workspaces.get_mut(name) {
+            workspace.key_prefix = prefix.cloned();
+        }
+        Ok(())
+    }
+
+    async fn workspace_ticket(&self, id: &TicketId) -> Result<Option<WorkspaceTicket>, WorkError> {
+        Ok(self.lock()?.workspace_tickets.get(id).cloned())
+    }
+
+    async fn workspace_ticket_by_key(
+        &self,
+        key: &TicketKey,
+    ) -> Result<Option<WorkspaceTicket>, WorkError> {
+        Ok(self
+            .lock()?
+            .workspace_tickets
+            .values()
+            .find(|t| t.key == *key)
+            .cloned())
+    }
+
+    async fn workspace_tickets(
+        &self,
+        workspace: &WorkspaceName,
+        limit: u32,
+    ) -> Result<Vec<WorkspaceTicket>, WorkError> {
+        let mut found: Vec<WorkspaceTicket> = self
+            .lock()?
+            .workspace_tickets
+            .values()
+            .filter(|t| t.workspace == *workspace)
+            .cloned()
+            .collect();
+        found.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
+        found.truncate(limit as usize);
+        Ok(found)
+    }
+
+    async fn children_of(&self, parent: &TicketKey) -> Result<Vec<Ticket>, WorkError> {
+        let mut found: Vec<Ticket> = self
+            .lock()?
+            .tickets
+            .values()
+            .filter(|t| t.parent.as_ref() == Some(parent))
+            .cloned()
+            .collect();
+        found.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        Ok(found)
     }
 
     async fn workspace(&self, name: &WorkspaceName) -> Result<Option<Workspace>, WorkError> {
@@ -367,6 +534,13 @@ impl WorkStore for InMemoryWorkStore {
             .any(|p| p.name != project.name && p.key_prefix == project.key_prefix)
         {
             return conflict("another project has this key prefix");
+        }
+        if state
+            .workspaces
+            .values()
+            .any(|w| w.key_prefix.as_ref() == Some(&project.key_prefix))
+        {
+            return conflict("a workspace has this key prefix");
         }
         if let Some(old) = state.projects.get(&project.name)
             && old.key_prefix != project.key_prefix

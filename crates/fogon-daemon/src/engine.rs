@@ -40,6 +40,9 @@ use crate::projects::{pass_setup, roster};
 use crate::swap::Swap;
 use crate::tickets::{RunRefusals, TicketPrs};
 use crate::work::{Roster, SCOPE, WorkMetrics, WorkView, board_status};
+use crate::workspace_tickets::{
+    LocalWorkspaceTickets, RemoteWorkspaceTickets, WorkspaceTicketDesk,
+};
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 /// How long a read of the work answers the requests that follow it.
@@ -125,6 +128,9 @@ pub(crate) trait WorkspaceList: Send + Sync {
     /// The conversations of one workspace (S9, D145), for the desktop.
     fn conversations(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk>;
 
+    /// The workspace tickets of one workspace (S5, D142), for the desktop.
+    fn workspace_tickets(&self, workspace: &WorkspaceName) -> Box<dyn WorkspaceTicketDesk>;
+
     /// The secrets of one workspace (S6, D143), for the desktop: a client of the orchestrator
     /// that encrypts to its runtimes' keys. `None` in local mode, which has no runtime keys.
     fn secrets(&self, workspace: &WorkspaceName) -> Option<fogon_orchestrator_client::UserClient>;
@@ -163,6 +169,13 @@ impl WorkspaceList for LocalWorkspaces {
         Box::new(LocalConversations::new(self.0.clone(), workspace.clone()))
     }
 
+    fn workspace_tickets(&self, workspace: &WorkspaceName) -> Box<dyn WorkspaceTicketDesk> {
+        Box::new(LocalWorkspaceTickets::new(
+            self.0.clone(),
+            workspace.clone(),
+        ))
+    }
+
     fn secrets(&self, _workspace: &WorkspaceName) -> Option<fogon_orchestrator_client::UserClient> {
         None
     }
@@ -188,6 +201,12 @@ impl WorkspaceList for RemoteWorkspaces {
 
     fn conversations(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk> {
         Box::new(RemoteConversations(self.0.in_workspace(workspace.clone())))
+    }
+
+    fn workspace_tickets(&self, workspace: &WorkspaceName) -> Box<dyn WorkspaceTicketDesk> {
+        Box::new(RemoteWorkspaceTickets(
+            self.0.in_workspace(workspace.clone()),
+        ))
     }
 
     fn secrets(&self, workspace: &WorkspaceName) -> Option<fogon_orchestrator_client::UserClient> {
@@ -392,6 +411,14 @@ impl Engine {
     /// The conversations of `workspace` (S9, D145).
     pub(crate) fn conversation_desk(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk> {
         self.reach.workspaces.conversations(workspace)
+    }
+
+    /// The workspace tickets of `workspace` (S5, D142).
+    pub(crate) fn workspace_ticket_desk(
+        &self,
+        workspace: &WorkspaceName,
+    ) -> Box<dyn WorkspaceTicketDesk> {
+        self.reach.workspaces.workspace_tickets(workspace)
     }
 
     /// The secrets client of `workspace`, when the orchestrator is remote (S6, D143).

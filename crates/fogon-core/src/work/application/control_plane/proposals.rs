@@ -6,11 +6,13 @@
 //! transcript and session are not given to it.
 
 use super::{ControlPlane, WorkError};
-use crate::work::application::ports::{Changes, DomainEvent, NewTicket, ProposalDecision};
+use crate::work::application::ports::{
+    Changes, DomainEvent, NewTicket, NewWorkspaceTicket, ParentLink, ProposalDecision,
+};
 use crate::work::domain::{
     ConversationId, ConversationStatus, DomainError, Origin, ProposalId, ProposalStatus,
-    ProposedChild, ProposedTicket, Run, RunId, Ticket, TicketDraft, TicketId, TicketProposal,
-    TicketStatus, WorkspaceName,
+    ProposedChild, ProposedTicket, Run, RunId, Ticket, TicketDraft, TicketId, TicketKey,
+    TicketProposal, TicketStatus, WorkspaceName,
 };
 
 /// What the agent proposes (the arguments of `propose_ticket`, checked by [`ControlPlane::propose_ticket`]).
@@ -46,6 +48,9 @@ pub struct ProposalView {
     pub proposal: TicketProposal,
     /// Its tickets, in order; empty until it is confirmed.
     pub tickets: Vec<Ticket>,
+    /// The workspace ticket a confirmation of a whole-workspace proposal made as the parent of
+    /// its tickets (S5, T7.1); none for a proposal of a project and until it is confirmed.
+    pub parent: Option<TicketKey>,
 }
 
 fn not_found(kind: &'static str, id: &str) -> WorkError {
@@ -58,8 +63,8 @@ fn not_found(kind: &'static str, id: &str) -> WorkError {
 impl ControlPlane {
     /// Stores a proposal of an open conversation: no ticket, no run, nothing a runtime sees. A
     /// conversation about a project proposes one ticket in it; one of the whole workspace
-    /// proposes children for the projects (it has no project of its own, so its parent waits for
-    /// workspace tickets, T7.1: confirming creates the children only).
+    /// proposes children for the projects: confirming creates a workspace ticket (the parent) and
+    /// the children linked to it (S5, T7.1).
     ///
     /// # Errors
     /// [`WorkError::NotFound`]; [`WorkError::Domain`] for text out of bounds, children from a
@@ -154,7 +159,12 @@ impl ControlPlane {
         for id in &proposal.tickets {
             tickets.push(self.required_ticket_by_id(id).await?);
         }
-        Ok(ProposalView { proposal, tickets })
+        let parent = tickets.iter().find_map(|ticket| ticket.parent.clone());
+        Ok(ProposalView {
+            proposal,
+            tickets,
+            parent,
+        })
     }
 
     async fn pending_proposal(
@@ -187,13 +197,17 @@ impl ControlPlane {
     /// A person confirms a proposal: its ticket(s) are created in the conversation's project,
     /// assigned to the conversation's agent and linked to the conversation (origin
     /// `conversation`), and a normal work run is queued for each, in one atomic step. The run's
-    /// prompt comes from the ticket alone: no transcript and no session of the conversation.
-    /// Confirming twice is a [`WorkError::Conflict`] and never makes a second ticket.
+    /// prompt comes from the ticket alone: no transcript and no session of the conversation. A
+    /// proposal of the whole workspace also creates the workspace ticket that is the parent of
+    /// the children, in the same step; it has no run (S5, T7.1), and the workspace must have a
+    /// ticket key prefix. Confirming twice is a [`WorkError::Conflict`] and never makes a second
+    /// ticket.
     ///
     /// # Errors
     /// [`WorkError::NotFound`] for the conversation, the proposal or a child's project;
     /// [`WorkError::Conflict`] when it was decided or the agent is not assigned to a project;
     /// [`DomainError::AgentDeleted`].
+    #[allow(clippy::too_many_lines)] // one atomic story: targets, parent, runs, decision, events
     pub async fn confirm_proposal(
         &self,
         workspace: &WorkspaceName,
@@ -207,6 +221,32 @@ impl ControlPlane {
         let now = self.clock.now_ms();
         let mut changes = Changes::default();
         let mut made: Vec<(TicketId, RunId)> = Vec::new();
+        // A workspace proposal hangs its children from a workspace ticket when the workspace takes
+        // tickets (it has a prefix); without one the children are made alone, as before T7.1.
+        let takes_tickets = conversation.project.is_none()
+            && self
+                .store
+                .workspace(&conversation.workspace)
+                .await?
+                .is_some_and(|found| found.key_prefix.is_some());
+        let parent = if takes_tickets {
+            let workspace_ticket = TicketId::new(self.ids.next_id());
+            changes.new_workspace_tickets.push(NewWorkspaceTicket {
+                id: workspace_ticket.clone(),
+                workspace: conversation.workspace.clone(),
+                draft: TicketDraft {
+                    title: proposal.ticket.title.clone(),
+                    description: proposal.ticket.ticket_description(),
+                    origin: Origin::Conversation,
+                    status: TicketStatus::Backlog,
+                },
+                conversation: Some(conversation.id.clone()),
+                created_at: now,
+            });
+            Some(workspace_ticket)
+        } else {
+            None
+        };
         for (name, proposed) in targets {
             let project = self.project_in(workspace, &name).await?;
             if !self
@@ -246,6 +286,12 @@ impl ControlPlane {
                 )
                 .for_agent(Some(conversation.agent.clone())),
             );
+            if let Some(parent) = &parent {
+                changes.parents.push(ParentLink {
+                    child: ticket_id.clone(),
+                    parent: parent.clone(),
+                });
+            }
             made.push((ticket_id, run_id));
         }
         changes.proposal_decisions.push(ProposalDecision {
@@ -255,9 +301,14 @@ impl ControlPlane {
             at: now,
         });
         let committed = self.store.commit(changes).await?;
-        for ticket in &committed.tickets {
+        for ticket in committed
+            .workspace_tickets
+            .iter()
+            .map(|t| &t.key)
+            .chain(committed.tickets.iter().map(|t| &t.key))
+        {
             self.bus.publish(DomainEvent::TicketCreated {
-                ticket: ticket.key.clone(),
+                ticket: ticket.clone(),
             });
         }
         for ((ticket_id, run_id), ticket) in made.iter().zip(&committed.tickets) {
@@ -317,9 +368,9 @@ fn still_open(conversation: &crate::work::domain::Conversation) -> Result<(), Wo
     Ok(())
 }
 
-/// The tickets a confirmed proposal makes, with their projects. Until workspace tickets exist
-/// (T7.1) a whole-workspace proposal creates its children's tickets only; a project proposal
-/// creates its own ticket (and its children's).
+/// The project tickets a confirmed proposal makes, with their projects: a project proposal
+/// creates its own ticket (and its children's); a whole-workspace one creates its children's
+/// (its own ticket is the workspace parent, made by the caller).
 fn targets_of<'a>(
     conversation: &crate::work::domain::Conversation,
     proposal: &'a TicketProposal,

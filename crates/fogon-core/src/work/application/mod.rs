@@ -19,16 +19,17 @@ pub use auth::{
     TokenRecord, authorize, authorize_in, check_public_key,
 };
 pub use control_plane::{
-    AgentOverrides, Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply,
-    OpenConversation, Ports, PostMessage, Posted, ProjectStats, ProposalView, ProposeChild,
-    ProposeTicket, RunTask, SweepReport, TicketOutcome,
+    AgentOverrides, Completion, ControlPlane, CreateTicket, CreateWorkspaceTicket, EventsAck,
+    HeartbeatReply, OpenConversation, Ports, PostMessage, Posted, ProjectStats, ProposalView,
+    ProposeChild, ProposeTicket, RunTask, SweepReport, TicketOutcome, WorkspaceTicketView,
 };
 pub use error::WorkError;
 pub use ports::{
     AgentTemplates, Changes, Claimed, Clock, Committed, ConversationFilter, DomainEvent,
-    EmptyPromptSource, EventBus, IdSource, NewTicket, NoAgentTemplates, NoPullStats, NoTools,
-    NoopEventBus, NoopQueueWaker, PromptPack, PromptSource, ProposalDecision, PullStats,
-    PullStatsError, QueueWaker, StaticPullStats, TicketFilter, ToolHost, WorkStore,
+    EmptyPromptSource, EventBus, IdSource, NewTicket, NewWorkspaceTicket, NoAgentTemplates,
+    NoPullStats, NoTools, NoopEventBus, NoopQueueWaker, ParentLink, PromptPack, PromptSource,
+    ProposalDecision, PullStats, PullStatsError, QueueWaker, StaticPullStats, TicketFilter,
+    ToolHost, WorkStore,
 };
 pub use prompts::{
     HarnessCatalog, HarnessPromptSource, MemoryPacks, RenderedHarness, StaticHarnessCatalog,
@@ -78,6 +79,9 @@ mod ticket_agents_tests;
 mod turns_tests;
 #[cfg(test)]
 mod wire_tests;
+#[cfg(test)]
+#[path = "tests/workspace_tickets.rs"]
+mod workspace_tickets_tests;
 #[cfg(test)]
 #[path = "tests/workspaces.rs"]
 mod workspaces_tests;

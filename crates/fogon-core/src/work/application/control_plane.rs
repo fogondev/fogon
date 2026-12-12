@@ -3,13 +3,16 @@ use std::sync::Arc;
 mod conversations;
 mod proposals;
 mod turns;
+mod workspace_tickets;
 pub use conversations::OpenConversation;
 pub use proposals::{ProposalView, ProposeChild, ProposeTicket};
+pub use workspace_tickets::{CreateWorkspaceTicket, WorkspaceTicketView};
 
 use super::error::WorkError;
 use super::ports::{
     AgentTemplates, Changes, Clock, DomainEvent, EventBus, IdSource, NewTicket, NoAgentTemplates,
-    NoPullStats, PromptPack, PromptSource, PullStats, QueueWaker, TicketFilter, WorkStore,
+    NoPullStats, ParentLink, PromptPack, PromptSource, PullStats, QueueWaker, TicketFilter,
+    WorkStore,
 };
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, AgentTemplate, Author, CancelEffect, ClaimRequest,
@@ -829,7 +832,11 @@ impl ControlPlane {
         key: &TicketKey,
     ) -> Result<Option<WorkspaceName>, WorkError> {
         let Some(ticket) = self.store.ticket_by_key(key).await? else {
-            return Ok(None);
+            return Ok(self
+                .store
+                .workspace_ticket_by_key(key)
+                .await?
+                .map(|ticket| ticket.workspace));
         };
         Ok(self
             .store
@@ -1087,7 +1094,26 @@ impl ControlPlane {
     /// # Errors
     /// [`WorkError::NotFound`] for an unknown project.
     pub async fn create_ticket(&self, create: CreateTicket) -> Result<Posted, WorkError> {
+        self.create_ticket_under(create, None).await
+    }
+
+    /// Creates a ticket that may be a child of a workspace ticket (S5, D142). The parent must be
+    /// a workspace ticket of the project's workspace: a project ticket is never a parent (two
+    /// levels only), and one of another workspace answers as if it did not exist.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`] for an unknown project or parent; [`WorkError::Domain`] when the
+    /// parent is a project ticket (a child of a child) or the workspace ticket was cancelled.
+    pub async fn create_ticket_under(
+        &self,
+        create: CreateTicket,
+        parent: Option<&TicketKey>,
+    ) -> Result<Posted, WorkError> {
         let project = self.project(&create.project).await?;
+        let parent = match parent {
+            Some(key) => Some(self.parent_for(&project, key).await?),
+            None => None,
+        };
         let now = self.clock.now_ms();
         let id = TicketId::new(self.ids.next_id());
         let status = if create.send_to_work {
@@ -1109,6 +1135,12 @@ impl ControlPlane {
             conversation: None,
             created_at: now,
         });
+        if let Some(parent) = parent {
+            changes.parents.push(ParentLink {
+                child: id.clone(),
+                parent: parent.id,
+            });
+        }
         let profile = self.profile_of(&project, None).await?;
         let run = create.send_to_work.then(|| {
             Run::enqueue(
@@ -2078,13 +2110,21 @@ impl ControlPlane {
     // ---- read models
 
     async fn required_ticket(&self, key: &TicketKey) -> Result<Ticket, WorkError> {
-        self.store
-            .ticket_by_key(key)
-            .await?
-            .ok_or_else(|| WorkError::NotFound {
-                kind: "ticket",
-                id: key.to_string(),
-            })
+        if let Some(ticket) = self.store.ticket_by_key(key).await? {
+            return Ok(ticket);
+        }
+        // A workspace ticket is no ticket of a project: it has no run, no thread and no agent
+        // session, so nothing that works on tickets reaches it (S5, T7.3).
+        if self.store.workspace_ticket_by_key(key).await?.is_some() {
+            return Err(WorkError::Conflict(format!(
+                "{key} is a workspace ticket: it gets no code run, thread or agent (workspace \
+                 agents get a read-only sandbox in T7.3); read it with the workspace tickets"
+            )));
+        }
+        Err(WorkError::NotFound {
+            kind: "ticket",
+            id: key.to_string(),
+        })
     }
 
     /// A ticket by id.

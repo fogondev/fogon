@@ -396,6 +396,26 @@ pub(crate) enum Workspaces {
     Table,
     Name,
     CreatedAt,
+    KeyPrefix,
+    NextNumber,
+}
+
+/// The tickets of a workspace itself (migration 39, S5): no project, no run.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkWorkspaceTickets {
+    Table,
+    Id,
+    Workspace,
+    Number,
+    Key,
+    Title,
+    Description,
+    Status,
+    Origin,
+    Conversation,
+    CreatedAt,
+    UpdatedAt,
+    Rev,
 }
 
 #[derive(Iden, Clone, Copy)]
@@ -419,6 +439,7 @@ pub(crate) enum WorkTickets {
     Rev,
     Agent,
     Conversation,
+    Parent,
 }
 
 /// The agents assigned to each project (migration 27); the key is `(project, agent)`, and the
