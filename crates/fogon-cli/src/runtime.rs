@@ -1,5 +1,6 @@
 //! `fogon runtime`: registers this machine as a runtime of an orchestrator and serves it (D117,
-//! D129). The runtime only ever calls out: it listens on no port. Its token lives in the keychain;
+//! D129). The runtime only ever calls out: it listens on no port. Its token lives in the keychain
+//! (else a systemd credential, else a file given with `--token-file`, D143, see `credentials`);
 //! `~/.fogon/runtime.json` holds what is not secret (which orchestrator, which name).
 
 use std::io::Write;
@@ -21,6 +22,9 @@ use fogon_launcher::{DockerLauncher, HostLauncher, SbxLauncher};
 use fogon_orchestrator_client::{RuntimeSpec, server_version};
 use serde_json::{Value, json};
 
+use crate::credentials::{
+    CREDENTIAL_NAME, Chain, Source, credentials_dir_from_env, current_uid, resolve,
+};
 use crate::orchestrator::{
     keep, keychain_problem, orchestrator_url, runtime_key, shutdown_signal, test_time_scale,
     token_from_stdin,
@@ -43,7 +47,8 @@ enum RuntimeCommand {
     ///
     /// Trades a one-time registration token (`fogon orchestrator token create --kind registration`,
     /// read from one line of stdin with `--token-stdin`) for the runtime's own token, which goes to
-    /// the system keychain and is never printed or written to a file. Remembers the orchestrator
+    /// the system keychain and is never written to a file. Without a usable keychain (a Linux server)
+    /// `--print-token` prints it once instead, for a systemd credential or `--token-file`. Remembers the orchestrator
     /// and the name in `~/.fogon/runtime.json` (no secret). Exit code 0 when registered, 1 when the
     /// orchestrator or the keychain refused, 2 on a usage error.
     Register(RegisterArgs),
@@ -51,15 +56,16 @@ enum RuntimeCommand {
     /// SIGINT.
     ///
     /// Connects out to the registered orchestrator (or `--orchestrator`) with the token of the
-    /// keychain; it opens no listening port. The agent is Claude Code, in `--launcher` `host` (a
+    /// keychain, else the systemd credential `fogon-runtime-token` (`LoadCredential=` in the unit),
+    /// else the file of `--token-file`; it opens no listening port. The agent is Claude Code, in `--launcher` `host` (a
     /// plain process), `sbx` (the project's Docker Sandbox, named by `--sandbox`) or `docker` (one
     /// hardened container per run from `--image`, for servers without KVM).
     Serve(Box<ServeArgs>),
     /// Show what this machine is registered as and whether the orchestrator answers.
     ///
-    /// Never prints a token. Exit code 0 when registered with its token in the keychain, 1
-    /// otherwise.
-    Status,
+    /// Never prints a token. Exit code 0 when registered and its token is found (keychain, systemd
+    /// credential or `--token-file`), 1 otherwise.
+    Status(StatusArgs),
 }
 
 /// Where the agent runs.
@@ -113,10 +119,29 @@ struct RegisterArgs {
     /// argument).
     #[arg(long)]
     token_stdin: bool,
+    /// For a machine without a usable keychain: print the runtime's own token once on standard
+    /// output (and nothing else there) instead of storing it. Keep it in a systemd credential or in a
+    /// 0600 file for `--token-file`; it is never stored in a file by `fogon`.
+    #[arg(long)]
+    print_token: bool,
+}
+
+/// `fogon runtime status`.
+#[derive(Debug, Args)]
+struct StatusArgs {
+    /// A file with the runtime's token (mode 0600, owned by you), when it is not in the keychain or
+    /// a systemd credential.
+    #[arg(long, value_name = "PATH")]
+    token_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
 struct ServeArgs {
+    /// A file with the runtime's token, used only when the keychain and the systemd credential
+    /// `fogon-runtime-token` have none. It must be a regular file (not a link) owned by you with
+    /// mode 0600 or stricter; there is no default path. One trailing newline is ignored.
+    #[arg(long, value_name = "PATH")]
+    token_file: Option<PathBuf>,
     /// The orchestrator (default: the one this machine registered with).
     #[arg(long, value_name = "URL")]
     orchestrator: Option<String>,
@@ -238,7 +263,7 @@ pub(crate) fn run(
     match args.command {
         RuntimeCommand::Register(args) => register(err, &args, &home, env.store),
         RuntimeCommand::Serve(args) => serve(err, &args, &home, env.store),
-        RuntimeCommand::Status => status(out, err, &home, env.store),
+        RuntimeCommand::Status(args) => status(out, err, &args, &home, env.store),
     }
 }
 
@@ -279,13 +304,17 @@ fn register(
         Ok(token) => token,
         Err(message) => return usage(err, &message),
     };
-    // The keychain must work before the one-time token is spent.
+    // The keychain must work before the one-time token is spent, unless the token is to be printed.
     let key = runtime_key(&args.name, &url);
-    if let Err(error) = store.get(&key) {
+    if !args.print_token
+        && let Err(error) = store.get(&key)
+    {
         return failed(
             err,
             &format!(
-                "the keychain is not usable: {}: nothing was registered",
+                "the keychain is not usable: {}: nothing was registered; without a keychain, \
+                 register with --print-token and keep the token in a systemd credential \
+                 (`LoadCredential={CREDENTIAL_NAME}:<file>`) or a 0600 file for --token-file",
                 keychain_problem(store, error)
             ),
         );
@@ -304,7 +333,10 @@ fn register(
         Ok(registration) => registration,
         Err(error) => return failed(err, &format!("registration failed: {error}")),
     };
-    if let Err(problem) = keep(store, &key, registration.token.expose()) {
+    if args.print_token {
+        // The one time the token is shown: on stdout alone, so `> file` captures only it.
+        say(&mut std::io::stdout(), registration.token.expose());
+    } else if let Err(problem) = keep(store, &key, registration.token.expose()) {
         return failed(
             err,
             &format!(
@@ -326,14 +358,34 @@ fn register(
     }
     say(
         err,
-        &format!(
+        &registered_message(args.print_token, &registration, &url, store),
+    );
+    ExitCode::SUCCESS
+}
+
+/// What `register` says when it is done.
+fn registered_message(
+    print_token: bool,
+    registration: &fogon_orchestrator_client::Registration,
+    url: &str,
+    store: &dyn CredentialStore,
+) -> String {
+    if print_token {
+        format!(
+            "registered runtime {} ({}) with {url}; its token was printed once on standard \
+             output and is stored nowhere: put it in a systemd credential (`systemd-creds \
+             encrypt`, then `LoadCredential={CREDENTIAL_NAME}:<file>` in the unit) or in a \
+             file only you can read (mode 0600) and serve with `--token-file <path>`",
+            registration.name, registration.runtime_id
+        )
+    } else {
+        format!(
             "registered runtime {} ({}) with {url}; its token is in {}",
             registration.name,
             registration.runtime_id,
             store.name()
-        ),
-    );
-    ExitCode::SUCCESS
+        )
+    }
 }
 
 fn write_record(home: &Path, record: &Registered) -> Result<(), String> {
@@ -382,8 +434,8 @@ fn serve(
                 .and_then(|saved| Launcher::parse(&saved.launcher))
         })
         .unwrap_or(Launcher::Sbx);
-    let token = match runtime_token(store, &name, &url) {
-        Ok(token) => token,
+    let token = match runtime_token(store, args.token_file.as_deref(), &name, &url) {
+        Ok((token, _)) => token,
         Err(message) => return failed(err, &message),
     };
     let parts = match parts(args, home, launcher, &name) {
@@ -426,18 +478,24 @@ fn serve(
     })
 }
 
-/// The runtime's token from the keychain.
-fn runtime_token(store: &dyn CredentialStore, name: &str, url: &str) -> Result<Secret, String> {
-    match store.get(&runtime_key(name, url)) {
-        Ok(Some(secret)) => Ok(secret),
-        Ok(None) => Err(format!(
-            "no token for runtime {name} in the keychain: run `fogon runtime register`"
-        )),
-        Err(error) => Err(format!(
-            "the keychain could not be read: {}",
-            keychain_problem(store, error)
-        )),
-    }
+/// The runtime's token: the keychain, else the systemd credential, else `--token-file`.
+fn runtime_token(
+    store: &dyn CredentialStore,
+    token_file: Option<&Path>,
+    name: &str,
+    url: &str,
+) -> Result<(Secret, Source), String> {
+    let key = runtime_key(name, url);
+    resolve(
+        &Chain {
+            store,
+            key: &key,
+            credentials_dir: credentials_dir_from_env(),
+            token_file,
+            current_uid: &current_uid,
+        },
+        name,
+    )
 }
 
 /// The adapters the agents run with, built by the same production builder `fogond` uses: the
@@ -517,6 +575,7 @@ fn sbx(args: &ServeArgs, home: &Path) -> Result<SbxLauncher, String> {
 fn status(
     out: &mut dyn Write,
     err: &mut dyn Write,
+    args: &StatusArgs,
     home: &Path,
     store: &dyn CredentialStore,
 ) -> ExitCode {
@@ -526,10 +585,13 @@ fn status(
             "this machine is not registered as a runtime: run `fogon runtime register`",
         );
     };
-    let stored = matches!(
-        store.get(&runtime_key(&saved.name, &saved.orchestrator)),
-        Ok(Some(_))
+    let found = runtime_token(
+        store,
+        args.token_file.as_deref(),
+        &saved.name,
+        &saved.orchestrator,
     );
+    let stored = found.is_ok();
     say(out, &format!("runtime: {}", saved.name));
     say(out, &format!("orchestrator: {}", saved.orchestrator));
     say(out, &format!("launcher: {}", saved.launcher));
@@ -538,10 +600,9 @@ fn status(
         out,
         &format!(
             "token: {}",
-            if stored {
-                "stored in the keychain"
-            } else {
-                "missing from the keychain"
+            match &found {
+                Ok((_, source)) => source.describe(),
+                Err(_) => "not found (keychain, systemd credential, --token-file)",
             }
         ),
     );

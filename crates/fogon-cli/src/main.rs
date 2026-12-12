@@ -8,6 +8,7 @@ mod audit;
 mod build_info;
 mod check;
 mod config;
+mod credentials;
 mod doctor;
 mod export;
 mod guard;

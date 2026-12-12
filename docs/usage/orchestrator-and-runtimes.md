@@ -145,8 +145,10 @@ fogon runtime status
 ```
 
 `register` trades the one-time token for the runtime's own token and stores it in the **system keychain**; it is never
-printed and never written to a file. `~/.fogon/runtime.json` keeps what is not secret (the orchestrator, the name, the
-launcher, the labels). If the keychain cannot keep the token, `register` stops before spending the registration token.
+written to a file by `fogon`. `~/.fogon/runtime.json` keeps what is not secret (the orchestrator, the name, the
+launcher, the labels). If the keychain cannot keep the token, `register` stops before spending the registration token
+and says so; on a machine without a keychain (a Linux server) use `--print-token`, see
+[Where the runtime's token lives](#where-the-runtimes-token-lives).
 
 `serve` claims runs and runs each agent until SIGTERM or SIGINT. `--launcher host` runs the agent as a plain process;
 `--launcher sbx` (the default) runs it in the project's Docker Sandbox and needs `--sandbox <name>`;
@@ -154,7 +156,43 @@ launcher, the labels). If the keychain cannot keep the token, `register` stops b
 `deploy/agent.Dockerfile`), for servers without KVM: see [Deploy the orchestrator](deploy.md). Other options:
 `--claude-program <path>`, `--root <dir>` (the runtime's root, default `~/.fogon`: the workspaces live under `<dir>/work`) and `--pass-env <NAME>` (a variable
 of this process the agents inherit, such as a provider credential). `status` prints the registration, whether the
-token is in the keychain and whether the orchestrator answers; it never prints the token.
+token was found (and where: keychain, systemd credential or `--token-file`) and whether the orchestrator answers; it
+never prints the token.
+
+### Where the runtime's token lives
+
+`serve` (and `status`) look for the runtime's token in this order and use the first that has one (D143):
+
+1. **The keychain**, where `register` put it (the Secret Service on Linux, the Keychain on macOS).
+2. **A systemd credential** named `fogon-runtime-token`: the file `$CREDENTIALS_DIRECTORY/fogon-runtime-token`, read only
+   when `CREDENTIALS_DIRECTORY` is set (systemd sets it for a unit with `LoadCredential=`).
+3. **A file you pass explicitly**: `--token-file <path>`. There is no default path and nothing is read without the flag.
+   The file must be a regular file (a symbolic link is refused), owned by the user running the runtime, with mode 0600 or
+   stricter (`chmod 600`); anything else is refused and the message says what is wrong. One trailing newline is ignored.
+
+If none has a token, `serve` fails and lists these three ways. The token is never an argument (it would show in `ps`),
+never written to a log and never part of an error message.
+
+On a server without a keychain, register once with `--print-token`. It prints the runtime's token **once** on standard
+output and stores it nowhere; keep it in a credential or a 0600 file:
+
+```sh
+printf '%s\n' "$REGISTRATION_TOKEN" | fogon runtime register --orchestrator https://fogon.example.com \
+  --name server-1 --launcher docker --token-stdin --print-token \
+  | systemd-creds encrypt --name=fogon-runtime-token - ~/.config/fogon/runtime-token.cred
+```
+
+and load it in the unit (`deploy/fogon-runtime.service` has this commented in):
+
+```ini
+[Service]
+LoadCredentialEncrypted=fogon-runtime-token:%h/.config/fogon/runtime-token.cred
+# or, for a plain file only this user can read (mode 0600):
+# LoadCredential=fogon-runtime-token:%h/.config/fogon/runtime-token
+ExecStart=%h/.local/bin/fogon runtime serve --launcher docker --image fogon-agent:latest
+```
+
+Without systemd: `chmod 600 token && fogon runtime serve --token-file ./token`.
 
 ### Sandboxes per workspace, agent and project (local mode, `launcher: sbx`)
 
