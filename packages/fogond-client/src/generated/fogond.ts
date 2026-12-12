@@ -922,6 +922,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The secrets of a workspace, the runtimes that can open each and the ones still pending (S6, D143).
+         * @description `workspace` names the workspace (`default` when it is left out). Never a value or a ciphertext. `501 not_supported` in local mode; `502 orchestrator_unavailable` when the orchestrator cannot be read or refuses the token (a secret needs an admin token); `409 setup_required` in setup mode.
+         */
+        get: operations["listSecrets"];
+        put?: never;
+        /**
+         * Sets or replaces a secret, encrypted here to the runtimes' keys (S6).
+         * @description The value is encrypted by `fogond` to every runtime that has a public key, or to `runtimes` when given, and only ciphertext goes to the orchestrator. The value is never answered, logged nor stored. Setting a secret again replaces all its ciphertexts. `400 invalid_name` for a scope or name that is not valid (the words of `fogon secret set`), `400 invalid_body` for a value that is empty, has a line break or a NUL, or is over 16384 bytes, or for a body that is not the object this route takes, or when no runtime has a key (run `fogon runtime key` on one) or a named runtime has none; `404 not_found` for an agent or project that is not in the workspace.
+         */
+        post: operations["setSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/secrets/{scope}/{name}": {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description `agent:<name>` or `project:<name>`. */
+                scope: string;
+                /** @description The secret's name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Deletes a secret (S6).
+         * @description `404 not_found` when there is no such secret, `400 invalid_name` for a scope or name that is not valid.
+         */
+        delete: operations["deleteSecret"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/conversations": {
         parameters: {
             query?: never;
@@ -1359,6 +1411,40 @@ export interface components {
         };
         ConversationMessageList: {
             messages: components["schemas"]["ConversationMessage"][];
+        };
+        SecretRuntime: {
+            name: string;
+            online: boolean;
+            /** @description Whether the runtime gave a public key: only those can hold a secret. */
+            has_key: boolean;
+        };
+        Secret: {
+            /** @description `agent:<name>` or `project:<name>`. */
+            scope: string;
+            /** @enum {string} */
+            kind: "agent" | "project";
+            /** @description The agent or project the secret belongs to. */
+            owner: string;
+            name: string;
+            /** @description The runtimes that hold a ciphertext of it. */
+            runtimes: string[];
+            /** @description The runtimes that have a key and no ciphertext of it. Setting it again for them clears this. */
+            pending: string[];
+            created_at: components["schemas"]["NullableTimestamp"];
+            updated_at: components["schemas"]["NullableTimestamp"];
+        };
+        SecretList: {
+            runtimes: components["schemas"]["SecretRuntime"][];
+            secrets: components["schemas"]["Secret"][];
+        };
+        SecretSet: {
+            /** @description `agent:<name>` or `project:<name>`. */
+            scope: string;
+            name: string;
+            /** @description The secret, one line. Sent once; no route answers it. */
+            value: string;
+            /** @description Encrypt only to these runtimes (by name). Every runtime with a key when it is left out. */
+            runtimes?: string[];
         };
         ConversationOpen: {
             agent: string;
@@ -3172,6 +3258,85 @@ export interface operations {
                 };
             };
             503: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listSecrets: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    setSecret: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecretSet"];
+            };
+        };
+        responses: {
+            /** @description Stored; the answer carries no value. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Secret"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteSecret: {
+        parameters: {
+            query?: {
+                /** @description The workspace the route works in; `default` when it is left out. */
+                workspace?: components["parameters"]["WorkspaceQuery"];
+            };
+            header?: never;
+            path: {
+                /** @description `agent:<name>` or `project:<name>`. */
+                scope: string;
+                /** @description The secret's name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             default: components["responses"]["Error"];
         };
     };

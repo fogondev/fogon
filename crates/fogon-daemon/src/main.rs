@@ -19,6 +19,7 @@ mod pass;
 mod problems;
 mod projects;
 mod query;
+mod secrets;
 mod setup;
 mod sse;
 mod store;

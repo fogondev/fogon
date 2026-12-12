@@ -40,6 +40,7 @@ export {
   TokenBudget,
   type TokenBudgetProps,
 } from "./chat.tsx";
+export { Checkbox, type CheckboxProps } from "./checkbox.tsx";
 export { CodeBlock, type CodeBlockProps } from "./code-block.tsx";
 export { CodeSnippet, type CodeSnippetProps } from "./code-snippet.tsx";
 export {

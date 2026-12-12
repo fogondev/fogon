@@ -6,6 +6,7 @@ import { Chat } from "../screens/chat/Chat.tsx";
 import { ChatHome } from "../screens/chat/ChatHome.tsx";
 import { Pass } from "../screens/pass/Pass.tsx";
 import { ProjectSettings } from "../screens/projects/ProjectSettings.tsx";
+import { Secrets } from "../screens/secrets/Secrets.tsx";
 import { Service } from "../screens/service/Service.tsx";
 import { Welcome } from "../screens/welcome/Welcome.tsx";
 import { NotFound } from "./NotFound.tsx";
@@ -73,6 +74,7 @@ export function appRoutes({ gallery }: { gallery: boolean }): RouteObject[] {
         },
         { path: "service", element: <Service /> },
         { path: "activity", element: <Activity /> },
+        { path: "secrets", element: <Secrets /> },
         { path: "agents", element: <Agents /> },
         {
           path: "agents/:agent",

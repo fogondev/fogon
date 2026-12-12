@@ -124,6 +124,10 @@ pub(crate) trait WorkspaceList: Send + Sync {
 
     /// The conversations of one workspace (S9, D145), for the desktop.
     fn conversations(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk>;
+
+    /// The secrets of one workspace (S6, D143), for the desktop: a client of the orchestrator
+    /// that encrypts to its runtimes' keys. `None` in local mode, which has no runtime keys.
+    fn secrets(&self, workspace: &WorkspaceName) -> Option<fogon_orchestrator_client::UserClient>;
 }
 
 /// Local mode: the control plane inside this process.
@@ -158,6 +162,10 @@ impl WorkspaceList for LocalWorkspaces {
     fn conversations(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk> {
         Box::new(LocalConversations::new(self.0.clone(), workspace.clone()))
     }
+
+    fn secrets(&self, _workspace: &WorkspaceName) -> Option<fogon_orchestrator_client::UserClient> {
+        None
+    }
 }
 
 /// Remote mode: the workspaces the user's token can see.
@@ -180,6 +188,10 @@ impl WorkspaceList for RemoteWorkspaces {
 
     fn conversations(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk> {
         Box::new(RemoteConversations(self.0.in_workspace(workspace.clone())))
+    }
+
+    fn secrets(&self, workspace: &WorkspaceName) -> Option<fogon_orchestrator_client::UserClient> {
+        Some(self.0.in_workspace(workspace.clone()))
     }
 }
 
@@ -380,6 +392,14 @@ impl Engine {
     /// The conversations of `workspace` (S9, D145).
     pub(crate) fn conversation_desk(&self, workspace: &WorkspaceName) -> Box<dyn ConversationDesk> {
         self.reach.workspaces.conversations(workspace)
+    }
+
+    /// The secrets client of `workspace`, when the orchestrator is remote (S6, D143).
+    pub(crate) fn secrets(
+        &self,
+        workspace: &WorkspaceName,
+    ) -> Option<fogon_orchestrator_client::UserClient> {
+        self.reach.workspaces.secrets(workspace)
     }
 
     /// What `fogon sync` would change in the orchestrator for `factory` (D95). Reads only.
