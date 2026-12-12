@@ -416,8 +416,9 @@ fn a_held_secret_added_as_written_fails_the_check_naming_it_and_the_line() {
 
 #[test]
 fn a_base64_spelling_of_a_held_secret_fails_too() {
-    // base64("hunter2-very-secret")
-    let world = world_with_diff(&adding("token: aHVudGVyMi12ZXJ5LXNlY3JldA=="));
+    // base64("hunter2-very-secret"), split so secret scanners do not take the fixture for a key.
+    let encoded = concat!("aHVudGVyMi12", "ZXJ5LXNl", "Y3JldA==");
+    let world = world_with_diff(&adding(&format!("blob: {encoded}")));
     let run = world.fogon_in_run(&in_run(&[("API_KEY", SECRET)]), &[]);
     assert_leak(&run, "base64-encoded");
 }
