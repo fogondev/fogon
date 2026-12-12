@@ -914,3 +914,24 @@ fn a_sandbox_image_is_optional_and_must_be_one_token_of_bounded_length() {
     agent.sandbox_image = Some("a".repeat(256));
     agent.validate().expect("at the bound");
 }
+
+#[test]
+fn a_harness_is_optional_and_lean_or_guided() {
+    let mut agent = Agent::new(
+        WorkspaceName::default(),
+        AgentName::new("dev").expect("name"),
+        AgentProfile::new("claude-code"),
+        NOW,
+    );
+    assert_eq!(agent.harness, None, "absent: the profile's, else lean");
+    agent.validate().expect("no harness is valid");
+    for good in ["lean", "guided"] {
+        agent.harness = Some(good.to_owned());
+        agent.validate().expect(good);
+    }
+    for bad in ["", "Lean", "heavy", " guided"] {
+        agent.harness = Some(bad.to_owned());
+        let error = agent.validate().expect_err(bad).to_string();
+        assert!(error.contains("harness"), "{error}");
+    }
+}

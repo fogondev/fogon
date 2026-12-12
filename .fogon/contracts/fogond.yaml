@@ -1,3 +1,7 @@
+# T2.4d (harness per agent, S2, D151; 2.13.0, additive): `Agent` carries `harness` (`lean`, `guided` or null: the legacy
+# profile's, else `lean`), which `createAgent` and `updateAgent` take (null clears it on update; a body without `harness`
+# leaves it). Anything else answers `400 invalid_body`. `fogon sync` renders the base prompt of the agent's projects with it.
+#
 # T3.5 (MCP servers per agent, S7, D144; 2.12.0, additive): `Agent` carries
 # `mcp_servers` (`AgentMcpServer`: the servers it declares besides `fogon`, which is always present and never listed),
 # which `createAgent` and `updateAgent` take (naming the list replaces it, `[]` clears it, a body without it leaves it). A
@@ -120,7 +124,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 2.12.0
+  version: 2.13.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -2027,6 +2031,7 @@ components:
         - talk
         - sandbox
         - mcp_servers
+        - harness
         - projects
         - default_for
         - created_at
@@ -2049,6 +2054,7 @@ components:
         talk: { $ref: "#/components/schemas/AgentTalk" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" } }
+        harness: { $ref: "#/components/schemas/AgentHarness" }
         projects:
           type: array
           description: The projects it is assigned to, by name.
@@ -2059,6 +2065,11 @@ components:
           items: { type: string }
         created_at: { $ref: "#/components/schemas/NullableTimestamp" }
         updated_at: { $ref: "#/components/schemas/NullableTimestamp" }
+
+    AgentHarness:
+      type: [string, "null"]
+      enum: [lean, guided, null]
+      description: How much structure the base prompt of the agent's projects carries; null means the legacy profile's, else `lean`.
 
     AgentTemplate:
       type: object
@@ -2085,6 +2096,7 @@ components:
         talk: { $ref: "#/components/schemas/AgentTalk" }
         sandbox: { $ref: "#/components/schemas/AgentSandboxUpdate" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" }, description: The whole list; it replaces the agent's servers. }
+        harness: { type: string, enum: [lean, guided] }
 
     AgentSandboxUpdate:
       type: object
@@ -2107,6 +2119,7 @@ components:
         talk: { $ref: "#/components/schemas/AgentTalk" }
         sandbox: { $ref: "#/components/schemas/AgentSandboxUpdate" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/AgentMcpServer" }, description: The whole list; it replaces the agent's servers. }
+        harness: { $ref: "#/components/schemas/AgentHarness" }
 
     Conversation:
       type: object

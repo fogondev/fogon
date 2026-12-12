@@ -23,7 +23,7 @@ use fogon_core::work::application::wire::{
 use fogon_core::work::application::{AgentOverrides, ControlPlane, WorkError};
 use fogon_core::work::domain::{
     Agent, AgentName, DomainError, McpServer, TalkConfig, TalkSettings, WorkspaceName,
-    validate_sandbox_image,
+    validate_harness, validate_sandbox_image,
 };
 use fogon_orchestrator_client::UserClient;
 use serde::{Deserialize, Deserializer};
@@ -163,6 +163,7 @@ impl Entry {
             },
             "sandbox": {"image": dto.sandbox.image},
             "mcp_servers": dto.mcp_servers,
+            "harness": dto.harness,
             "projects": self.projects,
             "default_for": self.default_for,
             "created_at": rfc3339(dto.created_at),
@@ -355,6 +356,7 @@ struct CreateBody {
     talk: Option<Talk>,
     sandbox: Option<Sandbox>,
     mcp_servers: Option<Vec<McpServerDto>>,
+    harness: Option<String>,
 }
 
 /// The body of `POST /v1/agents/{agent}`: what it names changes, the rest stays.
@@ -375,6 +377,9 @@ struct UpdateBody {
     sandbox: Option<Sandbox>,
     /// The whole list: it replaces the agent's servers (an empty one clears them).
     mcp_servers: Option<Vec<McpServerDto>>,
+    /// Absent keeps the harness, null clears it.
+    #[serde(default, deserialize_with = "nullable")]
+    harness: Option<Option<String>>,
 }
 
 /// The body that names an agent.
@@ -412,6 +417,12 @@ fn checked_image(sandbox: Option<&Sandbox>) -> Result<(), Response> {
         Some(image) => validate_sandbox_image(image).map_err(|e| invalid_body(&e.to_string())),
         None => Ok(()),
     }
+}
+
+fn checked_harness(harness: Option<&str>) -> Result<(), Response> {
+    harness.map_or(Ok(()), |harness| {
+        validate_harness(harness).map_err(|e| invalid_body(&e.to_string()))
+    })
 }
 
 /// The servers of a body as the domain takes them, or the answer that names the bad one.
@@ -492,6 +503,7 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
     if let Err(response) = checked_cap(request.max_parallel_runs)
         .and_then(|()| checked_provider(request.provider.as_ref()))
         .and_then(|()| checked_image(request.sandbox.as_ref()))
+        .and_then(|()| checked_harness(request.harness.as_deref()))
     {
         return response;
     }
@@ -520,6 +532,7 @@ pub(crate) async fn create(State(app): State<Arc<App>>, params: Params, body: By
             .as_ref()
             .and_then(|sandbox| sandbox.image.clone().flatten()),
         mcp_servers,
+        harness: request.harness.clone(),
     };
     let result = async {
         desk.target()
@@ -555,6 +568,7 @@ pub(crate) async fn update(
     if let Err(response) = checked_cap(request.max_parallel_runs.flatten())
         .and_then(|()| checked_provider(request.provider.as_ref()))
         .and_then(|()| checked_image(request.sandbox.as_ref()))
+        .and_then(|()| checked_harness(request.harness.as_ref().and_then(|h| h.as_deref())))
     {
         return response;
     }
@@ -599,6 +613,9 @@ pub(crate) async fn update(
         }
         if let Some(image) = request.sandbox.and_then(|sandbox| sandbox.image) {
             agent.sandbox_image = image;
+        }
+        if let Some(harness) = request.harness {
+            agent.harness = harness;
         }
         if let Some(servers) = mcp_servers {
             agent.mcp_servers = servers;

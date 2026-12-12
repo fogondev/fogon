@@ -67,18 +67,18 @@ fn the_documented_example_loads_into_the_expected_factory() {
     assert_eq!(factory.orchestrator().runtime().launcher, LauncherKind::Sbx);
     assert_eq!(factory.orchestrator().runtime().max_concurrent, 1);
     assert_eq!(factory.providers().len(), 1);
+    // Definitions left the file (D151): no project, and the one fallback profile is made from the provider.
+    assert_eq!(factory.projects().len(), 0);
     assert_eq!(factory.agent_profiles().len(), 1);
     let profile = &factory.agent_profiles()[0];
     assert_eq!(profile.name.as_str(), "default");
     assert_eq!(profile.runtime.as_str(), "local");
-    let project = &factory.projects()[0];
-    assert_eq!(project.name.as_str(), "my-project");
-    assert_eq!(project.repos.len(), 1);
-    assert!(project.repos[0].home);
-    assert_eq!(project.agent_profile.as_str(), "default");
-    assert_eq!(project.done_criteria.len(), 2);
-    assert_eq!(project.base_branch, "develop");
-    assert_eq!(factory.key_prefix(&project.name), Some("MYPR"));
+    let text = std::fs::read_to_string(example_path()).unwrap();
+    assert!(
+        !text
+            .lines()
+            .any(|l| l.starts_with("projects:") || l.starts_with("agent_profiles:"))
+    );
     assert_eq!(factory.human().language.as_str(), "en");
 }
 

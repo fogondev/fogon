@@ -61,6 +61,9 @@ pub struct DeclaredAgent {
     /// The MCP servers it declares besides `fogon`, which is always there and never part of the
     /// file (the file is the whole agent, so none here clears them).
     pub mcp_servers: Vec<McpServer>,
+    /// `lean` or `guided` (T2.4d): how much structure the prompt `fogon sync` renders carries;
+    /// none: the legacy profile's, else `lean` (the file is the whole agent, so none clears it).
+    pub harness: Option<String>,
 }
 
 /// A project as the file declares it.
@@ -440,6 +443,11 @@ fn agent_differences(live: &Agent, desired: &Agent) -> Vec<FieldChange> {
         describe_servers(&live.mcp_servers),
         describe_servers(&desired.mcp_servers),
     );
+    push(
+        "harness",
+        show(live.harness.as_deref()),
+        show(desired.harness.as_deref()),
+    );
     if live.instructions != desired.instructions {
         fields.push(FieldChange {
             name: "instructions".to_owned(),
@@ -582,6 +590,7 @@ fn desired_agent(declared: &DeclaredAgent, live: &Agent) -> Agent {
     agent.guardrails = declared.guardrails.clone();
     agent.sandbox_image.clone_from(&declared.sandbox_image);
     agent.mcp_servers.clone_from(&declared.mcp_servers);
+    agent.harness.clone_from(&declared.harness);
     agent
 }
 
@@ -599,6 +608,7 @@ fn new_agent(declared: &DeclaredAgent, workspace: &WorkspaceName) -> Agent {
     agent.guardrails = declared.guardrails.clone();
     agent.sandbox_image.clone_from(&declared.sandbox_image);
     agent.mcp_servers.clone_from(&declared.mcp_servers);
+    agent.harness.clone_from(&declared.harness);
     agent.template.clone_from(&declared.template);
     agent
 }
@@ -1064,6 +1074,7 @@ async fn run(op: &Op, target: &dyn DeclarativeTarget) -> Result<(), WorkError> {
                 guardrails: Some(agent.guardrails.clone()),
                 sandbox_image: agent.sandbox_image.clone(),
                 mcp_servers: Some(agent.mcp_servers.clone()),
+                harness: agent.harness.clone(),
                 ..AgentOverrides::default()
             };
             let made = target
@@ -1117,6 +1128,7 @@ pub async fn export_declared(
                 guardrails: agent.guardrails,
                 sandbox_image: agent.sandbox_image,
                 mcp_servers: agent.mcp_servers,
+                harness: agent.harness,
             }
         })
         .collect();

@@ -19,9 +19,31 @@ pub struct Factory {
     pub(crate) attribution: bool,
     pub(crate) stack_commands: StackCommands,
     pub(crate) telemetry: Option<bool>,
+    /// The projects that came from an opened folder's `.fogon/project.yaml` (D93, D151), by name.
+    pub(crate) folder_projects: Vec<Name>,
 }
 
 impl Factory {
+    /// Whether the project came from an opened folder: the orchestrator owns its name and
+    /// repositories after `fogon project add` seeded them (D151).
+    #[must_use]
+    pub fn is_folder_project(&self, name: &str) -> bool {
+        self.folder_projects.iter().any(|n| n.as_str() == name)
+    }
+
+    /// The factory with these projects marked as folder projects (tests).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_folder_projects(mut self, names: &[&str]) -> Self {
+        self.folder_projects = names.iter().filter_map(|n| n.parse().ok()).collect();
+        self
+    }
+
+    /// Marks the projects that came from opened folders.
+    pub(crate) fn mark_folder_projects(&mut self, names: Vec<Name>) {
+        self.folder_projects = names;
+    }
+
     /// The orchestrator and how to reach it.
     #[must_use]
     pub fn orchestrator(&self) -> &Orchestrator {

@@ -40,6 +40,12 @@ impl Machine {
         std::fs::write(self.config(), text).unwrap();
     }
 
+    /// A factory that is machine config only (D151): no `projects:`, no `agent_profiles:`.
+    fn write_machine_factory(&self) {
+        let text = "orchestrator:\n  mode: local\n  runtime:\n    launcher: host\nproviders:\n  - claude-code\nmemory:\n  repo: https://github.com/acme/project-memory\n";
+        std::fs::write(self.config(), text).unwrap();
+    }
+
     /// A git work tree (no git program involved) with the given `origin`.
     fn clone(&self, name: &str, origin: Option<&str>) -> PathBuf {
         let repo = self.home.join(name);
@@ -324,4 +330,85 @@ fn a_symlinked_fogon_is_refused_and_nothing_is_written_through_it() {
     assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
     assert!(!machine.list().exists());
+}
+
+#[test]
+fn a_legacy_factory_still_syncs_with_one_warning_naming_export() {
+    let machine = Machine::new();
+    machine.write_factory();
+    let state = machine.home.join("state.db");
+    let plan = machine.fogon(&["--state", path_arg(&state), "sync"]);
+    assert_eq!(plan.code, Some(0), "{}{}", plan.stdout, plan.stderr);
+    // The definitions are not lost: the listed project is still planned.
+    assert!(plan.stdout.contains("+ create listed"), "{}", plan.stdout);
+    let warnings: Vec<&str> = plan
+        .stderr
+        .lines()
+        .filter(|line| line.contains("factory.yaml still defines"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{}", plan.stderr);
+    assert!(warnings[0].contains("fogon export"), "{}", warnings[0]);
+}
+
+#[test]
+fn a_machine_config_factory_syncs_a_folder_project_with_the_fallback_agent_and_no_warning() {
+    let machine = Machine::new();
+    machine.write_machine_factory();
+    let repo = machine.clone("shop", Some("https://github.com/acme/shop"));
+    let added = machine.fogon(&["project", "add", path_arg(&repo), "--name", "shop"]);
+    assert_eq!(added.code, Some(0), "{}", added.stderr);
+    let state = machine.home.join("state.db");
+    let plan = machine.fogon(&["--state", path_arg(&state), "sync"]);
+    assert_eq!(plan.code, Some(0), "{}{}", plan.stdout, plan.stderr);
+    assert!(plan.stdout.contains("+ create shop"), "{}", plan.stdout);
+    assert!(!plan.stderr.contains("warning"), "{}", plan.stderr);
+}
+
+#[test]
+fn a_later_edit_of_the_repos_or_the_name_in_project_yaml_warns_and_never_overwrites() {
+    let machine = Machine::new();
+    machine.write_machine_factory();
+    let repo = machine.clone("shop", Some("https://github.com/acme/shop"));
+    let added = machine.fogon(&["project", "add", path_arg(&repo), "--name", "shop"]);
+    assert_eq!(added.code, Some(0), "{}", added.stderr);
+    let state = machine.home.join("state.db");
+    let sync = |extra: &[&str]| {
+        let mut args = vec!["--state", path_arg(&state), "sync"];
+        args.extend_from_slice(extra);
+        machine.fogon(&args)
+    };
+    let plan = sync(&[]);
+    let fingerprint = plan
+        .stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("Plan fingerprint: "))
+        .expect("a fingerprint")
+        .to_owned();
+    assert_eq!(sync(&["--apply", &fingerprint]).code, Some(0));
+
+    // The repo's file now says another repository and another name.
+    let file = repo.join(".fogon/project.yaml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let edited = text
+        .replace(
+            "https://github.com/acme/shop",
+            "https://github.com/acme/moved",
+        )
+        .replace("name: \"shop\"", "name: \"store\"");
+    assert_ne!(edited, text);
+    std::fs::write(&file, edited).unwrap();
+
+    let after = sync(&[]);
+    assert_eq!(after.code, Some(0), "{}{}", after.stdout, after.stderr);
+    assert!(
+        after.stdout.contains("lists other repositories"),
+        "{}",
+        after.stdout
+    );
+    assert!(after.stderr.contains("\"store\""), "{}", after.stderr);
+    assert!(
+        !after.stdout.contains("+ create") && !after.stdout.contains("~ update"),
+        "nothing is overwritten and no project is created: {}",
+        after.stdout
+    );
 }

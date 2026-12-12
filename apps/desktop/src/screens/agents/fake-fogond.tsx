@@ -42,6 +42,7 @@ export function fakeAgent(name: string, workspace: string, over: Partial<Agent> 
     talk: { enabled: false },
     sandbox: { image: null },
     mcp_servers: [],
+    harness: null,
     projects: [],
     default_for: [],
     created_at: "2026-12-10T10:00:00Z",

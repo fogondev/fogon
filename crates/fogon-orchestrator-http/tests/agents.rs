@@ -1008,3 +1008,73 @@ async fn mcp_servers_are_created_edited_read_back_validated_and_fogon_is_refused
         cleared.body
     );
 }
+
+#[tokio::test]
+async fn the_harness_is_created_edited_read_back_cleared_and_validated() {
+    let w = world().await;
+    let made = w
+        .call(
+            Method::POST,
+            "/v1/agents",
+            &w.admin,
+            Some(json!({"name": "small", "harness": "guided"})),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
+    assert_eq!(made.body["harness"], "guided");
+
+    // An agent made without one has none, and the key is not on the wire at all.
+    create(&w, "plain").await;
+    let plain = w.call(Method::GET, "/v1/agents/plain", &w.user, None).await;
+    assert!(plain.body.get("harness").is_none(), "{:?}", plain.body);
+
+    let put = |harness: Value| {
+        Some(json!({
+            "name": "small", "profile": {"provider": "claude-code"}, "harness": harness
+        }))
+    };
+    let edited = w
+        .call(
+            Method::PUT,
+            "/v1/agents/small",
+            &w.admin,
+            put(json!("lean")),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{:?}", edited.body);
+    assert_eq!(edited.body["harness"], "lean");
+
+    let refused = w
+        .call(
+            Method::PUT,
+            "/v1/agents/small",
+            &w.admin,
+            put(json!("heavy")),
+        )
+        .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        refused.body
+    );
+    assert!(
+        refused.body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("harness")),
+        "{:?}",
+        refused.body
+    );
+
+    // A whole-agent edit without the harness clears it: the body is the whole agent.
+    let cleared = w
+        .call(
+            Method::PUT,
+            "/v1/agents/small",
+            &w.admin,
+            Some(json!({"name": "small", "profile": {"provider": "claude-code"}})),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{:?}", cleared.body);
+    assert!(cleared.body.get("harness").is_none(), "{:?}", cleared.body);
+}

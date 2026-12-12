@@ -1,17 +1,21 @@
 # The turn meter (D103)
 
-The project agent can see the real limits of its run. They go on its profile in `factory.yaml`:
+The project agent can see the real limits of its run. They go on the profile of the agent, in the file `fogon apply`
+takes (`fogon export` writes one; see `cli.md`):
 
 ```yaml
-agent_profiles:
-  - name: default
-    provider: claude-code
-    runtime: local
-    limits:
-      tokens: 400000   # tokens per task run
-      minutes: 60      # wall-clock minutes per run
-    pace: use_budget   # or finish_fast; default use_budget
+agents:
+  - name: "default"
+    instructions: "..."
+    profile:
+      provider: "claude-code"
+      limits:
+        tokens: 400000   # tokens per task run
+        minutes: 60      # wall-clock minutes per run
 ```
+
+Files that still list `agent_profiles:` in `factory.yaml` (legacy, D151) keep working: they also take `runtime:` and
+`pace: use_budget` (the default) or `finish_fast`. `fogon export` is the way out of them.
 
 Either number can be left out. Budgets under 100,000 tokens or 5 minutes are refused with an error that says why: a
 budget that small is used up in a handful of calls and makes the agent stop early and write hand-offs nobody reads.

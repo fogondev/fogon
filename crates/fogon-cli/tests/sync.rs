@@ -357,3 +357,22 @@ fn an_export_after_sync_applies_as_a_no_op() {
     // And sync still has nothing to do after the apply.
     assert!(remote.plan().contains("No changes."));
 }
+
+#[test]
+fn a_guided_legacy_profile_survives_the_export_that_migrates_it() {
+    let remote = Remote::start(&[("web", "WEB")]);
+    remote.write(&remote.factory(&[("web", "WEB")], "    harness: guided\n"));
+    remote.apply();
+    let exported = remote.with_token(&["export", "--workspace", "default"]);
+    assert_eq!(
+        exported.status.code(),
+        Some(0),
+        "{}",
+        text(&exported.stderr)
+    );
+    assert!(
+        text(&exported.stdout).contains("harness: \"guided\""),
+        "{}",
+        text(&exported.stdout)
+    );
+}

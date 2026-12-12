@@ -111,6 +111,7 @@ async fn agents_round_trip_and_list_sorted_per_workspace(store: &impl WorkStore)
         secrets: vec![SecretName::new("DOCS_TOKEN").expect("name")],
         tools: vec!["read".to_owned(), "search".to_owned()],
     }];
+    full.harness = Some("guided".to_owned());
     full.updated_at = NOW + 5;
     store.put_agent(&full).await.expect("zed");
     store

@@ -94,10 +94,15 @@
 # refused `400`. A runtime whose launcher makes a sandbox per agent and project makes it from that image; an edit never
 # touches a sandbox with a run in it, and the next run that finds it idle makes it again from the new image. An older
 # runtime ignores the field. As every edit, `EditAgentBody` is the whole agent: without `sandbox` it clears the image.
+#
+# The harness of an agent (S2, T2.4d, D151; 1.14.0, additive): `Agent`, `CreateAgentBody` and `EditAgentBody` carry an optional
+# `harness`, `lean` or `guided`: how much structure the base prompt that `fogon sync` renders for the projects of the agent
+# carries. Absent means the one of the legacy `agent_profiles` entry, else `lean`. Anything else is refused `400`. As every
+# edit, `EditAgentBody` is the whole agent: without `harness` it clears it.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.13.0
+  version: 1.14.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -2294,6 +2299,10 @@ components:
         url: { type: string, description: "`http`: https, or http for localhost." }
         secrets: { type: array, items: { type: string }, description: Names of secrets the run injects; an `http` server takes one at most. }
         tools: { type: array, items: { type: string }, description: The tools the agent may call (the guard enforces it); none listed allows none. }
+    AgentHarness:
+      type: string
+      enum: [lean, guided]
+      description: "How much structure the base prompt rendered for the agent's projects carries; the legacy profile's, else `lean`, when absent."
 
     Agent:
       type: object
@@ -2309,6 +2318,7 @@ components:
         guardrails: { $ref: "#/components/schemas/Guardrails" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
+        harness: { $ref: "#/components/schemas/AgentHarness" }
         template: { type: string, description: "The template it was created from; an edit never changes it." }
         created_at: { type: integer }
         updated_at: { type: integer }
@@ -2349,6 +2359,7 @@ components:
         guardrails: { $ref: "#/components/schemas/Guardrails" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
+        harness: { $ref: "#/components/schemas/AgentHarness" }
 
     EditAgentBody:
       type: object
@@ -2363,6 +2374,7 @@ components:
         guardrails: { $ref: "#/components/schemas/Guardrails" }
         sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         mcp_servers: { type: array, items: { $ref: "#/components/schemas/McpServer" } }
+        harness: { $ref: "#/components/schemas/AgentHarness" }
         template: { type: string, description: "Ignored: an edit never changes the template." }
 
     AgentRef:
