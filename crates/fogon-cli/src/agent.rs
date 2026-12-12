@@ -41,7 +41,7 @@ pub(crate) enum AgentCommand {
     /// Take an agent off a project (needs an admin token); refused for the project's default agent
     /// (make another one the default first).
     Unassign(UnassignArgs),
-    /// Give a ticket to another agent of its project (needs an admin token).
+    /// Give a ticket to another agent of its project (a member token is enough: it is ticket work).
     ///
     /// The agent starts the ticket from a clean provider session. Refused when the agent is not
     /// assigned to the ticket's project or the ticket has a run that is not over.

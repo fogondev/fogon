@@ -620,7 +620,7 @@ impl UserClient {
         Ok(Project::try_from(dto)?)
     }
 
-    /// Gives a ticket to another agent of its project. Needs an admin token.
+    /// Gives a ticket to another agent of its project. A member token is enough (ticket work, S3).
     ///
     /// # Errors
     /// [`WorkError::Conflict`] when the agent is not assigned to the ticket's project or the ticket
