@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   CHIP_TONES,
+  Checkbox,
   Chip,
   CONTROL_SIZES,
   type DateRange,
@@ -227,6 +228,13 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
         trailing={<span className="pr-2 text-label text-ink-faint">⌘K</span>}
       />
       <Textarea aria-label="Notes" placeholder="Textarea" />
+    </div>
+  ),
+  checkbox: () => (
+    <div className="flex max-w-md flex-col gap-3">
+      <Checkbox label="mac-mini" description="Online" defaultChecked />
+      <Checkbox label="vps" description="Online" />
+      <Checkbox label="laptop" description="Offline" disabled />
     </div>
   ),
   chips: () => (

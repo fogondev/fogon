@@ -19,6 +19,7 @@ describe("the components gallery page (AC8, AC9c)", () => {
       "buttons",
       "icon-buttons",
       "inputs",
+      "checkbox",
       "chips",
       "cards",
       "tabs",

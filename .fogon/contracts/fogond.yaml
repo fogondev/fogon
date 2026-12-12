@@ -1,4 +1,4 @@
-# T3.5 (MCP servers per agent, S7, D144; 2.12.0, additive; 2.11.0 belongs to another task of the same train): `Agent` carries
+# T3.5 (MCP servers per agent, S7, D144; 2.12.0, additive): `Agent` carries
 # `mcp_servers` (`AgentMcpServer`: the servers it declares besides `fogon`, which is always present and never listed),
 # which `createAgent` and `updateAgent` take (naming the list replaces it, `[]` clears it, a body without it leaves it). A
 # server is `stdio` (a `command` with `args`, started inside the sandbox; `install` runs once when the sandbox is made) or
@@ -6,11 +6,20 @@
 # for `stdio`, `Authorization: Bearer` for `http` (one secret at most); `tools` is the allow-list the guard enforces on
 # `mcp__<server>__<tool>` calls (no wildcard; empty allows none). `fogon` declared, a bad shape or a repeated name answers
 # `400 invalid_body`.
+#
 # T3.7 (sandbox image per agent, S4, D153; 2.10.0, additive): `Agent` carries `sandbox` (`AgentSandbox`, its `image` is null
 # when unset: the machine's own image), which `createAgent` and `updateAgent` take (null clears it; a body without
 # `sandbox` leaves it). The image is one word (no whitespace or control characters, not starting with `-`, at most 256
 # characters): a bad one answers `400 invalid_body`. Changing it never touches a sandbox with a run in it; the next run
-# that finds the sandbox idle makes it again from the new image. Version 2.9.0 belongs to another task of the same train.
+# that finds the sandbox idle makes it again from the new image.
+#
+# T3.3b (secrets in the desktop, S6, D143; 2.11.0, additive): `listSecrets`, `setSecret` and `deleteSecret` are new, with the
+# schemas `SecretList`, `Secret`, `SecretRuntime` and `SecretSet`. A secret is end to end encrypted: the value travels once
+# in the body of `setSecret` over this local connection, `fogond` encrypts it to the public keys of the runtimes
+# (every runtime with a key, or the ones named) and only ciphertext reaches the orchestrator. No route ever answers a
+# value. `pending` lists the runtimes that have a key and no ciphertext of the secret (a runtime added after it was set).
+# Local mode answers `501 not_supported`: it has no runtime keys. The body limit of `setSecret` is 40 KiB.
+#
 # T5.4 (ticket proposals, S9, D145, D152; 2.8.0, additive): `listConversationProposals`, `confirmConversationProposal` and
 # `rejectConversationProposal` are new, with the schemas `ConversationProposal` and `ConversationProposalList`. The agent
 # proposes with its `propose_ticket` tool (nothing exists yet); a person confirms in the app, which creates the ticket
@@ -140,6 +149,7 @@ tags:
   - name: writes
   - name: chat
   - name: conversations
+  - name: secrets
   - name: approvals
   - name: problems
   - name: events
@@ -1370,6 +1380,75 @@ paths:
         "503": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/secrets:
+    get:
+      tags: [secrets]
+      operationId: listSecrets
+      x-fogon-part: T3.3b
+      summary: The secrets of a workspace, the runtimes that can open each and the ones still pending (S6, D143).
+      description: >-
+        `workspace` names the workspace (`default` when it is left out). Never a value or a ciphertext. `501
+        not_supported` in local mode; `502 orchestrator_unavailable` when the orchestrator cannot be read or refuses the
+        token (a secret needs an admin token); `409 setup_required` in setup mode.
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceQuery"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SecretList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [secrets, writes]
+      operationId: setSecret
+      x-fogon-part: T3.3b
+      summary: Sets or replaces a secret, encrypted here to the runtimes' keys (S6).
+      description: >-
+        The value is encrypted by `fogond` to every runtime that has a public key, or to `runtimes` when given, and only
+        ciphertext goes to the orchestrator. The value is never answered, logged nor stored. Setting a secret again
+        replaces all its ciphertexts. `400 invalid_name` for a scope or name that is not valid (the words of `fogon
+        secret set`), `400 invalid_body` for a value that is empty, has a line break or a NUL, or is over 16384 bytes, or
+        for a body that is not the object this route takes, or when no runtime has a key (run `fogon runtime key` on one)
+        or a named runtime has none; `404 not_found` for an agent or project that is not in the workspace.
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceQuery"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SecretSet" }
+      responses:
+        "200":
+          description: Stored; the answer carries no value.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Secret" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/secrets/{scope}/{name}:
+    parameters:
+      - name: scope
+        in: path
+        required: true
+        description: "`agent:<name>` or `project:<name>`."
+        schema: { type: string, minLength: 1, maxLength: 140 }
+      - name: name
+        in: path
+        required: true
+        description: The secret's name.
+        schema: { type: string, minLength: 1, maxLength: 64 }
+      - $ref: "#/components/parameters/WorkspaceQuery"
+    delete:
+      tags: [secrets, writes]
+      operationId: deleteSecret
+      x-fogon-part: T3.3b
+      summary: Deletes a secret (S6).
+      description: "`404 not_found` when there is no such secret, `400 invalid_name` for a scope or name that is not valid."
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/conversations:
     get:
       tags: [conversations]
@@ -2111,6 +2190,55 @@ components:
       required: [messages]
       properties:
         messages: { type: array, items: { $ref: "#/components/schemas/ConversationMessage" } }
+
+    SecretRuntime:
+      type: object
+      required: [name, online, has_key]
+      properties:
+        name: { type: string }
+        online: { type: boolean }
+        has_key: { type: boolean, description: "Whether the runtime gave a public key: only those can hold a secret." }
+
+    Secret:
+      type: object
+      required: [scope, kind, owner, name, runtimes, pending, created_at, updated_at]
+      properties:
+        scope: { type: string, description: "`agent:<name>` or `project:<name>`." }
+        kind: { type: string, enum: [agent, project] }
+        owner: { type: string, description: The agent or project the secret belongs to. }
+        name: { type: string }
+        runtimes: { type: array, items: { type: string }, description: The runtimes that hold a ciphertext of it. }
+        pending:
+          type: array
+          items: { type: string }
+          description: The runtimes that have a key and no ciphertext of it. Setting it again for them clears this.
+        created_at: { $ref: "#/components/schemas/NullableTimestamp" }
+        updated_at: { $ref: "#/components/schemas/NullableTimestamp" }
+
+    SecretList:
+      type: object
+      required: [runtimes, secrets]
+      properties:
+        runtimes: { type: array, items: { $ref: "#/components/schemas/SecretRuntime" } }
+        secrets: { type: array, items: { $ref: "#/components/schemas/Secret" } }
+
+    SecretSet:
+      type: object
+      additionalProperties: false
+      required: [scope, name, value]
+      properties:
+        scope: { type: string, description: "`agent:<name>` or `project:<name>`." }
+        name: { type: string, minLength: 1, maxLength: 64 }
+        value:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          writeOnly: true
+          description: The secret, one line. Sent once; no route answers it.
+        runtimes:
+          type: array
+          items: { type: string }
+          description: Encrypt only to these runtimes (by name). Every runtime with a key when it is left out.
 
     ConversationOpen:
       type: object

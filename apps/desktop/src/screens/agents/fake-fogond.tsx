@@ -50,7 +50,27 @@ export function fakeAgent(name: string, workspace: string, over: Partial<Agent> 
   };
 }
 
+/** A fake secret of a workspace: who holds a ciphertext of it. */
+export interface FakeSecret {
+  workspace: string;
+  scope: string;
+  name: string;
+  runtimes: string[];
+}
+
+/** A fake runtime of the secrets screen: `has_key` is whether it gave a public key. */
+export interface FakeRuntime {
+  name: string;
+  has_key: boolean;
+  online?: boolean;
+}
+
 export interface Seed {
+  /** The secrets and the runtimes of the workspace `default`; the routes answer `501` when `remoteSecrets` is false. */
+  secrets?: FakeSecret[];
+  secretRuntimes?: FakeRuntime[];
+  /** Local mode: the secrets routes answer `501 not_supported`. */
+  localSecrets?: boolean;
   workspaces?: string[];
   agents?: Agent[];
   projects?: FakeProject[];
@@ -103,6 +123,8 @@ export function mountFogond(path: string, seed: Seed = {}) {
   let agents = seed.agents ?? [];
   let proposals = seed.proposals ?? [];
   const projects = seed.projects ?? [];
+  let secrets = seed.secrets ?? [];
+  const secretRuntimes = seed.secretRuntimes ?? [];
   const sent: Sent[] = [];
 
   const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -150,6 +172,63 @@ export function mountFogond(path: string, seed: Seed = {}) {
     }
     if (/^\/v1\/chat\/[a-z-]+$/.test(route)) {
       return Response.json({ project: "x", agent: "fogon", chats: [] });
+    }
+    if (route.startsWith(at("secrets"))) {
+      if (seed.localSecrets === true) {
+        return error(501, "not_supported");
+      }
+      const view = (secret: FakeSecret) => {
+        const [kind = "", owner = ""] = secret.scope.split(":");
+        return {
+          scope: secret.scope,
+          kind,
+          owner,
+          name: secret.name,
+          runtimes: secret.runtimes,
+          pending: secretRuntimes
+            .filter((r) => r.has_key && !secret.runtimes.includes(r.name))
+            .map((r) => r.name),
+          created_at: "2026-12-10T10:00:00Z",
+          updated_at: "2026-12-11T10:00:00Z",
+        };
+      };
+      const mine = (secret: FakeSecret) => secret.workspace === workspace;
+      if (route === at("secrets") && method === "GET") {
+        return Response.json({
+          runtimes: secretRuntimes.map((r) => ({ online: true, ...r })),
+          secrets: secrets.filter(mine).map(view),
+        });
+      }
+      if (route === at("secrets") && method === "POST" && body !== null) {
+        // The fake never keeps the value: only who can open it.
+        const holders =
+          (body.runtimes as string[] | undefined) ??
+          secretRuntimes.filter((r) => r.has_key).map((r) => r.name);
+        const saved: FakeSecret = {
+          workspace,
+          scope: String(body.scope),
+          name: String(body.name),
+          runtimes: holders,
+        };
+        secrets = [
+          ...secrets.filter((s) => !(mine(s) && s.scope === saved.scope && s.name === saved.name)),
+          saved,
+        ];
+        return Response.json(view(saved));
+      }
+      const target = /^\/v1\/secrets\/([^/]+)\/([^/]+)$/.exec(route);
+      if (target !== null && method === "DELETE") {
+        const [scope, name] = [
+          decodeURIComponent(target[1] ?? ""),
+          decodeURIComponent(target[2] ?? ""),
+        ];
+        if (!secrets.some((s) => mine(s) && s.scope === scope && s.name === name)) {
+          return error(404, "not_found");
+        }
+        secrets = secrets.filter((s) => !(mine(s) && s.scope === scope && s.name === name));
+        return new Response(null, { status: 204 });
+      }
+      return error(404, "not_found");
     }
     if (route === at("agent-templates")) {
       return Response.json({
