@@ -33,7 +33,10 @@ run fails before anything is launched, with an error that names the secret and t
 - A runtime added after a secret was set has no ciphertext for it until the secret is set again: the orchestrator cannot
   encrypt on your behalf (it never sees the value). `fogon secret ls` shows which runtimes hold each secret.
 
-## Known limit
+## Redaction
 
-Redaction covers the events, the result and the failure text. Arguments an agent passes to the tool gateway (for example
-the text of a result it delivers) are not scrubbed: do not ask an agent to repeat a secret.
+Every value of a run is replaced by `[redacted:<name>]` before it leaves the runtime: in the run's events, its result,
+its failure text and the arguments its agent sends through the tool gateway (a delivered result, a reported problem, a
+memory note). Redaction matches the value as written (and its JSON-escaped spelling): a value the agent encodes
+(base64, URL encoding) or splits is not recognized, and a very short value redacts every place it appears, so give
+secrets real length.

@@ -13,7 +13,7 @@ use std::time::Duration;
 use super::driver::{ProviderDriver, StreamDecoder, ToolAccess, Turn};
 use super::launcher::{Canceller, Launcher, Process, ProcessExit, RunOwner};
 use super::link::RuntimeLink;
-use super::secrets::{self, RunSecrets, SecretOpener};
+use super::secrets::{self, HeldSecrets, InFlightSecrets, RunSecrets, SecretOpener};
 use super::workspace::Workspace;
 use crate::work::application::{Clock, Completion, HeartbeatReply, RunTask, WorkError};
 use crate::work::domain::{
@@ -158,6 +158,7 @@ pub struct RunExecutor {
     ports: ExecutorPorts,
     config: ExecutorConfig,
     secrets: Option<Arc<dyn SecretOpener>>,
+    in_flight: InFlightSecrets,
 }
 
 impl RunExecutor {
@@ -168,7 +169,16 @@ impl RunExecutor {
             ports,
             config,
             secrets: None,
+            in_flight: InFlightSecrets::default(),
         }
+    }
+
+    /// Holds the secrets of each run in `in_flight` while it runs, for the [`super::RedactingLink`]
+    /// the tool gateway calls through.
+    #[must_use]
+    pub fn with_in_flight(mut self, in_flight: InFlightSecrets) -> Self {
+        self.in_flight = in_flight;
+        self
     }
 
     /// Decrypts the secrets of every run with `opener` (the runtime's own key, S6). Without one a
@@ -188,12 +198,7 @@ impl RunExecutor {
     /// cannot be reached.
     pub async fn begin(&self, task: RunTask) -> Result<Begun, WorkError> {
         let run = task.run.id.clone();
-        if task.run.requirements.provider != self.ports.driver.provider() {
-            let text = format!(
-                "this runtime drives {}, the run asks for {}",
-                self.ports.driver.provider(),
-                task.run.requirements.provider
-            );
+        if let Some(text) = self.provider_mismatch(&task) {
             return self.fail(&run, "provider_mismatch", &text).await;
         }
         // Before anything is prepared or started: a secret this runtime cannot read ends the run.
@@ -202,6 +207,8 @@ impl RunExecutor {
                 Ok(secrets) => secrets,
                 Err((code, text)) => return self.fail(&run, code, &text).await,
             };
+        // While the run lives, what its agent sends through the tool gateway is redacted too.
+        let held = self.in_flight.hold(&run, &secrets);
         let workdir = match self
             .ports
             .workspace
@@ -268,7 +275,19 @@ impl RunExecutor {
             exit: None,
             access,
             secrets,
+            _held: held,
         })))
+    }
+
+    /// Why this runtime cannot drive `task`'s provider, if it cannot.
+    fn provider_mismatch(&self, task: &RunTask) -> Option<String> {
+        (task.run.requirements.provider != self.ports.driver.provider()).then(|| {
+            format!(
+                "this runtime drives {}, the run asks for {}",
+                self.ports.driver.provider(),
+                task.run.requirements.provider
+            )
+        })
     }
 
     async fn fail(&self, run: &RunId, code: &str, text: &str) -> Result<Begun, WorkError> {
@@ -354,6 +373,8 @@ pub struct ActiveRun {
     access: Option<Access>,
     /// The run's decrypted secrets: redacted from everything the run reports.
     secrets: RunSecrets,
+    /// Its hold on them for the tool gateway's link, released when the run ends.
+    _held: HeldSecrets,
 }
 
 impl ActiveRun {

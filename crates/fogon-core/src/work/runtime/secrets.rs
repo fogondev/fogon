@@ -3,11 +3,14 @@
 //! run in its environment (which the launchers carry in a private env file, never on a command
 //! line), never in the prompt. Every value is redacted from what the run reports.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use super::link::RuntimeLink;
-use crate::work::application::RunTask;
-use crate::work::domain::RunSecret;
+use async_trait::async_trait;
+
+use super::link::{RuntimeLink, ToolCall, ToolReply};
+use crate::work::application::{Completion, EventsAck, HeartbeatReply, RunTask, WorkError};
+use crate::work::domain::{ClaimRequest, Run, RunEvent, RunId, RunSecret};
 
 /// Decrypts what a client encrypted to this runtime. The core has no crypto: the adapter holds
 /// the runtime's private key.
@@ -133,4 +136,112 @@ pub(crate) async fn load(
         }
     }
     Ok(RunSecrets::new(env))
+}
+
+/// The secrets of the runs this runtime is driving, shared by the executor (which holds a run's
+/// secrets while it runs) and the [`RedactingLink`] the tool gateway calls through, so that what
+/// an agent sends through its tools is redacted before it leaves the runtime too.
+#[derive(Clone, Default)]
+pub struct InFlightSecrets(Arc<Mutex<HashMap<RunId, RunSecrets>>>);
+
+impl std::fmt::Debug for InFlightSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InFlightSecrets").finish_non_exhaustive()
+    }
+}
+
+impl InFlightSecrets {
+    /// Holds `secrets` for `run` until the returned guard drops.
+    pub(crate) fn hold(&self, run: &RunId, secrets: &RunSecrets) -> HeldSecrets {
+        if !secrets.env.is_empty() {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(run.clone(), secrets.clone());
+        }
+        HeldSecrets {
+            all: self.clone(),
+            run: run.clone(),
+        }
+    }
+
+    /// `text` with the secrets of `run` redacted; unchanged for a run that holds none.
+    fn scrub(&self, run: &RunId, text: &str) -> String {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.get(run)
+            .map_or_else(|| text.to_owned(), |secrets| secrets.scrub(text))
+    }
+
+    /// How many runs hold secrets now.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+}
+
+/// A run's hold on its secrets: released when the run ends.
+pub(crate) struct HeldSecrets {
+    all: InFlightSecrets,
+    run: RunId,
+}
+
+impl Drop for HeldSecrets {
+    fn drop(&mut self) {
+        self.all
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.run);
+    }
+}
+
+/// A [`RuntimeLink`] that redacts the secrets of a run from the arguments of its tool calls before
+/// they leave the runtime (S6): an agent that echoes a value in a result, a problem or a memory
+/// note sends `[redacted:<name>]` instead. Everything else goes through unchanged.
+pub struct RedactingLink {
+    inner: Arc<dyn RuntimeLink>,
+    secrets: InFlightSecrets,
+}
+
+impl RedactingLink {
+    /// `inner`, redacting the secrets `secrets` holds.
+    #[must_use]
+    pub fn new(inner: Arc<dyn RuntimeLink>, secrets: InFlightSecrets) -> Self {
+        Self { inner, secrets }
+    }
+}
+
+#[async_trait]
+impl RuntimeLink for RedactingLink {
+    async fn claim(&self, request: &ClaimRequest) -> Result<Option<RunTask>, WorkError> {
+        self.inner.claim(request).await
+    }
+
+    async fn heartbeat(&self) -> Result<HeartbeatReply, WorkError> {
+        self.inner.heartbeat().await
+    }
+
+    async fn start(&self, run: &RunId) -> Result<Run, WorkError> {
+        self.inner.start(run).await
+    }
+
+    async fn events(&self, run: &RunId, batch: &[RunEvent]) -> Result<EventsAck, WorkError> {
+        self.inner.events(run, batch).await
+    }
+
+    async fn tool(&self, run: &RunId, call: &ToolCall) -> Result<ToolReply, WorkError> {
+        let call = ToolCall {
+            tool: call.tool.clone(),
+            arguments: self.secrets.scrub(run, &call.arguments),
+        };
+        self.inner.tool(run, &call).await
+    }
+
+    async fn secrets(&self, run: &RunId) -> Result<Vec<RunSecret>, WorkError> {
+        self.inner.secrets(run).await
+    }
+
+    async fn complete(&self, run: &RunId, completion: Completion) -> Result<Run, WorkError> {
+        self.inner.complete(run, completion).await
+    }
 }

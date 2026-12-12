@@ -1101,6 +1101,43 @@ mod secrets {
     }
 
     #[test]
+    fn a_secret_an_agent_sends_through_its_tools_is_redacted_before_it_leaves_the_runtime() {
+        let harness = Harness::new();
+        let local = LocalLink::new(harness.plane.clone(), "local", Arc::new(NoopQueueWaker))
+            .with_tools(Arc::new(Echo));
+        let link: Arc<dyn RuntimeLink> = Arc::new(SecretLink {
+            inner: Arc::new(local),
+            secrets: vec![secret("API_KEY", Some("enc:hunter2-value"))],
+        });
+        let in_flight = InFlightSecrets::default();
+        // The gateway calls through this one.
+        let gateway_link = RedactingLink::new(link.clone(), in_flight.clone());
+        let mut rig = rig_with(harness, vec![Script::ok(&["text:done"])], link, None);
+        rig.executor = rig
+            .executor
+            .with_secrets(Some(Arc::new(Opener) as Arc<dyn SecretOpener>))
+            .with_in_flight(in_flight.clone());
+        post(&rig, "use the key", None);
+        let task = claim(&rig);
+        let id = task.run.id.clone();
+        let run = active(block_on(rig.executor.begin(task)).expect("begin"));
+        let call = ToolCall {
+            tool: "deliver_result".to_owned(),
+            arguments: r#"{"summary":"the key is hunter2-value"}"#.to_owned(),
+        };
+        let reply = block_on(gateway_link.tool(&id, &call)).expect("a reply");
+        assert!(!reply.content.contains("hunter2"), "{}", reply.content);
+        assert!(
+            reply.content.contains("[redacted:API_KEY]"),
+            "{}",
+            reply.content
+        );
+        // The run's hold ends with it.
+        drop(run);
+        assert_eq!(in_flight.len(), 0);
+    }
+
+    #[test]
     fn every_secret_value_is_redacted_from_the_events_and_the_result() {
         let rig = secret_rig(
             vec![secret("API_KEY", Some("enc:hunter2-value"))],
