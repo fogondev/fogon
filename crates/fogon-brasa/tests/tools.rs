@@ -9,15 +9,17 @@ use async_trait::async_trait;
 use brasa_core::Brasa;
 use brasa_core::application::ports::{MemoryStore as _, Query};
 use brasa_core::application::ports::{NoEvidence, SystemClock};
-use brasa_core::domain::Policy;
-use brasa_core::domain::SpaceId;
+use brasa_core::domain::ContextPack;
+use brasa_core::domain::{
+    AgentId, NewEntry, Policy, ProfileId, Provenance, SpaceId, Tier, Timestamp,
+};
 use brasa_sqlite::SqliteStore;
 use fogon_brasa::{
     BrasaTools, MemoryTools, ProjectWorkspaces, WorkTools, agent_space, project_identity,
     project_space,
 };
 use fogon_core::work::application::{MemoryPacks as _, PostMessage, ToolHost as _};
-use fogon_core::work::domain::{ClaimRequest, Origin, Run, Ticket, TicketStatus};
+use fogon_core::work::domain::{AgentName, ClaimRequest, Origin, Run, Ticket, TicketStatus};
 use fogon_core::work::runtime::{ToolCall, ToolReply};
 use fogon_core::work::testing::Harness;
 use serde_json::{Value, json};
@@ -350,6 +352,14 @@ impl ProjectWorkspaces for InWorkspace {
     async fn workspace_of(&self, project: &str) -> Result<Option<String>, String> {
         Ok((project == "fogon").then(|| self.0.to_owned()))
     }
+
+    async fn default_agent_of(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    async fn projects_in(&self, _: &str) -> Result<Vec<String>, String> {
+        Ok(vec!["fogon".to_owned()])
+    }
 }
 
 async fn written_in(workspaces: Option<&'static str>) -> Vec<String> {
@@ -396,4 +406,354 @@ async fn a_run_writes_to_the_space_of_its_workspace_and_project() {
 #[tokio::test]
 async fn without_workspaces_a_run_writes_to_the_default_workspace() {
     assert_eq!(written_in(None).await, ["default/fogon"]);
+}
+
+// --- T6.2: the context pack reads the project space and the agent space (D146) ---
+
+/// Where each project lives, its default agent, and the projects of each workspace.
+struct Layout {
+    /// `(project, workspace, default agent)`.
+    projects: Vec<(&'static str, &'static str, Option<&'static str>)>,
+}
+
+#[async_trait]
+impl ProjectWorkspaces for Layout {
+    async fn workspace_of(&self, project: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .projects
+            .iter()
+            .find(|(name, _, _)| *name == project)
+            .map(|(_, workspace, _)| (*workspace).to_owned()))
+    }
+
+    async fn default_agent_of(&self, project: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .projects
+            .iter()
+            .find(|(name, _, _)| *name == project)
+            .and_then(|(_, _, agent)| agent.map(str::to_owned)))
+    }
+
+    async fn projects_in(&self, workspace: &str) -> Result<Vec<String>, String> {
+        Ok(self
+            .projects
+            .iter()
+            .filter(|(_, ws, _)| *ws == workspace)
+            .map(|(name, _, _)| (*name).to_owned())
+            .collect())
+    }
+}
+
+fn layout(default_agent: Option<&'static str>) -> Layout {
+    Layout {
+        projects: vec![
+            ("fogon", "acme", default_agent),
+            ("shop", "acme", None),
+            ("blog", "acme", None),
+            ("other", "rival", None),
+        ],
+    }
+}
+
+fn brasa_over(store: &SqliteStore, workspaces: Layout) -> BrasaTools {
+    BrasaTools::new(Arc::new(Brasa::new(
+        store.clone(),
+        NoEvidence,
+        SystemClock,
+        Policy::default(),
+    )))
+    .in_workspaces(Arc::new(workspaces))
+}
+
+/// A semantic entry (always pushed into a pack) in `space`.
+async fn seed(store: &SqliteStore, space: &str, text: &str) {
+    store
+        .insert(NewEntry {
+            space: SpaceId::new(space).unwrap(),
+            profile: ProfileId::new(fogon_brasa::PROJECT_PROFILE).unwrap(),
+            tier: Tier::Semantic,
+            text: text.to_owned(),
+            provenance: Provenance {
+                agent: Some(AgentId::new("seeder").unwrap()),
+                task: None,
+                tainted: false,
+            },
+            evidence: vec![],
+            supersedes: vec![],
+            created_at: Timestamp::from_unix(1),
+            valid_until: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// `count` entries of about 100 tokens each, every one carrying `tag` and its number.
+async fn seed_many(store: &SqliteStore, space: &str, tag: &str, count: usize) {
+    for n in 0..count {
+        let text = format!("{tag}-{n:03} {}", "x".repeat(400));
+        seed(store, space, &text).await;
+    }
+}
+
+fn run_of(ticket: &Ticket, agent: Option<&str>) -> Ticket {
+    let mut ticket = ticket.clone();
+    ticket.agent = agent.map(|a| AgentName::new(a).unwrap());
+    ticket
+}
+
+fn mentions(pack: &str, tag: &str) -> usize {
+    pack.matches(&format!("{tag}-")).count()
+}
+
+#[tokio::test]
+async fn the_pack_holds_entries_of_the_project_and_of_the_agent() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    seed(&store, "acme/fogon", "project-fact build with make ci").await;
+    seed(
+        &store,
+        "acme/agents/reviewer",
+        "agent-fact review small diffs",
+    )
+    .await;
+    let memory = brasa_over(&store, layout(None));
+    let pack = memory
+        .pack(&run_of(&ticket, Some("reviewer")), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pack.contains("project-fact"), "{pack}");
+    assert!(pack.contains("agent-fact"), "{pack}");
+    assert!(pack.contains("[agent reviewer]"), "{pack}");
+    // The project's items come first.
+    assert!(
+        pack.find("project-fact") < pack.find("agent-fact"),
+        "{pack}"
+    );
+}
+
+#[tokio::test]
+async fn without_an_agent_on_the_ticket_the_default_agent_of_the_project_is_read() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    seed(&store, "acme/agents/builder", "agent-fact from the default").await;
+    let memory = brasa_over(&store, layout(Some("builder")));
+    let pack = memory
+        .pack(&run_of(&ticket, None), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pack.contains("agent-fact"), "{pack}");
+    // A ticket's own agent wins over the project's default.
+    let named = memory
+        .pack(&run_of(&ticket, Some("reviewer")), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!named.contains("agent-fact"), "{named}");
+}
+
+#[tokio::test]
+async fn an_empty_agent_space_leaves_the_pack_exactly_as_it_was() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    // More project memory than the whole budget, so the pack is full and any budget taken
+    // from the project would show.
+    seed_many(&store, "acme/fogon", "proj", 80).await;
+    let memory = brasa_over(&store, layout(None));
+    let before = memory
+        .pack(&run_of(&ticket, None), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    let after = memory
+        .pack(&run_of(&ticket, Some("reviewer")), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        mentions(&before, "proj") > 40,
+        "{}",
+        mentions(&before, "proj")
+    );
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn the_budget_is_split_and_never_exceeded() {
+    let (_, _, ticket) = claimed().await;
+    let ticket = run_of(&ticket, Some("reviewer"));
+    // Both spaces hold far more than the budget (80 entries of ~100 tokens each).
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    seed_many(&store, "acme/fogon", "proj", 80).await;
+    seed_many(&store, "acme/agents/reviewer", "agnt", 80).await;
+    let memory = brasa_over(&store, layout(None));
+    let full = memory.pack(&ticket, &[]).await.unwrap().unwrap();
+    let (project, agent) = (mentions(&full, "proj"), mentions(&full, "agnt"));
+    // The agent takes about a quarter of 6000 tokens and the project the rest.
+    assert!((10..=15).contains(&agent), "agent items: {agent}");
+    assert!((38..=48).contains(&project), "project items: {project}");
+    // Every item costs 100 tokens or more: the total is within the budget of 6000.
+    assert!(project + agent <= 60, "{}", project + agent);
+
+    // An agent that uses little leaves the rest to the project.
+    let small = SqliteStore::open_in_memory().await.unwrap();
+    seed_many(&small, "acme/fogon", "proj", 80).await;
+    seed_many(&small, "acme/agents/reviewer", "agnt", 2).await;
+    let memory = brasa_over(&small, layout(None));
+    let flowed = memory.pack(&ticket, &[]).await.unwrap().unwrap();
+    assert_eq!(mentions(&flowed, "agnt"), 2);
+    assert!(
+        mentions(&flowed, "proj") > project,
+        "{}",
+        mentions(&flowed, "proj")
+    );
+    assert!(mentions(&flowed, "proj") + 2 <= 60);
+}
+
+#[tokio::test]
+async fn another_agent_or_another_workspace_is_never_read() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    seed(&store, "acme/agents/reviewer", "mine-agent").await;
+    seed(&store, "acme/agents/builder", "other-agent").await;
+    seed(&store, "rival/agents/reviewer", "rival-agent").await;
+    seed(&store, "rival/fogon", "rival-project").await;
+    seed(&store, "acme/shop", "sibling-project").await;
+    seed(&store, "acme/fogon", "mine-project").await;
+    let memory = brasa_over(&store, layout(None));
+    let pack = memory
+        .pack(&run_of(&ticket, Some("reviewer")), &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        pack.contains("mine-agent") && pack.contains("mine-project"),
+        "{pack}"
+    );
+    for foreign in [
+        "other-agent",
+        "rival-agent",
+        "rival-project",
+        "sibling-project",
+    ] {
+        assert!(!pack.contains(foreign), "{foreign} leaked: {pack}");
+    }
+}
+
+#[tokio::test]
+async fn the_memory_tools_still_write_only_to_the_project_space() {
+    let (_, _, ticket) = claimed().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let memory = brasa_over(&store, layout(None));
+    let ticket = run_of(&ticket, Some("reviewer"));
+    let reply = memory
+        .call(
+            &ticket,
+            &call(
+                "remember",
+                &json!({"task": "FOGO-1", "text": "a note about the build"}),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(!reply.is_error, "{}", reply.content);
+    let count = |space: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .find(&Query::space(SpaceId::new(space).unwrap(), 10))
+                .await
+                .unwrap()
+                .len()
+        }
+    };
+    assert!(count("acme/fogon").await > 0);
+    memory
+        .propose(&ticket, "a lesson about the build")
+        .await
+        .unwrap();
+    assert_eq!(count("acme/agents/reviewer").await, 0);
+}
+
+fn texts(pack: &ContextPack) -> String {
+    pack.items
+        .iter()
+        .map(|i| i.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn a_workspace_pack_reads_every_project_space_of_its_workspace_and_no_other() {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    seed(&store, "acme/fogon", "in-fogon").await;
+    seed(&store, "acme/shop", "in-shop").await;
+    seed(&store, "acme/blog", "in-blog").await;
+    seed(&store, "acme/agents/lead", "in-lead").await;
+    seed(&store, "acme/agents/other", "in-other-agent").await;
+    seed(&store, "rival/other", "in-rival").await;
+    seed(&store, "rival/agents/lead", "in-rival-lead").await;
+    let memory = brasa_over(&store, layout(None));
+    let pack = memory
+        .workspace_pack("acme", "lead", "", 6_000)
+        .await
+        .unwrap();
+    let all = texts(&pack);
+    for wanted in ["in-fogon", "in-shop", "in-blog", "in-lead"] {
+        assert!(all.contains(wanted), "{wanted} missing: {all}");
+    }
+    for foreign in ["in-other-agent", "in-rival", "in-rival-lead"] {
+        assert!(!all.contains(foreign), "{foreign} leaked: {all}");
+    }
+    // The agent first, then the projects in alphabetical order.
+    let order: Vec<&str> = pack.items.iter().map(|i| i.text.as_str()).collect();
+    assert_eq!(order, ["in-lead", "in-blog", "in-fogon", "in-shop"]);
+    // Read-only: nothing was written anywhere.
+    for space in ["acme/fogon", "acme/shop", "acme/blog", "acme/agents/lead"] {
+        let entries = store
+            .find(&Query::space(SpaceId::new(space).unwrap(), 10))
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 1, "{space}");
+    }
+}
+
+#[tokio::test]
+async fn a_workspace_pack_never_exceeds_its_budget() {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    for space in ["acme/fogon", "acme/shop", "acme/blog", "acme/agents/lead"] {
+        seed_many(&store, space, "fill", 40).await;
+    }
+    let memory = brasa_over(&store, layout(None));
+    for budget in [0, 100, 1_000, 3_000, 6_000] {
+        let pack = memory
+            .workspace_pack("acme", "lead", "", budget)
+            .await
+            .unwrap();
+        assert!(
+            pack.used_tokens <= budget,
+            "{} > {budget}",
+            pack.used_tokens
+        );
+        assert_eq!(pack.budget_tokens, budget);
+    }
+    // The agent keeps to its share, so projects are not starved.
+    let pack = memory
+        .workspace_pack("acme", "lead", "", 4_000)
+        .await
+        .unwrap();
+    let from_agent = pack
+        .items
+        .iter()
+        .filter(|i| i.label.starts_with("[agent lead]"))
+        .count();
+    assert!((1..=10).contains(&from_agent), "{from_agent}");
+    for project in ["blog", "fogon", "shop"] {
+        let label = format!("[{project}]");
+        assert!(
+            pack.items.iter().any(|i| i.label.starts_with(&label)),
+            "{project}"
+        );
+    }
 }
