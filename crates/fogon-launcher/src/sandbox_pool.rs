@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -21,8 +21,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-
-use crate::sandbox_facts::workspace_mismatch;
 
 /// Why the pool cannot give a sandbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,7 +400,7 @@ impl SandboxPool {
                     .map(|(name, _)| name.clone());
                 let Some(victim) = victim else {
                     return Err(PoolError(format!(
-                        "max_vms is {} and every running sandbox has a run in it: the run waits for one to finish",
+                        "max_vms is {} and every running sandbox has a run in it: this run cannot start now",
                         self.settings.max_vms
                     )));
                 };
@@ -422,20 +420,18 @@ impl SandboxPool {
 
     /// A sandbox made before the per-pair mounts holds a wider folder: refuse to use it.
     async fn check_mount(&self, request: &SandboxRequest) -> Result<(), PoolError> {
+        // Fails closed: a sandbox whose mounts cannot be read is not adopted.
         let listing = self
             .cli
             .run(&argv(&["ls", "--json"]), None)
             .await
-            .unwrap_or_default();
-        match workspace_mismatch(&listing, &request.name, &request.mount) {
-            Some(found) => Err(PoolError(format!(
-                "the sandbox {} mounts {found:?} and not only {}: remove it with `sbx rm {}` so it is made again with its own folder",
-                request.name,
-                request.mount.display(),
-                request.name
-            ))),
-            None => Ok(()),
-        }
+            .map_err(|error| {
+                PoolError(format!(
+                    "the mounts of the sandbox {} could not be read: {}",
+                    request.name, error
+                ))
+            })?;
+        mounts_only_its_project(&listing, &request.name, &request.mount).map_err(PoolError)
     }
 
     /// Makes the sandbox and prepares it; on any failure it is removed, so the next run starts
@@ -530,4 +526,45 @@ impl SandboxPool {
             .map(|_| ())
             .map_err(PoolError)
     }
+}
+
+/// The sandbox `name` of `listing` (`sbx ls --json`) mounts its project's folder `expected` and no
+/// other folder of the projects (`expected`'s parent) nor one that contains it. Anything it
+/// cannot read is an error: an existing sandbox is adopted only when its mounts are known.
+fn mounts_only_its_project(listing: &str, name: &str, expected: &Path) -> Result<(), String> {
+    let unreadable = || format!("the mounts of the sandbox {name} could not be read from `sbx ls`");
+    let value: serde_json::Value = serde_json::from_str(listing).map_err(|_| unreadable())?;
+    let entry = value
+        .as_array()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry.get("name").and_then(serde_json::Value::as_str) == Some(name))
+        })
+        .ok_or_else(unreadable)?;
+    let found: Vec<String> = entry
+        .get("workspaces")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(unreadable)?
+        .iter()
+        .filter_map(|w| w.as_str().map(str::to_owned))
+        .collect();
+    let root = expected.parent().unwrap_or(expected);
+    let foreign: Vec<&String> = found
+        .iter()
+        .filter(|w| {
+            let path = Path::new(w.split(':').next().unwrap_or(w));
+            !path.starts_with(expected) && (expected.starts_with(path) || path.starts_with(root))
+        })
+        .collect();
+    let has_own = found
+        .iter()
+        .any(|w| Path::new(w.split(':').next().unwrap_or(w)) == expected);
+    if foreign.is_empty() && has_own {
+        return Ok(());
+    }
+    Err(format!(
+        "the sandbox {name} mounts {found:?} and not only {}: remove it with `sbx rm {name}` so it is made again with its own folder",
+        expected.display()
+    ))
 }

@@ -222,6 +222,8 @@ async fn a_sandbox_that_already_exists_is_adopted_without_creating_or_preparing_
         .lock()
         .unwrap()
         .insert("fogon-a".to_owned());
+    *rig.cli.listing.lock().unwrap() =
+        r#"[{"name":"fogon-a","workspaces":["/w/fogon-a","/cache"]}]"#.to_owned();
     let _lease = rig.pool.acquire(&request("fogon-a")).await.unwrap();
     assert!(rig.cli.of("create").is_empty());
     assert!(rig.cli.of("exec").is_empty());
@@ -360,4 +362,38 @@ async fn the_github_token_goes_through_stdin_and_never_on_a_command_line() {
     let _lease = rig.pool.acquire(&req).await.unwrap();
     assert_eq!(*rig.cli.stdin.lock().unwrap(), ["ghp_SECRET"]);
     assert!(!format!("{:?}", rig.cli.calls()).contains("ghp_SECRET"));
+}
+
+#[tokio::test]
+async fn an_existing_sandbox_whose_mounts_cannot_be_read_is_not_adopted() {
+    for listing in [
+        "",
+        "not json",
+        r#"[{"name":"fogon-other","workspaces":["/w/fogon-a"]}]"#,
+    ] {
+        let rig = rig(4, 15 * MIN);
+        rig.cli
+            .existing
+            .lock()
+            .unwrap()
+            .insert("fogon-a".to_owned());
+        *rig.cli.listing.lock().unwrap() = listing.to_owned();
+        let error = rig.pool.acquire(&request("fogon-a")).await.err();
+        assert!(error.is_some(), "{listing:?} was adopted");
+        assert!(rig.pool.running().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_existing_sandbox_that_also_mounts_another_project_is_refused() {
+    let rig = rig(4, 15 * MIN);
+    rig.cli
+        .existing
+        .lock()
+        .unwrap()
+        .insert("fogon-a".to_owned());
+    *rig.cli.listing.lock().unwrap() =
+        r#"[{"name":"fogon-a","workspaces":["/w/fogon-a","/w/fogon-b"]}]"#.to_owned();
+    let error = rig.pool.acquire(&request("fogon-a")).await.err().unwrap();
+    assert!(error.0.contains("/w/fogon-b"), "{error}");
 }

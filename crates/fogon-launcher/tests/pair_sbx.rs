@@ -296,6 +296,7 @@ async fn a_run_directory_outside_its_own_project_folder_is_refused_before_any_sa
     cross.cwd = dir.join("workspaces/beta/T-1");
     for bad in [
         cross.cwd.clone(),
+        dir.join("workspaces/alpha/../beta/T-1"),
         dir.join("workspaces"),
         PathBuf::from("/elsewhere"),
     ] {

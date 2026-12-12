@@ -78,7 +78,7 @@ impl SbxLauncher {
         host_env: &dyn Fn(&str) -> Option<String>,
         fallback_id: &str,
     ) -> Result<SbxPlan, String> {
-        if !invocation.cwd.starts_with(&self.workspaces) {
+        if !invocation.cwd.starts_with(&self.workspaces) || has_parent_dir(&invocation.cwd) {
             return Err(format!(
                 "the run directory {} is outside {}, the only host path the sandboxes see",
                 invocation.cwd.display(),
@@ -413,7 +413,7 @@ impl Launcher for PairSbxLauncher {
         let request = self.request(owner).map_err(LaunchError)?;
         // The run directory must be inside the folder the sandbox mounts: another project's
         // directory would not exist there, and must never be reached by this one.
-        if !invocation.cwd.starts_with(&request.mount) {
+        if !invocation.cwd.starts_with(&request.mount) || has_parent_dir(&invocation.cwd) {
             return Err(LaunchError(format!(
                 "the run directory {} is not inside the folder {} of the project {}",
                 invocation.cwd.display(),
@@ -444,4 +444,11 @@ pub fn gateway_rules(port: u16) -> Vec<String> {
         .iter()
         .map(|host| format!("{host}:{port}"))
         .collect()
+}
+
+/// A path with a `..` component: compared component by component it could look inside a folder
+/// it is not in.
+fn has_parent_dir(path: &Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
 }
