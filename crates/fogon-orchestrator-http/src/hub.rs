@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use fogon_core::work::application::{DomainEvent, EventBus};
+use fogon_core::work::domain::{RunId, TicketKey, WorkspaceName};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 
@@ -18,12 +19,22 @@ pub(crate) const BACKLOG: usize = 256;
 /// How many streams may be open at once.
 pub(crate) const MAX_STREAMS: usize = 32;
 
+/// What an event is about: the thing whose workspace decides who may see it (D140).
+#[derive(Debug, Clone)]
+pub(crate) enum Subject {
+    Ticket(TicketKey),
+    Run(RunId),
+    /// An event that names its workspace itself (a runtime's).
+    Workspace(WorkspaceName),
+}
+
 /// One event of the log; `data` is one line of JSON.
 #[derive(Debug)]
 pub(crate) struct Logged {
     pub(crate) seq: u64,
     pub(crate) kind: &'static str,
     pub(crate) data: String,
+    pub(crate) subject: Subject,
 }
 
 /// How a new stream starts.
@@ -130,7 +141,7 @@ impl EventHub {
     }
 
     /// Adds an event under the lock, so the order is the log's. Returns its seq.
-    pub(crate) fn append(&self, kind: &'static str, data: &Value) -> u64 {
+    pub(crate) fn append(&self, kind: &'static str, data: &Value, subject: Subject) -> u64 {
         let mut inner = self.lock();
         let seq = inner.next_seq;
         inner.next_seq += 1;
@@ -138,6 +149,7 @@ impl EventHub {
             seq,
             kind,
             data: data.to_string(),
+            subject,
         });
         inner.ring.push_back(event.clone());
         if inner.ring.len() > RING {
@@ -232,15 +244,31 @@ pub(crate) fn event_json(event: &DomainEvent) -> Value {
         DomainEvent::RunStarted { run } | DomainEvent::ProblemReported { run } => {
             json!({"type": kind, "run": run.to_string()})
         }
-        DomainEvent::RuntimeOnline { runtime } | DomainEvent::RuntimeOffline { runtime } => {
-            json!({"type": kind, "runtime": runtime})
+        DomainEvent::RuntimeOnline { runtime, workspace }
+        | DomainEvent::RuntimeOffline { runtime, workspace } => {
+            json!({"type": kind, "runtime": runtime, "workspace": workspace.as_str()})
         }
+    }
+}
+
+/// What an event is about.
+fn subject_of(event: &DomainEvent) -> Subject {
+    match event {
+        DomainEvent::TicketCreated { ticket }
+        | DomainEvent::TicketStatusChanged { ticket, .. }
+        | DomainEvent::MessageAdded { ticket, .. }
+        | DomainEvent::RunQueued { ticket, .. } => Subject::Ticket(ticket.clone()),
+        DomainEvent::RunStarted { run }
+        | DomainEvent::RunFinished { run, .. }
+        | DomainEvent::ProblemReported { run } => Subject::Run(run.clone()),
+        DomainEvent::RuntimeOnline { workspace, .. }
+        | DomainEvent::RuntimeOffline { workspace, .. } => Subject::Workspace(workspace.clone()),
     }
 }
 
 impl EventBus for EventHub {
     fn publish(&self, event: DomainEvent) {
-        self.append(event.name(), &event_json(&event));
+        self.append(event.name(), &event_json(&event), subject_of(&event));
     }
 }
 
@@ -298,6 +326,7 @@ mod tests {
     fn runtime_events_name_the_runtime() {
         let json = event_json(&DomainEvent::RuntimeOnline {
             runtime: "mac".to_owned(),
+            workspace: WorkspaceName::default(),
         });
         assert_eq!(
             (json["type"].as_str(), json["runtime"].as_str()),
@@ -305,7 +334,9 @@ mod tests {
         );
         let json = event_json(&DomainEvent::RuntimeOffline {
             runtime: "mac".to_owned(),
+            workspace: WorkspaceName::new("acme").expect("name"),
         });
+        assert_eq!(json["workspace"], "acme");
         assert_eq!(json["type"], "runtime.offline");
     }
 

@@ -12,6 +12,7 @@ use fogon_core::work::application::{
 };
 use fogon_core::work::domain::{
     Message, Project, Run, RunEvent, RunId, RunStatus, Ticket, TicketKey, TicketStatus,
+    WorkspaceName,
 };
 use serde_json::Value;
 
@@ -158,6 +159,12 @@ fn domain_event(frame: &StreamEvent) -> Option<DomainEvent> {
     let text = |name: &str| frame.data.get(name).and_then(Value::as_str);
     let key = |name: &str| text(name).and_then(|value| value.parse::<TicketKey>().ok());
     let run = || text("run").map(|id| RunId::new(id.to_owned()));
+    // An older server names no workspace: it has only `default`.
+    let workspace = || {
+        text("workspace")
+            .and_then(|name| WorkspaceName::new(name).ok())
+            .unwrap_or_default()
+    };
     Some(match frame.event.as_str() {
         "ticket.created" => DomainEvent::TicketCreated {
             ticket: key("ticket")?,
@@ -183,9 +190,11 @@ fn domain_event(frame: &StreamEvent) -> Option<DomainEvent> {
         "problem.reported" => DomainEvent::ProblemReported { run: run()? },
         "runtime.online" => DomainEvent::RuntimeOnline {
             runtime: text("runtime")?.to_owned(),
+            workspace: workspace(),
         },
         "runtime.offline" => DomainEvent::RuntimeOffline {
             runtime: text("runtime")?.to_owned(),
+            workspace: workspace(),
         },
         _ => return None,
     })

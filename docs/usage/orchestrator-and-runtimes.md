@@ -37,6 +37,39 @@ token is printed alone on stdout and its id on stderr. `--kind user` makes a tok
 for an admin one); `fogon orchestrator token revoke <id> --orchestrator <url>` revokes any token. `--expires` takes
 `90s`, `30m`, `2h` or `7d` and only applies to registration tokens.
 
+## Workspaces and the API paths
+
+An orchestrator holds one or more **workspaces** (D140): every project, ticket, run, runtime and token belongs to one,
+and a token of a workspace reaches nothing of another. A fresh orchestrator has only `default`, and everything that
+existed before workspaces lives there.
+
+The user and admin routes live under `/v1/workspaces/{ws}/`:
+
+| Path | What |
+| --- | --- |
+| `/v1/workspaces/{ws}/projects`, `.../projects/{project}`, `.../projects/{project}/tickets`, `.../projects/{project}/messages` | Projects, their tickets, and the message that starts a thread |
+| `/v1/workspaces/{ws}/tickets/{key}` (and `/messages`, `/cancel`, `/runs`), `.../runs/{run}/events` | A ticket, its thread and runs, a run's events |
+| `/v1/workspaces/{ws}/runtimes` (and `/{runtime}`, `/tokens`), `.../tokens` (and `/{id}`) | The registry, and the tokens (admin) |
+| `/v1/workspaces/{ws}/stats`, `.../events` | Runs by project, and the event stream |
+| `GET /v1/workspaces`, `POST /v1/workspaces` | List the workspaces; create one (operator only, body `{"name": "acme"}`) |
+
+- **Alias.** The old paths without the prefix (`/v1/projects`, `/v1/tickets/{key}`, ...) stay and mean "my own
+  workspace": the workspace of the token, or `default` for the operator's. Existing clients keep working unchanged.
+- **The wall.** A token that is not the operator's and names another workspace gets `404 not_found`, exactly as for a
+  workspace that does not exist, so nobody learns which others exist. A project, ticket, run, runtime or token of
+  another workspace is also `404`; lists (projects, runtimes, stats, the event stream) show only the workspace's own.
+  Only `PUT .../projects/{name}` answers differently when the name is taken by a project of another workspace: `409
+  conflict`, because project names are unique per orchestrator (D148).
+- **The operator** may use any existing workspace in the path, and mints tokens for it:
+  `POST /v1/workspaces/acme/tokens` with `{"label": "boss", "admin": true}`. Its alias is `default`. `GET /v1/workspaces`
+  lists all workspaces for the operator and only their own for anybody else; `POST /v1/workspaces` is `403` for them.
+- **Runtimes** have no workspace in their paths (`/v1/runtime/*`, `/v1/runs/{run}/start|events|tools|complete`): a
+  runtime belongs to the workspace of its registration token, and only receives runs, and only touches runs, of it.
+
+The Rust client (`fogon-orchestrator-client`) uses the alias paths unless `UserClient::with_workspace(...)` is set;
+`workspaces()` and `create_workspace(name)` call the workspace routes. The contract is
+`.fogon/contracts/orchestrator.yaml` (1.1.0).
+
 ## 3. Register and serve the runtime (on the runtime's machine)
 
 ```sh

@@ -34,6 +34,7 @@ pub struct World {
     pub hub: Arc<EventHub>,
     pub admin: String,
     pub user: String,
+    pub operator: String,
 }
 
 pub async fn world_with(long_poll_ms: u64) -> World {
@@ -66,6 +67,11 @@ pub async fn world_with(long_poll_ms: u64) -> World {
         .await
         .expect("user")
         .secret;
+    let operator = auth
+        .issue(TokenKind::Operator, "operator", None)
+        .await
+        .expect("operator")
+        .secret;
     let api = OrchestratorApi::new(plane.clone(), auth.clone(), waker, hub.clone())
         .with_long_poll_ms(long_poll_ms);
     let router = api.router();
@@ -87,6 +93,7 @@ pub async fn world_with(long_poll_ms: u64) -> World {
         hub,
         admin,
         user,
+        operator,
     }
 }
 

@@ -84,11 +84,12 @@ fn the_project_wire_shape_carries_the_workspace_and_defaults_it_when_absent() {
     let project = Project::try_from(dto).expect("domain");
     assert_eq!(project.workspace, WorkspaceName::default());
 
-    // A peer that does not know the field reads a new payload: serde ignores unknown fields.
+    // The contract declares the field (1.1): it is always sent, `default` included, and a peer
+    // that does not know it ignores it.
     let default = ProjectDto::from(&project);
     assert_eq!(default.workspace, "default");
     let json = serde_json::to_value(&default).expect("json");
-    assert!(json.get("workspace").is_none(), "{json}");
+    assert_eq!(json["workspace"], "default");
     assert_eq!(
         Project::try_from(serde_json::from_value::<ProjectDto>(json).expect("dto"))
             .expect("domain"),
@@ -101,4 +102,89 @@ fn the_project_wire_shape_carries_the_workspace_and_defaults_it_when_absent() {
         Project::try_from(bad),
         Err(DomainError::Invalid(_))
     ));
+}
+
+fn post(harness: &Harness, project: &str) -> Posted {
+    block_on(harness.plane.post_message(PostMessage {
+        project: project.to_owned(),
+        ticket: None,
+        text: "work".to_owned(),
+        submission_id: None,
+        origin: Origin::Chat,
+    }))
+    .expect("post")
+}
+
+#[test]
+fn what_belongs_to_another_workspace_answers_as_if_it_did_not_exist() {
+    let harness = Harness::new();
+    block_on(harness.plane.create_workspace(team())).expect("create");
+    block_on(
+        harness
+            .plane
+            .apply_project(project("crew", "CREW").in_workspace(team())),
+    )
+    .expect("apply");
+    let own = post(&harness, "crew");
+    let default = WorkspaceName::default();
+    let run = own.run.expect("a run").id;
+    let key = own.ticket.key;
+
+    assert!(block_on(harness.plane.project_in(&team(), "crew")).is_ok());
+    assert!(block_on(harness.plane.ticket_in(&team(), &key)).is_ok());
+    assert!(block_on(harness.plane.run_in(&team(), &run)).is_ok());
+    assert!(matches!(
+        block_on(harness.plane.project_in(&default, "crew")),
+        Err(WorkError::NotFound {
+            kind: "project",
+            ..
+        })
+    ));
+    assert!(matches!(
+        block_on(harness.plane.ticket_in(&default, &key)),
+        Err(WorkError::NotFound { kind: "ticket", .. })
+    ));
+    assert!(matches!(
+        block_on(harness.plane.run_in(&default, &run)),
+        Err(WorkError::NotFound { kind: "run", .. })
+    ));
+    assert_eq!(
+        block_on(harness.plane.workspace_of_ticket(&key)).expect("ws"),
+        Some(team())
+    );
+    assert_eq!(
+        block_on(harness.plane.workspace_of_run(&run)).expect("ws"),
+        Some(team())
+    );
+}
+
+#[test]
+fn lists_and_stats_are_of_one_workspace() {
+    let harness = Harness::new();
+    block_on(harness.plane.create_workspace(team())).expect("create");
+    block_on(
+        harness
+            .plane
+            .apply_project(project("crew", "CREW").in_workspace(team())),
+    )
+    .expect("apply");
+    let default_name = block_on(harness.plane.projects())
+        .expect("projects")
+        .iter()
+        .find(|p| p.workspace == WorkspaceName::default())
+        .map(|p| p.name.clone())
+        .expect("a project of default");
+    post(&harness, "crew");
+    post(&harness, &default_name);
+    let names = |projects: Vec<Project>| projects.into_iter().map(|p| p.name).collect::<Vec<_>>();
+    assert_eq!(
+        names(block_on(harness.plane.projects_in(&team())).expect("projects")),
+        ["crew"]
+    );
+    let stats = block_on(harness.plane.stats_in(&team())).expect("stats");
+    assert_eq!(
+        stats.iter().map(|s| s.project.as_str()).collect::<Vec<_>>(),
+        ["crew"]
+    );
+    assert_eq!(block_on(harness.plane.stats()).expect("stats").len(), 2);
 }

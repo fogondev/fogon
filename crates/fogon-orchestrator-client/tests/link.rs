@@ -16,7 +16,7 @@ use fogon_core::work::application::{
 };
 use fogon_core::work::domain::{
     AgentProfile, ClaimRequest, DomainError, EventKind, KeyPrefix, Origin, Project, RunEvent,
-    RunId, RunStatus, TicketStatus,
+    RunId, RunStatus, TicketStatus, WorkspaceName,
 };
 use fogon_core::work::runtime::RuntimeLink;
 use fogon_core::work::testing::{FixedClock, InMemoryAuthStore, InMemoryWorkStore, SequentialIds};
@@ -29,6 +29,8 @@ struct Server {
     url: String,
     admin: String,
     user: String,
+    operator: String,
+    auth_store: Arc<InMemoryAuthStore>,
     clock: Arc<FixedClock>,
     auth: AuthService,
 }
@@ -46,8 +48,9 @@ async fn serve() -> Server {
         waker: waker.clone(),
         prompts: Arc::new(EmptyPromptSource),
     });
+    let auth_store = Arc::new(InMemoryAuthStore::default());
     let auth = AuthService::new(
-        Arc::new(InMemoryAuthStore::default()),
+        auth_store.clone(),
         Arc::new(Sha256Tokens),
         clock.clone(),
         ids,
@@ -59,6 +62,11 @@ async fn serve() -> Server {
         .secret;
     let user = auth
         .issue(TokenKind::User, "app", None)
+        .await
+        .unwrap()
+        .secret;
+    let operator = auth
+        .issue(TokenKind::Operator, "operator", None)
         .await
         .unwrap()
         .secret;
@@ -82,6 +90,8 @@ async fn serve() -> Server {
         url,
         admin,
         user,
+        operator,
+        auth_store,
         clock,
         auth,
     }
@@ -437,4 +447,77 @@ async fn a_project_with_its_repos_and_full_profile_round_trips() {
     assert_eq!(applied, project);
     let listed = user.projects().await.unwrap();
     assert!(listed.contains(&project), "{listed:?}");
+}
+
+#[tokio::test]
+async fn a_client_with_a_workspace_uses_its_namespace_and_never_reaches_another() {
+    let s = serve().await;
+    let acme = WorkspaceName::new("acme").unwrap();
+    // The operator creates the workspace (twice is the same one) and sees them all.
+    let operator = UserClient::new(&s.url, &s.operator).unwrap();
+    assert_eq!(
+        operator.create_workspace("acme").await.unwrap().name,
+        "acme"
+    );
+    assert_eq!(
+        operator.create_workspace("acme").await.unwrap().name,
+        "acme"
+    );
+    s.auth_store.add_workspace(&acme);
+    let names: Vec<String> = operator
+        .workspaces()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|w| w.name)
+        .collect();
+    assert_eq!(names, ["acme", "default"]);
+    // It mints an admin for acme through acme's namespace and applies a project there.
+    let operator_in_acme = UserClient::new(&s.url, &s.operator)
+        .unwrap()
+        .with_workspace(acme.clone());
+    assert_eq!(operator_in_acme.workspace(), Some(&acme));
+    let minted = operator_in_acme.create_token("boss", true).await.unwrap();
+    let boss = UserClient::new(&s.url, &minted.token)
+        .unwrap()
+        .with_workspace(acme.clone());
+    let project = Project::new(
+        "crew",
+        KeyPrefix::new("CREW").unwrap(),
+        AgentProfile::new("claude-code"),
+    );
+    let applied = boss.apply_project(&project).await.unwrap();
+    assert_eq!(applied.workspace, acme);
+    let made = boss.post_message(&say("crew", "hello")).await.unwrap();
+    assert_eq!(made.ticket.key.to_string(), "CREW-1");
+    assert_eq!(boss.tickets("crew", None, 10).await.unwrap().len(), 1);
+    assert_eq!(
+        boss.projects()
+            .await
+            .unwrap()
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["crew"]
+    );
+    assert_eq!(boss.workspaces().await.unwrap().len(), 1);
+    // Without a workspace the client keeps using the alias: the token's own, as before.
+    let alias = UserClient::new(&s.url, &minted.token).unwrap();
+    assert_eq!(alias.projects().await.unwrap().len(), 1);
+    // A client of default naming acme, and the reverse, meet a wall.
+    let outsider = UserClient::new(&s.url, &s.user)
+        .unwrap()
+        .with_workspace(acme.clone());
+    assert!(matches!(
+        outsider.projects().await,
+        Err(WorkError::NotFound { .. })
+    ));
+    let key = made.ticket.key;
+    assert!(matches!(
+        UserClient::new(&s.url, &s.user).unwrap().ticket(&key).await,
+        Err(WorkError::NotFound { .. })
+    ));
+    // And only the operator creates workspaces.
+    let member = UserClient::new(&s.url, &s.admin).unwrap();
+    assert!(member.create_workspace("mine").await.is_err());
 }
