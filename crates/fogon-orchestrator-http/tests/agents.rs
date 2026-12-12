@@ -819,3 +819,77 @@ async fn a_project_keeps_its_guardrails_and_a_claim_carries_the_merged_ones() {
     assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{:?}", bad.body);
     assert!(bad.body.to_string().contains("guardrails.network.allow[0]"));
 }
+
+#[tokio::test]
+async fn the_sandbox_image_is_created_edited_read_back_cleared_and_validated() {
+    let w = world().await;
+    let made = w
+        .call(
+            Method::POST,
+            "/v1/agents",
+            &w.admin,
+            Some(json!({"name": "gpu", "sandbox": {"image": "fogon-sandbox:gpu"}})),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
+    assert_eq!(made.body["sandbox"]["image"], "fogon-sandbox:gpu");
+
+    // An agent made without one has none, and the key is not on the wire at all.
+    create(&w, "plain").await;
+    let plain = w.call(Method::GET, "/v1/agents/plain", &w.user, None).await;
+    assert!(plain.body.get("sandbox").is_none(), "{:?}", plain.body);
+
+    let put = |sandbox: Value| {
+        Some(json!({
+            "name": "gpu", "profile": {"provider": "claude-code"}, "sandbox": sandbox
+        }))
+    };
+    let edited = w
+        .call(
+            Method::PUT,
+            "/v1/agents/gpu",
+            &w.admin,
+            put(json!({"image": "team/img:2"})),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{:?}", edited.body);
+    assert_eq!(edited.body["sandbox"]["image"], "team/img:2");
+
+    for bad in ["two words", "--rm", ""] {
+        let refused = w
+            .call(
+                Method::PUT,
+                "/v1/agents/gpu",
+                &w.admin,
+                put(json!({"image": bad})),
+            )
+            .await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{bad:?}: {:?}",
+            refused.body
+        );
+        assert!(
+            refused.body["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("sandbox.image")),
+            "{:?}",
+            refused.body
+        );
+    }
+    let still = w.call(Method::GET, "/v1/agents/gpu", &w.user, None).await;
+    assert_eq!(still.body["sandbox"]["image"], "team/img:2");
+
+    // A whole-agent edit without the sandbox clears it: the body is the whole agent.
+    let cleared = w
+        .call(
+            Method::PUT,
+            "/v1/agents/gpu",
+            &w.admin,
+            Some(json!({"name": "gpu", "profile": {"provider": "claude-code"}})),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{:?}", cleared.body);
+    assert!(cleared.body.get("sandbox").is_none(), "{:?}", cleared.body);
+}

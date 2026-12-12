@@ -207,6 +207,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_talk_settings(),
         add_secrets(),
         add_ticket_proposals(),
+        add_agent_sandbox_image(),
     ]
 }
 
@@ -230,6 +231,21 @@ fn add_work_tables() -> Migration {
         version: 20,
         name: "add_work_tables",
         statements,
+    }
+}
+
+/// Migration 36: the sandbox image of agents (S4, T3.7, D153): one nullable text column on
+/// `work_agents` (null: the machine's image). Version 35 belongs to another task of the same
+/// release train. Additive: no pre-migration backup, but a build that does not know this migration
+/// refuses the file (`NewerSchema`).
+fn add_agent_sandbox_image() -> Migration {
+    Migration {
+        version: 36,
+        name: "add_agent_sandbox_image",
+        statements: vec![add_to(
+            WorkAgents::Table,
+            null_text_col(WorkAgents::SandboxImage),
+        )],
     }
 }
 

@@ -94,8 +94,8 @@ Reads need a member's token, writes an admin's; another workspace's agent is `40
 | Route | What |
 | --- | --- |
 | `GET /agents`, `GET /agents/{agent}` | The agents, by name; one agent |
-| `POST /agents` | Create from a template: `{"name", "template"?, "instructions"?, "profile"?, "skills"?, "max_parallel_runs"?, "talk"?}`. `201`; unknown template `404`; name taken `409` |
-| `PUT /agents/{agent}` | A full edit of an agent that exists (`404` otherwise; `name` must be the path's). The `template` of the body is ignored: an edit never changes it |
+| `POST /agents` | Create from a template: `{"name", "template"?, "instructions"?, "profile"?, "skills"?, "max_parallel_runs"?, "talk"?, "sandbox"?}` (`sandbox` is `{"image"}`: the image its sandboxes start from, the machine's when absent; a bad one is `400`). `201`; unknown template `404`; name taken `409` |
+| `PUT /agents/{agent}` | A full edit of an agent that exists (`404` otherwise; `name` must be the path's). The `template` of the body is ignored: an edit never changes it. The body is the whole agent: without `sandbox` the image is cleared |
 | `DELETE /agents/{agent}` | `204`; `409` while a project has it as its default |
 | `GET /agent-templates` | `{"templates": [{"name", "description"}]}` |
 | `GET /projects/{project}/agents` | The agents assigned to a project |
@@ -220,13 +220,18 @@ private key lives where the token does (keychain, else the systemd credential `f
 
 In local mode with the `sbx` launcher (D141) every (workspace, agent, project) pair has its own microVM:
 
-- It is made on the pair's first run, from the template of `sandbox.yaml` (`template`), mounting only
+- It is made on the pair's first run, from the agent's `sandbox.image` when it has one (D153) and else from the template
+  of `sandbox.yaml` (`template`, the machine's image), mounting only
   `<workspaces>/<project>`. Two runs of the same agent in projects A and B, even at once, run in two sandboxes: A
   cannot read B's checkouts, and B's run secrets travel in the env file of B's run alone.
 - The name is `<prefix><workspace>-<agent>-<project>-<hash>`: the readable part is cut to fit 63 characters and the
   hash of the three names keeps `a-b` + `c` apart from `a` + `b-c`.
 - The project's `before_start` script runs once, when the sandbox is made; a failure removes the sandbox so the next
   run starts over. (Projects cannot declare one yet: T4.2.)
+- Changing the agent's image never touches a sandbox with a run in it. The next run that finds the sandbox idle (stopped
+  or not) removes it with `sbx rm -f` and makes it again from the new image, `before_start` included; one that cannot be
+  removed fails the run rather than use the old image. The task a runtime claims carries `sandbox_image` (absent: the
+  machine's).
 - A sandbox with no run for `idle_stop_minutes` (default 15; 0 never) is stopped, not removed; the next run starts it
   again with its disk intact.
 - At most `max_vms` (default 4, 1 to 64) run at once. A new pair that finds the cap reached stops the least recently
@@ -235,7 +240,7 @@ In local mode with the `sbx` launcher (D141) every (workspace, agent, project) p
   `max_vms`.
 
 Both keys go in `~/.fogon/sandbox.yaml`. The pool's state is in memory: after a restart a sandbox that already exists is
-adopted on its first use (without `before_start`), and the ones left running are not tracked until used. The
+adopted on its first use (without `before_start`, and taken to be from the image of that run), and the ones left running are not tracked until used. The
 `docker` launcher is unchanged: one container per run.
 
 If a runtime is killed, its runs are marked `lost` once their lease (60 s without a heartbeat) lapses.

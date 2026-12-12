@@ -62,6 +62,7 @@ fn declared_agent(text: &str, model: &str) -> DeclaredAgent {
         max_parallel_runs: None,
         talk: TalkConfig::default(),
         guardrails: Guardrails::default(),
+        sandbox_image: None,
     }
 }
 
@@ -136,6 +137,7 @@ impl DeclarativeTarget for Fake {
         made.max_parallel_runs = overrides.max_parallel_runs.or(Some(3));
         made.talk = overrides.talk.unwrap_or_default();
         made.guardrails = overrides.guardrails.unwrap_or_default();
+        made.sandbox_image = overrides.sandbox_image;
         made.template = Some(template.unwrap_or("generic").to_owned());
         state.agents.push(made.clone());
         Ok(made)
@@ -671,4 +673,60 @@ async fn an_agent_in_the_file_without_guardrails_has_none() {
     let bare = file(vec![declared_agent("dev", "sonnet")], Vec::new());
     apply_declared(&bare, &fake, "test").await.unwrap();
     assert!(fake.0.lock().unwrap().agents[0].guardrails.is_empty());
+}
+
+#[tokio::test]
+async fn the_sandbox_image_is_applied_planned_exported_and_cleared_by_leaving_it_out() {
+    let fake = Fake::default();
+    let mut dev = declared_agent("dev", "sonnet");
+    dev.sandbox_image = Some("fogon-sandbox:gpu".to_owned());
+    let declared = file(vec![dev], Vec::new());
+
+    // A new agent is made with the image, and applying again plans nothing.
+    apply_declared(&declared, &fake, "test").await.unwrap();
+    assert_eq!(
+        fake.0.lock().unwrap().agents[0].sandbox_image.as_deref(),
+        Some("fogon-sandbox:gpu")
+    );
+    assert!(plan(&declared, &fake).await.changes.is_empty());
+    let exported = export_declared(&WorkspaceName::default(), &fake)
+        .await
+        .unwrap();
+    assert_eq!(exported, declared.clone().canonical());
+
+    // Changing it is a plan that names the field.
+    let mut changed = declared.clone();
+    changed.agents[0].sandbox_image = Some("team/img:2".to_owned());
+    let planned = plan(&changed, &fake).await;
+    assert_eq!(planned.changes.len(), 1, "{}", planned.render());
+    assert!(
+        planned.changes[0]
+            .fields
+            .iter()
+            .any(|f| f.name == "sandbox.image"),
+        "{}",
+        planned.render()
+    );
+    apply_declared(&changed, &fake, "test").await.unwrap();
+    assert_eq!(
+        fake.0.lock().unwrap().agents[0].sandbox_image.as_deref(),
+        Some("team/img:2")
+    );
+
+    // The file is the whole agent: without the image, the machine's is used again.
+    let bare = file(vec![declared_agent("dev", "sonnet")], Vec::new());
+    apply_declared(&bare, &fake, "test").await.unwrap();
+    assert_eq!(fake.0.lock().unwrap().agents[0].sandbox_image, None);
+}
+
+#[tokio::test]
+async fn an_agent_with_no_image_plans_and_exports_exactly_as_before() {
+    let fake = Fake::default();
+    let declared = file(vec![declared_agent("dev", "sonnet")], Vec::new());
+    apply_declared(&declared, &fake, "test").await.unwrap();
+    assert!(plan(&declared, &fake).await.changes.is_empty());
+    let exported = export_declared(&WorkspaceName::default(), &fake)
+        .await
+        .unwrap();
+    assert_eq!(exported.agents[0].sandbox_image, None);
 }

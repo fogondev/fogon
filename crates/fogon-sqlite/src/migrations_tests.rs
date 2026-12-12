@@ -139,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 34);
+    assert_eq!(applied.len(), 35);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -168,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (35, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (37, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -185,8 +185,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 35,
-            supported: 34,
+            found: 37,
+            supported: 36,
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -528,7 +528,7 @@ async fn migration_20_adds_the_work_tables_and_keeps_every_existing_row() {
     let mut conn = raw(&path).await;
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(34, "add_ticket_proposals".into()))
+        Some(&(36, "add_agent_sandbox_image".into()))
     );
     for table in [
         "work_projects",
@@ -1039,7 +1039,7 @@ async fn migration_27_assigns_each_default_agent_and_gives_it_the_tickets_of_its
         .expect("migrate to v27");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(34, "add_ticket_proposals".into()))
+        Some(&(36, "add_agent_sandbox_image".into()))
     );
     assert_eq!(columns(path.clone()).await, before, "nothing else moved");
 
@@ -1126,7 +1126,7 @@ async fn migration_28_adds_the_audit_log_and_keeps_what_was_there() {
         .expect("migrate to v28");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(34, "add_ticket_proposals".into()))
+        Some(&(36, "add_agent_sandbox_image".into()))
     );
     let mut conn = raw(&path).await;
     for name in ["audit_log", "idx_audit_log_workspace"] {
@@ -1213,7 +1213,7 @@ async fn migration_29_adds_the_guardrails_columns_and_keeps_what_was_there() {
         .expect("migrate to v29");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(34, "add_ticket_proposals".into()))
+        Some(&(36, "add_agent_sandbox_image".into()))
     );
     let mut conn = raw(&path).await;
     for table in ["work_agents", "work_projects"] {
@@ -1278,7 +1278,7 @@ async fn migration_30_adds_the_conversation_tables_and_keeps_what_was_there() {
         .expect("migrate to v30");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(34, "add_ticket_proposals".into()))
+        Some(&(36, "add_agent_sandbox_image".into()))
     );
     let mut conn = raw(&path).await;
     for table in ["work_conversations", "work_conversation_messages"] {
@@ -1354,7 +1354,7 @@ async fn migration_33_adds_runtime_keys_and_the_secrets_table_and_keeps_what_was
         .expect("migrate to v29");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(34, "add_ticket_proposals".into()))
+        Some(&(36, "add_agent_sandbox_image".into()))
     );
     let runtime = store.runtime("rt-1").await.expect("read").expect("kept");
     assert_eq!(
@@ -1406,7 +1406,7 @@ async fn migration_34_adds_proposals_and_the_two_links_and_keeps_what_was_there(
     let _store = crate::SqliteWorkStore::open(&path).await.expect("migrate");
     assert_eq!(
         versions(&path).await.last(),
-        Some(&(34, "add_ticket_proposals".into()))
+        Some(&(36, "add_agent_sandbox_image".into()))
     );
     let mut conn = raw(&path).await;
     let columns: Vec<String> =
@@ -1455,4 +1455,51 @@ async fn migration_34_adds_proposals_and_the_two_links_and_keeps_what_was_there(
         !old.agent_deleted,
         "a conversation from before is not marked"
     );
+}
+
+/// Migration 36: the nullable `sandbox_image` column of agents; an agent from before reads it as
+/// none (the machine's image), and one written after keeps what it was given.
+#[tokio::test]
+async fn migration_36_adds_the_agent_sandbox_image_and_old_agents_read_none() {
+    use fogon_core::work::application::WorkStore;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    {
+        let v34 = SqliteStateStore::open_with(&path, &migrations()[..34])
+            .await
+            .expect("open v34");
+        drop(v34);
+        let mut conn = raw(&path).await;
+        sqlx::query("INSERT INTO workspaces (name, created_at) VALUES ('default', 1) ON CONFLICT DO NOTHING")
+            .execute(&mut conn)
+            .await
+            .expect("workspace");
+        sqlx::query(
+            "INSERT INTO work_agents (workspace, name, instructions, provider, retry_lost, skills, talk_enabled, created_at, updated_at) VALUES ('default', 'dev', '', 'claude-code', 0, '', 0, 1, 1)",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("agent");
+    }
+    let store = crate::SqliteWorkStore::open(&path).await.expect("migrate");
+    assert_eq!(
+        versions(&path).await.last(),
+        Some(&(36, "add_agent_sandbox_image".into()))
+    );
+    let default = fogon_core::work::domain::WorkspaceName::default();
+    let name = fogon_core::work::domain::AgentName::new("dev").expect("name");
+    let mut agent = store
+        .agent(&default, &name)
+        .await
+        .expect("read")
+        .expect("kept");
+    assert_eq!(agent.sandbox_image, None);
+    agent.sandbox_image = Some("fogon-sandbox:dev".to_owned());
+    store.put_agent(&agent).await.expect("write");
+    let again = store
+        .agent(&default, &name)
+        .await
+        .expect("read")
+        .expect("there");
+    assert_eq!(again.sandbox_image.as_deref(), Some("fogon-sandbox:dev"));
 }

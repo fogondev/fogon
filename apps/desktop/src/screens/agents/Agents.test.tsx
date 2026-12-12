@@ -156,6 +156,7 @@ describe("editing an agent", () => {
           effort: "medium",
           max_parallel_runs: null,
           talk: { enabled: false },
+          sandbox: { image: null },
         },
       },
     ]);
@@ -186,6 +187,67 @@ describe("editing an agent", () => {
     expect(
       (within(panel).getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled,
     ).toBe(true);
+    expect(writes(sent)).toEqual([]);
+  });
+});
+
+describe("the sandbox image of an agent", () => {
+  const withImage = {
+    ...SEED,
+    agents: [
+      fakeAgent("reviewer", "default", { sandbox: { image: "fogon-sandbox:gpu" } }),
+      fakeAgent("helper", "default"),
+    ],
+    projects: [demo],
+  };
+
+  it("shows the image of the agent, and the machine's own when it has none", async () => {
+    mountFogond("/agents/reviewer", withImage);
+    const panel = await screen.findByRole("region", { name: "reviewer" });
+    const field = within(panel).getByLabelText("Sandbox image") as HTMLInputElement;
+    expect(field.value).toBe("fogon-sandbox:gpu");
+    cleanup();
+    mountFogond("/agents/helper", withImage);
+    const plain = await screen.findByRole("region", { name: "helper" });
+    const none = within(plain).getByLabelText("Sandbox image") as HTMLInputElement;
+    expect(none.value).toBe("");
+    expect(none.placeholder).toBe("The machine's image");
+    expect(within(plain).getByText(/next time the sandbox is idle/)).toBeTruthy();
+  });
+
+  it("saves a new image and clears it by emptying the field", async () => {
+    const user = userEvent.setup();
+    const { sent } = mountFogond("/agents/reviewer", withImage);
+    const panel = await screen.findByRole("region", { name: "reviewer" });
+    const field = within(panel).getByLabelText("Sandbox image");
+    await user.clear(field);
+    await user.type(field, "team/img:2");
+    await user.click(within(panel).getByRole("button", { name: "Save changes" }));
+    expect(await within(panel).findByText("Saved.")).toBeTruthy();
+    expect(writes(sent)[0]?.body).toMatchObject({ sandbox: { image: "team/img:2" } });
+    expect((within(panel).getByLabelText("Sandbox image") as HTMLInputElement).value).toBe(
+      "team/img:2",
+    );
+
+    await user.clear(within(panel).getByLabelText("Sandbox image"));
+    await user.click(within(panel).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(writes(sent)).toHaveLength(2));
+    expect(writes(sent)[1]?.body).toMatchObject({ sandbox: { image: null } });
+  });
+
+  it("does not save an image that is not one word", async () => {
+    const user = userEvent.setup();
+    const { sent } = mountFogond("/agents/reviewer", withImage);
+    const panel = await screen.findByRole("region", { name: "reviewer" });
+    const field = within(panel).getByLabelText("Sandbox image");
+    for (const bad of ["two words", "-rm"]) {
+      await user.clear(field);
+      await user.type(field, bad);
+      expect(within(panel).getByText(/one word/)).toBeTruthy();
+      expect(
+        (within(panel).getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+    }
     expect(writes(sent)).toEqual([]);
   });
 });

@@ -75,10 +75,17 @@
 # conversations (D152): they stay readable, `Conversation.agent_deleted` is true, a message or a decision answers
 # `409 agent_deleted`, a running turn is cancelled and a new agent with the same name does not take them. 1.10.0 added
 # them: new routes, schemas and fields, so a 1.9 client keeps working.
+#
+# The sandbox image of an agent (S4, T3.7, D153; 1.12.0, additive): `Agent`, `CreateAgentBody` and `EditAgentBody` carry an
+# optional `sandbox` with an `image`, and the claimed `Task` carries `sandbox_image`. Absent means the machine's own image.
+# The image is one word (no whitespace or control characters, not starting with `-`, at most 256 characters); a bad one is
+# refused `400`. A runtime whose launcher makes a sandbox per agent and project makes it from that image; an edit never
+# touches a sandbox with a run in it, and the next run that finds it idle makes it again from the new image. An older
+# runtime ignores the field. As every edit, `EditAgentBody` is the whole agent: without `sandbox` it clears the image.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.10.0
+  version: 1.12.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -2257,6 +2264,11 @@ components:
         effort: { type: string, enum: [low, medium, high], description: "The reasoning effort of its turns; the profile's own when absent." }
         budget_tokens: { type: integer, minimum: 1, description: "The input plus output tokens a conversation with it may spend over all its turns; 200000 when absent." }
 
+    AgentSandbox:
+      type: object
+      properties:
+        image: { type: string, minLength: 1, maxLength: 256, description: "The image its sandboxes start from; the machine's own when absent. One word, not starting with `-`." }
+
     Agent:
       type: object
       required: [workspace, name, profile, created_at, updated_at]
@@ -2269,6 +2281,7 @@ components:
         max_parallel_runs: { type: integer, minimum: 1, description: "The runs of it that may be active at once; no cap of its own when absent." }
         talk: { $ref: "#/components/schemas/TalkConfig" }
         guardrails: { $ref: "#/components/schemas/Guardrails" }
+        sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         template: { type: string, description: "The template it was created from; an edit never changes it." }
         created_at: { type: integer }
         updated_at: { type: integer }
@@ -2307,6 +2320,7 @@ components:
         max_parallel_runs: { type: integer, minimum: 1 }
         talk: { $ref: "#/components/schemas/TalkConfig" }
         guardrails: { $ref: "#/components/schemas/Guardrails" }
+        sandbox: { $ref: "#/components/schemas/AgentSandbox" }
 
     EditAgentBody:
       type: object
@@ -2319,6 +2333,7 @@ components:
         max_parallel_runs: { type: integer, minimum: 1 }
         talk: { $ref: "#/components/schemas/TalkConfig" }
         guardrails: { $ref: "#/components/schemas/Guardrails" }
+        sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         template: { type: string, description: "Ignored: an edit never changes the template." }
 
     AgentRef:
@@ -2604,6 +2619,7 @@ components:
         lease: { $ref: "#/components/schemas/Lease" }
         prompt: { $ref: "#/components/schemas/Prompt" }
         guardrails: { $ref: "#/components/schemas/Guardrails" }
+        sandbox_image: { type: string, description: "The image the agent's sandbox starts from; absent: the machine's own." }
 
     ClaimBody:
       type: object

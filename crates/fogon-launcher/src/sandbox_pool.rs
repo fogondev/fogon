@@ -6,9 +6,13 @@
 //! reached stops the least recently used idle sandbox, and is refused when every one has a run in
 //! it. A stopped sandbox keeps its disk and starts again on the next `sbx exec`.
 //!
-//! The state (which sandbox is running, when it was last used) lives in memory: after a restart
-//! the pool adopts a sandbox that already exists on first use, without preparing it again, and does
-//! not know about the ones it left running (they are stopped by `fogon sandbox down`, or by the
+//! A pair's sandbox is made from the image its agent names (`sandbox.image`), or the machine's.
+//! Changing the image never touches a sandbox with a run in it; the next run that finds it idle
+//! removes it and makes it again from the new image (the project's `before_start` runs again).
+//!
+//! The state (which sandbox is running, when it was last used, from which image) lives in memory: after a restart
+//! the pool adopts a sandbox that already exists on first use, without preparing it again and
+//! taking it to be from the image asked then, and does not know about the ones it left running (they are stopped by `fogon sandbox down`, or by the
 //! next restart of the machine).
 
 use std::collections::HashMap;
@@ -177,6 +181,8 @@ pub struct SandboxRequest {
 #[derive(Debug)]
 struct Entry {
     owner: String,
+    /// The image it was made from (taken as the asked one when it was adopted).
+    image: String,
     active: usize,
     last_used: Duration,
     running: bool,
@@ -289,6 +295,7 @@ impl SandboxPool {
             return Ok(lease);
         }
         self.stop_idle().await;
+        self.retire_if_image_changed(request).await?;
         let known = self.lock().contains_key(&request.name);
         if known {
             self.make_room().await?;
@@ -308,6 +315,7 @@ impl SandboxPool {
         let mut state = self.lock();
         let entry = state.entry(request.name.clone()).or_insert_with(|| Entry {
             owner: request.owner.clone(),
+            image: request.spec.template.clone(),
             active: 0,
             last_used: now,
             running: true,
@@ -336,12 +344,56 @@ impl SandboxPool {
         if !entry.running {
             return Ok(None);
         }
+        if entry.active == 0 && entry.image != request.spec.template {
+            // Idle with another image than the one asked: it is made again, under the admission.
+            return Ok(None);
+        }
+        // With a run in it the sandbox is kept as it is, whatever image is asked now.
         entry.active += 1;
         entry.last_used = self.clock.now();
         Ok(Some(Lease {
             pool: self.clone(),
             name: request.name.clone(),
         }))
+    }
+
+    /// Removes the sandbox of `request` when it is idle and was made from another image than the
+    /// one asked, so it is made again from the asked one. A sandbox with a run in it is left
+    /// alone; one that cannot be removed is never used with the old image.
+    async fn retire_if_image_changed(&self, request: &SandboxRequest) -> Result<(), PoolError> {
+        let was_running = {
+            let mut state = self.lock();
+            match state.get_mut(&request.name) {
+                Some(entry)
+                    if entry.owner == request.owner
+                        && entry.active == 0
+                        && entry.image != request.spec.template =>
+                {
+                    // Not running: no run can take it while it is being removed.
+                    std::mem::replace(&mut entry.running, false)
+                }
+                _ => return Ok(()),
+            }
+        };
+        match self
+            .cli
+            .run(&argv(&["rm", "-f", &request.name]), None)
+            .await
+        {
+            Ok(_) => {
+                self.lock().remove(&request.name);
+                Ok(())
+            }
+            Err(why) => {
+                if let Some(entry) = self.lock().get_mut(&request.name) {
+                    entry.running = was_running;
+                }
+                Err(PoolError(format!(
+                    "the sandbox {} could not be removed to make it again from the image {}: {why}",
+                    request.name, request.spec.template
+                )))
+            }
+        }
     }
 
     /// Stops the sandboxes that no run has used for the idle time.

@@ -18,7 +18,13 @@ import { type FormEvent, useState } from "react";
 import { useFogond } from "../../app/connection.tsx";
 import { ErrorText, isForbidden } from "../../app/projects.tsx";
 import { AgentMemory } from "./AgentMemory.tsx";
-import { type Agent, type AgentUpdate, agentsPath, useRefreshAgents } from "./data.ts";
+import {
+  type Agent,
+  type AgentUpdate,
+  agentsPath,
+  isSandboxImage,
+  useRefreshAgents,
+} from "./data.ts";
 import { useMemoryProposals } from "./memory.ts";
 
 /** The reasoning efforts an agent can ask for; "Default" leaves it to the provider. */
@@ -45,6 +51,7 @@ interface Draft {
   effort: string;
   cap: string;
   talk: "on" | "off";
+  image: string;
 }
 
 function draftOf(agent: Agent): Draft {
@@ -56,6 +63,7 @@ function draftOf(agent: Agent): Draft {
     effort: agent.profile.effort ?? "default",
     cap: agent.max_parallel_runs === null ? "" : String(agent.max_parallel_runs),
     talk: agent.talk.enabled ? "on" : "off",
+    image: agent.sandbox.image ?? "",
   };
 }
 
@@ -76,7 +84,12 @@ function capOf(text: string): number | null | undefined {
 
 function updateOf(draft: Draft): AgentUpdate | null {
   const cap = capOf(draft.cap);
-  if (cap === undefined || draft.provider.trim() === "") {
+  const image = draft.image.trim();
+  if (
+    cap === undefined ||
+    draft.provider.trim() === "" ||
+    (image !== "" && !isSandboxImage(image))
+  ) {
     return null;
   }
   return {
@@ -87,6 +100,7 @@ function updateOf(draft: Draft): AgentUpdate | null {
     effort: draft.effort === "default" ? null : draft.effort,
     max_parallel_runs: cap,
     talk: { enabled: draft.talk === "on" },
+    sandbox: { image: image === "" ? null : image },
   };
 }
 
@@ -124,6 +138,8 @@ function AgentForm({ state }: { state: AgentDraft }) {
   const { draft, change, save } = state;
   const capInvalid = capOf(draft.cap) === undefined;
   const providerMissing = draft.provider.trim() === "";
+  const image = draft.image.trim();
+  const imageInvalid = image !== "" && !isSandboxImage(image);
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
     state.submit();
@@ -232,6 +248,30 @@ function AgentForm({ state }: { state: AgentDraft }) {
             options={TALK}
           />
         </div>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="agent-image" className="text-body-sm text-ink-muted">
+          Sandbox image
+        </label>
+        <Input
+          id="agent-image"
+          value={draft.image}
+          placeholder="The machine's image"
+          onChange={(event) => change("image", event.target.value)}
+          aria-invalid={imageInvalid}
+          aria-describedby="agent-image-help"
+          autoComplete="off"
+          spellCheck={false}
+        />
+        {imageInvalid ? (
+          <FieldError id="agent-image-help">
+            Use one word with no spaces, not starting with a dash, or leave it empty.
+          </FieldError>
+        ) : (
+          <FieldHint id="agent-image-help">
+            What its sandboxes start from. A new image applies the next time the sandbox is idle.
+          </FieldHint>
+        )}
       </div>
       {save.isError ? (
         <Notice

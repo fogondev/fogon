@@ -103,7 +103,8 @@ failed, 2 on a usage error (a value that is empty or has a line break included).
 fogon agent ls [--project <name>]
 fogon agent show <name>
 fogon agent create <name> [--template generic] [--model <m>] [--effort <e>] [--talk-model <m>] [--talk-effort <e>]
-                   [--talk-budget <tokens>] [--instructions-file <path>]
+                   [--talk-budget <tokens>] [--sandbox-image <image>] [--instructions-file <path>]
+fogon agent update <name> (--sandbox-image <image> | --clear-sandbox-image)
 fogon agent rm <name>
 fogon agent templates
 fogon agent assign <agent> <project> [--default]
@@ -120,7 +121,10 @@ lists them) and records it; `--model`, `--effort` and `--instructions-file` repl
 `--talk-effort` and `--talk-budget` set how its conversations run (see [Conversations](conversations.md)): the model and
 effort of its turns (each falls back to the agent's own when left out) and the tokens a conversation may spend (200000
 when left out); `show` prints all three. The same three are `talk.model`, `talk.effort` and `talk.budget_tokens` in
-`fogond`'s agent routes (`null` clears one). `ls`
+`fogond`'s agent routes (`null` clears one). `--sandbox-image` sets the image the agent's sandboxes start from
+(`sandbox.image`: one word of at most 256 characters with no spaces, control characters or leading `-`; the machine's
+own image when left out, see [`fogon sandbox`](#fogon-sandbox)). `update` changes it later (`--clear-sandbox-image` goes
+back to the machine's) and touches nothing else of the agent; `show` prints it as `sandbox image`. `ls`
 prints one agent per line (name, template, provider, model); with `--project` only the ones assigned to it, the
 project's default marked `(default)`. `assign --default` also makes the agent the project's default, the one that
 takes its tickets unless one names another. `rm` and `unassign` are refused for a project's default agent: make
@@ -208,6 +212,8 @@ agents:
     max_parallel_runs: 2    # absent means no cap of its own
     talk:
       enabled: false
+    sandbox:                # optional; the machine's image when absent
+      image: "fogon-sandbox:dev"
     guardrails:             # optional, see guardrails.md
       commands:
         deny: ["git push --force"]
@@ -228,8 +234,8 @@ projects:
 What the file owns, and what it leaves alone:
 
 - **An agent it lists is owned whole**: `instructions`, `profile` (provider, model, effort, limits, runtime, label,
-  `retry_lost`), `skills`, `max_parallel_runs`, `talk` (`enabled`) and `guardrails` are set to what the file says (a
-  missing one means unset). The talk model, effort and budget are not in the file yet: apply and export leave them as
+  `retry_lost`), `skills`, `max_parallel_runs`, `talk` (`enabled`), `sandbox` (`image`) and `guardrails` are set to
+  what the file says (a missing one means unset: a file without `sandbox` puts the machine's image back). The talk model, effort and budget are not in the file yet: apply and export leave them as
   the orchestrator has them.
   `template` is informational.
 - **A project it lists owns `key_prefix` and `repos`.** `max_concurrent_runs`, `default_agent` and `agents` (the
@@ -270,6 +276,13 @@ The runtime keeps one Docker Sandboxes microVM per workspace, agent and project 
 first, and the runtime never claims more runs than it has sandboxes for). Settings live in `~/.fogon/sandbox.yaml` (see
 `sandbox/sandbox.example.yaml`). The runtime also adds the gateway rules, the mounts and the GitHub token to each
 sandbox it makes; the commands below only build the template and look at or remove sandboxes.
+
+An agent may name its own image (`sandbox.image`, set with `fogon agent create --sandbox-image`, `fogon agent update`,
+`fogon apply` or the Agents screen). Its pair sandboxes are made from it; an agent without one gets the `template` of
+`sandbox.yaml`, the machine's image. Changing the image never touches a sandbox with a run in it: the next run that
+finds it idle removes it and makes it again from the new image (the project's `before_start` runs again; the old
+sandbox's disk is gone). An unchanged image reuses the sandbox. The image must exist on the machine already (sandboxes
+are made with `--pull never`, see `fogon sandbox build`).
 
 ```sh
 fogon sandbox build                       # builds sandbox/Dockerfile and loads it into sbx (run from the repository root)

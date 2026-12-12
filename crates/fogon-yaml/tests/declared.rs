@@ -162,6 +162,7 @@ fn agent(instructions: &str) -> DeclaredAgent {
         max_parallel_runs: None,
         talk: TalkConfig::default(),
         guardrails: Guardrails::default(),
+        sandbox_image: None,
     }
 }
 
@@ -196,6 +197,7 @@ fn what_is_rendered_reads_back_the_same() {
     full.profile.limits_tokens = Some(9_000_000_000);
     full.max_parallel_runs = Some(4);
     full.talk.enabled = true;
+    full.sandbox_image = Some("fogon-sandbox:gpu".to_owned());
     let declared = file(vec![full]);
     let text = render_declared(&declared);
     assert_eq!(parse_declared("x", &text).unwrap(), declared, "{text}");
@@ -381,4 +383,39 @@ fn each_part_of_the_guardrails_round_trips_alone() {
         let text = render_declared(&declared);
         assert_eq!(parse_declared("x", &text).unwrap(), declared, "{text}");
     }
+}
+
+#[test]
+fn the_sandbox_image_of_an_agent_is_read_and_written_as_sandbox_image() {
+    let text = "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile:\n      provider: claude-code\n    sandbox:\n      image: fogon-sandbox:gpu\n  - name: plain\n    instructions: x\n    profile:\n      provider: claude-code\n";
+    let declared = parse_declared("apply.yaml", text).unwrap();
+    assert_eq!(
+        declared.agents[0].sandbox_image.as_deref(),
+        Some("fogon-sandbox:gpu")
+    );
+    assert_eq!(declared.agents[1].sandbox_image, None);
+    let rendered = render_declared(&declared);
+    assert!(
+        rendered.contains("    sandbox:\n      image: \"fogon-sandbox:gpu\"\n"),
+        "{rendered}"
+    );
+    assert_eq!(
+        rendered.matches("    sandbox:\n").count(),
+        1,
+        "an agent with none writes none"
+    );
+    assert_eq!(parse_declared("x", &rendered).unwrap(), declared);
+}
+
+#[test]
+fn a_bad_sandbox_image_in_the_file_is_refused_naming_the_field() {
+    for bad in ["two words", "--rm", "\"\"", "\"a\\tb\""] {
+        let text = format!(
+            "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile:\n      provider: claude-code\n    sandbox:\n      image: {bad}\n"
+        );
+        let message = error(&text);
+        assert!(message.contains("sandbox.image"), "{bad}: {message}");
+    }
+    let unknown = "schema: 1\nworkspace: acme\nagents:\n  - name: dev\n    instructions: x\n    profile:\n      provider: claude-code\n    sandbox:\n      color: red\n";
+    assert!(parse_declared("apply.yaml", unknown).is_err());
 }

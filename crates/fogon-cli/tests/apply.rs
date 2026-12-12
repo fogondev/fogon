@@ -403,3 +403,46 @@ fn guardrails_are_applied_stored_and_exported_back() {
     assert!(message.contains("guardrails.network.allow[0]"), "{message}");
     assert!(message.contains("https://github.com/x"), "{message}");
 }
+
+#[test]
+fn the_sandbox_image_is_applied_exported_back_changed_and_cleared_by_leaving_it_out() {
+    let rig = Rig::start();
+    let with_image = FILE.replace(
+        "  - name: dev\n    template: generic",
+        "  - name: dev\n    sandbox:\n      image: fogon-sandbox:gpu\n    template: generic",
+    );
+    let applied = rig.apply(&with_image, &[]);
+    assert_eq!(applied.status.code(), Some(0), "{}", text(&applied.stderr));
+    let dev = block_on(rig.client().agent(&AgentName::new("dev").unwrap())).unwrap();
+    assert_eq!(dev.sandbox_image.as_deref(), Some("fogon-sandbox:gpu"));
+
+    // The export carries it, and applying the export changes nothing.
+    let exported = rig.export();
+    assert_eq!(exported, canonical(&with_image));
+    assert!(
+        exported.contains("    sandbox:\n      image: \"fogon-sandbox:gpu\"\n"),
+        "{exported}"
+    );
+    let again = rig.apply(&exported, &[]);
+    assert!(
+        text(&again.stdout).contains("No changes"),
+        "{}",
+        text(&again.stdout)
+    );
+
+    // Another image is a change that names the field.
+    let other = with_image.replace("fogon-sandbox:gpu", "team/img:2");
+    let plan = rig.apply(&other, &["--dry-run"]);
+    assert!(
+        text(&plan.stdout).contains("sandbox.image"),
+        "{}",
+        text(&plan.stdout)
+    );
+
+    // A file that leaves it out goes back to the machine's image, and so does its export.
+    let cleared = rig.apply(FILE, &[]);
+    assert_eq!(cleared.status.code(), Some(0), "{}", text(&cleared.stderr));
+    let dev = block_on(rig.client().agent(&AgentName::new("dev").unwrap())).unwrap();
+    assert_eq!(dev.sandbox_image, None);
+    assert!(!rig.export().contains("sandbox:"));
+}

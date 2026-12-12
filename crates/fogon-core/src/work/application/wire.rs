@@ -312,6 +312,22 @@ impl TalkDto {
     }
 }
 
+/// The sandbox of an agent (T3.7, D153).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxDto {
+    /// The image its sandboxes start from; the machine's image when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+impl SandboxDto {
+    /// Whether it carries nothing: it is left out of the JSON then.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.image.is_none()
+    }
+}
+
 /// An agent of a workspace (D138).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDto {
@@ -336,6 +352,9 @@ pub struct AgentDto {
     /// What the platform enforces around its runs (S8).
     #[serde(default, skip_serializing_if = "GuardrailsDto::is_empty")]
     pub guardrails: GuardrailsDto,
+    /// Its sandbox: the image its sandboxes start from.
+    #[serde(default, skip_serializing_if = "SandboxDto::is_empty")]
+    pub sandbox: SandboxDto,
     /// The template it was created from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
@@ -356,6 +375,9 @@ impl From<&Agent> for AgentDto {
             max_parallel_runs: a.max_parallel_runs,
             talk: TalkDto::of(&a.talk, &a.talk_settings),
             guardrails: GuardrailsDto::from(&a.guardrails),
+            sandbox: SandboxDto {
+                image: a.sandbox_image.clone(),
+            },
             template: a.template.clone(),
             created_at: a.created_at,
             updated_at: a.updated_at,
@@ -377,6 +399,7 @@ impl TryFrom<AgentDto> for Agent {
             talk: dto.talk.config(),
             talk_settings: dto.talk.settings(),
             guardrails: dto.guardrails.try_into()?,
+            sandbox_image: dto.sandbox.image,
             template: dto.template,
             created_at: dto.created_at,
             updated_at: dto.updated_at,
@@ -988,6 +1011,10 @@ pub struct TaskDto {
     /// The effective guardrails of the run; absent from an older orchestrator.
     #[serde(default, skip_serializing_if = "GuardrailsDto::is_empty")]
     pub guardrails: GuardrailsDto,
+    /// The image the agent's sandbox starts from; absent: the machine's image (or an older
+    /// orchestrator).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_image: Option<String>,
 }
 
 impl From<&RunTask> for TaskDto {
@@ -1007,6 +1034,7 @@ impl From<&RunTask> for TaskDto {
                 budget_tokens: t.prompt.budget_tokens,
             },
             guardrails: GuardrailsDto::from(&t.guardrails),
+            sandbox_image: t.sandbox_image.clone(),
         }
     }
 }
@@ -1034,6 +1062,7 @@ impl TryFrom<TaskDto> for RunTask {
                 budget_tokens: dto.prompt.budget_tokens,
             },
             guardrails: dto.guardrails.try_into()?,
+            sandbox_image: dto.sandbox_image,
         })
     }
 }
@@ -1635,6 +1664,9 @@ pub struct CreateAgentBody {
     /// Guardrails instead of the template's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guardrails: Option<GuardrailsDto>,
+    /// The sandbox image of the agent (the template has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxDto>,
 }
 
 impl CreateAgentBody {
@@ -1653,6 +1685,7 @@ impl CreateAgentBody {
             max_parallel_runs: self.max_parallel_runs,
             talk: self.talk.as_ref().map(TalkDto::config),
             talk_settings: self.talk.as_ref().map(TalkDto::settings),
+            sandbox_image: self.sandbox.as_ref().and_then(|s| s.image.clone()),
             guardrails: self
                 .guardrails
                 .clone()
@@ -1685,6 +1718,9 @@ pub struct PutAgentBody {
     /// What the platform enforces around its runs (S8).
     #[serde(default, skip_serializing_if = "GuardrailsDto::is_empty")]
     pub guardrails: GuardrailsDto,
+    /// Its sandbox: the image its sandboxes start from.
+    #[serde(default, skip_serializing_if = "SandboxDto::is_empty")]
+    pub sandbox: SandboxDto,
     /// Ignored.
     #[serde(default, skip_serializing)]
     pub template: Option<String>,
@@ -1709,6 +1745,7 @@ impl PutAgentBody {
         agent.talk = self.talk.config();
         agent.talk_settings = self.talk.settings();
         agent.guardrails = self.guardrails.try_into()?;
+        agent.sandbox_image = self.sandbox.image;
         Ok(agent)
     }
 }

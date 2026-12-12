@@ -602,6 +602,7 @@ fn owner_of(task: &RunTask) -> RunOwner {
         // The scripts of a run go through `run_before_start`, every run, inside the isolation: a
         // launcher's own one-time preparation (the sandbox pool's) has no source.
         before_start: None,
+        image: task.sandbox_image.clone(),
     }
 }
 

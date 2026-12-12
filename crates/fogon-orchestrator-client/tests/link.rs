@@ -970,3 +970,48 @@ async fn guardrails_travel_through_the_client_and_reach_the_claimed_task() {
     assert_eq!(task.guardrails.limits.minutes, Some(20));
     assert_eq!(task.run.max_minutes, 20);
 }
+
+#[tokio::test]
+async fn the_sandbox_image_travels_through_the_client_and_reaches_the_claimed_task() {
+    let s = serve().await;
+    let admin = UserClient::new(&s.url, &s.admin).unwrap();
+    let user = UserClient::new(&s.url, &s.user).unwrap();
+    let name = AgentName::new("gpu").unwrap();
+    let made = admin
+        .create_agent(
+            &name,
+            None,
+            AgentOverrides {
+                sandbox_image: Some("fogon-sandbox:gpu".to_owned()),
+                ..AgentOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.sandbox_image.as_deref(), Some("fogon-sandbox:gpu"));
+    let mut edited = made.clone();
+    edited.sandbox_image = Some("team/img:2".to_owned());
+    assert_eq!(
+        admin
+            .edit_agent(&edited)
+            .await
+            .unwrap()
+            .sandbox_image
+            .as_deref(),
+        Some("team/img:2")
+    );
+    let mut bad = edited.clone();
+    bad.sandbox_image = Some("two words".to_owned());
+    let error = admin.edit_agent(&bad).await.unwrap_err().to_string();
+    assert!(error.contains("sandbox.image"), "{error}");
+    assert_eq!(
+        user.agent(&name).await.unwrap().sandbox_image.as_deref(),
+        Some("team/img:2")
+    );
+
+    admin.set_default_agent("fogon", &name).await.unwrap();
+    let link = runtime(&s, "mac").await;
+    user.post_message(&say("fogon", "go")).await.unwrap();
+    let task = link.claim(&claim()).await.unwrap().expect("a task");
+    assert_eq!(task.sandbox_image.as_deref(), Some("team/img:2"));
+}
