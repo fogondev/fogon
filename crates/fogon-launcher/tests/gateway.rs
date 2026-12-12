@@ -415,3 +415,157 @@ async fn a_head_that_trickles_is_cut_at_the_total_deadline() {
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(6));
 }
+
+// ---- before_done (S8, T4.2): the Stop hook reports, delivery waits for a pass
+
+use fogon_core::work::runtime::DoneState;
+
+async fn report(world: &World, secret: &str, passed: bool, output: &str) -> (u16, Value) {
+    let body = serde_json::json!({"passed": passed, "output": output}).to_string();
+    post(
+        world,
+        "/hooks/before_done",
+        world.run.as_str(),
+        secret,
+        &body,
+    )
+    .await
+}
+
+async fn deliver(world: &World, secret: &str) -> Value {
+    let (status, body) = post(
+        world,
+        "/tools/deliver_result",
+        world.run.as_str(),
+        secret,
+        r#"{"outcome":"review","summary":"x"}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    body
+}
+
+#[tokio::test]
+async fn delivery_is_refused_until_the_before_done_scripts_pass() {
+    let world = world().await;
+    let access = world.gateway.open(&world.run);
+    world.gateway.require_before_done(&world.run);
+    assert_eq!(world.gateway.before_done(&world.run), DoneState::Pending);
+    let refused = deliver(&world, &access.secret).await;
+    assert_eq!(refused["is_error"], true);
+    assert!(refused["content"].as_str().unwrap().contains("before_done"));
+
+    let (status, answer) = report(&world, &access.secret, false, "3 tests failed").await;
+    assert_eq!(status, 200);
+    assert_eq!(answer["delivered"], false);
+    assert_eq!(
+        world.gateway.before_done(&world.run),
+        DoneState::Failed("3 tests failed".to_owned())
+    );
+    let refused = deliver(&world, &access.secret).await;
+    assert_eq!(refused["is_error"], true);
+    assert!(
+        refused["content"]
+            .as_str()
+            .unwrap()
+            .contains("3 tests failed")
+    );
+
+    report(&world, &access.secret, true, "").await;
+    assert_eq!(world.gateway.before_done(&world.run), DoneState::Passed);
+    let accepted = deliver(&world, &access.secret).await;
+    assert_eq!(accepted["is_error"], false);
+    // The hook learns that the result went out.
+    let (_, answer) = report(&world, &access.secret, true, "").await;
+    assert_eq!(answer["delivered"], true);
+}
+
+#[tokio::test]
+async fn a_failed_before_done_also_refuses_linking_a_pull_request_but_a_pending_one_does_not() {
+    let world = world().await;
+    let access = world.gateway.open(&world.run);
+    world.gateway.require_before_done(&world.run);
+    let link = |world: &World, secret: String| {
+        let run = world.run.to_string();
+        let addr = world.gateway.local_addr();
+        async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let body = r#"{"url":"https://github.com/o/r/pull/1"}"#;
+            let request = format!(
+                "POST /tools/link_pr HTTP/1.1\r\nHost: x\r\nX-Fogon-Run: {run}\r\nAuthorization: Bearer {secret}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+            let json = answer.split("\r\n\r\n").nth(1).unwrap().to_owned();
+            serde_json::from_str::<Value>(&json).unwrap()
+        }
+    };
+    assert_eq!(link(&world, access.secret.clone()).await["is_error"], false);
+    report(&world, &access.secret, false, "boom").await;
+    assert_eq!(link(&world, access.secret.clone()).await["is_error"], true);
+}
+
+#[tokio::test]
+async fn a_run_without_before_done_delivers_as_before() {
+    let world = world().await;
+    let access = world.gateway.open(&world.run);
+    assert_eq!(
+        world.gateway.before_done(&world.run),
+        DoneState::NotRequired
+    );
+    assert_eq!(deliver(&world, &access.secret).await["is_error"], false);
+}
+
+#[tokio::test]
+async fn the_report_needs_the_secret_of_the_run_and_stops_with_it() {
+    let world = world().await;
+    let access = world.gateway.open(&world.run);
+    world.gateway.require_before_done(&world.run);
+    let (status, _) = report(&world, "wrong", true, "").await;
+    assert_eq!(status, 401);
+    assert_eq!(world.gateway.before_done(&world.run), DoneState::Pending);
+    world.gateway.revoke(&world.run);
+    assert_eq!(
+        world.gateway.before_done(&world.run),
+        DoneState::NotRequired
+    );
+    let (status, _) = report(&world, &access.secret, true, "").await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn the_reported_output_is_bounded() {
+    let world = world().await;
+    let access = world.gateway.open(&world.run);
+    world.gateway.require_before_done(&world.run);
+    let big = "x".repeat(100_000);
+    report(&world, &access.secret, false, &big).await;
+    let DoneState::Failed(text) = world.gateway.before_done(&world.run) else {
+        panic!("failed state");
+    };
+    assert!(text.len() <= 4_000, "{}", text.len());
+}
+
+#[tokio::test]
+async fn a_hook_that_starts_again_withdraws_an_earlier_pass() {
+    let world = world().await;
+    let access = world.gateway.open(&world.run);
+    world.gateway.require_before_done(&world.run);
+    report(&world, &access.secret, true, "").await;
+    assert_eq!(world.gateway.before_done(&world.run), DoneState::Passed);
+    let (status, _) = post(
+        &world,
+        "/hooks/before_done",
+        world.run.as_str(),
+        &access.secret,
+        r#"{"running":true}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(world.gateway.before_done(&world.run), DoneState::Pending);
+    // A hook killed before it reported leaves delivery refused.
+    let refused = deliver(&world, &access.secret).await;
+    assert_eq!(refused["is_error"], true);
+}

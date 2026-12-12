@@ -5,12 +5,13 @@
 //! `check_limit`, `finish`). The host (tokio, in `fogon-app`) calls them on its own schedule:
 //! every line, every second, every 15 s.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::driver::{ProviderDriver, StreamDecoder, ToolAccess, Turn};
+use super::invocation::Invocation;
 use super::launcher::{Canceller, Launcher, Process, ProcessExit, RunOwner};
 use super::link::RuntimeLink;
 use super::workspace::Workspace;
@@ -25,6 +26,8 @@ const MAX_GAP_RETRIES: u32 = 3;
 const MAX_SUMMARY_BYTES: usize = 4_000;
 /// The cap of a failure's text.
 const MAX_FAILURE_TEXT: usize = 300;
+/// The most output of a `before_start` script kept while it runs, in bytes.
+const MAX_SCRIPT_OUTPUT: usize = 16_000;
 
 /// The runtime's tunables; the defaults are the design's numbers.
 #[derive(Debug, Clone)]
@@ -78,6 +81,129 @@ pub trait ToolGateway: Send + Sync {
 
     /// Closes it: the secret stops working at once.
     fn revoke(&self, run: &RunId);
+
+    /// The run carries `before_done` scripts (S8): the gateway refuses its delivery until the
+    /// scripts pass, and reports what they said through [`ToolGateway::before_done`]. A gateway
+    /// that cannot do it leaves the default, and the executor refuses such a run.
+    fn require_before_done(&self, run: &RunId) {
+        let _ = run;
+    }
+
+    /// What the `before_done` scripts of the run said last (see [`DoneState`]).
+    fn before_done(&self, run: &RunId) -> DoneState {
+        let _ = run;
+        DoneState::NotRequired
+    }
+}
+
+/// The last verdict of the `before_done` scripts of a run, as the agent's `Stop` hook reported it
+/// to the gateway.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoneState {
+    /// The run has no `before_done` scripts, or the gateway does not track them.
+    NotRequired,
+    /// The scripts are required and no hook has reported yet.
+    Pending,
+    /// The last run of the scripts passed.
+    Passed,
+    /// The last run failed (or the hook gave up): what the scripts printed, bounded.
+    Failed(String),
+}
+
+/// Why the steps before the agent starts must stop (see [`StartGuard`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartInterrupt {
+    /// The time the steps were given is over.
+    TimedOut,
+    /// A person cancelled the run.
+    Cancelled,
+    /// The run is not ours any more, or the runtime is going down.
+    LeaseLost,
+}
+
+/// Watches the steps before the agent starts (the `before_start` scripts), which run before an
+/// [`ActiveRun`] exists and so have no host loop of their own. Core holds no timer: the host
+/// implements this with its clock, the cancel and lost-lease news of the heartbeat and its
+/// shutdown. The lease itself is renewed by the host's heartbeat, which covers every run held.
+#[async_trait::async_trait]
+pub trait StartGuard: Send {
+    /// Resolves when the steps must stop: `within` passed, the run was cancelled or lost, or the
+    /// runtime is stopping. It stays pending otherwise.
+    async fn interrupted(&mut self, within: Duration) -> StartInterrupt;
+}
+
+/// A guard that never interrupts: for hosts and tests that bound nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Unwatched;
+
+#[async_trait::async_trait]
+impl StartGuard for Unwatched {
+    async fn interrupted(&mut self, _within: Duration) -> StartInterrupt {
+        std::future::pending().await
+    }
+}
+
+/// The most the `before_start` scripts of a run may take in all, in minutes (or the run's own
+/// minutes when fewer).
+pub const MAX_BEFORE_START_MINUTES: u32 = 15;
+
+/// Why the steps before the agent ended the run's start.
+enum Halt {
+    /// Close the run failed with this code and text.
+    Failed(&'static str, String),
+    /// Close it cancelled.
+    Cancelled,
+    /// Report nothing: the run is not ours.
+    LeaseLost,
+}
+
+enum Raced<T> {
+    Done(T),
+    Stop(StartInterrupt),
+}
+
+/// Reads a script's output and its end, stopping at the first interruption of `guard`. The
+/// output is bounded (its end is kept).
+async fn watch_script(
+    process: &mut dyn Process,
+    guard: &mut dyn StartGuard,
+    remaining: &(dyn Fn() -> Duration + Sync),
+) -> (String, Result<ProcessExit, StartInterrupt>) {
+    let mut output = String::new();
+    loop {
+        match raced(process.next_line(), guard, remaining()).await {
+            Raced::Done(Some(line)) => {
+                output.push_str(&line);
+                output.push('\n');
+                if output.len() > MAX_SCRIPT_OUTPUT {
+                    output = tail(&output, MAX_SCRIPT_OUTPUT / 2);
+                }
+            }
+            Raced::Done(None) => break,
+            Raced::Stop(why) => return (output, Err(why)),
+        }
+    }
+    match raced(process.wait(), guard, remaining()).await {
+        Raced::Done(exit) => (output, Ok(exit)),
+        Raced::Stop(why) => (output, Err(why)),
+    }
+}
+
+/// The output of `work` unless `guard` interrupts first (`work` is polled first).
+async fn raced<T>(
+    work: impl std::future::Future<Output = T>,
+    guard: &mut dyn StartGuard,
+    within: Duration,
+) -> Raced<T> {
+    let mut work = std::pin::pin!(work);
+    let mut stop = std::pin::pin!(guard.interrupted(within));
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(value) = work.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Raced::Done(value));
+        }
+        stop.as_mut().poll(cx).map(Raced::Stop)
+    })
+    .await
 }
 
 /// The access of a run, revoked (and the driver's private files with it) when it drops (the run ended, failed to start, or was abandoned).
@@ -173,6 +299,21 @@ impl RunExecutor {
     /// [`WorkError::LeaseLost`] when the run is not ours; [`WorkError`] when the control plane
     /// cannot be reached.
     pub async fn begin(&self, task: RunTask) -> Result<Begun, WorkError> {
+        self.begin_watched(task, &mut Unwatched).await
+    }
+
+    /// Like [`RunExecutor::begin`], with the `before_start` scripts watched by `guard`: they
+    /// stop at the budget (the run's minutes, at most [`MAX_BEFORE_START_MINUTES`]), a cancel or
+    /// a lost lease. A timeout fails the run `before_start_failed`; a cancel closes it cancelled.
+    ///
+    /// # Errors
+    /// [`WorkError::LeaseLost`] when the run is not ours or was lost meanwhile; [`WorkError`]
+    /// when the control plane cannot be reached.
+    pub async fn begin_watched(
+        &self,
+        task: RunTask,
+        guard: &mut dyn StartGuard,
+    ) -> Result<Begun, WorkError> {
         let run = task.run.id.clone();
         if task.run.requirements.provider != self.ports.driver.provider() {
             let text = format!(
@@ -202,6 +343,12 @@ impl RunExecutor {
             run: run.clone(),
             grant: gateway.open(&run),
         });
+        if let Err(halt) = self
+            .apply_guardrails(&task, &workdir, access.as_ref(), guard)
+            .await
+        {
+            return self.halted(&run, halt).await;
+        }
         let process = match self
             .spawn(&task, &workdir, (resume.as_deref(), false), access.as_ref())
             .await
@@ -244,6 +391,126 @@ impl RunExecutor {
         })))
     }
 
+    /// The scripts of the run's guardrails before the agent starts: tells the gateway the run
+    /// needs its `before_done` to pass, then runs `before_start`.
+    async fn apply_guardrails(
+        &self,
+        task: &RunTask,
+        workdir: &std::path::Path,
+        access: Option<&Access>,
+        guard: &mut dyn StartGuard,
+    ) -> Result<(), Halt> {
+        if !task.guardrails.before_done.is_empty() {
+            let Some(held) = access else {
+                return Err(Halt::Failed(
+                    "before_done_failed",
+                    "the run has before_done scripts and the runtime has no gateway to see them pass"
+                        .to_owned(),
+                ));
+            };
+            held.gateway.require_before_done(&task.run.id);
+        }
+        self.run_before_start(task, workdir, access, guard).await
+    }
+
+    /// Runs the `before_start` scripts of the run's guardrails, one after another, through the
+    /// launcher: inside the same isolation as the agent (the run's sandbox or container), in the
+    /// run's working directory. The first that fails ends the step with a message that names it,
+    /// its exit code and the end of its output. Nothing of the repository or the agent decides
+    /// what runs: only the platform's guardrails.
+    async fn run_before_start(
+        &self,
+        task: &RunTask,
+        workdir: &std::path::Path,
+        access: Option<&Access>,
+        guard: &mut dyn StartGuard,
+    ) -> Result<(), Halt> {
+        let owner = owner_of(task);
+        let budget_minutes = task.run.max_minutes.min(MAX_BEFORE_START_MINUTES);
+        let budget_ms = i64::from(budget_minutes) * 60_000;
+        let began_ms = self.ports.clock.now_ms();
+        let remaining = || {
+            let left = budget_ms - (self.ports.clock.now_ms() - began_ms);
+            Duration::from_millis(left.max(0).unsigned_abs())
+        };
+        for script in &task.guardrails.before_start {
+            let invocation = Invocation {
+                program: "sh".to_owned(),
+                // Standard error joins standard output, so the output is one stream.
+                args: vec!["-c".to_owned(), format!("exec 2>&1; {}", script.as_str())],
+                env: BTreeMap::from([
+                    ("FOGON_RUN_ID".to_owned(), task.run.id.to_string()),
+                    ("FOGON_TICKET".to_owned(), task.ticket.key.to_string()),
+                    ("FOGON_PROJECT".to_owned(), task.project.name.clone()),
+                ]),
+                cwd: workdir.to_owned(),
+                stdin: None,
+                files: Vec::new(),
+            };
+            let secret = access.map_or("", |held| held.grant.secret.as_str());
+            let say = |what: &str, output: &str| {
+                let head = format!("before_start `{}` {what}: ", cut(script.as_str(), 60));
+                let room = MAX_FAILURE_TEXT.saturating_sub(head.len()).max(40);
+                Halt::Failed(
+                    "before_start_failed",
+                    format!("{head}{}", tail(&redact(output.trim(), secret), room)),
+                )
+            };
+            let mut process = self
+                .ports
+                .launcher
+                .launch_for(&invocation, &owner)
+                .await
+                .map_err(|error| say("failed (not launched)", &error.to_string()))?;
+            let (mut output, ended) = watch_script(process.as_mut(), guard, &remaining).await;
+            match ended {
+                Err(why) => {
+                    // The script is stopped for good: its whole group, no grace.
+                    process.canceller().terminate(Duration::ZERO).await;
+                    let _ = process.wait().await;
+                    return Err(match why {
+                        StartInterrupt::TimedOut => say(
+                            &format!("timed out after {budget_minutes} minutes"),
+                            &output,
+                        ),
+                        StartInterrupt::Cancelled => Halt::Cancelled,
+                        StartInterrupt::LeaseLost => Halt::LeaseLost,
+                    });
+                }
+                Ok(exit) if !exit.success() => {
+                    if output.trim().is_empty() {
+                        output.clone_from(&exit.stderr_tail);
+                    }
+                    let what = exit.code.map_or_else(
+                        || "failed (ended by a signal)".to_owned(),
+                        |code| format!("failed (exit {code})"),
+                    );
+                    return Err(say(&what, &output));
+                }
+                Ok(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes the run for what stopped its start.
+    async fn halted(&self, run: &RunId, halt: Halt) -> Result<Begun, WorkError> {
+        match halt {
+            Halt::Failed(code, text) => self.fail(run, code, &text).await,
+            Halt::Cancelled => {
+                let closed = self
+                    .ports
+                    .link
+                    .complete(run, Completion::cancelled())
+                    .await?;
+                Ok(Begun::Ended(Box::new(closed)))
+            }
+            Halt::LeaseLost => Err(WorkError::LeaseLost {
+                run: run.to_string(),
+            }),
+        }
+    }
+
     async fn fail(&self, run: &RunId, code: &str, text: &str) -> Result<Begun, WorkError> {
         let closed = self
             .ports
@@ -264,6 +531,20 @@ impl RunExecutor {
     }
 }
 
+fn owner_of(task: &RunTask) -> RunOwner {
+    RunOwner {
+        workspace: task.project.workspace.to_string(),
+        agent: task.agent.as_ref().map_or_else(
+            || AgentName::derived_from(&task.project.name, |_| false).to_string(),
+            ToString::to_string,
+        ),
+        project: task.project.name.clone(),
+        // The scripts of a run go through `run_before_start`, every run, inside the isolation: a
+        // launcher's own one-time preparation (the sandbox pool's) has no source.
+        before_start: None,
+    }
+}
+
 async fn spawn(
     ports: &ExecutorPorts,
     task: &RunTask,
@@ -281,15 +562,7 @@ async fn spawn(
             access: access.map(|a| &a.grant),
         })
         .map_err(|error| ("driver_failed", error.to_string()))?;
-    let owner = RunOwner {
-        workspace: task.project.workspace.to_string(),
-        agent: task.agent.as_ref().map_or_else(
-            || AgentName::derived_from(&task.project.name, |_| false).to_string(),
-            ToString::to_string,
-        ),
-        project: task.project.name.clone(),
-        before_start: None,
-    };
+    let owner = owner_of(task);
     ports
         .launcher
         .launch_for(&invocation, &owner)
@@ -540,14 +813,7 @@ impl ActiveRun {
                 "events_lost",
                 "the control plane did not answer for too long and the run's events no longer fit",
             ),
-            None if exit.success() && end.error.is_none() => {
-                let mut done = Completion::succeeded();
-                done.result = end.text.as_deref().map(|text| TicketResult {
-                    summary: cut(&self.scrub(text), MAX_SUMMARY_BYTES),
-                    pull_requests: Vec::new(),
-                });
-                done
-            }
+            None if exit.success() && end.error.is_none() => self.success(end.text.as_deref()),
             None => Completion::failed(
                 "agent_failed",
                 &self.scrub(&failure_text(&exit, end.error.as_deref())),
@@ -556,6 +822,43 @@ impl ActiveRun {
         completion.outcome.usage = self.decoder.usage();
         completion.outcome.session = self.decoder.session();
         self.close(completion).await
+    }
+
+    /// How a clean end closes the run: succeeded with the agent's last text, unless its
+    /// `before_done` scripts did not pass.
+    fn success(&self, text: Option<&str>) -> Completion {
+        if let Some(why) = self.before_done_failure() {
+            return Completion::failed("before_done_failed", &why);
+        }
+        let mut done = Completion::succeeded();
+        done.result = text.map(|text| TicketResult {
+            summary: cut(&self.scrub(text), MAX_SUMMARY_BYTES),
+            pull_requests: Vec::new(),
+        });
+        done
+    }
+
+    /// Why the run cannot succeed on its `before_done` scripts: none when it has none or the last
+    /// run of them passed. Anything but a pass fails closed: a hook that never reported leaves
+    /// the run without proof.
+    fn before_done_failure(&self) -> Option<String> {
+        if self.task.guardrails.before_done.is_empty() {
+            return None;
+        }
+        let state = self.access.as_ref().map_or(DoneState::NotRequired, |held| {
+            held.gateway.before_done(&self.task.run.id)
+        });
+        let head = "before_done did not pass: ";
+        let room = MAX_FAILURE_TEXT - head.len();
+        match state {
+            DoneState::Passed => None,
+            DoneState::Failed(output) => {
+                Some(format!("{head}{}", tail(&self.scrub(output.trim()), room)))
+            }
+            DoneState::Pending | DoneState::NotRequired => Some(format!(
+                "{head}the agent finished and its Stop hook never reported the scripts"
+            )),
+        }
     }
 
     async fn close(&mut self, completion: Completion) -> Result<Finish, WorkError> {
@@ -580,6 +883,24 @@ fn failure_text(exit: &ProcessExit, error: Option<&str>) -> String {
             None => "the agent was ended by a signal".to_owned(),
         });
     cut(&text, MAX_FAILURE_TEXT)
+}
+
+/// `text` without `secret` (nothing when there is none).
+fn redact(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        text.to_owned()
+    } else {
+        text.replace(secret, "[redacted]")
+    }
+}
+
+/// The last `max` bytes of `text`, from a character boundary.
+fn tail(text: &str, max: usize) -> String {
+    let mut start = text.len().saturating_sub(max);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
 }
 
 /// `text` cut to `max` bytes at a character boundary.

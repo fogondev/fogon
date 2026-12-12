@@ -3,6 +3,7 @@
 Guardrails are the rules the platform enforces around the runs of an agent or a project, whatever the agent was told
 (S8, D138). They are config, not instructions: the agent cannot talk its way past them. This page covers the config
 layer (T4.1): the shape, the validation, how an agent's and a project's rules merge, and what is enforced today.
+The scripts `before_start` and `before_done` are enforced (T4.2): see [the scripts](#the-scripts).
 
 ## What is enforced today
 
@@ -13,10 +14,10 @@ layer (T4.1): the shape, the validation, how an agent's and a project's rules me
 | `network` | Carried to the run, **not yet enforced**: the egress policy (S7) uses it in a later task. |
 | `pr` (`max_lines`, `protected_paths`) | **Enforced** when the agent links a pull request (see [Pull request rules](#pull-request-rules)). |
 | Skipping hooks (`--no-verify`) | **Enforced** for every agent, with or without guardrails (see [Hooks stay on](#hooks-stay-on)). |
-| `before_start`, `before_done` | Validated and stored, **not yet enforced** (run through the `Stop` hook, T4.2). |
+| `before_start`, `before_done` | **Enforced** (T4.2). `before_start` runs before the agent starts; `before_done` runs on the agent's `Stop` hook and the run cannot deliver until it passes. See [the scripts](#the-scripts). |
 
 Setting a field that is not enforced yet is safe, and it is what makes the later tasks need no new config. Until they
-land, do not rely on `commands`, `network` or the scripts to stop anything.
+land, do not rely on `commands` or `network` to stop anything.
 
 ## The shape
 
@@ -102,6 +103,57 @@ A project and an agent each have their own `guardrails`. A run gets the merge, t
 
 The result has its lists sorted without repeats. `fogon apply` and the API store each layer as written (in that
 canonical form), and the claimed task carries the merged result in its `guardrails`.
+
+## The scripts
+
+Both lists come only from the platform's guardrails: never from the repository or from the agent. Each script is one
+line, run with `sh -c` in the run's working directory, with standard error joined to standard output.
+
+### `before_start`
+
+Runs before the agent starts, once per run, in order (the project's scripts first), **inside the run's isolation**: in
+the run's sandbox (`sbx`) or container (`docker`), through the same launcher as the agent. With the `host` launcher
+there is no isolation, so they run on the host, as the agent would.
+
+If one fails, the next ones and the agent do not run, and the run ends `failed` with code `before_start_failed`. The
+failure text names the script, its exit code and the end of its output (at most 300 bytes, with the run's secret
+replaced by `[redacted]`). The run's ticket goes to `blocked` as for any failed run. The scripts have a budget **in all**: the run's minutes, at most 15. A script that is
+still running then is killed and the run ends `before_start_failed` (`timed out after N minutes`). A cancel during the scripts
+kills the script and cancels the run, and the lease is kept alive by the runtime's heartbeat meanwhile; a lost lease or
+a runtime shutdown kills the script and the run goes back to the queue.
+
+### `before_done`
+
+Rendered as a Claude Code `Stop` hook in the run's settings. When the agent tries to finish, the hook runs the scripts
+in order in the working directory:
+
+- **They pass:** the hook tells the runtime and lets the agent stop. If the agent has not called `deliver_result` yet,
+  the hook sends it back **once** with the instruction to deliver (the runtime refuses delivery before the first pass, so
+  this is the first moment it can).
+- **One fails:** the hook blocks the stop (exit code 2, the documented `Stop` contract) and feeds the script's output
+  (the last 4000 bytes) to the agent, which fixes it and tries again. After **5 blocks in a row** the hook lets the
+  agent stop anyway, but the failure stays on record.
+
+The runtime holds the last result and enforces it where the agent cannot argue:
+
+- `deliver_result` is **refused** until the scripts have passed, and `link_pr` is refused while the last run failed. `link_pr` is
+  allowed while the scripts are still pending (the agent may link a pull request it opened before it finishes); if they
+  never pass, the run still ends `before_done_failed`. The
+  agent sees the refusal and the script's output as a tool error.
+- If the agent ends and the last result is not a pass (it failed, gave up after 5 blocks, or the hook never reported),
+  the run ends `failed` with code `before_done_failed` and the end of the output. It fails closed: a missing hook,
+  an unreadable file or an unreachable runtime all end here, never in a delivery. If the agent delivered after a pass
+  and a later run of the scripts failed, the earlier delivery stands but the run still ends `failed`.
+- A run with `before_done` scripts needs a guarded driver (sandbox or host guard) and the runtime's gateway; without
+  them the run fails before it starts with `before_done_failed`.
+
+The hook command and its two files (the scripts with the run's gateway and secret, and the counter of blocks) live in the
+run's private directory, with names that the guard refuses to let the agent read or write. The hook runs as the agent's
+user, so the isolation of the sandbox is what protects them from code the agent runs, as for the rest of the run's files.
+The hook also tells the runtime it is running before it runs the scripts, so a pass followed by a hook that crashes or
+times out does not stay a pass. The run's settings carry `"disableAllHooks": false`, which outranks a repository's
+`.claude/settings.json`, so the repository cannot switch the guard or the `Stop` hook off. A run with no `before_done` has
+no `Stop` hook and nothing changes.
 
 ## Where to set them
 

@@ -13,6 +13,7 @@ mod guard;
 mod install;
 mod skill_load;
 mod skills;
+mod stop_hook;
 mod stream;
 mod turn_meter;
 
@@ -24,4 +25,8 @@ pub use install::{
 };
 pub use skill_load::loaded_skill;
 pub use skills::FsSkillInstaller;
+pub use stop_hook::{
+    BEFORE_DONE_MAX_BLOCKS, ScriptResult, StopHookConfig, StopHookIo, StopVerdict, initial_state,
+    run_stop_hook, stop_hook_command, with_stop_hook,
+};
 pub use turn_meter::{MAX_TRANSCRIPT_BYTES, hook_output, transcript_path};
