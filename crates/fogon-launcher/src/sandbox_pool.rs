@@ -15,12 +15,21 @@
 //! Changing the image never touches a sandbox with a run in it; the next run that finds it idle
 //! removes it and makes it again from the new image (the project's `before_start` runs again).
 //!
+//! Egress (S7, T3.6) is denied by default and a pair's sandbox is given exactly the hosts of its
+//! request (`SandboxRequest::egress`): after `sbx create`, each one that the machine's own policy
+//! does not allow already gets `sbx policy allow network --sandbox <name> <host>`. A rule `sbx`
+//! refuses fails the run closed: the sandbox is removed (a new one) or left alone (an existing
+//! one) and never used. Hosts added to the request later are applied to the sandbox where it is,
+//! even with a run in it (it only widens); a host taken out makes an idle sandbox be removed and
+//! made again, and a busy one keeps its rules until it is idle. The blocked hosts of
+//! `sbx policy log <name> --json` are read by [`SandboxPool::blocked`], each refusal once.
+//!
 //! The state (which sandbox is running, when it was last used, from which image) lives in memory: after a restart
 //! the pool adopts a sandbox that already exists on first use, without preparing it again and
 //! taking it to be from the image asked then, and does not know about the ones it left running (they are stopped by `fogon sandbox down`, or by the
 //! next restart of the machine).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -28,7 +37,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use fogon_core::work::runtime::McpInstall;
+use fogon_core::work::domain::HostPattern;
+use fogon_core::work::runtime::{BlockedHost, McpInstall};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
@@ -185,6 +195,9 @@ pub struct SandboxRequest {
     /// The install commands of the agent's `stdio` MCP servers (S7): each runs once, when the
     /// sandbox is made and before `before_start`, never again for a run that reuses it.
     pub installs: Vec<McpInstall>,
+    /// The hosts the sandbox may reach (S7, T3.6): exactly these, on top of the machine's own
+    /// policy. A host that is not a plain name or a `*.` wildcard is refused.
+    pub egress: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -192,6 +205,11 @@ struct Entry {
     owner: String,
     /// The image it was made from (taken as the asked one when it was adopted).
     image: String,
+    /// The hosts it was given rules for (what it is allowed to reach beyond the machine's policy).
+    egress: BTreeSet<String>,
+    /// Adopted after a restart: what rules it really has is not known (a host may have been taken
+    /// off while the runtime was down), so it is made again the first time it is idle.
+    egress_unknown: bool,
     active: usize,
     last_used: Duration,
     running: bool,
@@ -206,6 +224,37 @@ pub struct SandboxPool {
     /// sandbox that is already running never waits for it.
     admission: tokio::sync::Mutex<()>,
     state: Mutex<HashMap<String, Entry>>,
+    /// How many refusals of each host were already reported, per sandbox.
+    reported: Mutex<HashMap<String, BTreeMap<String, u64>>>,
+    /// What the machine's own policy answered for a host that exists nowhere.
+    probe: tokio::sync::OnceCell<Probe>,
+    strict: std::sync::atomic::AtomicBool,
+    notes: Mutex<Vec<String>>,
+}
+
+/// The host the probe asks about: reserved (RFC 6761), so no policy lists it on purpose.
+const PROBE_HOST: &str = "fogon-egress-probe.invalid";
+
+/// What the machine's policy says about the probe host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    /// "No matching allow rule (default deny)": only what is listed gets through.
+    DefaultDeny,
+    /// Allowed: the machine's policy lets everything through.
+    Open,
+    /// Anything else, an error included: not known to be default deny.
+    Unknown,
+}
+
+fn classify_probe(answer: &str) -> Probe {
+    let answer = answer.trim().to_ascii_lowercase();
+    if answer.starts_with("allowed") {
+        Probe::Open
+    } else if answer.contains("default deny") || answer.contains("no matching") {
+        Probe::DefaultDeny
+    } else {
+        Probe::Unknown
+    }
 }
 
 impl fmt::Debug for SandboxPool {
@@ -267,6 +316,10 @@ impl SandboxPool {
             settings,
             admission: tokio::sync::Mutex::new(()),
             state: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashMap::new()),
+            probe: tokio::sync::OnceCell::new(),
+            strict: std::sync::atomic::AtomicBool::new(false),
+            notes: Mutex::new(Vec::new()),
         })
     }
 
@@ -296,6 +349,7 @@ impl SandboxPool {
     /// project's folder, it cannot be made or prepared, or `max_vms` are running and every one has
     /// a run in it.
     pub async fn acquire(self: &Arc<Self>, request: &SandboxRequest) -> Result<Lease, PoolError> {
+        self.probed().await?;
         if let Some(lease) = self.reuse(request)? {
             return Ok(lease);
         }
@@ -303,11 +357,14 @@ impl SandboxPool {
         if let Some(lease) = self.reuse(request)? {
             return Ok(lease);
         }
+        let wanted = egress_set(&request.egress)?;
         self.stop_idle().await;
-        self.retire_if_image_changed(request).await?;
+        self.retire_if_changed(request, &wanted).await?;
         let known = self.lock().contains_key(&request.name);
+        let mut adopted = false;
         if known {
             self.make_room().await?;
+            self.widen_egress(request, &wanted).await?;
         } else if self
             .cli
             .run(&argv(&["inspect", &request.name]), None)
@@ -316,6 +373,17 @@ impl SandboxPool {
         {
             self.check_mount(request).await?;
             self.make_room().await?;
+            // Made by an earlier run of this runtime: its rules are asked again (the ones it has
+            // are skipped or refused as duplicates, which is fine) and it is taken to have them.
+            for host in &wanted {
+                if let Err(why) = self.allow(&request.name, host).await {
+                    self.notes
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(why.0);
+                }
+            }
+            adopted = true;
         } else {
             self.make_room().await?;
             self.provision(request).await?;
@@ -325,6 +393,8 @@ impl SandboxPool {
         let entry = state.entry(request.name.clone()).or_insert_with(|| Entry {
             owner: request.owner.clone(),
             image: request.spec.template.clone(),
+            egress: wanted.clone(),
+            egress_unknown: adopted,
             active: 0,
             last_used: now,
             running: true,
@@ -353,9 +423,22 @@ impl SandboxPool {
         if !entry.running {
             return Ok(None);
         }
-        if entry.active == 0 && entry.image != request.spec.template {
+        if entry.active == 0 && (entry.image != request.spec.template || entry.egress_unknown) {
             // Idle with another image than the one asked: it is made again, under the admission.
             return Ok(None);
+        }
+        // A host the sandbox has no rule for is applied, and (idle) one it should no longer
+        // have makes it be made again: both under the admission. A request that cannot be
+        // read is refused there, with its reason.
+        match egress_set(&request.egress) {
+            Ok(wanted) => {
+                let added = wanted.difference(&entry.egress).next().is_some();
+                let removed = entry.egress.difference(&wanted).next().is_some();
+                if added || (removed && entry.active == 0) {
+                    return Ok(None);
+                }
+            }
+            Err(_) => return Ok(None),
         }
         // With a run in it the sandbox is kept as it is, whatever image is asked now.
         entry.active += 1;
@@ -367,16 +450,23 @@ impl SandboxPool {
     }
 
     /// Removes the sandbox of `request` when it is idle and was made from another image than the
-    /// one asked, so it is made again from the asked one. A sandbox with a run in it is left
-    /// alone; one that cannot be removed is never used with the old image.
-    async fn retire_if_image_changed(&self, request: &SandboxRequest) -> Result<(), PoolError> {
+    /// one asked, or has rules for hosts the request no longer lists, so it is made again as
+    /// asked. A sandbox with a run in it is left alone; one that cannot be removed is never used
+    /// with the old image or the old rules.
+    async fn retire_if_changed(
+        &self,
+        request: &SandboxRequest,
+        wanted: &BTreeSet<String>,
+    ) -> Result<(), PoolError> {
         let was_running = {
             let mut state = self.lock();
             match state.get_mut(&request.name) {
                 Some(entry)
                     if entry.owner == request.owner
                         && entry.active == 0
-                        && entry.image != request.spec.template =>
+                        && (entry.image != request.spec.template
+                            || entry.egress_unknown
+                            || entry.egress.difference(wanted).next().is_some()) =>
                 {
                     // Not running: no run can take it while it is being removed.
                     std::mem::replace(&mut entry.running, false)
@@ -391,6 +481,7 @@ impl SandboxPool {
         {
             Ok(_) => {
                 self.lock().remove(&request.name);
+                self.forget_reported(&request.name);
                 Ok(())
             }
             Err(why) => {
@@ -398,11 +489,159 @@ impl SandboxPool {
                     entry.running = was_running;
                 }
                 Err(PoolError(format!(
-                    "the sandbox {} could not be removed to make it again from the image {}: {why}",
+                    "the sandbox {} could not be removed to make it again (image {}, egress rules): {why}",
                     request.name, request.spec.template
                 )))
             }
         }
+    }
+
+    /// Whether the machine's `sbx` policy was found default-deny (the probe of the first use).
+    /// False until probed and when it is open or could not be read.
+    #[must_use]
+    pub fn egress_enforced(&self) -> bool {
+        self.probe.get() == Some(&Probe::DefaultDeny)
+    }
+
+    /// Refuse every run while the machine's policy is not default-deny.
+    pub fn set_strict(&self, strict: bool) {
+        self.strict
+            .store(strict, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// What was refused when the rules of an adopted sandbox were asked again.
+    #[must_use]
+    pub fn egress_notes(&self) -> Vec<String> {
+        self.notes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// What to tell the person about the egress guarantee of this machine, once probed: none when
+    /// the machine's policy is default-deny.
+    #[must_use]
+    pub fn egress_warning(&self) -> Option<String> {
+        let why = match self.probe.get()? {
+            Probe::DefaultDeny => return None,
+            Probe::Open => "it allows a host nobody listed",
+            Probe::Unknown => "it could not be read",
+        };
+        Some(format!(
+            "the machine's sbx policy is not known to be default deny ({why}): a sandbox can reach every host the machine-wide policy allows, so its egress allowlist is not a guarantee. Set the sbx policy to default deny with a minimal global allow set (`sbx policy`) and check it with `sbx policy check network <host>`"
+        ))
+    }
+
+    /// Asks `sbx` once whether a host that exists nowhere is allowed; the answer is kept.
+    async fn probed(&self) -> Result<(), PoolError> {
+        let probe = *self
+            .probe
+            .get_or_init(|| async {
+                match self
+                    .cli
+                    .run(&argv(&["policy", "check", "network", PROBE_HOST]), None)
+                    .await
+                {
+                    Ok(answer) | Err(answer) => classify_probe(&answer),
+                }
+            })
+            .await;
+        if probe != Probe::DefaultDeny && self.strict.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PoolError(
+                "the machine's sbx policy is not default deny and this runtime is strict about egress (strict_egress in sandbox.yaml): set the sbx policy to default deny, or turn the option off".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The hosts the policy of sandbox `name` refused since the last call, for the run log.
+    ///
+    /// Best effort: a log that cannot be read is an empty list. Each refusal is reported once:
+    /// a host that was refused again since is reported with the new refusals only, sorted by host.
+    pub async fn blocked(&self, name: &str) -> Vec<BlockedHost> {
+        let Ok(text) = self
+            .cli
+            .run(&argv(&["policy", "log", name, "--json"]), None)
+            .await
+        else {
+            return Vec::new();
+        };
+        let Some(entries) = parse_blocked(&text) else {
+            return Vec::new();
+        };
+        let mut reported = self
+            .reported
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seen = reported.entry(name.to_owned()).or_default();
+        let mut fresh = Vec::new();
+        for entry in entries {
+            let before = seen.get(&entry.host).copied().unwrap_or(0);
+            if entry.count > before {
+                seen.insert(entry.host.clone(), entry.count);
+                fresh.push(BlockedHost {
+                    count: entry.count - before,
+                    ..entry
+                });
+            }
+        }
+        fresh.sort_by(|a, b| a.host.cmp(&b.host));
+        fresh
+    }
+
+    fn forget_reported(&self, name: &str) {
+        self.reported
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(name);
+    }
+
+    /// Lets `host` through for the sandbox `name` alone, unless the machine's policy already
+    /// does. Fails when `sbx` refuses the rule: the caller must not use the sandbox then.
+    async fn allow(&self, name: &str, host: &str) -> Result<(), PoolError> {
+        let already = self
+            .cli
+            .run(&argv(&["policy", "check", "network", host]), None)
+            .await
+            .is_ok_and(|answer| answer.trim().to_ascii_lowercase().starts_with("allowed"));
+        if already {
+            return Ok(());
+        }
+        self.cli
+            .run(
+                &argv(&["policy", "allow", "network", "--sandbox", name, host]),
+                None,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|why| {
+                PoolError(format!(
+                    "the egress rule for {host} could not be applied to the sandbox {name}, so it is not used: {why}"
+                ))
+            })
+    }
+
+    /// Applies the hosts a sandbox has no rule for yet; on a refusal the sandbox keeps what it
+    /// had and the run is refused.
+    async fn widen_egress(
+        &self,
+        request: &SandboxRequest,
+        wanted: &BTreeSet<String>,
+    ) -> Result<(), PoolError> {
+        let added: Vec<String> = {
+            let state = self.lock();
+            let Some(entry) = state.get(&request.name) else {
+                return Ok(());
+            };
+            wanted.difference(&entry.egress).cloned().collect()
+        };
+        for host in added {
+            self.allow(&request.name, &host).await?;
+            if let Some(entry) = self.lock().get_mut(&request.name) {
+                entry.egress.insert(host);
+            }
+        }
+        Ok(())
     }
 
     /// Stops the sandboxes that no run has used for the idle time.
@@ -504,6 +743,7 @@ impl SandboxPool {
                 .cli
                 .run(&argv(&["rm", "-f", &request.name]), None)
                 .await;
+            self.forget_reported(&request.name);
         }
         result
     }
@@ -540,6 +780,9 @@ impl SandboxPool {
                     None,
                 )
                 .await;
+        }
+        for host in egress_set(&request.egress)? {
+            self.allow(name, &host).await?;
         }
         if let Some(file) = &spec.github_token_file
             && let Ok(token) = std::fs::read_to_string(file)
@@ -605,6 +848,45 @@ impl SandboxPool {
             .map(|_| ())
             .map_err(PoolError)
     }
+}
+
+/// The hosts of a request as a set, each checked to be a plain name or a `*.` wildcard: one that
+/// is not (an option, a URL, a space) never reaches `sbx`.
+fn egress_set(hosts: &[String]) -> Result<BTreeSet<String>, PoolError> {
+    hosts
+        .iter()
+        .map(|host| {
+            HostPattern::new(host)
+                .map(|pattern| pattern.as_str().to_owned())
+                .map_err(|_| {
+                    PoolError(format!(
+                        "the egress host {host:?} is not a host name or a *. wildcard"
+                    ))
+                })
+        })
+        .collect()
+}
+
+/// The `blocked` entries of `sbx policy log --json`; none when it is not that document.
+fn parse_blocked(text: &str) -> Option<Vec<BlockedHost>> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let blocked = value.get("blocked")?.as_array()?;
+    Some(
+        blocked
+            .iter()
+            .filter_map(|entry| {
+                Some(BlockedHost {
+                    host: entry.get("host")?.as_str()?.to_owned(),
+                    reason: entry
+                        .get("reason")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    count: entry.get("count").and_then(serde_json::Value::as_u64)?,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// Checks that the sandbox `name` of `listing` (`sbx ls --json`) mounts its project's folder

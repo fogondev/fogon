@@ -47,7 +47,7 @@ use crate::error::ApiError;
 use crate::hub::{EventHub, Logged, Start, Subject};
 
 /// The contract version this server implements (`info.version` of `orchestrator.yaml`).
-pub const CONTRACT_VERSION: &str = "1.14.0";
+pub const CONTRACT_VERSION: &str = "1.15.0";
 
 /// A JSON body of most routes.
 const BODY_MAX: usize = 1024 * 1024;

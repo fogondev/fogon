@@ -384,6 +384,7 @@ async function agentsSeed(world: World): Promise<void> {
     max_parallel_runs: 2,
     talk: { enabled: true },
     sandbox: { image: "fogon-sandbox:gpu" },
+    guardrails: { network: { allow: ["registry.example.com", "*.cdn.example.org"] } },
     mcp_servers: [
       {
         name: "acme",
@@ -438,6 +439,9 @@ test("captures the agents screen, its create dialog and edit panel, and the proj
       await expect(panel.getByLabel("Instructions")).toBeVisible({ timeout: 30_000 });
       await expect(panel.getByLabel("Skills")).toHaveValue("qa, security");
       await expect(panel.getByLabel("Sandbox image")).toHaveValue("fogon-sandbox:gpu");
+      await expect(panel.getByLabel("Allowed hosts")).toHaveValue(
+        "*.cdn.example.org, registry.example.com",
+      );
       const servers = panel.getByRole("list", { name: "MCP servers" });
       await expect(servers.getByText("Always on")).toBeVisible();
       await expect(servers.getByText("stdio npx -y @acme/mcp")).toBeVisible();

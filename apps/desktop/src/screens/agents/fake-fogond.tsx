@@ -42,6 +42,7 @@ export function fakeAgent(name: string, workspace: string, over: Partial<Agent> 
     talk: { enabled: false },
     sandbox: { image: null },
     mcp_servers: [],
+    egress: { allow: [] },
     harness: null,
     projects: [],
     default_for: [],
@@ -308,6 +309,7 @@ export function mountFogond(path: string, seed: Seed = {}) {
               before.sandbox.image) as string | null,
           },
           mcp_servers: (body.mcp_servers ?? before.mcp_servers) as Agent["mcp_servers"],
+          egress: (body.egress ?? before.egress) as Agent["egress"],
           updated_at: "2026-12-11T10:00:00Z",
         };
         agents = agents.map((agent, index) => (index === at ? updated : agent));

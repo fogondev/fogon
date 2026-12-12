@@ -78,6 +78,14 @@ pub trait Workspace: Send + Sync {
         self.prepare(project, ticket).await
     }
 
+    /// The names of the files of a checkout that tell its stack (lockfiles and manifests, such as
+    /// `Cargo.lock` or `pnpm-lock.yaml`), looked for a couple of levels down; the egress allowlist
+    /// takes the package registries from them. A workspace that cannot look finds none.
+    fn stack_files(&self, dir: &Path) -> Vec<String> {
+        let _ = dir;
+        Vec::new()
+    }
+
     /// The directory of a conversation ([`talk_workdir`]), with a checkout of the default branch
     /// of every repository of the project, fetched now: a conversation reads what is on the
     /// default branch today, never a ticket's branch. A workspace that cannot do it refuses.

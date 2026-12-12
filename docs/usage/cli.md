@@ -120,6 +120,9 @@ fogon agent create <name> [--template generic] [--model <m>] [--effort <e>] [--t
                    [--talk-budget <tokens>] [--sandbox-image <image>] [--harness lean|guided] [--instructions-file <path>]
 fogon agent update <name> (--sandbox-image <image> | --clear-sandbox-image | --harness lean|guided | --clear-harness)...
 fogon agent rm <name>
+fogon agent egress ls <agent>
+fogon agent egress allow <agent> <host>...
+fogon agent egress rm <agent> <host>...
 fogon agent mcp ls <agent>
 fogon agent mcp add <agent> <server> (--command <program> [--arg <a>]... [--install <cmd>] | --url <https-url>)
                    [--secret <NAME>]... [--tool <tool>]... [--replace]
@@ -155,6 +158,16 @@ A run is queued for one agent and keeps it: `take` on a ticket whose run is stil
 queues a new one for the new agent, while a run that is already claimed or running finishes with the agent that started it
 (`take` is refused until it is over, and the next run is queued for the agent the ticket names by then). The agents'
 `max_parallel_runs` count runs by the agent they were queued for.
+
+### Egress of an agent (S7)
+
+The sandbox of an agent reaches only the hosts Fogón computes (the provider's API, the git host of the project, the
+registries of its stack, its `https` MCP servers) and the ones added to the agent. `egress allow` adds hosts (a name such
+as `registry.example.com`, or `*.example.org` for its subdomains; no URL, no port, lowercased), `egress rm` takes them off
+(a host that is not on the list is an error) and `egress ls` prints the additions, sorted, or `no additions`; `show` prints
+`egress additions:`. They are the agent's `guardrails.network.allow`, so `apply` and `export` carry them. Changing the
+list needs an admin token. A sandbox with a run in it takes a new host at once; see
+[Egress](orchestrator-and-runtimes.md#egress-denied-by-default-in-the-pair-sandbox).
 
 ### MCP servers of an agent (S7)
 

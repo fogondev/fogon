@@ -6,11 +6,12 @@
 //! every line, every second, every 15 s.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::driver::{ProviderDriver, StreamDecoder, ToolAccess, Turn, TurnSecrets};
+use super::driver::{ProviderDriver, StreamDecoder, StreamEnd, ToolAccess, Turn, TurnSecrets};
 use super::invocation::Invocation;
 use super::launcher::{Canceller, Launcher, McpInstall, McpStdio, Process, ProcessExit, RunOwner};
 use super::link::RuntimeLink;
@@ -18,7 +19,8 @@ use super::secrets::{self, HeldSecrets, InFlightSecrets, RunSecrets, SecretOpene
 use super::workspace::Workspace;
 use crate::work::application::{Clock, Completion, HeartbeatReply, RunTask, WorkError};
 use crate::work::domain::{
-    AgentName, DomainError, MAX_BATCH_EVENTS, McpTransport, Run, RunEvent, RunId, TicketResult,
+    AgentName, DomainError, EgressInputs, EventKind, MAX_BATCH_EVENTS, McpTransport, Run, RunEvent,
+    RunId, TicketResult, egress_allowlist,
 };
 
 /// Failed flushes of one call that the orchestrator answers with a gap before giving up.
@@ -487,7 +489,7 @@ impl RunExecutor {
         access: Option<&Access>,
         guard: &mut dyn StartGuard,
     ) -> Result<(), Halt> {
-        let owner = owner_of(task);
+        let owner = owner_of(&self.ports, task, workdir);
         let budget_minutes = task.run.max_minutes.min(MAX_BEFORE_START_MINUTES);
         let budget_ms = i64::from(budget_minutes) * 60_000;
         let began_ms = self.ports.clock.now_ms();
@@ -644,8 +646,30 @@ fn check_mcp(
     Ok(())
 }
 
-fn owner_of(task: &RunTask) -> RunOwner {
+/// The hosts the run's environment may reach: the provider's, the project's git hosts, the
+/// registries of the stack found in `workdir`, the agent's `http` MCP servers and the agent's
+/// own additions (S7, T3.6).
+fn egress_of(ports: &ExecutorPorts, task: &RunTask, workdir: &std::path::Path) -> Vec<String> {
+    let provider_hosts = ports.driver.egress_hosts();
+    let repo_urls: Vec<String> = task
+        .project
+        .repos
+        .iter()
+        .map(|repo| repo.url.clone())
+        .collect();
+    let stack_files = ports.workspace.stack_files(workdir);
+    egress_allowlist(&EgressInputs {
+        provider_hosts: &provider_hosts,
+        repo_urls: &repo_urls,
+        stack_files: &stack_files,
+        mcp_servers: &task.mcp_servers,
+        additions: &task.guardrails.network.allow,
+    })
+}
+
+fn owner_of(ports: &ExecutorPorts, task: &RunTask, workdir: &std::path::Path) -> RunOwner {
     RunOwner {
+        egress: egress_of(ports, task, workdir),
         workspace: task.project.workspace.to_string(),
         agent: task.agent.as_ref().map_or_else(
             || AgentName::derived_from(&task.project.name, |_| false).to_string(),
@@ -709,7 +733,7 @@ async fn spawn(
             .env
             .insert(SECRET_NAMES_VAR.to_owned(), names.join(","));
     }
-    let owner = owner_of(task);
+    let owner = owner_of(ports, task, workdir);
     ports
         .launcher
         .launch_for(&invocation, &owner)
@@ -952,10 +976,19 @@ impl ActiveRun {
                 }
             };
         }
+        self.record_blocked_hosts().await;
         if self.flush().await? == Signal::LeaseLost {
             return Ok(Finish::LeaseLost);
         }
-        let mut completion = match self.stop {
+        let mut completion = self.completion_of(&exit, &end);
+        completion.outcome.usage = self.decoder.usage();
+        completion.outcome.session = self.decoder.session();
+        self.close(completion).await
+    }
+
+    /// How the run ended, as the completion that closes it.
+    fn completion_of(&self, exit: &ProcessExit, end: &StreamEnd) -> Completion {
+        match self.stop {
             Some(StopReason::Cancelled) => Completion::cancelled(),
             Some(StopReason::Limit) => Completion::failed(
                 "limit_exceeded",
@@ -986,12 +1019,42 @@ impl ActiveRun {
             None if exit.success() && end.error.is_none() => self.success(end.text.as_deref()),
             None => Completion::failed(
                 "agent_failed",
-                &self.scrub(&failure_text(&exit, end.error.as_deref())),
+                &self.scrub(&failure_text(exit, end.error.as_deref())),
             ),
-        };
-        completion.outcome.usage = self.decoder.usage();
-        completion.outcome.session = self.decoder.session();
-        self.close(completion).await
+        }
+    }
+
+    /// Adds an `egress_blocked` event for every host the launcher's egress policy refused during
+    /// the run (S7, T3.6), so the run log shows what the agent could not reach. The launcher
+    /// reports each refusal once, so a second call after an error adds nothing.
+    async fn record_blocked_hosts(&mut self) {
+        if let Some(warning) = self.ports.launcher.egress_warning() {
+            self.buffer.push_back(RunEvent::new(
+                self.task.run.id.clone(),
+                self.next_seq,
+                self.ports.clock.now_ms(),
+                EventKind::Text,
+                &format!("egress warning: {warning}"),
+            ));
+            self.next_seq += 1;
+        }
+        let owner = owner_of(&self.ports, &self.task, &self.workdir);
+        for blocked in self.ports.launcher.blocked_hosts(&owner).await {
+            let payload = format!(
+                r#"{{"host":{},"reason":{},"count":{}}}"#,
+                json_string(&blocked.host),
+                json_string(&blocked.reason),
+                blocked.count
+            );
+            self.buffer.push_back(RunEvent::new(
+                self.task.run.id.clone(),
+                self.next_seq,
+                self.ports.clock.now_ms(),
+                EventKind::EgressBlocked,
+                &payload,
+            ));
+            self.next_seq += 1;
+        }
     }
 
     /// How a clean end closes the run: succeeded with the agent's last text, unless its
@@ -1041,6 +1104,24 @@ impl ActiveRun {
             Err(error) => Err(error),
         }
     }
+}
+
+/// `text` as a JSON string literal.
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn failure_text(exit: &ProcessExit, error: Option<&str>) -> String {

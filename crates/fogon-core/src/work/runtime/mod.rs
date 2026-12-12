@@ -38,7 +38,8 @@ pub use executor::{
 };
 pub use invocation::{Invocation, RunFile};
 pub use launcher::{
-    Canceller, LaunchError, Launcher, McpInstall, McpStdio, Process, ProcessExit, RunOwner,
+    BlockedHost, Canceller, Isolation, LaunchError, Launcher, McpInstall, McpStdio, Process,
+    ProcessExit, RunOwner,
 };
 pub use link::{RuntimeLink, ToolCall, ToolReply};
 pub use local_link::{CLAIM_WAIT_MS, LocalLink};

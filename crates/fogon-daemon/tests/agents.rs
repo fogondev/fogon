@@ -577,6 +577,73 @@ fn an_agent_declares_mcp_servers_that_are_set_replaced_and_cleared_and_fogon_is_
 }
 
 #[test]
+fn an_agent_has_egress_additions_that_are_set_replaced_kept_and_cleared() {
+    let (_home, daemon) = started();
+    let plain = daemon
+        .post("/v1/agents", &json!({"name": "dev"}), &[])
+        .json();
+    assert_eq!(plain["egress"], json!({"allow": []}), "none by default");
+
+    let set = daemon.post(
+        "/v1/agents/dev",
+        &json!({"egress": {"allow": ["Registry.Example.com", "*.cdn.example.org"]}}),
+        &[],
+    );
+    assert_eq!(set.status, 200, "{}", set.body);
+    assert_eq!(
+        set.json()["egress"],
+        json!({"allow": ["*.cdn.example.org", "registry.example.com"]}),
+        "lowercased and sorted"
+    );
+    // A body that does not name it leaves it; naming it replaces the whole list.
+    let kept = daemon
+        .post("/v1/agents/dev", &json!({"instructions": "x"}), &[])
+        .json();
+    assert_eq!(kept["egress"]["allow"].as_array().unwrap().len(), 2);
+    let replaced = daemon
+        .post(
+            "/v1/agents/dev",
+            &json!({"egress": {"allow": ["a.example.com"]}}),
+            &[],
+        )
+        .json();
+    assert_eq!(replaced["egress"], json!({"allow": ["a.example.com"]}));
+    let cleared = daemon
+        .post("/v1/agents/dev", &json!({"egress": {"allow": []}}), &[])
+        .json();
+    assert_eq!(cleared["egress"], json!({"allow": []}));
+}
+
+#[test]
+fn a_bad_egress_host_is_refused_and_nothing_changes() {
+    let (_home, daemon) = started();
+    daemon.post("/v1/agents", &json!({"name": "dev"}), &[]);
+    daemon.post(
+        "/v1/agents/dev",
+        &json!({"egress": {"allow": ["ok.example.com"]}}),
+        &[],
+    );
+    for bad in [
+        "https://evil.example/x",
+        "host.example:80",
+        "*.com",
+        "a b",
+        "",
+    ] {
+        let refused = daemon.post(
+            "/v1/agents/dev",
+            &json!({"egress": {"allow": ["fine.example.com", bad]}}),
+            &[],
+        );
+        assert_eq!(refused.status, 400, "{bad}: {}", refused.body);
+    }
+    assert_eq!(
+        daemon.get("/v1/agents/dev", &[]).json()["egress"],
+        json!({"allow": ["ok.example.com"]})
+    );
+}
+
+#[test]
 fn an_agent_has_an_optional_harness_that_is_set_changed_kept_and_cleared() {
     let (_home, daemon) = started();
     let plain = daemon

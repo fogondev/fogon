@@ -252,6 +252,67 @@ describe("the sandbox image of an agent", () => {
   });
 });
 
+describe("the egress hosts of an agent", () => {
+  const withHosts = {
+    ...SEED,
+    agents: [
+      fakeAgent("reviewer", "default", { egress: { allow: ["registry.example.com"] } }),
+      fakeAgent("helper", "default"),
+    ],
+    projects: [demo],
+  };
+
+  it("shows the hosts added to the agent and says what is allowed besides", async () => {
+    mountFogond("/agents/reviewer", withHosts);
+    const panel = await screen.findByRole("region", { name: "reviewer" });
+    expect((within(panel).getByLabelText("Allowed hosts") as HTMLInputElement).value).toBe(
+      "registry.example.com",
+    );
+    expect(within(panel).getByText(/the model API, the git host of the project/)).toBeTruthy();
+  });
+
+  it("saves the hosts as the whole list, sorted, and sends nothing when they did not change", async () => {
+    const user = userEvent.setup();
+    const { sent } = mountFogond("/agents/reviewer", withHosts);
+    const panel = await screen.findByRole("region", { name: "reviewer" });
+    await user.clear(within(panel).getByLabelText("Instructions"));
+    await user.type(within(panel).getByLabelText("Instructions"), "New.");
+    await user.click(within(panel).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(writes(sent)).toHaveLength(1));
+    expect(writes(sent)[0]?.body).not.toHaveProperty("egress");
+
+    const field = within(panel).getByLabelText("Allowed hosts");
+    await user.clear(field);
+    await user.type(field, "B.example.com, *.cdn.example.org registry.example.com");
+    await user.click(within(panel).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(writes(sent)).toHaveLength(2));
+    expect(writes(sent)[1]?.body).toMatchObject({
+      egress: { allow: ["*.cdn.example.org", "b.example.com", "registry.example.com"] },
+    });
+
+    await user.clear(within(panel).getByLabelText("Allowed hosts"));
+    await user.click(within(panel).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(writes(sent)).toHaveLength(3));
+    expect(writes(sent)[2]?.body).toMatchObject({ egress: { allow: [] } });
+  });
+
+  it("does not save a host that is a URL, has a port or is a bare wildcard", async () => {
+    const user = userEvent.setup();
+    const { sent } = mountFogond("/agents/helper", withHosts);
+    const panel = await screen.findByRole("region", { name: "helper" });
+    const field = within(panel).getByLabelText("Allowed hosts");
+    for (const bad of ["https://evil.example/x", "host.example:80", "*.com"]) {
+      await user.clear(field);
+      await user.type(field, bad);
+      expect(within(panel).getByText(/is not a host name/)).toBeTruthy();
+      expect(
+        (within(panel).getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+    }
+    expect(writes(sent)).toEqual([]);
+  });
+});
+
 describe("the MCP servers of an agent", () => {
   const acme = {
     name: "acme",

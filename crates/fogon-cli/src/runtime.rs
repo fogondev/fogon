@@ -81,6 +81,9 @@ enum RuntimeCommand {
 }
 
 /// Where the agent runs.
+/// The word a runtime adds to its launchers when the launcher cannot enforce egress.
+const REDUCED_ISOLATION: &str = "reduced-isolation";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Launcher {
     /// The project's Docker Sandboxes microVM.
@@ -98,6 +101,17 @@ impl Launcher {
             Self::Host => "host",
             Self::Docker => "docker",
         }
+    }
+
+    /// The launchers a runtime reports when it registers: its own name and, for one that cannot
+    /// hold an agent to its egress allowlist (`docker` until it has an egress proxy, `host`,
+    /// which isolates nothing), [`REDUCED_ISOLATION`] next to it (S7, T3.6).
+    fn reported(self) -> Vec<String> {
+        let mut names = vec![self.name().to_owned()];
+        if matches!(self, Self::Host | Self::Docker) {
+            names.push(REDUCED_ISOLATION.to_owned());
+        }
+        names
     }
 
     fn parse(name: &str) -> Option<Self> {
@@ -372,7 +386,7 @@ fn register(
         name: args.name.clone(),
         labels: args.labels.clone(),
         providers: vec![fogon_claude_code::PROVIDER.to_owned()],
-        launchers: vec![args.launcher.name().to_owned()],
+        launchers: args.launcher.reported(),
         capacity: args.capacity,
     };
     let Some(runtime) = current_thread() else {
@@ -974,6 +988,13 @@ mod tests {
     struct Wrap {
         #[command(flatten)]
         args: RegisterArgs,
+    }
+
+    #[test]
+    fn a_launcher_that_cannot_enforce_egress_registers_as_reduced_isolation() {
+        assert_eq!(Launcher::Sbx.reported(), ["sbx"]);
+        assert_eq!(Launcher::Docker.reported(), ["docker", "reduced-isolation"]);
+        assert_eq!(Launcher::Host.reported(), ["host", "reduced-isolation"]);
     }
 
     struct Unused;
