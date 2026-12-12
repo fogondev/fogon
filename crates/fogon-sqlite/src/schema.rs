@@ -488,6 +488,7 @@ pub(crate) enum WorkRuns {
     StartedAt,
     FinishedAt,
     Rev,
+    Agent,
 }
 
 #[derive(Iden, Clone, Copy)]

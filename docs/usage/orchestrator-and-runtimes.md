@@ -101,11 +101,16 @@ Reads need a member's token, writes an admin's; another workspace's agent is `40
 | `GET /projects/{project}/agents` | The agents assigned to a project |
 | `PUT /projects/{project}/agents/{agent}`, `DELETE ...` | Assign (idempotent) and unassign (`409` for the default) |
 | `PUT /projects/{project}/default-agent` | `{"agent"}`: makes it the default, assigning it when it was not (`404` for an unknown agent); answers the project |
-| `PUT /tickets/{key}/agent` | `{"agent"}`: gives the ticket to an agent of its project (`409` when it is not assigned there or a run is not over); answers the ticket |
+| `PUT /tickets/{key}/agent` | `{"agent"}`: gives the ticket to an agent of its project (`409` when it is not assigned there or a run is claimed or running); a run still queued is cancelled and a new one is queued for the new agent; answers the ticket |
 
 The CLI is `fogon agent` ([cli.md](cli.md)); the client has `agents()`, `agent`, `create_agent`, `edit_agent`,
 `delete_agent`, `agent_templates`, `project_agents`, `assign_agent`, `unassign_agent`, `set_default_agent` and
 `reassign_ticket`, all following `with_workspace`.
+
+Every run stores the agent it was queued for (`Run.agent`, orchestrator contract 1.11.0): the ticket's agent, else the project's
+default; a conversation turn stores its conversation's. The agents' `max_parallel_runs`, the run's history and its execution
+read that field, never the ticket, so the claim reads no ticket per queued run. Runs from before it existed were filled in by
+migration 35 from their ticket (or project default); a run that names none counts for no agent.
 
 `fogon apply -f <file>` and `fogon export` ([cli.md](cli.md)) are the declarative mode over these same routes: apply
 compares the file with the workspace and calls the agent, project and assignment routes above in order (agents, projects,

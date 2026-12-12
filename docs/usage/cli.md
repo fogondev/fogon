@@ -125,7 +125,11 @@ prints one agent per line (name, template, provider, model); with `--project` on
 project's default marked `(default)`. `assign --default` also makes the agent the project's default, the one that
 takes its tickets unless one names another. `rm` and `unassign` are refused for a project's default agent: make
 another one the default first. There is no `ticket` command family yet, so a ticket is given to another agent of its
-project with `take` (refused when the agent is not assigned to the project or the ticket has a run that is not over).
+project with `take` (refused when the agent is not assigned to the project or the ticket has a run that is claimed or running).
+A run is queued for one agent and keeps it: `take` on a ticket whose run is still waiting in the queue cancels that run and
+queues a new one for the new agent, while a run that is already claimed or running finishes with the agent that started it
+(`take` is refused until it is over, and the next run is queued for the agent the ticket names by then). The agents'
+`max_parallel_runs` count runs by the agent they were queued for.
 Exit code 0 when done, 1 when it failed, 2 on a usage error.
 
 ## `fogon audit`

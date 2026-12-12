@@ -118,13 +118,11 @@ fn a_ticket_is_reassigned_only_to_an_agent_assigned_to_its_project() {
 }
 
 #[test]
-fn reassigning_starts_the_new_agent_from_a_clean_session_and_waits_for_the_runs_to_end() {
+fn reassigning_starts_the_new_agent_from_a_clean_session() {
     let harness = Harness::new();
     let qa = make_specialist(&harness, "qa");
     let ticket = backlog_ticket(&harness);
     block_on(harness.plane.enqueue(&ticket.key)).expect("enqueue");
-    let busy = block_on(harness.plane.reassign_ticket(&ticket.key, &qa));
-    assert!(matches!(busy, Err(WorkError::Conflict(_))), "{busy:?}");
 
     // Give the ticket a provider session by running it to its end.
     let task = block_on(harness.plane.claim_once(&ClaimRequest {
@@ -435,5 +433,136 @@ fn naming_a_default_agent_assigns_it_and_an_unknown_one_is_refused() {
             })
         ),
         "{no_project:?}"
+    );
+}
+
+fn runs_of(harness: &Harness, ticket: &Ticket) -> Vec<Run> {
+    let mut runs = block_on(harness.store.runs_of_ticket(&ticket.id)).expect("runs");
+    runs.sort_by(|a, b| a.id.cmp(&b.id));
+    runs
+}
+
+#[test]
+fn a_queued_run_stores_the_agent_of_its_ticket_when_it_is_queued() {
+    // L51: the snapshot is taken at enqueue, from the ticket's agent.
+    let harness = Harness::new();
+    let qa = make_specialist(&harness, "qa");
+    let first = backlog_ticket(&harness);
+    let queued = block_on(harness.plane.enqueue(&first.key)).expect("enqueue");
+    assert_eq!(queued.agent, Some(name("fogon-agent")));
+    let second = backlog_ticket(&harness);
+    block_on(harness.plane.reassign_ticket(&second.key, &qa)).expect("move");
+    let queued = block_on(harness.plane.enqueue(&second.key)).expect("enqueue");
+    assert_eq!(queued.agent, Some(qa));
+    let stored = block_on(harness.store.run(&queued.id))
+        .expect("run")
+        .expect("stored");
+    assert_eq!(stored.agent, queued.agent, "the store keeps it");
+}
+
+#[test]
+fn reassigning_a_ticket_cancels_its_queued_run_and_queues_one_for_the_new_agent() {
+    let harness = Harness::new();
+    let qa = make_specialist(&harness, "qa");
+    let ticket = backlog_ticket(&harness);
+    let old = block_on(harness.plane.enqueue(&ticket.key)).expect("enqueue");
+    let before = harness.bus.events().len();
+    let wakes = harness.waker.wakes();
+
+    let moved = block_on(harness.plane.reassign_ticket(&ticket.key, &qa)).expect("move");
+    assert_eq!(moved.agent, Some(qa.clone()));
+
+    let runs = runs_of(&harness, &ticket);
+    assert_eq!(runs.len(), 2);
+    let cancelled = runs.iter().find(|r| r.id == old.id).expect("old run");
+    assert_eq!(cancelled.status, RunStatus::Cancelled);
+    assert_eq!(cancelled.agent, Some(name("fogon-agent")), "its own agent");
+    let fresh = runs.iter().find(|r| r.id != old.id).expect("new run");
+    assert_eq!(fresh.status, RunStatus::Queued);
+    assert_eq!(fresh.agent, Some(qa.clone()));
+    // What the queue reads comes from the new agent's profile.
+    assert_eq!(fresh.requirements.provider, "other-provider");
+    // One event each: the old run ends, the new one is queued.
+    let events = harness.bus.events()[before..].to_vec();
+    assert_eq!(
+        events,
+        [
+            DomainEvent::RunFinished {
+                run: old.id.clone(),
+                status: RunStatus::Cancelled
+            },
+            DomainEvent::RunQueued {
+                run: fresh.id.clone(),
+                ticket: ticket.key.clone()
+            },
+        ]
+    );
+    assert_eq!(harness.waker.wakes(), wakes + 1, "the queue is woken once");
+}
+
+#[test]
+fn reassigning_while_a_run_is_active_is_refused_and_the_run_keeps_its_agent() {
+    // A run that is claimed or running finishes with the agent that started it: the ticket does
+    // not move until it is over, and nothing extra is queued.
+    let harness = Harness::new();
+    let qa = make_specialist(&harness, "qa");
+    let ticket = backlog_ticket(&harness);
+    block_on(harness.plane.enqueue(&ticket.key)).expect("enqueue");
+    let task = block_on(harness.plane.claim_once(&ClaimRequest {
+        runtime: "rt".to_owned(),
+        free_slots: 1,
+        providers: vec!["claude-code".to_owned()],
+        labels: vec![],
+        talk: false,
+    }))
+    .expect("claim")
+    .expect("task");
+    block_on(harness.plane.start(&task.run.id, "rt")).expect("start");
+    let before = harness.bus.events().len();
+
+    let busy = block_on(harness.plane.reassign_ticket(&ticket.key, &qa));
+    assert!(matches!(busy, Err(WorkError::Conflict(_))), "{busy:?}");
+    let runs = runs_of(&harness, &ticket);
+    assert_eq!(runs.len(), 1, "nothing extra is queued");
+    assert_eq!(runs[0].status, RunStatus::Running);
+    assert_eq!(runs[0].agent, Some(name("fogon-agent")));
+    assert_eq!(harness.bus.events().len(), before);
+    assert_eq!(
+        block_on(harness.plane.ticket(&ticket.key))
+            .expect("ticket")
+            .agent,
+        Some(name("fogon-agent"))
+    );
+}
+
+#[test]
+fn reassigning_a_ticket_with_no_queued_run_changes_the_ticket_and_nothing_else() {
+    let harness = Harness::new();
+    let qa = make_specialist(&harness, "qa");
+    let ticket = backlog_ticket(&harness);
+    let before = harness.bus.events().len();
+    let moved = block_on(harness.plane.reassign_ticket(&ticket.key, &qa)).expect("move");
+    assert_eq!(moved.agent, Some(qa));
+    assert!(runs_of(&harness, &ticket).is_empty());
+    assert_eq!(harness.bus.events().len(), before, "no event, no run");
+}
+
+#[test]
+fn the_agent_of_a_run_is_the_one_it_was_queued_for_not_the_one_its_ticket_names_now() {
+    let harness = Harness::new();
+    let qa = make_specialist(&harness, "qa");
+    let ticket = backlog_ticket(&harness);
+    let queued = block_on(harness.plane.enqueue(&ticket.key)).expect("enqueue");
+    // The ticket is moved behind the plane's back (the store, as a sync or an old build would).
+    let mut moved = block_on(harness.plane.ticket(&ticket.key)).expect("ticket");
+    moved.agent = Some(qa);
+    block_on(harness.store.commit(Changes {
+        tickets: vec![moved],
+        ..Changes::default()
+    }))
+    .expect("write");
+    assert_eq!(
+        block_on(harness.plane.agent_of_run(&queued)).expect("agent"),
+        Some(name("fogon-agent"))
     );
 }

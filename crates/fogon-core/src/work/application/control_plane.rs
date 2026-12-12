@@ -19,6 +19,12 @@ use crate::work::domain::{
     TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
 };
 
+/// The agent a run queued now belongs to: the one the ticket names, else the project's default
+/// (L51, D154). The run keeps it whatever happens to the ticket afterwards.
+fn snapshot_of(named: Option<&AgentName>, project: &Project) -> Option<AgentName> {
+    named.or(project.default_agent.as_ref()).cloned()
+}
+
 /// How many times a use case reads and writes again after a conflicting writer got in between.
 /// The title of a chat before anything is said in it; the first message replaces it.
 pub(crate) const PLACEHOLDER_TITLE: &str = "New chat";
@@ -648,9 +654,15 @@ impl ControlPlane {
     /// Gives a ticket to another agent of its project. The ticket starts that agent's work from
     /// a clean provider session; its earlier runs stay as they were.
     ///
+    /// A run still in the queue belongs to the agent it was queued for (L51, D154), so it is
+    /// cancelled and a new one is queued for the new agent, in the same write. A run that is
+    /// claimed or running finishes with the agent that started it: the ticket does not move until
+    /// it is over, and what follows (a follow-up, a retry) is queued for the agent the ticket names
+    /// by then.
+    ///
     /// # Errors
     /// [`WorkError::NotFound`] for an unknown ticket; [`WorkError::Conflict`] when the agent is not
-    /// assigned to the ticket's project, or the ticket has a run that is not over.
+    /// assigned to the ticket's project, or the ticket has a claimed or running run.
     pub async fn reassign_ticket(
         &self,
         key: &TicketKey,
@@ -670,18 +682,52 @@ impl ControlPlane {
             )));
         }
         let runs = self.store.runs_of_ticket(&ticket.id).await?;
-        if runs.iter().any(|run| !run.status.is_final()) {
+        if runs.iter().any(|run| run.status.is_active()) {
             return Err(WorkError::Conflict(
                 "the ticket has a run that is not over".to_owned(),
             ));
         }
-        ticket.reassign(agent.clone(), self.clock.now_ms());
-        self.store
-            .commit(Changes {
-                tickets: vec![ticket],
-                ..Changes::default()
-            })
-            .await?;
+        let now = self.clock.now_ms();
+        ticket.reassign(agent.clone(), now);
+        let mut changes = Changes {
+            tickets: vec![ticket.clone()],
+            ..Changes::default()
+        };
+        let mut cancelled = Vec::new();
+        for mut run in runs
+            .into_iter()
+            .filter(|run| run.status == RunStatus::Queued)
+        {
+            run.cancel(now)?;
+            cancelled.push((run.id.clone(), run.status));
+            changes.runs.push(run);
+        }
+        let queued = if cancelled.is_empty() {
+            None
+        } else {
+            let profile = self.profile_of(&project, Some(agent)).await?;
+            let run = Run::enqueue(
+                RunId::new(self.ids.next_id()),
+                ticket.id.clone(),
+                &project.name,
+                &profile,
+                now,
+            )
+            .for_agent(snapshot_of(Some(agent), &project));
+            changes.new_runs.push(run.clone());
+            Some(run)
+        };
+        self.store.commit(changes).await?;
+        for (run, status) in cancelled {
+            self.bus.publish(DomainEvent::RunFinished { run, status });
+        }
+        if let Some(run) = queued {
+            self.bus.publish(DomainEvent::RunQueued {
+                run: run.id,
+                ticket: ticket.key.clone(),
+            });
+            self.waker.wake();
+        }
         self.required_ticket(key).await
     }
 
@@ -911,6 +957,10 @@ impl ControlPlane {
                 &profile,
                 now,
             )
+            .for_agent(snapshot_of(
+                existing.as_ref().and_then(|t| t.agent.as_ref()),
+                &project,
+            ))
         });
         changes.new_messages.push(message);
         changes.new_runs.extend(run.clone());
@@ -1054,6 +1104,7 @@ impl ControlPlane {
                 &profile,
                 now,
             )
+            .for_agent(snapshot_of(None, &project))
         });
         changes.new_runs.extend(run.clone());
         let ticket = self
@@ -1117,7 +1168,8 @@ impl ControlPlane {
             &project.name,
             &profile,
             now,
-        );
+        )
+        .for_agent(snapshot_of(ticket.agent.as_ref(), &project));
         changes.new_runs.push(run.clone());
         self.store.commit(changes).await?;
         if from != ticket.status {
@@ -1248,7 +1300,10 @@ impl ControlPlane {
         let mut project = self.project(&claimed.ticket.project).await?;
         // The run is the agent's: its profile reaches the runtime in place of the project's.
         let agent = self
-            .agent_for(&project, claimed.ticket.agent.as_ref())
+            .agent_for(
+                &project,
+                claimed.run.agent.as_ref().or(claimed.ticket.agent.as_ref()),
+            )
             .await?;
         let guardrails = effective_guardrails(&project, agent.as_ref());
         if let Some(agent) = &agent {
@@ -1691,7 +1746,9 @@ impl ControlPlane {
         url: &str,
     ) -> Result<(), WorkError> {
         let project = self.project(&run.project).await?;
-        let agent = self.agent_for(&project, ticket.agent.as_ref()).await?;
+        let agent = self
+            .agent_for(&project, run.agent.as_ref().or(ticket.agent.as_ref()))
+            .await?;
         let rules = effective_guardrails(&project, agent.as_ref()).pr;
         if rules.is_empty() {
             return Ok(());
@@ -1866,12 +1923,16 @@ impl ControlPlane {
         self.held(run, runtime).await
     }
 
-    /// The agent a run works as: the one its ticket names, else its project's default (the same
-    /// rule the claim follows). None when neither exists.
+    /// The agent a run works as: the one it was queued for (L51, D154). A run from before that was
+    /// recorded and that no migration could place falls back to what its ticket names, else its
+    /// project's default. None when neither exists.
     ///
     /// # Errors
-    /// [`WorkError::NotFound`] when the ticket of the run is gone; [`WorkError::Unavailable`].
+    /// [`WorkError::NotFound`] when such a run's ticket is gone; [`WorkError::Unavailable`].
     pub async fn agent_of_run(&self, run: &Run) -> Result<Option<AgentName>, WorkError> {
+        if run.agent.is_some() {
+            return Ok(run.agent.clone());
+        }
         let ticket = self
             .store
             .ticket(&run.ticket)

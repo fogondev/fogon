@@ -207,6 +207,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_talk_settings(),
         add_secrets(),
         add_ticket_proposals(),
+        add_run_agents(),
     ]
 }
 
@@ -231,6 +232,89 @@ fn add_work_tables() -> Migration {
         name: "add_work_tables",
         statements,
     }
+}
+
+/// Migration 35: the agent a run was queued for (S13, L51, D154). `work_runs.agent` and
+/// `work_conversation_turns.agent` are nullable. Runs that exist take the agent their ticket names
+/// now, else the default agent of their project; a turn takes its conversation's agent. A run
+/// whose ticket named none and whose project has no default keeps none, which the claim counts for
+/// no agent. Additive: no pre-migration backup, but a build that does not know this migration
+/// refuses the file (`NewerSchema`).
+fn add_run_agents() -> Migration {
+    Migration {
+        version: 35,
+        name: "add_run_agents",
+        statements: vec![
+            add_to(WorkRuns::Table, null_text_col(WorkRuns::Agent)),
+            add_to(
+                sea_query::Alias::new("work_conversation_turns"),
+                null_text_col(WorkRuns::Agent),
+            ),
+            SchemaStatement::Code("run_agents_from_tickets_and_conversations", |conn| {
+                Box::pin(run_agents_from_tickets_and_conversations(conn))
+            }),
+        ],
+    }
+}
+
+/// The code of migration 35: the agent of each existing run, from its ticket (or its project's
+/// default) and of each turn, from its conversation.
+async fn run_agents_from_tickets_and_conversations(
+    conn: &mut SqliteConnection,
+) -> Result<(), StateError> {
+    let of_ticket = Query::select()
+        .column(WorkTickets::Agent)
+        .from(WorkTickets::Table)
+        .and_where(
+            Expr::col((WorkTickets::Table, WorkTickets::Id))
+                .equals((WorkRuns::Table, WorkRuns::Ticket)),
+        )
+        .take();
+    let of_project = Query::select()
+        .column(WorkProjects::DefaultAgent)
+        .from(WorkProjects::Table)
+        .and_where(
+            Expr::col((WorkProjects::Table, WorkProjects::Name))
+                .equals((WorkRuns::Table, WorkRuns::Project)),
+        )
+        .take();
+    let mut runs = Query::update();
+    runs.table(WorkRuns::Table).value(
+        WorkRuns::Agent,
+        sea_query::Func::coalesce([
+            Expr::expr(sea_query::SimpleExpr::SubQuery(
+                None,
+                Box::new(sea_query::SubQueryStatement::SelectStatement(of_ticket)),
+            )),
+            Expr::expr(sea_query::SimpleExpr::SubQuery(
+                None,
+                Box::new(sea_query::SubQueryStatement::SelectStatement(of_project)),
+            )),
+        ]),
+    );
+    exec(conn, &runs).await?;
+    let of_conversation = Query::select()
+        .column(WorkConversations::Agent)
+        .from(WorkConversations::Table)
+        .and_where(
+            Expr::col((WorkConversations::Table, WorkConversations::Id)).equals((
+                WorkConversationTurns::Table,
+                WorkConversationTurns::Conversation,
+            )),
+        )
+        .take();
+    let mut turns = Query::update();
+    turns.table(WorkConversationTurns::Table).value(
+        WorkRuns::Agent,
+        Expr::expr(sea_query::SimpleExpr::SubQuery(
+            None,
+            Box::new(sea_query::SubQueryStatement::SelectStatement(
+                of_conversation,
+            )),
+        )),
+    );
+    exec(conn, &turns).await?;
+    Ok(())
 }
 
 /// Migration 34: ticket proposals (S9, T5.4, D145, D152). `work_ticket_proposals` holds what an

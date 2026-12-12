@@ -1,3 +1,5 @@
+use super::agent::AgentName;
+use super::conversation::Conversation;
 use super::error::DomainError;
 use super::ids::{ConversationId, RunId, TicketId};
 use super::project::AgentProfile;
@@ -216,6 +218,12 @@ pub struct Run {
     /// The conversation this run is a turn of (S9, D145); none for a run of a ticket. A turn is
     /// never a ticket's: its `ticket` holds the conversation's id and no ticket has that id.
     pub conversation: Option<ConversationId>,
+    /// The agent the run was queued for (L51, D154): its ticket's agent (or the project's default)
+    /// when the run was queued, and the conversation's agent for a turn. Caps, history and
+    /// execution read it instead of the ticket, so a reassigned ticket never moves a run that is
+    /// already in play. None for a run queued before it existed whose ticket named no agent, and
+    /// for a project that has none; such a run counts for no agent.
+    pub agent: Option<AgentName>,
 }
 
 impl Run {
@@ -225,21 +233,29 @@ impl Run {
     #[must_use]
     pub fn enqueue_turn(
         id: RunId,
-        conversation: ConversationId,
+        conversation: &Conversation,
         project: &str,
         profile: &AgentProfile,
         now: i64,
     ) -> Self {
         let mut run = Self::enqueue(
             id,
-            TicketId::new(conversation.as_str()),
+            TicketId::new(conversation.id.as_str()),
             project,
             profile,
             now,
-        );
+        )
+        .for_agent(Some(conversation.agent.clone()));
         run.retry_lost = false;
-        run.conversation = Some(conversation);
+        run.conversation = Some(conversation.id.clone());
         run
+    }
+
+    /// The run, queued for `agent` (the snapshot of L51).
+    #[must_use]
+    pub fn for_agent(mut self, agent: Option<AgentName>) -> Self {
+        self.agent = agent;
+        self
     }
 
     /// Whether this is the turn of a conversation.
@@ -279,6 +295,7 @@ impl Run {
             finished_at: None,
             rev: 0,
             conversation: None,
+            agent: None,
         }
     }
 
