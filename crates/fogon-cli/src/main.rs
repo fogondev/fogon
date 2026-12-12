@@ -3,10 +3,12 @@
 //! Driving adapter. In the MVP it runs the use cases of `fogon-core` in process (D41).
 
 mod agent;
+mod apply;
 mod build_info;
 mod check;
 mod config;
 mod doctor;
+mod export;
 mod guard;
 mod init;
 mod init_project;
@@ -167,6 +169,27 @@ enum Command {
     /// failed, 2 on a usage error.
     #[command(subcommand)]
     Agent(agent::AgentCommand),
+    /// Put the agents and projects of a file into a workspace of an orchestrator (D139).
+    ///
+    /// `-f` names the file (see `fogon export`: `schema: 1`, the workspace, its agents and its
+    /// projects). It prints the plan, then runs it in this order: agents, projects, assignments,
+    /// default agents, and last the agents taken off a project. `--dry-run` prints the plan and
+    /// changes nothing. It is idempotent: applying a file twice, or the export of the live state,
+    /// changes nothing. A field the file does not set is kept as the orchestrator has it
+    /// (`max_concurrent_runs`, `default_agent` and `agents` of a project are optional); an agent
+    /// the file lists is owned whole, and its `template` never changes an agent that exists. The
+    /// rendered system prompt of a project is not in the file: `fogon sync` owns it. Nothing is
+    /// ever deleted: an agent or project the file does not list is left alone, and `--prune` does
+    /// not exist yet. Needs an admin token; remote orchestrators only (for a local one, run
+    /// `fogon orchestrator serve`). Exit code 0 when applied or nothing to do, 1 when blocked,
+    /// refused or failed, 2 on a usage error or a file that is not valid.
+    Apply(apply::ApplyArgs),
+    /// Write the agents and projects of a workspace as a file for `fogon apply` (D139).
+    ///
+    /// The file is in canonical order (agents and projects by name), so exporting twice gives the
+    /// same text and `fogon apply -f` of it is a no-op. It goes to standard output unless `-o`
+    /// names a file. Needs a member token. Exit code 0 when written, 1 when it failed.
+    Export(export::ExportArgs),
     /// Register this machine as a runtime of an orchestrator and serve it (S5b).
     ///
     /// The runtime connects out to the orchestrator and listens on no port. Its token lives in the
@@ -468,6 +491,8 @@ fn main() -> ExitCode {
             | Command::Orchestrator(_)
             | Command::Workspace(_)
             | Command::Agent(_)
+            | Command::Apply(_)
+            | Command::Export(_)
             | Command::Runtime(_),
         )
         | None => {
@@ -531,6 +556,8 @@ fn remote_command(
         }
         Some(Command::Workspace(command)) => Some(workspace::run(out, err, command, keychain)),
         Some(Command::Agent(command)) => Some(agent::run(out, err, command, keychain)),
+        Some(Command::Apply(args)) => Some(apply::run(out, err, &args, keychain)),
+        Some(Command::Export(args)) => Some(export::run(out, err, &args, keychain)),
         Some(Command::Runtime(args)) => {
             let env = runtime::Env {
                 home,
