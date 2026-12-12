@@ -111,6 +111,18 @@ make check
 of lines), cargo-deny (advisories, licenses, sources), unused dependencies, spelling, the architecture rules and
 the docs.
 
+### Versions
+
+Fogón has one version, CalVer `YYYY.M.N`: the year, the month without a leading zero, and the release of that month
+counted from 0 (`2026.12.0`, then `2026.12.1`, then `2027.1.0`). The crates take it from `[workspace.package]` in
+`Cargo.toml`; the desktop app's `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` repeat it,
+and `apps/desktop/src/version.test.ts` fails when they differ. To release, change all four, run `cargo check` in
+both workspaces to refresh the lockfiles, and tag the merge commit `v<version>`.
+
+It shows with the commit it was built from: `fogon --version` (`fogon 2026.12.0 (7a53b88)`), `version` in fogond's
+`/v1/health`, and the last line of the desktop app's sidebar. Each contract under `.fogon/contracts/` keeps its own
+SemVer `info.version`.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your
