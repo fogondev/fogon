@@ -9,7 +9,7 @@ use crate::work::domain::{
     Author, CancelEffect, ClaimRequest, DomainError, EventKind, Expiry, Failure, LEASE_TTL_MS,
     Lease, MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent,
     RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId, TicketKey, TicketResult,
-    TicketSession, TicketStatus, accept_events, expiry,
+    TicketSession, TicketStatus, Workspace, WorkspaceName, accept_events, expiry,
 };
 
 /// How many times a use case reads and writes again after a conflicting writer got in between.
@@ -277,12 +277,37 @@ impl ControlPlane {
         }
     }
 
+    // ---- workspaces
+
+    /// Creates a workspace; one that exists is returned as it is.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn create_workspace(&self, name: WorkspaceName) -> Result<Workspace, WorkError> {
+        if let Some(existing) = self.store.workspace(&name).await? {
+            return Ok(existing);
+        }
+        let workspace = Workspace::new(name.clone(), self.clock.now_ms());
+        self.store.put_workspace(&workspace).await?;
+        // A concurrent creation may have won: answer with what the store holds.
+        Ok(self.store.workspace(&name).await?.unwrap_or(workspace))
+    }
+
+    /// The workspaces, by name.
+    ///
+    /// # Errors
+    /// [`WorkError::Unavailable`] and the like.
+    pub async fn workspaces(&self) -> Result<Vec<Workspace>, WorkError> {
+        self.store.workspaces().await
+    }
+
     // ---- projects
 
     /// Applies a project's configuration (create or update).
     ///
     /// # Errors
-    /// [`WorkError::Conflict`] when the key prefix is taken, or changes on a project with tickets.
+    /// [`WorkError::NotFound`] when its workspace does not exist; [`WorkError::Conflict`] when the
+    /// key prefix is taken, or changes on a project with tickets.
     pub async fn apply_project(&self, project: Project) -> Result<(), WorkError> {
         self.store.put_project(&project).await
     }

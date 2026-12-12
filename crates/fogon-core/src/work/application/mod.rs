@@ -36,3 +36,6 @@ mod prompts_tests;
 mod tests;
 #[cfg(test)]
 mod wire_tests;
+#[cfg(test)]
+#[path = "tests/workspaces.rs"]
+mod workspaces_tests;

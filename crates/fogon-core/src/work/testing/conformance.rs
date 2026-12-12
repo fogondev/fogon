@@ -12,7 +12,7 @@ use crate::work::application::{Changes, NewTicket, TicketFilter, WorkError, Work
 use crate::work::domain::{
     AgentProfile, Author, ClaimRequest, EventKind, Failure, KeyPrefix, MessageId, NewMessage,
     Origin, Project, Repo, Run, RunEvent, RunId, RunStatus, RunUsage, Ticket, TicketDraft,
-    TicketId, TicketResult, TicketSession, TicketStatus,
+    TicketId, TicketResult, TicketSession, TicketStatus, Workspace, WorkspaceName,
 };
 
 const NOW: i64 = 1_000_000;
@@ -36,6 +36,167 @@ where
     claims_follow_the_policy(&make().await).await;
     a_claim_is_atomic(&make().await).await;
     a_claim_skips_a_run_whose_ticket_cannot_take_it(&make().await).await;
+    the_default_workspace_exists_from_the_start(&make().await).await;
+    workspaces_round_trip_and_list_sorted(&make().await).await;
+    a_project_keeps_its_workspace(&make().await).await;
+    a_project_in_an_unknown_workspace_is_refused(&make().await).await;
+    names_and_prefixes_stay_unique_across_workspaces(&make().await).await;
+}
+
+fn workspace_named(name: &str) -> WorkspaceName {
+    WorkspaceName::new(name).expect("workspace name")
+}
+
+async fn the_default_workspace_exists_from_the_start(store: &impl WorkStore) {
+    let all = store.workspaces().await.expect("list");
+    assert_eq!(
+        all.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(),
+        ["default"]
+    );
+    let default = store
+        .workspace(&WorkspaceName::default())
+        .await
+        .expect("get")
+        .expect("the default workspace");
+    assert_eq!(default.name, WorkspaceName::default());
+    // A project made without a workspace lands in it, and putting `default` again changes nothing.
+    store
+        .put_workspace(&Workspace::new(WorkspaceName::default(), 12_345))
+        .await
+        .expect("put default");
+    assert_eq!(store.workspaces().await.expect("list"), all);
+    store
+        .put_project(&project("alpha", "ALF"))
+        .await
+        .expect("alpha");
+    let read = store.project("alpha").await.expect("read").expect("there");
+    assert_eq!(read.workspace, WorkspaceName::default());
+}
+
+async fn workspaces_round_trip_and_list_sorted(store: &impl WorkStore) {
+    let zeta = Workspace::new(workspace_named("zeta"), 5);
+    let alpha = Workspace::new(workspace_named("alpha"), 3);
+    store.put_workspace(&zeta).await.expect("zeta");
+    store.put_workspace(&alpha).await.expect("alpha");
+    assert_eq!(
+        store
+            .workspace(&workspace_named("alpha"))
+            .await
+            .expect("get"),
+        Some(alpha.clone())
+    );
+    assert_eq!(
+        store
+            .workspace(&workspace_named("zeta"))
+            .await
+            .expect("get"),
+        Some(zeta.clone())
+    );
+    assert_eq!(
+        store
+            .workspace(&workspace_named("ghost"))
+            .await
+            .expect("get"),
+        None
+    );
+    let names = |all: &[Workspace]| all.iter().map(|w| w.name.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        names(&store.workspaces().await.expect("list")),
+        ["alpha", "default", "zeta"]
+    );
+    // Putting one again is idempotent: no error, no second row, the first creation time stays.
+    store
+        .put_workspace(&Workspace::new(workspace_named("alpha"), 99))
+        .await
+        .expect("again");
+    assert_eq!(
+        store
+            .workspace(&workspace_named("alpha"))
+            .await
+            .expect("get"),
+        Some(alpha)
+    );
+    assert_eq!(store.workspaces().await.expect("list").len(), 3);
+}
+
+async fn a_project_keeps_its_workspace(store: &impl WorkStore) {
+    store
+        .put_workspace(&Workspace::new(workspace_named("team"), 1))
+        .await
+        .expect("team");
+    let team = project("alpha", "ALF").in_workspace(workspace_named("team"));
+    store.put_project(&team).await.expect("put");
+    store
+        .put_project(&project("beta", "BE"))
+        .await
+        .expect("beta");
+    assert_eq!(
+        store.project("alpha").await.expect("get"),
+        Some(team.clone())
+    );
+    let all = store.projects().await.expect("all");
+    assert_eq!(
+        all.iter()
+            .map(|p| (p.name.as_str(), p.workspace.as_str()))
+            .collect::<Vec<_>>(),
+        [("alpha", "team"), ("beta", "default")]
+    );
+    // An update in the same workspace keeps it.
+    let mut updated = team;
+    updated.max_concurrent_runs = 4;
+    store.put_project(&updated).await.expect("update");
+    assert_eq!(store.project("alpha").await.expect("get"), Some(updated));
+    // Tickets of a project in a workspace are keyed as usual.
+    let ticket = open_ticket(store, "a1", "alpha", NOW).await;
+    assert_eq!(ticket.key.to_string(), "ALF-1");
+}
+
+async fn a_project_in_an_unknown_workspace_is_refused(store: &impl WorkStore) {
+    let lost = project("alpha", "ALF").in_workspace(workspace_named("ghost"));
+    let refused = store.put_project(&lost).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(WorkError::NotFound {
+                kind: "workspace",
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(store.project("alpha").await.expect("get"), None);
+    assert!(store.projects().await.expect("all").is_empty());
+    assert_eq!(
+        store
+            .workspace(&workspace_named("ghost"))
+            .await
+            .expect("get"),
+        None
+    );
+}
+
+/// D148: one orchestrator, one namespace of project names and of key prefixes.
+async fn names_and_prefixes_stay_unique_across_workspaces(store: &impl WorkStore) {
+    for name in ["one", "two"] {
+        store
+            .put_workspace(&Workspace::new(workspace_named(name), 1))
+            .await
+            .expect("workspace");
+    }
+    let alpha = project("alpha", "ALF").in_workspace(workspace_named("one"));
+    store.put_project(&alpha).await.expect("alpha");
+    let same_prefix = project("beta", "ALF").in_workspace(workspace_named("two"));
+    assert!(matches!(
+        store.put_project(&same_prefix).await,
+        Err(WorkError::Conflict(_))
+    ));
+    let same_name = project("alpha", "ZZ").in_workspace(workspace_named("two"));
+    assert!(matches!(
+        store.put_project(&same_name).await,
+        Err(WorkError::Conflict(_))
+    ));
+    assert_eq!(store.project("alpha").await.expect("get"), Some(alpha));
+    assert_eq!(store.projects().await.expect("all").len(), 1);
 }
 
 fn project(name: &str, prefix: &str) -> Project {

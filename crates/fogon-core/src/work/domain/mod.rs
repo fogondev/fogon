@@ -15,6 +15,7 @@ mod message;
 mod project;
 mod run;
 mod ticket;
+mod workspace;
 
 pub use claim::{ClaimContext, ClaimRequest, ClaimStamp, apply_claim, plan};
 pub use error::DomainError;
@@ -34,6 +35,7 @@ pub use ticket::{
     MAX_TITLE_CHARS, Origin, Ticket, TicketDraft, TicketResult, TicketSession, TicketStatus,
     title_from,
 };
+pub use workspace::{DEFAULT_WORKSPACE, Workspace, WorkspaceName};
 
 #[cfg(test)]
 mod tests;
