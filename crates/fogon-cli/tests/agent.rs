@@ -339,6 +339,7 @@ fn the_help_lists_the_agent_commands_and_the_rest_still_answers() {
         "assign",
         "unassign",
         "take",
+        "update",
     ] {
         assert!(help.contains(command), "{command} in {help}");
     }
@@ -380,4 +381,81 @@ fn a_member_token_creating_an_agent_is_told_it_is_not_allowed() {
     );
     assert!(!said.contains("refused the token"), "{said}");
     assert!(!said.contains(&member.token));
+}
+
+#[test]
+fn the_sandbox_image_is_set_at_creation_changed_cleared_and_shown() {
+    let rig = Rig::start();
+    // An agent with none shows the machine's image.
+    assert_eq!(rig.agent(&["create", "plain"]).status.code(), Some(0));
+    let plain = text(&rig.agent(&["show", "plain"]).stdout);
+    assert!(plain.contains("sandbox image: (the machine's)"), "{plain}");
+
+    let created = rig.agent(&["create", "gpu", "--sandbox-image", "fogon-sandbox:gpu"]);
+    assert_eq!(created.status.code(), Some(0), "{}", text(&created.stderr));
+    let shown = text(&rig.agent(&["show", "gpu"]).stdout);
+    assert!(
+        shown.contains("sandbox image: fogon-sandbox:gpu"),
+        "{shown}"
+    );
+
+    let changed = rig.agent(&["update", "gpu", "--sandbox-image", "team/img:2"]);
+    assert_eq!(changed.status.code(), Some(0), "{}", text(&changed.stderr));
+    assert!(text(&changed.stderr).contains("updated agent gpu"));
+    let shown = text(&rig.agent(&["show", "gpu"]).stdout);
+    assert!(shown.contains("sandbox image: team/img:2"), "{shown}");
+    // Everything else of the agent stays as it was.
+    assert!(shown.contains("template: generic"), "{shown}");
+    assert!(shown.contains("provider: claude-code"), "{shown}");
+
+    let cleared = rig.agent(&["update", "gpu", "--clear-sandbox-image"]);
+    assert_eq!(cleared.status.code(), Some(0), "{}", text(&cleared.stderr));
+    let shown = text(&rig.agent(&["show", "gpu"]).stdout);
+    assert!(shown.contains("sandbox image: (the machine's)"), "{shown}");
+}
+
+#[test]
+fn a_bad_sandbox_image_or_an_update_that_names_nothing_is_refused() {
+    let rig = Rig::start();
+    for bad in ["two words", "--rm"] {
+        let refused = rig.agent(&["create", "bad", &format!("--sandbox-image={bad}")]);
+        assert_eq!(
+            refused.status.code(),
+            Some(2),
+            "{bad}: {}",
+            text(&refused.stderr)
+        );
+        assert!(
+            text(&refused.stderr).contains("sandbox.image"),
+            "{}",
+            text(&refused.stderr)
+        );
+    }
+    assert_eq!(
+        rig.agent(&["show", "bad"]).status.code(),
+        Some(1),
+        "nothing was created"
+    );
+    rig.agent(&["create", "ok", "--sandbox-image", "a:1"]);
+    let refused = rig.agent(&["update", "ok", "--sandbox-image", "b c"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", text(&refused.stderr));
+    assert!(
+        text(&refused.stderr).contains("sandbox.image"),
+        "{}",
+        text(&refused.stderr)
+    );
+    assert!(text(&rig.agent(&["show", "ok"]).stdout).contains("sandbox image: a:1"));
+    // Naming nothing, or both, is a usage error.
+    assert_eq!(rig.agent(&["update", "ok"]).status.code(), Some(2));
+    let both = rig.agent(&[
+        "update",
+        "ok",
+        "--sandbox-image",
+        "x:1",
+        "--clear-sandbox-image",
+    ]);
+    assert_eq!(both.status.code(), Some(2));
+    let missing = rig.agent(&["update", "nobody", "--clear-sandbox-image"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(text(&missing.stderr).contains("not found"));
 }

@@ -42,6 +42,9 @@ pub struct RunOwner {
     /// none: the `before_start` scripts of a run's guardrails run on every run through the
     /// launcher itself, inside the same isolation as the agent (T4.2).
     pub before_start: Option<String>,
+    /// The image the environment starts from (the agent's `sandbox.image`, T3.7); none: the
+    /// machine's own. A launcher that does not make environments from images ignores it.
+    pub image: Option<String>,
 }
 
 /// Runs an already built [`Invocation`] in an isolated environment (D120): `sbx`, `docker` or

@@ -383,6 +383,7 @@ async function agentsSeed(world: World): Promise<void> {
     profile: { provider: "claude-code", model: "opus", effort: "high" },
     max_parallel_runs: 2,
     talk: { enabled: true },
+    sandbox: { image: "fogon-sandbox:gpu" },
   });
   await world.api("POST", "/v1/agents", {
     name: "architect",
@@ -419,6 +420,7 @@ test("captures the agents screen, its create dialog and edit panel, and the proj
     await capture(page, "agents-edit", async () => {
       await expect(panel.getByLabel("Instructions")).toBeVisible({ timeout: 30_000 });
       await expect(panel.getByLabel("Skills")).toHaveValue("qa, security");
+      await expect(panel.getByLabel("Sandbox image")).toHaveValue("fogon-sandbox:gpu");
     });
 
     // The create dialog, open on the generic template.

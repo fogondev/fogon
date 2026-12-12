@@ -423,3 +423,79 @@ fn an_assignment_to_an_unknown_project_or_agent_is_not_found() {
         (404, "not_found")
     );
 }
+
+#[test]
+fn an_agent_has_an_optional_sandbox_image_that_is_set_changed_and_cleared() {
+    let (_home, daemon) = started();
+    let plain = daemon
+        .post("/v1/agents", &json!({"name": "plain"}), &[])
+        .json();
+    assert_eq!(
+        plain["sandbox"],
+        json!({"image": null}),
+        "absent: the machine's image"
+    );
+
+    let made = daemon.post(
+        "/v1/agents",
+        &json!({"name": "gpu", "sandbox": {"image": "fogon-sandbox:gpu"}}),
+        &[],
+    );
+    assert_eq!(made.status, 201, "{}", made.body);
+    assert_eq!(made.json()["sandbox"]["image"], "fogon-sandbox:gpu");
+
+    // A body that does not name the sandbox leaves the image as it is.
+    let other = daemon
+        .post("/v1/agents/gpu", &json!({"instructions": "x"}), &[])
+        .json();
+    assert_eq!(other["sandbox"]["image"], "fogon-sandbox:gpu");
+    let changed = daemon
+        .post(
+            "/v1/agents/gpu",
+            &json!({"sandbox": {"image": "team/img:2"}}),
+            &[],
+        )
+        .json();
+    assert_eq!(changed["sandbox"]["image"], "team/img:2");
+    assert_eq!(
+        daemon.get("/v1/agents/gpu", &[]).json()["sandbox"]["image"],
+        "team/img:2"
+    );
+    let cleared = daemon
+        .post("/v1/agents/gpu", &json!({"sandbox": {"image": null}}), &[])
+        .json();
+    assert_eq!(cleared["sandbox"]["image"], Value::Null);
+}
+
+#[test]
+fn a_sandbox_image_that_is_not_one_word_is_refused_and_nothing_changes() {
+    let (_home, daemon) = started();
+    for bad in ["", "two words", "--rm", "tab\tx"] {
+        let reply = daemon.post(
+            "/v1/agents",
+            &json!({"name": "bad", "sandbox": {"image": bad}}),
+            &[],
+        );
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{bad:?}: {}",
+            reply.body
+        );
+        assert!(reply.body.contains("sandbox.image"), "{}", reply.body);
+    }
+    assert_eq!(daemon.get("/v1/agents/bad", &[]).status, 404);
+    daemon.post(
+        "/v1/agents",
+        &json!({"name": "ok", "sandbox": {"image": "a:1"}}),
+        &[],
+    );
+    let reply = daemon.post("/v1/agents/ok", &json!({"sandbox": {"image": "b c"}}), &[]);
+    assert_eq!((reply.status, reply.code().as_str()), (400, "invalid_body"));
+    assert_eq!(
+        daemon.get("/v1/agents/ok", &[]).json()["sandbox"]["image"],
+        "a:1"
+    );
+    let unknown = daemon.post("/v1/agents/ok", &json!({"sandbox": {"color": "red"}}), &[]);
+    assert_eq!(unknown.status, 400);
+}

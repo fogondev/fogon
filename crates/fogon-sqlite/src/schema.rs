@@ -386,6 +386,7 @@ pub(crate) enum WorkAgents {
     CreatedAt,
     UpdatedAt,
     Guardrails,
+    SandboxImage,
 }
 
 #[derive(Iden, Clone, Copy)]

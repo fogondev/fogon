@@ -179,6 +179,9 @@ pub struct Agent {
     pub talk_settings: TalkSettings,
     /// What the platform enforces around its runs (S8); the project's layer merges with it.
     pub guardrails: Guardrails,
+    /// The image its sandboxes start from (`sandbox.image`, T3.7, D153); the machine's image
+    /// when absent.
+    pub sandbox_image: Option<String>,
     /// The template it was created from; an edit never changes it.
     pub template: Option<String>,
     /// When it was created, Unix milliseconds.
@@ -201,6 +204,7 @@ impl Agent {
             talk: TalkConfig::default(),
             talk_settings: TalkSettings::default(),
             guardrails: Guardrails::default(),
+            sandbox_image: None,
             template: None,
             created_at: now,
             updated_at: now,
@@ -220,7 +224,35 @@ impl Agent {
             ));
         }
         self.talk_settings.validate()?;
+        if let Some(image) = &self.sandbox_image {
+            validate_sandbox_image(image)?;
+        }
         self.guardrails.validate()
+    }
+}
+
+/// The longest `sandbox.image` accepted, in characters (a registry reference with a digest fits).
+pub const MAX_SANDBOX_IMAGE: usize = 256;
+
+/// Checks the `sandbox.image` of an agent: one non-empty token that does not start with `-` (it
+/// travels as an argument of `sbx create -t`, never as an option) and has no whitespace or control
+/// characters, of at most [`MAX_SANDBOX_IMAGE`] characters. Whether the image exists is the
+/// machine's to find out when it makes the sandbox.
+///
+/// # Errors
+/// [`DomainError::Invalid`] naming the field.
+pub fn validate_sandbox_image(image: &str) -> Result<(), DomainError> {
+    let valid = !image.is_empty()
+        && !image.starts_with('-')
+        && image.chars().count() <= MAX_SANDBOX_IMAGE
+        && !image.chars().any(|c| c.is_whitespace() || c.is_control());
+    if valid {
+        Ok(())
+    } else {
+        Err(DomainError::Invalid(format!(
+            "sandbox.image {} is not an image reference (one word with no spaces or control characters, not starting with `-`, at most {MAX_SANDBOX_IMAGE} characters)",
+            crate::shared::domain::quote(image)
+        )))
     }
 }
 

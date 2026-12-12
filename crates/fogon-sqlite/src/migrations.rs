@@ -208,6 +208,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_secrets(),
         add_ticket_proposals(),
         add_run_agents(),
+        add_agent_sandbox_image(),
     ]
 }
 
@@ -315,6 +316,20 @@ async fn run_agents_from_tickets_and_conversations(
     );
     exec(conn, &turns).await?;
     Ok(())
+}
+
+/// Migration 36: the sandbox image of agents (S4, T3.7, D153): one nullable text column on
+/// `work_agents` (null: the machine's image). Additive: no pre-migration backup, but a build that
+/// does not know this migration refuses the file (`NewerSchema`).
+fn add_agent_sandbox_image() -> Migration {
+    Migration {
+        version: 36,
+        name: "add_agent_sandbox_image",
+        statements: vec![add_to(
+            WorkAgents::Table,
+            null_text_col(WorkAgents::SandboxImage),
+        )],
+    }
 }
 
 /// Migration 34: ticket proposals (S9, T5.4, D145, D152). `work_ticket_proposals` holds what an

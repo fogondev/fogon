@@ -191,6 +191,8 @@ pub struct RunTask {
     /// folded into `run.max_minutes`, `prompt.max_tokens` and the project's profile; `commands`
     /// and `network` are for the guard and the egress policy.
     pub guardrails: Guardrails,
+    /// The image the agent's sandbox starts from (T3.7); none: the machine's image.
+    pub sandbox_image: Option<String>,
 }
 
 /// The guardrails of a run: the project's layer merged with its agent's (S8).
@@ -306,6 +308,8 @@ pub struct AgentOverrides {
     pub talk_settings: Option<TalkSettings>,
     /// Guardrails instead of the template's.
     pub guardrails: Option<Guardrails>,
+    /// The image of its sandboxes (the template has none).
+    pub sandbox_image: Option<String>,
 }
 
 /// The control plane (D117): the use cases of the orchestrator over its ports.
@@ -524,6 +528,7 @@ impl ControlPlane {
         agent.talk = overrides.talk.unwrap_or(source.talk);
         agent.talk_settings = overrides.talk_settings.unwrap_or_default();
         agent.guardrails = overrides.guardrails.unwrap_or(source.guardrails);
+        agent.sandbox_image = overrides.sandbox_image;
         agent.template = Some(source.name);
         self.store.put_agent(&agent).await?;
         Ok(self
@@ -1339,6 +1344,7 @@ impl ControlPlane {
             from: TicketStatus::Todo,
             to: TicketStatus::InProgress,
         });
+        let sandbox_image = agent.as_ref().and_then(|agent| agent.sandbox_image.clone());
         Ok(Some(RunTask {
             session: run.session_in.clone(),
             run,
@@ -1349,6 +1355,7 @@ impl ControlPlane {
             lease,
             prompt,
             guardrails,
+            sandbox_image,
         }))
     }
 

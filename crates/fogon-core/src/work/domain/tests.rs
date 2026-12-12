@@ -876,3 +876,41 @@ fn a_new_agent_has_no_template_and_a_new_project_no_default_agent() {
     );
     assert_eq!(project.default_agent, None);
 }
+
+#[test]
+fn a_sandbox_image_is_optional_and_must_be_one_token_of_bounded_length() {
+    let mut agent = Agent::new(
+        WorkspaceName::default(),
+        AgentName::new("dev").expect("name"),
+        AgentProfile::new("claude-code"),
+        NOW,
+    );
+    assert_eq!(agent.sandbox_image, None, "absent: the machine's image");
+    agent.validate().expect("no image is valid");
+    for good in [
+        "fogon-sandbox:dev",
+        "registry.local:5000/team/img@sha256:abc",
+    ] {
+        agent.sandbox_image = Some(good.to_owned());
+        agent.validate().expect(good);
+    }
+    for bad in [
+        "",
+        " ",
+        "two words",
+        " lead",
+        "tab\there",
+        "new\nline",
+        "nul\0",
+        "--rm",
+        "-t",
+    ] {
+        agent.sandbox_image = Some(bad.to_owned());
+        let error = agent.validate().expect_err(bad).to_string();
+        assert!(error.contains("sandbox.image"), "{error}");
+    }
+    agent.sandbox_image = Some("a".repeat(257));
+    assert!(agent.validate().is_err(), "too long");
+    agent.sandbox_image = Some("a".repeat(256));
+    agent.validate().expect("at the bound");
+}

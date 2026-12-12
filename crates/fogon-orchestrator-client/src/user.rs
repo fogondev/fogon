@@ -7,7 +7,7 @@ use fogon_core::work::application::wire::{
     CreateTokenBody, CreateWorkspaceBody, GuardrailsDto, MessageDto, MoveTicketBody,
     OpenConversationBody, PostConversationMessageBody, PostMessageBody, PostedDto, ProfileDto,
     ProjectDto, ProjectStatsDto, ProposalDto, PutAgentBody, PutSecretBody, RunDto, RuntimeDto,
-    SecretDto, TalkDto, TicketDto, TokenDto, WorkspaceDto,
+    SandboxDto, SecretDto, TalkDto, TicketDto, TokenDto, WorkspaceDto,
 };
 use fogon_core::work::application::{
     AgentOverrides, ConversationFilter, CreateTicket, OpenConversation, PostMessage, Posted,
@@ -730,6 +730,9 @@ impl UserClient {
                 None
             },
             guardrails: overrides.guardrails.as_ref().map(GuardrailsDto::from),
+            sandbox: overrides
+                .sandbox_image
+                .map(|image| SandboxDto { image: Some(image) }),
         };
         let dto: AgentDto = self
             .send(Method::POST, &self.scoped("/agents"), &body)
@@ -750,6 +753,9 @@ impl UserClient {
             max_parallel_runs: agent.max_parallel_runs,
             talk: TalkDto::of(&agent.talk, &agent.talk_settings),
             guardrails: GuardrailsDto::from(&agent.guardrails),
+            sandbox: SandboxDto {
+                image: agent.sandbox_image.clone(),
+            },
             template: None,
         };
         let dto: AgentDto = self

@@ -40,6 +40,7 @@ export function fakeAgent(name: string, workspace: string, over: Partial<Agent> 
     profile: { provider: "claude-code", model: null, effort: null },
     max_parallel_runs: null,
     talk: { enabled: false },
+    sandbox: { image: null },
     projects: [],
     default_for: [],
     created_at: "2026-12-10T10:00:00Z",
@@ -300,6 +301,10 @@ export function mountFogond(path: string, seed: Seed = {}) {
           profile,
           max_parallel_runs: (body.max_parallel_runs ?? null) as number | null,
           talk: (body.talk ?? before.talk) as Agent["talk"],
+          sandbox: {
+            image: ((body.sandbox as { image?: string | null } | undefined)?.image ??
+              before.sandbox.image) as string | null,
+          },
           updated_at: "2026-12-11T10:00:00Z",
         };
         agents = agents.map((agent, index) => (index === at ? updated : agent));

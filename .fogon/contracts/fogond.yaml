@@ -1,9 +1,16 @@
+# T3.7 (sandbox image per agent, S4, D153; 2.10.0, additive): `Agent` carries `sandbox` (`AgentSandbox`, its `image` is null
+# when unset: the machine's own image), which `createAgent` and `updateAgent` take (null clears it; a body without
+# `sandbox` leaves it). The image is one word (no whitespace or control characters, not starting with `-`, at most 256
+# characters): a bad one answers `400 invalid_body`. Changing it never touches a sandbox with a run in it; the next run
+# that finds the sandbox idle makes it again from the new image.
+#
 # T3.3b (secrets in the desktop, S6, D143; 2.11.0, additive): `listSecrets`, `setSecret` and `deleteSecret` are new, with the
 # schemas `SecretList`, `Secret`, `SecretRuntime` and `SecretSet`. A secret is end to end encrypted: the value travels once
 # in the body of `setSecret` over this local connection, `fogond` encrypts it to the public keys of the runtimes
 # (every runtime with a key, or the ones named) and only ciphertext reaches the orchestrator. No route ever answers a
 # value. `pending` lists the runtimes that have a key and no ciphertext of the secret (a runtime added after it was set).
 # Local mode answers `501 not_supported`: it has no runtime keys. The body limit of `setSecret` is 40 KiB.
+#
 # T5.4 (ticket proposals, S9, D145, D152; 2.8.0, additive): `listConversationProposals`, `confirmConversationProposal` and
 # `rejectConversationProposal` are new, with the schemas `ConversationProposal` and `ConversationProposalList`. The agent
 # proposes with its `propose_ticket` tool (nothing exists yet); a person confirms in the app, which creates the ticket
@@ -1974,6 +1981,16 @@ components:
           minimum: 1
           description: The input plus output tokens a conversation with it may spend; 200000 when null.
 
+    AgentSandbox:
+      type: object
+      required: [image]
+      properties:
+        image:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 256
+          description: The image its sandboxes start from (one word, not starting with `-`); the machine's own image when null.
+
     Agent:
       type: object
       required:
@@ -1985,6 +2002,7 @@ components:
         - profile
         - max_parallel_runs
         - talk
+        - sandbox
         - projects
         - default_for
         - created_at
@@ -2005,6 +2023,7 @@ components:
           minimum: 1
           description: How many of its runs may be active at once; no cap when null.
         talk: { $ref: "#/components/schemas/AgentTalk" }
+        sandbox: { $ref: "#/components/schemas/AgentSandbox" }
         projects:
           type: array
           description: The projects it is assigned to, by name.
@@ -2039,6 +2058,13 @@ components:
         effort: { type: string }
         max_parallel_runs: { type: integer, minimum: 1 }
         talk: { $ref: "#/components/schemas/AgentTalk" }
+        sandbox: { $ref: "#/components/schemas/AgentSandboxUpdate" }
+
+    AgentSandboxUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        image: { type: [string, "null"], minLength: 1, maxLength: 256, description: The image; null clears it, absent keeps it. }
 
     AgentUpdate:
       type: object
@@ -2053,6 +2079,7 @@ components:
         effort: { type: [string, "null"] }
         max_parallel_runs: { type: [integer, "null"], minimum: 1 }
         talk: { $ref: "#/components/schemas/AgentTalk" }
+        sandbox: { $ref: "#/components/schemas/AgentSandboxUpdate" }
 
     Conversation:
       type: object

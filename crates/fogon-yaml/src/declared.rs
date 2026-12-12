@@ -15,6 +15,8 @@
 //!     skills: []
 //!     talk:
 //!       enabled: false
+//!     sandbox:
+//!       image: "fogon-sandbox:dev" # optional; the machine's image when left out
 //! projects:
 //!   - name: "shop"
 //!     key_prefix: "SHOP"
@@ -37,7 +39,7 @@ use fogon_core::factory::application::{
     DECLARED_SCHEMA, Declared, DeclaredAgent, DeclaredProject, FactorySourceError,
 };
 use fogon_core::work::domain::{
-    AgentName, AgentProfile, KeyPrefix, Repo, TalkConfig, WorkspaceName,
+    AgentName, AgentProfile, KeyPrefix, Repo, TalkConfig, WorkspaceName, validate_sandbox_image,
 };
 use serde::Deserialize;
 
@@ -70,6 +72,14 @@ struct AgentDto {
     talk: TalkDto,
     #[serde(default)]
     guardrails: GuardrailsYaml,
+    #[serde(default)]
+    sandbox: SandboxDto,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SandboxDto {
+    image: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -178,6 +188,15 @@ pub fn parse_declared(location: &str, text: &str) -> Result<Declared, FactorySou
                     .guardrails
                     .into_domain()
                     .map_err(|error| malformed(location, error.to_string()))?,
+                sandbox_image: agent
+                    .sandbox
+                    .image
+                    .map(|image| {
+                        validate_sandbox_image(&image)
+                            .map(|()| image)
+                            .map_err(|error| malformed(location, error.to_string()))
+                    })
+                    .transpose()?,
             })
         })
         .collect::<Result<Vec<_>, FactorySourceError>>()?;
@@ -344,6 +363,10 @@ pub fn render_declared(declared: &Declared) -> String {
         }
         out.push_str("    talk:\n");
         let _ = writeln!(out, "      enabled: {}", agent.talk.enabled);
+        if let Some(image) = &agent.sandbox_image {
+            out.push_str("    sandbox:\n");
+            let _ = writeln!(out, "      image: {}", quoted(image));
+        }
         render_guardrails(&mut out, 4, &agent.guardrails, false);
     }
     if declared.projects.is_empty() {

@@ -304,8 +304,9 @@ impl Launcher for SbxLauncher {
 /// the files of project B even when the same agent serves both at once: they are two sandboxes.
 /// The run's secrets travel in a private env file read by that run's `sbx exec` alone.
 ///
-/// The image is the configured template (`template` in `sandbox.yaml`) for every pair: the agent
-/// template of D141 is a set of instructions today, not an image (see the follow-up in T3.1).
+/// The image is the agent's `sandbox.image` when it has one (D153), else the configured template
+/// (`template` in `sandbox.yaml`): the machine's. The agent template of D141 is a set of
+/// instructions, not an image.
 #[derive(Debug, Clone)]
 pub struct PairSbxLauncher {
     /// How to reach a sandbox; its `sandbox` field is replaced per run.
@@ -380,7 +381,10 @@ impl PairSbxLauncher {
             ),
             mount: self.config.workspaces.join(project),
             spec: SandboxSpec {
-                template: self.config.template.clone(),
+                template: owner
+                    .image
+                    .clone()
+                    .unwrap_or_else(|| self.config.template.clone()),
                 memory: settings.memory,
                 cpus: settings.cpus,
                 mounts: settings.mounts,

@@ -37,6 +37,7 @@ echo "CALL $*" >> "$D/log"
 case "$1" in
   inspect) [ -e "$D/made/$2" ] && exit 0; exit 1;;
   ls) echo '[]';;
+  rm) rm -f "$D/made/$3";;
   create) shift; while [ $# -gt 0 ]; do case "$1" in --name) : > "$D/made/$2"; shift 2;; *) shift;; esac; done;;
   exec)
     envf=""; prev=""
@@ -91,6 +92,7 @@ fn owner(project: &str) -> RunOwner {
         agent: "coder".to_owned(),
         project: project.to_owned(),
         before_start: None,
+        image: None,
     }
 }
 
@@ -376,4 +378,72 @@ async fn a_full_pool_refuses_the_run_with_a_launch_error() {
     assert!(error.0.contains("max_vms"), "{error}");
     std::fs::write(dir.join("go"), "").unwrap();
     finish(a).await;
+}
+
+/// The `-t` image of the `create` calls, in order.
+fn created_from(dir: &Path) -> Vec<String> {
+    calls(dir)
+        .iter()
+        .filter(|c| c.starts_with("create"))
+        .map(|c| {
+            let words: Vec<&str> = c.split_whitespace().collect();
+            let at = words.iter().position(|w| *w == "-t").unwrap();
+            words[at + 1].to_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_sandbox_of_a_pair_is_made_from_its_agents_image_or_the_machines() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    std::fs::write(dir.join("go"), "").unwrap();
+    let launcher = launcher(&dir, 4);
+    let mut custom = owner("alpha");
+    custom.image = Some("team/gpu:7".to_owned());
+    let process = launcher
+        .launch_for(&run(&dir, "run-1", "alpha", "S"), &custom)
+        .await
+        .unwrap();
+    finish(process).await;
+    let process = launcher
+        .launch_for(&run(&dir, "run-2", "beta", "S"), &owner("beta"))
+        .await
+        .unwrap();
+    finish(process).await;
+    // An agent with no image gets exactly what every agent got before this field existed.
+    assert_eq!(created_from(&dir), ["team/gpu:7", "fogon-sandbox:dev"]);
+}
+
+#[tokio::test]
+async fn changing_the_agents_image_recreates_the_idle_sandbox_and_keeping_it_reuses_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    std::fs::write(dir.join("go"), "").unwrap();
+    let launcher = launcher(&dir, 4);
+    let with = |image: Option<&str>| {
+        let mut owner = owner("alpha");
+        owner.image = image.map(str::to_owned);
+        owner
+    };
+    for (id, image) in [
+        ("run-1", Some("img:1")),
+        ("run-2", Some("img:1")),
+        ("run-3", Some("img:2")),
+    ] {
+        let process = launcher
+            .launch_for(&run(&dir, id, "alpha", "S"), &with(image))
+            .await
+            .unwrap();
+        finish(process).await;
+    }
+    assert_eq!(created_from(&dir), ["img:1", "img:2"]);
+    assert_eq!(
+        calls(&dir)
+            .iter()
+            .filter(|c| c.starts_with("rm -f"))
+            .count(),
+        1,
+        "the old sandbox was removed once"
+    );
 }

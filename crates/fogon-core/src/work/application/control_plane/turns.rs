@@ -150,6 +150,7 @@ impl ControlPlane {
         prompt.max_tokens = guardrails.limits.cap_tokens(prompt.max_tokens);
         let budget = self.with_budget(conversation).await?;
         prompt.budget_tokens = Some(budget.budget_tokens.saturating_sub(budget.spent_tokens));
+        let sandbox_image = agent.as_ref().and_then(|agent| agent.sandbox_image.clone());
         Ok(Some(RunTask {
             session: run.session_in.clone(),
             run,
@@ -160,6 +161,7 @@ impl ControlPlane {
             lease,
             prompt,
             guardrails,
+            sandbox_image,
         }))
     }
 
