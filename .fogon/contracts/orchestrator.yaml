@@ -36,10 +36,17 @@
 # before_start, before_done), validated on every write (`400 invalid` names the field and the value). A claimed
 # task carries the effective ones (the project's merged with its agent's). 1.5.0 added it: an optional field on
 # existing schemas, so a 1.4 client keeps working.
+#
+# Conversations (S9, D145): talking with an agent is not a ticket. A conversation belongs to a workspace and an agent,
+# optionally to one project of it (the agent must be assigned to that project), stores the provider session its turns
+# resume, and has its own numbered thread. A member opens, lists, reads, posts to and closes them (`user`); posting
+# only appends to the thread (no ticket, no run: the turn that answers is a later addition). A conversation of another
+# workspace is `404`, and a closed one takes no message (`409 conflict`). 1.6.0 added them: new routes and schemas, so
+# a 1.5 client keeps working.
 openapi: 3.1.0
 info:
   title: Fogón orchestrator API
-  version: 1.5.0
+  version: 1.6.0
   description: |
     HTTP + JSON, versioned in the path (`/v1`) and with `Fogon-Protocol: 1` on every request (D121).
 
@@ -83,6 +90,7 @@ tags:
   - name: workspaces
   - name: events
   - name: tokens
+  - name: conversations
   - name: agents
   - name: audit
 
@@ -1475,6 +1483,248 @@ paths:
               schema: { $ref: "#/components/schemas/Ticket" }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/conversations:
+    get:
+      tags: [conversations]
+      operationId: listConversations
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "The conversations of the workspace, most recently updated first."
+      parameters:
+        - name: agent
+          in: query
+          required: false
+          description: Only this agent's conversations.
+          schema: { type: string }
+        - name: project
+          in: query
+          required: false
+          description: Only conversations about this project.
+          schema: { type: string }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [conversations]
+      operationId: openConversation
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Opens a conversation with an agent of the workspace."
+      description: >-
+        The agent must exist in the workspace (`404 not_found` otherwise). With a `project`, the project must be one of
+        the workspace and the agent assigned to it (`404` for a project of another workspace, `409 conflict` for an
+        agent that is not assigned). Opening creates no ticket and no run.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OpenConversationBody" }
+      responses:
+        "201":
+          description: Opened.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/conversations/{conversation}:
+    get:
+      tags: [conversations]
+      operationId: getConversation
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "A conversation."
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/conversations/{conversation}/messages:
+    post:
+      tags: [conversations]
+      operationId: postConversationMessage
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "A human message of a conversation. At most 16 KiB."
+      description: >-
+        Appends to the thread and moves the conversation's `updated_at`. It creates no ticket and queues no run.
+        `409 conflict` when the conversation is closed.
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PostConversationMessageBody" }
+      responses:
+        "201":
+          description: Posted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationMessage" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [conversations]
+      operationId: listConversationMessages
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "The thread after `after`, in order."
+      parameters:
+        - { $ref: "#/components/parameters/Conversation" }
+        - { $ref: "#/components/parameters/After" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationMessageList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/conversations/{conversation}/close:
+    post:
+      tags: [conversations]
+      operationId: closeConversation
+      x-fogon-who: user
+      x-fogon-alias-of: "the same operation under /v1/workspaces/{ws}, with ws the caller's own workspace"
+      summary: "Closes a conversation: it stays readable and takes no more messages. Closing a closed one changes nothing."
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      responses:
+        "200":
+          description: Closed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/conversations:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    get:
+      tags: [conversations]
+      operationId: listConversationsInWorkspace
+      x-fogon-who: user
+      summary: "The conversations of the workspace, most recently updated first."
+      parameters:
+        - name: agent
+          in: query
+          required: false
+          description: Only this agent's conversations.
+          schema: { type: string }
+        - name: project
+          in: query
+          required: false
+          description: Only conversations about this project.
+          schema: { type: string }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [conversations]
+      operationId: openConversationInWorkspace
+      x-fogon-who: user
+      summary: "Opens a conversation with an agent of the workspace."
+      description: >-
+        The agent must exist in the workspace (`404 not_found` otherwise). With a `project`, the project must be one of
+        the workspace and the agent assigned to it (`404` for a project of another workspace, `409 conflict` for an
+        agent that is not assigned). Opening creates no ticket and no run.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OpenConversationBody" }
+      responses:
+        "201":
+          description: Opened.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/conversations/{conversation}:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    get:
+      tags: [conversations]
+      operationId: getConversationInWorkspace
+      x-fogon-who: user
+      summary: "A conversation."
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/conversations/{conversation}/messages:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    post:
+      tags: [conversations]
+      operationId: postConversationMessageInWorkspace
+      x-fogon-who: user
+      summary: "A human message of a conversation. At most 16 KiB."
+      description: >-
+        Appends to the thread and moves the conversation's `updated_at`. It creates no ticket and queues no run.
+        `409 conflict` when the conversation is closed.
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PostConversationMessageBody" }
+      responses:
+        "201":
+          description: Posted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationMessage" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [conversations]
+      operationId: listConversationMessagesInWorkspace
+      x-fogon-who: user
+      summary: "The thread after `after`, in order."
+      parameters:
+        - { $ref: "#/components/parameters/Conversation" }
+        - { $ref: "#/components/parameters/After" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationMessageList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/workspaces/{ws}/conversations/{conversation}/close:
+    parameters: [{ $ref: "#/components/parameters/Workspace" }]
+    post:
+      tags: [conversations]
+      operationId: closeConversationInWorkspace
+      x-fogon-who: user
+      summary: "Closes a conversation: it stays readable and takes no more messages. Closing a closed one changes nothing."
+      parameters: [{ $ref: "#/components/parameters/Conversation" }]
+      responses:
+        "200":
+          description: Closed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+        default: { $ref: "#/components/responses/Error" }
+
 components:
   securitySchemes:
     bearer:
@@ -1513,6 +1763,12 @@ components:
       required: true
       description: An agent's name, unique within its workspace.
       schema: { type: string, minLength: 1, maxLength: 64, pattern: "^[a-z][a-z0-9-]*$" }
+    Conversation:
+      name: conversation
+      in: path
+      required: true
+      description: A conversation's id.
+      schema: { type: string, minLength: 1, maxLength: 64 }
     Key:
       name: key
       in: path
@@ -1800,6 +2056,56 @@ components:
         text: { type: string, maxLength: 16384, x-fogon-untrusted: true }
         submission_id: { type: string }
         created_at: { type: integer }
+
+    Conversation:
+      type: object
+      required: [id, workspace, agent, title, status, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace: { type: string }
+        agent: { type: string }
+        project: { type: string, description: "Absent for a conversation of the whole workspace." }
+        title: { type: string, minLength: 1, maxLength: 120, x-fogon-untrusted: true }
+        provider_session: { type: string, description: "The provider session its turns resume; absent until the first turn." }
+        status: { type: string, enum: [open, closed] }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+
+    ConversationList:
+      type: object
+      required: [conversations]
+      properties:
+        conversations: { type: array, items: { $ref: "#/components/schemas/Conversation" } }
+
+    ConversationMessage:
+      type: object
+      required: [conversation, seq, author, text, at]
+      properties:
+        conversation: { type: string }
+        seq: { type: integer, minimum: 1 }
+        author: { type: string, enum: [human, agent] }
+        text: { type: string, maxLength: 16384, x-fogon-untrusted: true }
+        at: { type: integer }
+
+    ConversationMessageList:
+      type: object
+      required: [messages]
+      properties:
+        messages: { type: array, items: { $ref: "#/components/schemas/ConversationMessage" } }
+
+    OpenConversationBody:
+      type: object
+      required: [agent]
+      properties:
+        agent: { type: string, minLength: 1, maxLength: 32, pattern: "^[a-z][a-z0-9-]*$" }
+        project: { type: string, minLength: 1, maxLength: 64 }
+        title: { type: string, maxLength: 120, description: "A blank or absent title takes `New conversation`." }
+
+    PostConversationMessageBody:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 16384 }
 
     MessageList:
       type: object

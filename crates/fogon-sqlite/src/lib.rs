@@ -4,6 +4,7 @@
 mod approvals;
 mod audit;
 mod chat;
+mod conversations;
 mod db;
 mod inspect;
 mod location;

@@ -18,15 +18,16 @@ pub use auth::{
     TokenRecord, authorize, authorize_in,
 };
 pub use control_plane::{
-    AgentOverrides, Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply, Ports,
-    PostMessage, Posted, ProjectStats, RunTask, SweepReport, TicketOutcome,
+    AgentOverrides, Completion, ControlPlane, CreateTicket, EventsAck, HeartbeatReply,
+    OpenConversation, Ports, PostMessage, Posted, ProjectStats, RunTask, SweepReport,
+    TicketOutcome,
 };
 pub use error::WorkError;
 pub use ports::{
-    AgentTemplates, Changes, Claimed, Clock, Committed, DomainEvent, EmptyPromptSource, EventBus,
-    IdSource, NewTicket, NoAgentTemplates, NoPullStats, NoTools, NoopEventBus, NoopQueueWaker,
-    PromptPack, PromptSource, PullStats, PullStatsError, QueueWaker, StaticPullStats, TicketFilter,
-    ToolHost, WorkStore,
+    AgentTemplates, Changes, Claimed, Clock, Committed, ConversationFilter, DomainEvent,
+    EmptyPromptSource, EventBus, IdSource, NewTicket, NoAgentTemplates, NoPullStats, NoTools,
+    NoopEventBus, NoopQueueWaker, PromptPack, PromptSource, PullStats, PullStatsError, QueueWaker,
+    StaticPullStats, TicketFilter, ToolHost, WorkStore,
 };
 pub use prompts::{
     HarnessCatalog, HarnessPromptSource, MemoryPacks, RenderedHarness, StaticHarnessCatalog,
@@ -39,6 +40,9 @@ mod agent_templates_tests;
 #[cfg(test)]
 #[path = "tests/agents.rs"]
 mod agents_tests;
+#[cfg(test)]
+#[path = "tests/conversations.rs"]
+mod conversations_tests;
 #[cfg(test)]
 #[path = "tests/guardrails.rs"]
 mod guardrails_tests;

@@ -91,6 +91,7 @@ fn concrete(path: &str) -> String {
         .replace("{key}", "FOGO-1")
         .replace("{id}", "id-9")
         .replace("{runtime}", "id-9")
+        .replace("{conversation}", "id-9")
 }
 
 /// A body that parses for the route (it may still be refused by a rule).
@@ -113,9 +114,12 @@ fn body_for(path: &str) -> Option<Value> {
             json!({"name": "fogon", "key_prefix": "FOGO", "max_concurrent_runs": 1, "profile": {"provider": "claude-code"}})
         }
         "/v1/projects/{project}/tickets" => json!({"title": "t"}),
-        "/v1/projects/{project}/messages" | "/v1/tickets/{key}/messages" => json!({"text": "hi"}),
+        "/v1/projects/{project}/messages"
+        | "/v1/tickets/{key}/messages"
+        | "/v1/conversations/{conversation}/messages" => json!({"text": "hi"}),
         "/v1/tickets/{key}" => json!({"status": "blocked"}),
         "/v1/agents" => json!({"name": "helper"}),
+        "/v1/conversations" => json!({"agent": "fogon-agent"}),
         "/v1/agents/{agent}" => {
             json!({"name": "fogon-agent", "profile": {"provider": "claude-code"}})
         }

@@ -33,6 +33,7 @@ use crate::agent_memory;
 use crate::agents;
 use crate::approvals::{Approvals, Failure as ApprovalFailure};
 use crate::chat::{Chat, ChatFailure, SendInvalid, SendRequest, idempotency_key};
+use crate::conversations;
 use crate::engine::FireFailure;
 use crate::engine::{Engine, ServiceError};
 use crate::events::EventLog;
@@ -46,7 +47,7 @@ use crate::swap::Swap;
 use crate::sync;
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "2.5.0";
+pub(crate) const CONTRACT_VERSION: &str = "2.6.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [
@@ -151,6 +152,7 @@ pub(crate) fn router(app: Arc<App>) -> Router {
             "/v1/projects/{project}/default-agent",
             post(agents::set_default),
         )
+        .merge(conversations::routes())
         .route("/v1/sync/plan", get(sync::plan))
         .route("/v1/sync", post(sync::apply))
         .route("/v1/activity", get(activity))

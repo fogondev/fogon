@@ -12,19 +12,21 @@ use fogon_core::factory::application::StateError;
 use fogon_core::shared::domain::quote;
 use fogon_core::work::application::wire::GuardrailsDto;
 use fogon_core::work::application::{
-    Changes, Claimed, Committed, NewTicket, TicketFilter, WorkError, WorkStore,
+    Changes, Claimed, Committed, ConversationFilter, NewTicket, TicketFilter, WorkError, WorkStore,
 };
 use fogon_core::work::domain::{
-    Agent, AgentName, AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Failure,
-    Guardrails, KeyPrefix, Lease, Message, MessageId, NewMessage, Origin, Project, Repo,
-    Requirements, Run, RunEvent, RunId, RunStatus, RunUsage, TalkConfig, Ticket, TicketId,
-    TicketKey, TicketResult, TicketSession, Workspace, WorkspaceName, agent_of, apply_claim, plan,
+    Agent, AgentName, AgentProfile, Author, ClaimContext, ClaimRequest, ClaimStamp, Conversation,
+    ConversationId, ConversationMessage, Failure, Guardrails, KeyPrefix, Lease, Message, MessageId,
+    NewConversationMessage, NewMessage, Origin, Project, Repo, Requirements, Run, RunEvent, RunId,
+    RunStatus, RunUsage, TalkConfig, Ticket, TicketId, TicketKey, TicketResult, TicketSession,
+    Workspace, WorkspaceName, agent_of, apply_claim, plan,
 };
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SqliteQueryBuilder};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
+use crate::conversations;
 use crate::schema::{
     WorkAgentProjects, WorkAgents, WorkMessages, WorkProjects, WorkRunEvents, WorkRuns,
     WorkTickets, Workspaces,
@@ -138,7 +140,7 @@ fn db_u64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-fn not_found(kind: &'static str, id: &str) -> WorkError {
+pub(crate) fn not_found(kind: &'static str, id: &str) -> WorkError {
     WorkError::NotFound {
         kind,
         id: quote(id),
@@ -1538,6 +1540,70 @@ impl WorkStore for SqliteWorkStore {
             .first()
             .map(message_from)
             .transpose()
+    }
+
+    async fn open_conversation(&self, conversation: &Conversation) -> Result<(), WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        conversations::open_in(&mut tx, conversation).await?;
+        tx.commit().await.map_err(|e| driver(&e))
+    }
+
+    async fn conversation(&self, id: &ConversationId) -> Result<Option<Conversation>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        conversations::get_in(&mut conn, id).await
+    }
+
+    async fn conversations(
+        &self,
+        workspace: &WorkspaceName,
+        filter: &ConversationFilter,
+        limit: u32,
+    ) -> Result<Vec<Conversation>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        conversations::list_in(&mut conn, workspace, filter, limit).await
+    }
+
+    async fn append_conversation_message(
+        &self,
+        message: NewConversationMessage,
+    ) -> Result<ConversationMessage, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let stored = conversations::append_in(&mut tx, message).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(stored)
+    }
+
+    async fn conversation_messages(
+        &self,
+        id: &ConversationId,
+        after: u32,
+        limit: u32,
+    ) -> Result<Vec<ConversationMessage>, WorkError> {
+        let mut conn = self.state.read().await.map_err(from_state)?;
+        conversations::messages_in(&mut conn, id, after, limit).await
+    }
+
+    async fn set_conversation_session(
+        &self,
+        id: &ConversationId,
+        session: &str,
+        now: i64,
+    ) -> Result<Conversation, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let updated = conversations::set_session_in(&mut tx, id, session, now).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(updated)
+    }
+
+    async fn close_conversation(
+        &self,
+        id: &ConversationId,
+        now: i64,
+    ) -> Result<Conversation, WorkError> {
+        let mut tx = self.state.write().await.map_err(from_state)?;
+        let closed = conversations::close_in(&mut tx, id, now).await?;
+        tx.commit().await.map_err(|e| driver(&e))?;
+        Ok(closed)
     }
 
     async fn run(&self, id: &RunId) -> Result<Option<Run>, WorkError> {

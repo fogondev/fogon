@@ -159,7 +159,7 @@ impl Entry {
     }
 }
 
-fn rfc3339(millis: i64) -> Option<String> {
+pub(crate) fn rfc3339(millis: i64) -> Option<String> {
     fogon_core::shared::domain::format_rfc3339(millis)
 }
 
@@ -212,7 +212,7 @@ async fn entry(desk: &dyn AgentDesk, name: &AgentName) -> Result<Entry, WorkErro
 }
 
 /// The answer to an orchestrator failure, in the contract's codes.
-fn refusal(error: &WorkError, remote: bool) -> Response {
+pub(crate) fn refusal(error: &WorkError, remote: bool) -> Response {
     match error {
         WorkError::NotFound { kind, .. } => failure(
             StatusCode::NOT_FOUND,
@@ -334,7 +334,7 @@ struct AgentRef {
     agent: String,
 }
 
-fn parse<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Response> {
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Response> {
     serde_json::from_slice(body)
         .map_err(|_| invalid_body("the body is not the JSON object this route takes"))
 }
@@ -358,7 +358,7 @@ fn checked_provider(provider: Option<&String>) -> Result<(), Response> {
 }
 
 /// The engine, or the answer when there is none (setup mode).
-fn engine_of(app: &App) -> Result<&Arc<Engine>, Response> {
+pub(crate) fn engine_of(app: &App) -> Result<&Arc<Engine>, Response> {
     app.engine.as_ref().ok_or_else(setup_required)
 }
 

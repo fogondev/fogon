@@ -14,10 +14,11 @@ use super::{
 };
 use crate::work::domain::{
     Agent, AgentName, AgentProfile, Author, ClaimRequest, CommandPattern, CommandRules,
-    DomainError, EventKind, Failure, GuardLimits, GuardScript, Guardrails, HostPattern, KeyPrefix,
-    Lease, Message, MessageId, NetworkRules, Origin, Outcome, PathPattern, PrRules, Project, Repo,
-    Requirements, Run, RunEvent, RunId, RunStatus, RunUsage, TalkConfig, Ticket, TicketId,
-    TicketResult, TicketSession, TicketStatus, WorkspaceName,
+    Conversation, ConversationId, ConversationMessage, ConversationStatus, DomainError, EventKind,
+    Failure, GuardLimits, GuardScript, Guardrails, HostPattern, KeyPrefix, Lease, Message,
+    MessageId, NetworkRules, Origin, Outcome, PathPattern, PrRules, Project, Repo, Requirements,
+    Run, RunEvent, RunId, RunStatus, RunUsage, TalkConfig, Ticket, TicketId, TicketResult,
+    TicketSession, TicketStatus, WorkspaceName,
 };
 
 fn unknown(kind: &'static str, name: &str) -> DomainError {
@@ -1560,4 +1561,126 @@ impl PutAgentBody {
 pub struct AgentRefBody {
     /// The agent's name.
     pub agent: String,
+}
+
+// ---- conversations (S9, D145)
+
+/// A conversation with an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationDto {
+    /// Its id.
+    pub id: String,
+    /// Its workspace.
+    pub workspace: String,
+    /// The agent that answers.
+    pub agent: String,
+    /// The project it is about; absent for the whole workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Its title.
+    pub title: String,
+    /// The provider session its turns resume; absent until the first turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_session: Option<String>,
+    /// `open` or `closed`.
+    pub status: String,
+    /// When it was opened.
+    pub created_at: i64,
+    /// The last change.
+    pub updated_at: i64,
+}
+
+impl From<&Conversation> for ConversationDto {
+    fn from(c: &Conversation) -> Self {
+        Self {
+            id: c.id.to_string(),
+            workspace: c.workspace.to_string(),
+            agent: c.agent.to_string(),
+            project: c.project.clone(),
+            title: c.title.clone(),
+            provider_session: c.provider_session.clone(),
+            status: c.status.as_str().to_owned(),
+            created_at: c.created_at,
+            updated_at: c.updated_at,
+        }
+    }
+}
+
+impl TryFrom<ConversationDto> for Conversation {
+    type Error = DomainError;
+
+    fn try_from(dto: ConversationDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            id: ConversationId::new(dto.id),
+            workspace: WorkspaceName::new(&dto.workspace)?,
+            agent: AgentName::new(&dto.agent)?,
+            project: dto.project,
+            title: dto.title,
+            provider_session: dto.provider_session,
+            status: ConversationStatus::parse(&dto.status)?,
+            created_at: dto.created_at,
+            updated_at: dto.updated_at,
+        })
+    }
+}
+
+/// A message of a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationMessageDto {
+    /// Its conversation's id.
+    pub conversation: String,
+    /// Its place in the thread, from 1.
+    pub seq: u32,
+    /// `human` or `agent`.
+    pub author: String,
+    /// The text.
+    pub text: String,
+    /// When.
+    pub at: i64,
+}
+
+impl From<&ConversationMessage> for ConversationMessageDto {
+    fn from(m: &ConversationMessage) -> Self {
+        Self {
+            conversation: m.conversation.to_string(),
+            seq: m.seq,
+            author: m.author.as_str().to_owned(),
+            text: m.text.clone(),
+            at: m.at,
+        }
+    }
+}
+
+impl TryFrom<ConversationMessageDto> for ConversationMessage {
+    type Error = DomainError;
+
+    fn try_from(dto: ConversationMessageDto) -> Result<Self, DomainError> {
+        Ok(Self {
+            conversation: ConversationId::new(dto.conversation),
+            seq: dto.seq,
+            author: Author::parse(&dto.author)?,
+            text: dto.text,
+            at: dto.at,
+        })
+    }
+}
+
+/// The body of `POST /v1/conversations`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenConversationBody {
+    /// The agent that answers.
+    pub agent: String,
+    /// The project it is about; absent for the whole workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The title; absent takes the default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// The body of `POST /v1/conversations/{conversation}/messages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostConversationMessageBody {
+    /// The text.
+    pub text: String,
 }
