@@ -191,7 +191,7 @@ fn keep_opened_name(
         && recorded != project.name
     {
         warnings.push(format!(
-            "{file} names the project {}, but it was opened as {}: the orchestrator's name wins, rename it there with the API if you mean to",
+            "{file} names the project {}, but it was opened as {}: the orchestrator's name wins: rename it there with `fogon apply` if you mean to",
             quote(&project.name),
             quote(&recorded)
         ));

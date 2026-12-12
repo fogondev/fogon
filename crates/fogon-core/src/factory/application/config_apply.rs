@@ -243,6 +243,9 @@ pub async fn plan_sync(ctx: &SyncContext<'_>) -> Result<SyncPlan, SyncError> {
     // The legacy definitions as the declarative model: the agents (one per legacy profile in use)
     // and each project with its default agent.
     let mut legacy: BTreeMap<AgentName, (WorkProfile, String)> = BTreeMap::new();
+    // A legacy profile that runs guided hands that to its agent, so `fogon export` (the migration
+    // path) keeps it once the profile is gone; lean is what an agent without a harness gets anyway.
+    let mut legacy_harness: BTreeMap<AgentName, &'static str> = BTreeMap::new();
     let mut declared_projects = Vec::new();
     let mut overlay = SyncOverlay::default();
     for project in desired {
@@ -282,6 +285,16 @@ pub async fn plan_sync(ctx: &SyncContext<'_>) -> Result<SyncPlan, SyncError> {
             Some(_) => {}
             None => {
                 legacy.insert(agent.clone(), (fields, project.name.clone()));
+                let guided = ctx
+                    .factory
+                    .projects()
+                    .iter()
+                    .find(|listed| listed.name.as_str() == project.name)
+                    .and_then(|listed| ctx.factory.profile_of(listed))
+                    .is_some_and(|profile| profile.harness == HarnessProfile::Guided);
+                if guided {
+                    legacy_harness.insert(agent.clone(), HarnessProfile::Guided.id());
+                }
             }
         }
         // The harness of the agent that will run the project wins over the legacy profile's.
@@ -324,7 +337,12 @@ pub async fn plan_sync(ctx: &SyncContext<'_>) -> Result<SyncPlan, SyncError> {
         agents: legacy
             .iter()
             .map(|(name, (fields, _))| {
-                declared_agent(name, fields, live_agents.iter().find(|a| a.name == *name))
+                let mut agent =
+                    declared_agent(name, fields, live_agents.iter().find(|a| a.name == *name));
+                if agent.harness.is_none() {
+                    agent.harness = legacy_harness.get(name).map(|id| (*id).to_owned());
+                }
+                agent
             })
             .collect(),
         projects: declared_projects,
@@ -646,7 +664,7 @@ fn repo_drift(factory: &Factory, live: &[WorkProject]) -> Vec<String> {
             orchestrator.sort();
             (file != orchestrator).then(|| {
                 format!(
-                    "project {} lists other repositories in its .fogon/project.yaml than the orchestrator has; the orchestrator's stay (the file only seeds them when the project is added)",
+                    "project {} lists other repositories in its .fogon/project.yaml than the orchestrator has; the orchestrator's stay (the file only seeds them when the project is added): change them with `fogon apply` or the app",
                     safe(&existing.name)
                 )
             })
