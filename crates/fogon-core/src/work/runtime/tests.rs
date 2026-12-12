@@ -875,3 +875,102 @@ fn an_agent_that_prints_the_run_secret_produces_events_without_it() {
         "the rest of the text stays"
     );
 }
+
+/// A workspace that remembers what the executor asked it to prepare.
+struct RecordingWorkspace {
+    seen: std::sync::Mutex<Vec<(String, Option<String>, String)>>,
+}
+
+#[async_trait]
+impl Workspace for RecordingWorkspace {
+    async fn prepare(
+        &self,
+        project: &str,
+        ticket: &TicketKey,
+    ) -> Result<std::path::PathBuf, WorkspaceError> {
+        self.prepare_for(project, None, ticket).await
+    }
+
+    async fn prepare_for(
+        &self,
+        project: &str,
+        agent: Option<&crate::work::domain::AgentName>,
+        ticket: &TicketKey,
+    ) -> Result<std::path::PathBuf, WorkspaceError> {
+        self.seen.lock().unwrap().push((
+            project.to_owned(),
+            agent.map(ToString::to_string),
+            ticket.to_string(),
+        ));
+        Ok(workdir_for(
+            std::path::Path::new("/runtime"),
+            project,
+            agent,
+            ticket,
+        ))
+    }
+}
+
+#[test]
+fn a_run_prepares_the_directory_of_the_agent_of_its_ticket() {
+    let harness = Harness::new();
+    let link = local_link(&harness);
+    let workspace = Arc::new(RecordingWorkspace {
+        seen: std::sync::Mutex::new(Vec::new()),
+    });
+    let launcher = Arc::new(ScriptedLauncher::new(vec![Script::ok(&["session:s1"])]));
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher,
+            driver: Arc::new(StubDriver),
+            workspace: workspace.clone(),
+            clock: harness.clock.clone(),
+            gateway: None,
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher: Arc::new(ScriptedLauncher::new(vec![])),
+        link,
+    };
+    post(&rig, "work", None);
+    let task = claim(&rig);
+    drop(block_on(rig.executor.begin(task)).expect("begin"));
+    assert_eq!(
+        *workspace.seen.lock().unwrap(),
+        [(
+            "fogon".to_owned(),
+            Some("fogon-agent".to_owned()),
+            "FOGO-1".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn two_agents_on_the_same_ticket_key_never_share_a_directory() {
+    use crate::work::domain::AgentName;
+    let root = std::path::Path::new("/runtime");
+    let key: TicketKey = "FOGO-1".parse().expect("key");
+    let a = AgentName::new("alpha").expect("name");
+    let b = AgentName::new("beta").expect("name");
+    let first = workdir_for(root, "fogon", Some(&a), &key);
+    let second = workdir_for(root, "fogon", Some(&b), &key);
+    assert_eq!(
+        first,
+        std::path::Path::new("/runtime/work/fogon/alpha/FOGO-1")
+    );
+    assert_ne!(first, second);
+    // Another project keeps its own tree, and a ticket with no agent keeps the old layout.
+    assert_ne!(first, workdir_for(root, "shop", Some(&a), &key));
+    assert_eq!(
+        workdir_for(root, "fogon", None, &key),
+        workdir(root, "fogon", &key)
+    );
+    assert!(
+        first.starts_with(root.join("work")),
+        "under the runtime's own root"
+    );
+}

@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+use super::agent::AgentName;
 use super::error::DomainError;
 use super::ids::TicketId;
 use super::key::TicketKey;
@@ -171,6 +172,9 @@ pub struct Ticket {
     pub result: Option<TicketResult>,
     /// The provider session, to resume it.
     pub session: Option<TicketSession>,
+    /// The agent that works on it (D138); none only for a row written before agents existed, which
+    /// the claim reads as the project's default.
+    pub agent: Option<AgentName>,
     /// Where it was created.
     pub origin: Origin,
     /// The last message the agent has seen (the thread's `seq`).
@@ -202,12 +206,23 @@ impl Ticket {
             status: draft.status,
             result: None,
             session: None,
+            agent: None,
             origin: draft.origin,
             consumed_messages: 0,
             created_at: now,
             updated_at: now,
             rev: 0,
         }
+    }
+
+    /// Gives the ticket to another agent. The provider session belongs to the agent that made it,
+    /// so the new one starts clean.
+    pub fn reassign(&mut self, agent: AgentName, now: i64) {
+        if self.agent.as_ref() != Some(&agent) {
+            self.session = None;
+        }
+        self.agent = Some(agent);
+        self.updated_at = now;
     }
 
     /// Moves the ticket along the table.

@@ -24,8 +24,8 @@ use crate::schema::{
     MetricGuardRefusals, MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges,
     MetricUsage, OrchRuntimes, Problems, ProjectMembers, Projects, RegistryRepos, Routing,
     RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations,
-    SkillLoads, SyncChanges, SyncRuns, WorkAgents, WorkMessages, WorkProjects, WorkRunEvents,
-    WorkRuns, WorkTickets, Workflows, Workspaces,
+    SkillLoads, SyncChanges, SyncRuns, WorkAgentProjects, WorkAgents, WorkMessages, WorkProjects,
+    WorkRunEvents, WorkRuns, WorkTickets, Workflows, Workspaces,
 };
 
 /// One schema statement of a migration.
@@ -198,6 +198,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_workspaces(),
         add_workspace_to_auth(),
         add_agents(),
+        add_ticket_agents(),
     ]
 }
 
@@ -222,6 +223,86 @@ fn add_work_tables() -> Migration {
         name: "add_work_tables",
         statements,
     }
+}
+
+/// Migration 27: agents work tickets and are assigned to projects (D138). `work_tickets.agent` is
+/// nullable (`ADD COLUMN` cannot reference another table, as in migrations 24 and 26), and
+/// `work_agent_projects` holds the `(project, agent)` pairs with the project's workspace beside
+/// them, with no foreign key: the store checks that the agent exists in the project's workspace
+/// when it assigns it, and removes the pairs when it deletes the agent.
+///
+/// Every project that has a default agent assigns it, and every ticket takes the default agent of
+/// its project; a ticket of a project with none keeps no agent, which the claim reads as the
+/// project's own profile. Runs are untouched: they keep the requirements they were queued with.
+/// Additive: no pre-migration backup, but a build that does not know this migration refuses the
+/// file (`NewerSchema`).
+fn add_ticket_agents() -> Migration {
+    Migration {
+        version: 27,
+        name: "add_ticket_agents",
+        statements: vec![
+            add_to(WorkTickets::Table, null_text_col(WorkTickets::Agent)),
+            create_table(
+                Table::create()
+                    .table(WorkAgentProjects::Table)
+                    .col(text_col(WorkAgentProjects::Project))
+                    .col(text_col(WorkAgentProjects::Workspace))
+                    .col(text_col(WorkAgentProjects::Agent))
+                    .primary_key(
+                        Index::create()
+                            .col(WorkAgentProjects::Project)
+                            .col(WorkAgentProjects::Agent),
+                    )
+                    .take(),
+            ),
+            SchemaStatement::Code("default_agents_into_assignments_and_tickets", |conn| {
+                Box::pin(default_agents_into_assignments_and_tickets(conn))
+            }),
+        ],
+    }
+}
+
+/// The code of migration 27: the default agent of each project is assigned to it and takes its
+/// tickets.
+async fn default_agents_into_assignments_and_tickets(
+    conn: &mut SqliteConnection,
+) -> Result<(), StateError> {
+    let projects = Query::select()
+        .columns([
+            WorkProjects::Name,
+            WorkProjects::Workspace,
+            WorkProjects::DefaultAgent,
+        ])
+        .from(WorkProjects::Table)
+        .order_by(WorkProjects::Name, Order::Asc)
+        .take();
+    for row in fetch(conn, &projects).await? {
+        let Some(agent) = opt_text(&row, "default_agent")? else {
+            continue;
+        };
+        let project = text(&row, "name")?;
+        let mut assign = Query::insert();
+        assign
+            .into_table(WorkAgentProjects::Table)
+            .columns([
+                WorkAgentProjects::Project,
+                WorkAgentProjects::Workspace,
+                WorkAgentProjects::Agent,
+            ])
+            .values_panic([
+                project.as_str().into(),
+                text(&row, "workspace")?.into(),
+                agent.as_str().into(),
+            ]);
+        exec(conn, &assign).await?;
+        let mut tickets = Query::update();
+        tickets
+            .table(WorkTickets::Table)
+            .value(WorkTickets::Agent, agent.as_str())
+            .and_where(Expr::col(WorkTickets::Project).eq(project.as_str()));
+        exec(conn, &tickets).await?;
+    }
+    Ok(())
 }
 
 /// Migration 26: agents (D138). `work_agents` holds the agents of a workspace, keyed by

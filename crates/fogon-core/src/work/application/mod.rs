@@ -38,6 +38,9 @@ mod prompts_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+#[path = "tests/ticket_agents.rs"]
+mod ticket_agents_tests;
+#[cfg(test)]
 mod wire_tests;
 #[cfg(test)]
 #[path = "tests/workspaces.rs"]

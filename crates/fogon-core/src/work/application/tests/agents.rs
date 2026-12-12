@@ -134,17 +134,21 @@ fn applying_the_project_again_updates_the_profile_of_its_default_agent_only() {
 }
 
 #[test]
-fn a_run_still_uses_the_profile_of_the_project() {
+fn a_run_uses_the_profile_of_the_default_agent_as_the_project_applied_it() {
+    // The path every project had before T2.2: the applied profile reaches the run unchanged.
     let harness = Harness::with_profile(|p| {
         p.model = Some("opus".to_owned());
         p.effort = Some("high".to_owned());
+        p.limits_minutes = Some(60);
+        p.limits_tokens = Some(400_000);
+        p.system_prompt = Some("You are the agent.".to_owned());
+        p.runtime = Some("rt".to_owned());
+        p.label = Some("gpu".to_owned());
+        p.retry_lost = true;
     });
-    // The agent is edited on its own: the claim still reads the project's profile.
-    let mut edited = default_agent_of(&harness, "fogon");
-    edited.profile.model = Some("haiku".to_owned());
-    edited.profile.effort = Some("low".to_owned());
-    block_on(harness.plane.put_agent(edited)).expect("edit");
-
+    let applied = block_on(harness.plane.project_in(&WorkspaceName::default(), "fogon"))
+        .expect("project")
+        .profile;
     block_on(harness.plane.post_message(PostMessage {
         project: "fogon".to_owned(),
         ticket: None,
@@ -157,13 +161,16 @@ fn a_run_still_uses_the_profile_of_the_project() {
         runtime: "rt".to_owned(),
         free_slots: 1,
         providers: vec!["claude-code".to_owned()],
-        labels: vec![],
+        labels: vec!["gpu".to_owned()],
     };
     let task = block_on(harness.plane.claim_once(&claim))
         .expect("claim")
         .expect("a task");
-    assert_eq!(task.project.profile.model.as_deref(), Some("opus"));
-    assert_eq!(task.project.profile.effort.as_deref(), Some("high"));
+    assert_eq!(task.project.profile, applied);
+    assert_eq!(task.agent, Some(name("fogon-agent")));
+    assert_eq!(task.run.requirements, applied.requirements());
+    assert_eq!(task.run.max_minutes, 60);
+    assert!(task.run.retry_lost);
 }
 
 #[test]

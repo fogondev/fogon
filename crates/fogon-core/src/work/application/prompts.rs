@@ -8,7 +8,7 @@ use async_trait::async_trait;
 
 use super::error::WorkError;
 use super::ports::{PromptPack, PromptSource};
-use crate::work::domain::{Message, Project, Ticket, TicketKey};
+use crate::work::domain::{Agent, Message, Project, Ticket, TicketKey};
 
 /// What the harness function rendered for one project: the system prompt (base prompt plus the
 /// `lean` or `guided` profile) and the real token limit of its profile (D103).
@@ -88,6 +88,27 @@ impl HarnessPromptSource {
     }
 }
 
+/// What an agent adds to the system prompt: its instructions as a section and the names of its
+/// skills. The skills stay names until the platform loads them (T2.x); nothing is added for an
+/// agent with neither, so the default agent of a migrated project gets the prompt it always had.
+fn agent_section(agent: &Agent) -> String {
+    let mut parts = Vec::new();
+    let instructions = agent.instructions.trim();
+    if !instructions.is_empty() {
+        parts.push(format!(
+            "\n## Instructions of the agent \"{}\"\n\n{instructions}\n",
+            agent.name
+        ));
+    }
+    if !agent.skills.is_empty() {
+        parts.push(format!(
+            "\n## Skills of the agent\n\nYou work with these skills: {}.\n",
+            agent.skills.join(", ")
+        ));
+    }
+    parts.concat()
+}
+
 #[async_trait]
 impl PromptSource for HarnessPromptSource {
     async fn pack(
@@ -96,9 +117,32 @@ impl PromptSource for HarnessPromptSource {
         project: &Project,
         new_messages: &[Message],
     ) -> Result<PromptPack, WorkError> {
-        // The catalog of the process wins (tests, a process that renders for itself); else what
-        // `fogon sync` applied with the project (D133), the only source of a deployed orchestrator.
-        let (mut system, max_tokens) = match self.catalog.harness(&project.name) {
+        self.pack_for(ticket, project, None, new_messages).await
+    }
+
+    async fn pack_for(
+        &self,
+        ticket: &Ticket,
+        project: &Project,
+        agent: Option<&Agent>,
+        new_messages: &[Message],
+    ) -> Result<PromptPack, WorkError> {
+        // The catalog of the process renders the harness of the project, so it speaks for the
+        // project's own agent (or no agent); another agent speaks with its own profile. Else what
+        // `fogon sync` applied (D133), the only source of a deployed orchestrator. The profile of
+        // the project reaching here is already the agent's (the claim puts it in).
+        let own_harness = agent.is_none_or(|agent| {
+            project
+                .default_agent
+                .as_ref()
+                .is_none_or(|default| *default == agent.name)
+        });
+        let rendered = if own_harness {
+            self.catalog.harness(&project.name)
+        } else {
+            None
+        };
+        let (mut system, max_tokens) = match rendered {
             Some(rendered) => (rendered.system, rendered.max_tokens),
             None => (
                 project
@@ -109,6 +153,9 @@ impl PromptSource for HarnessPromptSource {
                 project.profile.limits_tokens,
             ),
         };
+        if let Some(agent) = agent {
+            system.push_str(&agent_section(agent));
+        }
         system.push_str(TOOLS_SECTION);
         let memory = match &self.memory {
             // A memory that cannot be read never stops a turn.

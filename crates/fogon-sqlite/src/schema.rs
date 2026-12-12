@@ -409,6 +409,17 @@ pub(crate) enum WorkTickets {
     CreatedAt,
     UpdatedAt,
     Rev,
+    Agent,
+}
+
+/// The agents assigned to each project (migration 27); the key is `(project, agent)`, and the
+/// workspace is the project's (names are unique across the orchestrator, D148).
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WorkAgentProjects {
+    Table,
+    Project,
+    Workspace,
+    Agent,
 }
 
 #[derive(Iden, Clone, Copy)]
